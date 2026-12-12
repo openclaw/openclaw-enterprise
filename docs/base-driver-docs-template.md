@@ -6,9 +6,9 @@ It starts with `kind: reference/driver`. See the [documentation taxonomy](taxono
 for the scope of this kind.
 
 The required sections are **Overview**, **Interface**, **IAM**, **Lifecycle**,
-**Configuration**, **Limits**, **Troubleshooting**, **Implementations**, and **Related**. Interface
-lists properties first and methods second. Each table lists required members
-before optional members. Use only `Required` or `Optional` in the Requirement
+**Configuration**, **Limits**, **Troubleshooting**, **Implementations**, and
+**Related**. Interface lists properties first and methods second. Each table lists
+required members before optional members. Use only `Required` or `Optional` in the Requirement
 column. Describe the effect of an omitted member in its behavior or value column.
 IAM describes authorization,
 identity scope, and credential boundaries. Lifecycle uses a Mermaid sequence diagram to show the calls in order. See the

@@ -7,6 +7,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
@@ -17,10 +18,12 @@ import type {
   Agent,
   Role,
   SecretDriver,
-  SecretMetadata,
   ServicePrincipal,
 } from "../../packages/contracts/src/index.ts";
-import { IAMRoleResponse } from "../../packages/contracts/src/api/resources.ts";
+import {
+  CredentialSourceResponse,
+  IAMRoleResponse,
+} from "../../packages/contracts/src/api/resources.ts";
 import type { NativeIAMState } from "../../packages/iam/src/index.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
@@ -39,14 +42,20 @@ type ManagedPolicy = Pick<NativeIAMState, "identities" | "roles" | "bindings">;
 type RepositoryLaunchOptions = {
   secretDriver?: SecretDriver;
   filesystemConfiguration?: boolean;
+  gatewaySources?: boolean;
 };
 type AgentPrincipal = Pick<Agent, "servicePrincipalId">;
 
 /** Real Console/API/Drivers with passive storage, but no cluster or external providers. */
 export async function createConsoleRepositoryLaunchFixture(
   t: CleanupRegistrar,
-  { secretDriver: suppliedSecretDriver, filesystemConfiguration }: RepositoryLaunchOptions = {},
+  {
+    secretDriver: suppliedSecretDriver,
+    filesystemConfiguration,
+    gatewaySources = false,
+  }: RepositoryLaunchOptions = {},
 ) {
+  const tokenServiceId = "console-launch-token-service";
   const resources = {
     requests: { cpu: "100m", memory: "64Mi" },
     limits: { cpu: "250m", memory: "128Mi" },
@@ -135,7 +144,7 @@ export async function createConsoleRepositoryLaunchFixture(
         assert.ok(stringData);
         const saved = {
           ...structuredClone(rest),
-          metadata: { ...body.metadata, uid: randomUUID() },
+          metadata: { ...body.metadata, uid: randomUUID(), resourceVersion: "1" },
           data: Object.fromEntries(
             Object.entries(stringData).map(([name, value]) => [
               name,
@@ -207,10 +216,33 @@ export async function createConsoleRepositoryLaunchFixture(
     secretDriver,
     recordOperations: true,
     filesystemConfiguration,
+    dedicatedModelDelivery: () => "direct",
+    ...(gatewaySources && {
+      // Admission uses the actual qualified owner/Compute classes. The Kubernetes API below is
+      // passive fixture storage; this does not exercise Worker or Gateway delivery.
+      gatewayStartupSourceDelivery: (selectedCompute: unknown, owner: unknown) =>
+        selectedCompute === compute &&
+        selectedCompute instanceof KubernetesComputeDriver &&
+        owner instanceof OCCTokenServiceDriver &&
+        owner.id === tokenServiceId,
+    }),
     // Credential provisioning requires a configured browser CSRF origin.
     publicOrigin: true,
   });
   await fixture.bootstrap("Repository demo");
+  const instanceId = await fixture.controller.activateTokenServiceInstance(
+    tokenServiceId,
+    randomUUID(),
+  );
+  const owner = new OCCTokenServiceDriver(
+    tokenServiceId,
+    fixture.controller.installation.id,
+    secretDriver,
+    instanceId,
+    storage,
+  );
+  fixture.controller.registerDriver(owner);
+  fixture.controller.selectDriver("token_service", owner.id);
   // Namespace provisioning is outside this Console journey. Seed its completed
   // lifecycle through State, not by replacing any Agent admission decision.
   const namespace = await fixture.createNamespace("Engineering");
@@ -275,26 +307,30 @@ export async function createConsoleRepositoryLaunchFixture(
   );
   fixture.controller.registerDriver(iam);
   fixture.controller.selectDriver("iam", iam.id);
-  const modelSecret = await fixture.createSecret(
-    namespace.id,
-    "Demo model credential",
-    "synthetic-model-credential",
-  );
-  // Grants the Agent operate on one Secret through the Namespace IAM API, as an Installation
-  // administrator's console does; the console's policy reads list these grants.
-  let secretRoleId: string | undefined;
-  async function grantSecretAccess(
+  const response = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: { name: "Demo model credential", type: "static", secret: "synthetic-model-credential" },
+  });
+  const modelSource = fixture.fixtureResponse(
+    response,
+    201,
+    CredentialSourceResponse,
+    "create model Source",
+  ).data;
+  // This fixture IAM exposes committed policy rather than transactional delegation. Arrange the
+  // Agent's exact Source use through the real Namespace IAM API when a scenario requires it.
+  let sourceRoleId: string | undefined;
+  async function grantSourceAccess(
     agent: AgentPrincipal,
-    secret: Pick<SecretMetadata, "id">,
+    source: { readonly id: string },
   ): Promise<void> {
-    if (secretRoleId === undefined) {
+    if (sourceRoleId === undefined) {
       const role = await fixture.request("POST", `/namespaces/${namespace.id}/iam/roles`, {
         body: {
-          name: "Agent Secret access",
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          name: "Agent Credential Source access",
+          permissions: [{ action: "operate", resourceKind: "credential_source" }],
         },
       });
-      secretRoleId = fixture.fixtureResponse(role, 201, IAMRoleResponse, "create Role").data.id;
+      sourceRoleId = fixture.fixtureResponse(role, 201, IAMRoleResponse, "create Role").data.id;
     }
     const binding = await fixture.request(
       "POST",
@@ -303,14 +339,14 @@ export async function createConsoleRepositoryLaunchFixture(
         body: {
           subjectKind: "identity",
           subjectId: agent.servicePrincipalId,
-          roleId: secretRoleId,
-          resourceKind: "secret",
-          resourceId: secret.id,
+          roleId: sourceRoleId,
+          resourceKind: "credential_source",
+          resourceId: source.id,
         },
       },
     );
     assert.equal(binding.status, 201);
   }
-  const grantModelAccess = (agent: AgentPrincipal) => grantSecretAccess(agent, modelSecret);
-  return { fixture, namespace, modelSecret, grantModelAccess, grantSecretAccess };
+  const grantModelAccess = (agent: AgentPrincipal) => grantSourceAccess(agent, modelSource);
+  return { fixture, namespace, modelSource, grantModelAccess, grantSourceAccess };
 }

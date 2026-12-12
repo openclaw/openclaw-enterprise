@@ -99,7 +99,7 @@ codes that a new deployment can clear, such as `DEPENDENCY_UNAVAILABLE` or
 `runtimeFailure` (`component`, `check`, `checkedAt`, `code`) from that version
 (unknown values read `UNRECOGNIZED`); missing evidence leaves the cause
 unspecified. Held failures end deployment early:
-`RUNTIME_AUTHENTICATION_FAILED` (rejected credential), `RUNTIME_CPU_STARVED`, `RUNTIME_MODEL_PROBE_TIMEOUT`,
+`RUNTIME_AUTHENTICATION_FAILED` (startup authentication failed), `RUNTIME_CPU_STARVED`, `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED` (check `gateway-state-lock`), or
 `WORKSPACE_SETUP_REFUSED`; fix and redeploy. A dedicated gateway that refuses its
@@ -133,41 +133,40 @@ no default is inferred.
 
 The reference is independent of native model names and Harness selection.
 OpenAI or Anthropic API keys and directly supplied service account tokens need
-no Backend. An OCE-issued ChatGPT account token requires the matching Backend and
-account at deployment request and again before startup.
-Creating an Agent does not create a provider account or issue credentials.
+no Backend. The ChatGPT Backend and ServiceAccount Driver issue a PAT through
+[the ServiceAccount lifecycle](service-accounts.md#account-and-credential-lifecycle).
+The Agent selects the resulting Credential Source. Creating an Agent does not
+create a provider account or issue a PAT.
 
 ## Harness authentication
 
 `harnessAuth` selects how an Agent obtains model credentials. Creation
 omission stores `null`; PATCH omission preserves the binding and explicit `null`
-clears it. Both supported topologies require a valid binding at deployment.
-A managed source must belong to the Agent's exact Namespace:
+clears it. Deployment requires a valid binding.
+Select a ready Credential Source in the Agent's Namespace. For example,
+include these fields in the Agent request, replacing the example ID in both places.
 
 ```json
 {
   "harnessAuth": {
-    "method": "api_key",
-    "source": {
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000"
-    }
-  }
+    "method": "credential_source",
+    "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+  },
+  "credentialSources": [{ "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }]
 }
 ```
 
-For a service account token, use `"method": "codex_pat"` with its Secret `source`.
-This requires dedicated Codex.
+The Installation determines [how the Harness uses the credential](harness-execution.md#harness-authentication).
+For direct startup, choose a static Source. Opt in to [development mode](agents/deployment.md#development-mode) on deployment.
+Only Dedicated Codex accepts the `codex-pat` preset.
 
 Personal [Codex OAuth device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login)
 is **Experimental**. Bind the returned credential source with
 `{ "method": "credential_source", "sourceId": "cs_…" }`.
 
-For an already issued ChatGPT account credential, use
-`{ "method": "codex_pat", "source": { "kind": "service_account", "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000", "id": "sa_123e4567-e89b-42d3-a456-426614174000" } }`.
-This requires dedicated Codex and the account's matching `backendId`. Binding
-an account does not issue its credential or change the model, Harness, or Backend.
+For an OCC-issued ChatGPT ServiceAccount PAT, select the
+[issued Credential Source](service-accounts.md#version-snapshots-and-credential-delivery).
+A ServiceAccount reference in `harnessAuth` returns `409 RESOURCE_CONFLICT`.
 
 **Development upgrade limitation:** migration `0049` rejects retained
 `chatgpt_service_account` bindings in Agent drafts, any historical AgentRevision,
@@ -178,12 +177,13 @@ saved Agent revision or provisioning plan still blocks migration. For draft
 bindings and requests that never created an Agent, see
 [clear legacy bindings](settings/operations.md#clear-legacy-managed-pat-bindings-before-0049).
 
-For dedicated OpenClaw or Codex, use
-`{ "method": "credential_source", "sourceId": "cs_…" }` with a supported
-TokenService and Credential Proxy or legacy Credential Gateway. List it in
-`credentialSources`; see [Source grants](credential-sources.md#bind-a-source-to-an-agent).
+For managed Dedicated execution, select a compatible Sandbox and Credential Proxy.
 
-Replacing a revision from or to managed credential delivery currently returns `409` before queueing. Complete Stop before deploying again. See [implementation status](credential-sources.md#implementation-status).
+If a deployment returns `409 RESOURCE_CONFLICT`, read the message.
+If it explicitly refuses replacement of an active staged managed-credential
+revision or replacement with a staged managed credential, complete
+[Stop](#revision-guarded-stop) before deploying the replacement.
+For other conflicts, follow the reported cause.
 
 For SSH embedded OpenClaw, use `{ "method": "runtime" }`. The operator supplies
 credentials in the protected host environment file; OCC neither reads nor
@@ -191,25 +191,20 @@ delivers them and performs no authentication or model probe, so readiness does
 not prove model access. The snapshot records only the method, so host credential
 changes can affect existing versions. Agent and Configuration authorization,
 topology checks, and process readiness remain required; no credential-source
-permission is needed. Kubernetes and Docker reject this method. See
+permission is needed. See
 [SSH credentials](drivers/ssh-compute.md#credentials-and-supported-boundaries).
 
-API-key and imported PAT bindings require the actor's exact Secret `operate`. That includes
-the Secret the Agent already uses: every draft update checks it, including one that replaces it. Deployment also
-requires the Agent service principal's exact Secret `operate`. Managed PAT binding
-requires the actor's exact account `read`, including the current account on every draft update. There is no implied account grant for the Agent
-principal. Each consumer of a shared source is authorized independently.
-
-Deployment freezes binding references; dispatch rechecks source ownership and
-actor/Agent grants. Draft changes take effect only on deployment. Public
-responses omit credential values and private backend/account metadata. See
-[supported providers, topologies, and credential delivery](harness-execution.md#harness-authentication) and
-[Secret consumption grants](drivers/kubernetes-secret.md#bind-a-secret-to-gateway-environment).
+An update checks the caller's `credential_source:operate` permission on the
+current and requested Sources. Deployment also requires the Agent's own
+[Source grants](credential-sources.md#bind-a-source-to-an-agent). The Worker
+rechecks ownership and grants. Each revision records its binding. Deploy
+again to apply draft changes. Public responses omit credential values and
+private storage addresses.
 
 ## Plugin selections
 
-An Agent can own an optional `plugins` map keyed by qualified curated catalog ID,
-such as `google-calendar@openai-curated-remote`. Omission at creation enables no
+An Agent can own an optional `plugins` map keyed by Driver-qualified ID,
+such as `codex-plugin:linear@openai-curated-remote`. Omission at creation enables no
 plugins. PATCH omission preserves the saved plugin map, `{}` clears every desired
 plugin, and a nonempty map replaces the entire desired plugin set.
 
@@ -269,14 +264,19 @@ A failed or deleting Namespace rejects new Agents.
 
 ## Identity and deployment
 
-Each Agent has one stable service principal. [Supported topologies](harness-execution.md#supported-topology)
-include embedded OpenClaw, dedicated Codex and experimental dedicated native OpenClaw.
-The [optional request body](api.md#post-namespacesnamespaceidagentsagentiddeploy)
-accepts `harnessOverrides` and `expectedRepositoryPolicyVersion`.
-[Deployment](agents/deployment.md) snapshots the saved draft. A worker starts it asynchronously.
+Each Agent has one stable service principal. Choose a
+[supported execution mode](harness-execution.md#supported-topology).
+The [deploy request](api.md#post-namespacesnamespaceidagentsagentiddeploy)
+accepts an optional body with `development`, `harnessOverrides` and
+`expectedRepositoryPolicyVersion`. Check [when to enable development mode](agents/deployment.md#development-mode)
+on each deployment. OCC saves a revision from the draft and queues startup.
+See [deployment permissions and activation](agents/deployment.md#versions-and-deployment).
 
-An authorized bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop`
-sets desired state to `stopped`. The worker removes execution and routing, then
+<a id="revision-guarded-stop"></a>
+
+A bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop` requires
+`operate` on that Agent and sets desired state to `stopped`.
+The worker removes execution and routing, then
 clears `activeRevisionId`; version history, credentials, and persistent state
 remain. Cleanup includes failed candidate resources and interrupted predecessor
 retirement owned by the current Compute. An unguarded retry can stop a newer
@@ -285,7 +285,7 @@ restarted. The new deployment may
 [continue eligible interrupted work](agents/interrupted-turns.md). See
 [stop and resume](agents/deployment.md#stop-and-resume).
 
-To avoid stopping a successor:
+To avoid stopping a successor, guard the request with the revision you intend to stop.
 
 ```sh
 occ --namespace NAMESPACE_ID agent stop AGENT_ID --if-active-revision REVISION_ID
@@ -294,8 +294,13 @@ occ --namespace NAMESPACE_ID agent stop AGENT_ID --if-active-revision REVISION_I
 The optional `expectedActiveRevisionId` query requires running intent and the
 exact active, newest, successfully deployed revision under lock. Mismatch: `409`;
 unsupported query: `400`; admitted, not yet stopped: `202`. Never retry unguarded.
-If uncertain, inspect `agent get AGENT_ID` and `agent deployment-status AGENT_ID REVISION_ID`;
-these show state, not which request caused it.
+
+With Agent `read`, use `occ --namespace NAMESPACE_ID agent get AGENT_ID --output json`
+to check for `desiredRuntimeState: stopped` and a cleared `activeRevisionId`.
+With AgentRevision `read`, use
+`occ --namespace NAMESPACE_ID agent deployment-status AGENT_ID REVISION_ID`
+to inspect that revision.
+These reads cannot identify which request caused the change.
 
 ## Deletion
 
@@ -310,7 +315,7 @@ Compute, retires every version, and removes runtime credentials. It
 atomically deletes the Agent, its Agent revisions, service principal, API keys, and
 exact IAM bindings and restrictions. Kubernetes retirement waits for owned Pods
 and removes owned artifacts, including workspace data. Namespace Configurations
-and Secrets survive. See [Credential Source implementation status](credential-sources.md#implementation-status) for managed credential retirement. Deletion releases its name;
+and Credential Sources survive. See [Credential Source implementation status](credential-sources.md#implementation-status) for managed credential retirement. Deletion releases its name;
 [repository cleanup](repository-credentials.md#repo-driver-contract) continues independently.
 
 Permanent failure or exhausted attempts leave the Agent `deleting`.
@@ -344,26 +349,24 @@ deployed Agents keep separate gateways and stable service principals.
 
 The public API has no Agent revision mutation/deletion or explicit rollback endpoint.
 Controller API authentication for Agent service principals remains unavailable.
-The [OpenShell SandboxDriver](drivers/openshell-sandbox.md) requires Kubernetes Compute with dedicated Codex or worker-capable native OpenClaw. Credential Gateway or the paired Credential Proxy delivers model credentials; direct Secret delivery remains unsupported. Check its compatibility limits.
+The [OpenShell SandboxDriver](drivers/openshell-sandbox.md) requires Kubernetes
+Compute with dedicated Codex or worker-capable native OpenClaw. The paired
+Credential Proxy delivers managed model credentials. Direct model delivery into that Sandbox is unsupported.
 
 ## Failure semantics
 
 - `400 INVALID_REQUEST`: The Backend ID is malformed or empty, the plugin map is
   structurally invalid, or a runtime `modelApiKey` selector is supplied (use
   `harnessAuth`). Also when the Namespace does not approve the repository
-  selections, the request sends both `repositoryAccess` and
-  `repositoryBindings`, or `harnessAuth.source` names a ServiceAccount in another
-  Namespace; the message names the rule.
+  selections or `harnessAuth` refers to a credential outside the Agent's
+  Namespace. The message names the rule.
 - `404 NOT_FOUND`: The nonempty Backend ID does not name a configured Backend.
 - `401`: The session cookie is missing, invalid, expired, or revoked.
 - `403`: Your principal lacks the exact permission for the Agent or Namespace.
-- `404`: The Namespace or Agent does not exist under the requested parent, or
-  the selected Configuration or associated service account does not exist in the
-  Agent's Namespace.
-- `409 RESOURCE_CONFLICT`: Harness authentication is missing, the selected
-  account has no issued access token, or its Backend binding or topology is incompatible.
-- `409 SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED`: The account has no access token,
-  and the Installation has no ChatGPT Backend to issue one.
+- `404`: The Namespace or Agent does not exist under the requested parent,
+  or the selected Configuration does not exist in the Agent's Namespace.
+- `409 RESOURCE_CONFLICT`: Harness authentication is missing or incompatible
+  with the selected topology, or the request binds a ServiceAccount directly.
 - `409 RESOURCE_CONFLICT`: Another Agent already uses that name in the same
   Namespace, the Namespace cannot accept new Agents, or a stopping Agent cannot
   accept the requested mutation. Also for a standing repository approval that

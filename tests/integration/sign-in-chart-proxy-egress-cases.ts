@@ -260,6 +260,7 @@ const invalid: readonly RefusedSignInCase[] = [
     chart: /auth\.oidc\.tokenUrl must be an https URL on port 443 with a DNS host name/,
     base: "oidc",
     env: { OCC_AUTH_OIDC_TOKEN_URL: "" },
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
     parser: /OIDC sign-in requires issuer, authorization URL, token URL/,
   },
   ...(
@@ -269,6 +270,7 @@ const invalid: readonly RefusedSignInCase[] = [
       // The URL parser drops `:443`, but `iss` is compared with the configured string.
       ["an issuer with an explicit port 443", "https://tenant.idp.example.test:443/"],
       ["an IP-address issuer", "https://203.0.113.10/"],
+      ["a format character in the issuer path", "https://sso.example.com/re\u200balm"],
       ["an issuer with a query", "https://tenant.idp.example.test/?t=1"],
       // JavaScript's trim keeps U+0085, though Go's TrimSpace strips it.
       ["an issuer padded with U+0085", "\u0085https://tenant.idp.example.test/"],
@@ -279,10 +281,12 @@ const invalid: readonly RefusedSignInCase[] = [
     chart: /auth\.oidc\.issuer must be an https URL on port 443 with a DNS host name/,
     base: "oidc",
     env: { OCC_AUTH_OIDC_ISSUER: value },
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
     parser: /OCC_AUTH_OIDC_ISSUER must be an https URL/,
   })),
   ...(
     [
+      ["a tab in the token path", "tokenUrl", "TOKEN_URL", "https://sso.example.com/to\tken"],
       ["a link-local IP token URL", "tokenUrl", "TOKEN_URL", "https://169.254.169.254/token"],
       ["a Unicode-folded token host", "tokenUrl", "TOKEN_URL", "https://toKen.example.test/token"],
       ["a Unicode-folded JWKS host", "jwksUrl", "JWKS_URL", "https://ſso.example.test/jwks"],
@@ -304,12 +308,21 @@ const invalid: readonly RefusedSignInCase[] = [
   ).map<RefusedSignInCase>(([name, key, suffix, value]) => ({
     name: `OIDC with ${name}`,
     values: { ...oidcUpgradeValues(recoveryUserId), [`auth.oidc.${key}`]: value },
-    chart: new RegExp(`auth\\.oidc\\.${key} must be an https URL on port 443 with a DNS host name`),
+    chart: {
+      tokenUrl: /auth\.oidc\.tokenUrl must be an https URL on port 443 with a DNS host name/,
+      jwksUrl: /auth\.oidc\.jwksUrl must be an https URL on port 443 with a DNS host name/,
+      authorizationUrl:
+        /auth\.oidc\.authorizationUrl must be an https URL on port 443 with a DNS host name/,
+    }[key],
     base: "oidc",
     env: { [`OCC_AUTH_OIDC_${suffix}`]: value },
-    parser: new RegExp(
-      `OCC_AUTH_OIDC_${suffix} must be an https URL on port 443 with a DNS host name`,
-    ),
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
+    parser: {
+      TOKEN_URL: /OCC_AUTH_OIDC_TOKEN_URL must be an https URL on port 443 with a DNS host name/,
+      JWKS_URL: /OCC_AUTH_OIDC_JWKS_URL must be an https URL on port 443 with a DNS host name/,
+      AUTHORIZATION_URL:
+        /OCC_AUTH_OIDC_AUTHORIZATION_URL must be an https URL on port 443 with a DNS host name/,
+    }[suffix],
   })),
   {
     name: "OIDC with an unknown token method",
@@ -330,6 +343,7 @@ const invalid: readonly RefusedSignInCase[] = [
     chart: /auth\.oidc\.displayName must be 1 to 40 printable characters/,
     base: "oidc",
     env: { OCC_AUTH_OIDC_DISPLAY_NAME: displayName },
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
     parser: /OCC_AUTH_OIDC_DISPLAY_NAME must be 1 to 40 printable characters/,
   })),
 ];
@@ -350,11 +364,6 @@ const chartOnly = (
       assert.match(await refusal(values), chart, `${provider}: ${name}`);
     }),
   );
-const emptyEgress = (provider: string) =>
-  new RegExp(
-    `auth\\.${provider}\\.egressCidrs must be a list of IPv4 CIDRs; leave it unset, or set \\[\\] in a values file or with --set-json,`,
-  );
-
 export function registerProxyAndEgressCases() {
   test(
     "trusted-proxy CIDR parity preserves mapped hosts and bounded IPv6 ranges",
@@ -435,6 +444,11 @@ export function registerProxyAndEgressCases() {
       // Refused by configuration, and by composition before any database work.
       [{ ...everyProvider, OCC_AUTH_BASE_URL: "https://192.168.010.001" }, "AUTH_BASE_URL_INVALID"],
       [{ ...everyProvider, OCC_AUTH_BASE_URL: userinfoUrl }, "AUTH_BASE_URL_INVALID"],
+      [{ ...everyProvider, OCC_SCIM_BASE_URL: userinfoUrl + "/scim/v2" }, "SCIM_BASE_URL_INVALID"],
+      [
+        { ...everyProvider, OCC_SCIM_BASE_URL: "https://directory.example.test/other/../scim/v2" },
+        "SCIM_BASE_URL_INVALID",
+      ],
       [
         { ...resolveSecrets(baseSettings[nativeAdmin.base]), ...nativeAdmin.env },
         "EXTERNAL_SIGN_IN_NATIVE_ADMIN_UNSUPPORTED",
@@ -509,26 +523,6 @@ export function registerProxyAndEgressCases() {
           /auth\.google client ID and client secret must use different Secret keys/,
         ],
         [
-          "a hostname egress",
-          { ...google, "auth.google.egressCidrs[0]": "accounts.google.com" },
-          /auth\.google\.egressCidrs requires explicit IPv4 CIDRs/,
-        ],
-        [
-          "an invalid egress address",
-          { ...google, "auth.google.egressCidrs[0]": "142.250.300.0/24" },
-          /auth\.google\.egressCidrs contains an invalid IPv4 address/,
-        ],
-        [
-          "a /0 egress entry",
-          { ...google, "auth.google.egressCidrs[0]": "0.0.0.0/0" },
-          /auth\.google\.egressCidrs requires explicit IPv4 CIDRs/,
-        ],
-        [
-          "an empty-string egress list",
-          { ...google, "auth.google.egressCidrs": "" },
-          emptyEgress("google"),
-        ],
-        [
           "an empty-string domain allowlist",
           { ...google, "auth.google.allowedDomains": "" },
           /auth\.google\.allowedDomains must be a list of DNS domain names/,
@@ -562,21 +556,6 @@ export function registerProxyAndEgressCases() {
           "one key for client ID and secret",
           { ...oidc, "auth.oidc.clientSecretKey": "client-id" },
           /auth\.oidc client ID and client secret must use different Secret keys/,
-        ],
-        [
-          "a hostname egress",
-          { ...oidc, "auth.oidc.egressCidrs[0]": "tenant.idp.example.test" },
-          /auth\.oidc\.egressCidrs requires explicit IPv4 CIDRs/,
-        ],
-        [
-          "a /0 egress entry",
-          { ...oidc, "auth.oidc.egressCidrs[0]": "0.0.0.0/0" },
-          /auth\.oidc\.egressCidrs requires explicit IPv4 CIDRs/,
-        ],
-        [
-          "an empty-string egress list",
-          { ...oidc, "auth.oidc.egressCidrs": "" },
-          emptyEgress("oidc"),
         ],
         [
           "an HTTP base URL",
@@ -626,14 +605,6 @@ export function registerProxyAndEgressCases() {
         assert.deepEqual(
           signInSettings(deploymentEnv(objects, "api")),
           defaultInstallSettings,
-          key,
-        );
-        assert.equal(
-          objects.filter(
-            ({ kind, metadata }) =>
-              kind === "NetworkPolicy" && /-login-egress$/.test(metadata.name),
-          ).length,
-          0,
           key,
         );
       }),

@@ -7,30 +7,25 @@ remain with Compute even when a Sandbox creates the Harness workload.
 
 ## When to select a Sandbox
 
-The Installation operator selects the Sandbox Driver. A Sandbox requires bundled
-Kubernetes Compute and dedicated execution. Docker, SSH, installed Compute
-Drivers and embedded execution cannot use it.
+The Installation operator selects the Sandbox Driver. Only dedicated Agents
+on bundled Kubernetes Compute can use one. Dedicated native OpenClaw requires
+a Sandbox that provisions the Harness and enforces networking, filesystem and
+process restrictions. Dedicated Codex without an execution Sandbox requires
+[development mode](../../reference/agents/deployment.md#development-mode)
+on every deployment.
 
-Dedicated Codex can run without a Sandbox. Dedicated native OpenClaw requires
-a compatible Driver that provisions the Harness and enforces networking,
-filesystem and process restrictions.
+With the standard Helm chart, you can select the
+[OpenShell Sandbox](../../reference/drivers/openshell-sandbox.md#configuration)
+in production mode for dedicated Agents running Codex or native OpenClaw.
+Set `servicePrincipalCredentials.mode` to `disabled` in Kubernetes Compute.
+OpenShell cannot preserve the Agent’s
+[projected identity](../../reference/drivers/openshell-sandbox.md#workload-identity).
+For [managed Sources](../../reference/drivers/openshell-sandbox/harness-providers.md#managed-credential-delivery),
+the Harness uses placeholders and the paired Credential Proxy supplies credentials.
 
-[OpenShell](../../reference/drivers/openshell-sandbox.md) can provision either Harness.
-OpenShell cannot preserve the Agent’s ServiceAccount and projected identity
-token. Kubernetes Compute rejects dedicated OpenShell execution with
-`servicePrincipalCredentials.mode: projectedServiceAccountToken`. If the Agent
-needs projected identity, choose a Driver that supports it.
-
-For Codex app-server authentication, Compute supplies a SHA-256 verifier in
-the launch environment. The Agent Gateway presents the bearer token when it
-connects. Compute also passes that token to the Sandbox Driver for readiness
-checks through the OpenShell service.
-
-OpenShell model credentials can use the [Credential Proxy](../../reference/drivers/credential-proxy.md)
-or the optional legacy [Credential Gateway](../../reference/drivers/openshell-credential-gateway.md).
-The [local verification setup](../deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile)
-is for development only. Deployment stops if the selected Sandbox cannot enforce
-required containment or preserve workload identity.
+[Production isolation still needs verification](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
+In particular, block Agent Gateways from calling OpenShell management RPCs.
+OCC stops deployment if required containment or identity checks fail.
 
 Upstream OpenClaw has a separate
 [OpenShell sandbox backend](https://docs.openclaw.ai/gateway/openshell), the

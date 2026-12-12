@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import pg from "pg";
 import type { Client, Pool, PoolClient } from "pg";
+import { waitFor, within } from "../helpers/wait-for.ts";
 import type {
   MigrationCommandResult,
   MigrationReceipt,
@@ -35,7 +36,7 @@ const workOutcome = {
 async function prepareHistoricalDatabase(
   context: TestContext,
   { ownedPostgres, runCommand, migrationsDirectory }: MigrationDependencies,
-  scope: "agent_stop" | "work_outcome",
+  scope: "agent_stop" | "work_outcome" | "policy",
   { predecessor, target }: MigrationStep,
 ) {
   const fixture = await ownedPostgres();
@@ -85,17 +86,26 @@ async function prepareHistoricalDatabase(
     { role: "occ_migrator" },
   ]);
   const migrationFiles = (await readdir(migrationsDirectory))
-    .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name < target)
+    .filter((name) => /^\d{4}_.+\.sql$/.test(name))
     .sort();
-  assert.equal(migrationFiles.at(-1), predecessor);
-  for (const name of migrationFiles) {
-    await migrator.query(await readFile(join(migrationsDirectory, name), "utf8"));
+  const index = migrationFiles.indexOf(target);
+  assert.equal(migrationFiles[index - 1], predecessor);
+  async function apply(files: string[]) {
+    for (const name of files) {
+      await migrator.query(await readFile(join(migrationsDirectory, name), "utf8"));
+    }
   }
+  await apply(migrationFiles.slice(0, index));
 
   assert.deepEqual((await app.query<{ role: string }>("SELECT current_user AS role")).rows, [
     { role: "occ_app" },
   ]);
-  return { migrator, app, targetSql: await readFile(join(migrationsDirectory, target), "utf8") };
+  return {
+    migrator,
+    app,
+    targetSql: await readFile(join(migrationsDirectory, target), "utf8"),
+    finishUpgrade: () => apply(migrationFiles.slice(index + 1)),
+  };
 }
 
 async function inHistoricalTransaction(app: Pool, seed: (client: PoolClient) => Promise<void>) {
@@ -544,8 +554,6 @@ type HistoricalRole = {
 type PresetAction = "create" | "read" | "update" | "delete";
 type PresetPermission = { action: PresetAction; resourceKind: "preset" };
 type PresetPolicyFixture = {
-  installationId: string;
-  namespaceId: string;
   legacyPermissions: HistoricalPermission[];
   presetPermissions: PresetPermission[];
 };
@@ -593,8 +601,6 @@ function isPresetPermission(value: unknown): value is PresetPermission {
 // deliberately unsupported custom permissions before passing them to the real IAM Driver.
 function assertPresetPolicyFixture(value: unknown): asserts value is PresetPolicyFixture {
   assert.ok(isRecord(value));
-  assert.equal(typeof value.installationId, "string");
-  assert.equal(typeof value.namespaceId, "string");
   assert.ok(
     isUnknownArray(value.legacyPermissions) &&
       value.legacyPermissions.every(isHistoricalPermission),
@@ -615,6 +621,49 @@ function historicalRole(
     permissions,
     ...overrides,
   };
+}
+
+async function prepareHistoricalPolicy(
+  context: TestContext,
+  dependencies: MigrationDependencies,
+  step: MigrationStep,
+) {
+  const { migrator, app, targetSql, finishUpgrade } = await prepareHistoricalDatabase(
+    context,
+    dependencies,
+    "policy",
+    step,
+  );
+  const installationId = `ins_${randomUUID()}`;
+  const namespaceId = `ns_${randomUUID()}`;
+  await migrator.query("INSERT INTO occ.installation VALUES ($1, 'Upgrade', now())", [
+    installationId,
+  ]);
+  await migrator.query(
+    "INSERT INTO occ.namespaces (id, name, status, created_at) VALUES ($1, 'Upgrade', 'ready', now())",
+    [namespaceId],
+  );
+  // Check each historical migration's exact Role changes first. Current Native IAM can
+  // read the policy only after later migrations have retired Namespace Secret grants.
+  async function upgradeAndOpenIAM() {
+    await finishUpgrade();
+    const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
+      import("../../packages/iam/src/index.ts"),
+      import("../../packages/occ/src/state/postgres-state.ts"),
+    ]);
+    return new NativeIAMDriver(new PostgresPlatformState(app));
+  }
+  return { migrator, targetSql, installationId, namespaceId, upgradeAndOpenIAM };
+}
+
+async function assertHistoricalRoles(pool: Pool, expected: HistoricalRole[]) {
+  for (const role of expected) {
+    const { rows } = await pool.query<Record<string, unknown>>(
+      "SELECT * FROM occ.iam_roles WHERE id = $1",
+      [role.id],
+    );
+    assert.deepEqual(rows, [role]);
+  }
 }
 
 async function seedHistoricalRoles(
@@ -760,12 +809,17 @@ export async function assertDrizzleJournalPreserved(
 }
 
 export async function assertPresetPolicyUpgrade(
-  pool: Pool,
-  migrationsDirectory: string,
+  context: TestContext,
+  dependencies: MigrationDependencies,
   fixture: unknown,
 ) {
   assertPresetPolicyFixture(fixture);
-  const { installationId, namespaceId, legacyPermissions, presetPermissions } = fixture;
+  const { legacyPermissions, presetPermissions } = fixture;
+  const { migrator, targetSql, installationId, namespaceId, upgradeAndOpenIAM } =
+    await prepareHistoricalPolicy(context, dependencies, {
+      predecessor: "0023_runtime_failure_timestamp_validation.sql",
+      target: "0024_agent_presets.sql",
+    });
   const presetRead = presetPermissions[1];
   assert.ok(presetRead);
   const stock = historicalRole(legacyPermissions);
@@ -781,14 +835,25 @@ export async function assertPresetPolicyUpgrade(
     historicalRole(legacyPermissions, { namespace_id: namespaceId }),
     historicalRole([...legacyPermissions, presetRead]),
   ];
-  const principals = await seedHistoricalRoles(pool, roles, [stock, reduced]);
+  const principals = await seedHistoricalRoles(migrator, roles, [stock, reduced]);
   assert.ok(principals[0] && principals[1]);
-  const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
-    import("../../packages/iam/src/index.ts"),
-    import("../../packages/occ/src/state/postgres-state.ts"),
-  ]);
-  const iam = new NativeIAMDriver(new PostgresPlatformState(pool));
   const presetId = `pre_${randomUUID()}`;
+  await migrator.query(targetSql);
+  await migrator.query(
+    "INSERT INTO occ.presets (id, namespace_id, name, template, created_at) VALUES ($1, $2, 'Upgrade', '{}'::jsonb, now())",
+    [presetId, namespaceId],
+  );
+  const upgraded = new Set([stock.id, reordered.id]);
+  await assertHistoricalRoles(
+    migrator,
+    roles.map((entry) =>
+      upgraded.has(entry.id)
+        ? { ...entry, permissions: [...entry.permissions, ...presetPermissions] }
+        : entry,
+    ),
+  );
+
+  const iam = await upgradeAndOpenIAM();
   const authorize = (
     principalId: string,
     action: PresetAction | "administer",
@@ -810,29 +875,6 @@ export async function assertPresetPolicyUpgrade(
       },
     });
   };
-  assert.equal((await authorize(principals[0], "create")).allowed, false);
-  assert.equal((await authorize(principals[0], "administer", "installation")).allowed, true);
-
-  // Run the repository migration itself, not copied UPDATE text or a test-only migrator.
-  await pool.query(await readFile(join(migrationsDirectory, "0024_agent_presets.sql"), "utf8"));
-  await pool.query(
-    "INSERT INTO occ.presets (id, namespace_id, name, template, created_at) VALUES ($1, $2, 'Upgrade', '{}'::jsonb, now())",
-    [presetId, namespaceId],
-  );
-  const upgraded = new Set([stock.id, reordered.id]);
-  for (const entry of roles) {
-    const actual = (
-      await pool.query<Record<string, unknown>>("SELECT * FROM occ.iam_roles WHERE id = $1", [
-        entry.id,
-      ])
-    ).rows[0];
-    assert.deepEqual(actual, {
-      ...entry,
-      permissions: upgraded.has(entry.id)
-        ? [...entry.permissions, ...presetPermissions]
-        : entry.permissions,
-    });
-  }
   for (const { action } of presetPermissions) {
     assert.equal((await authorize(principals[0], action)).allowed, true);
     assert.equal((await authorize(principals[1], action)).allowed, false);
@@ -1011,12 +1053,42 @@ export async function assertGuardedInstallationUpgrade(
     assert.deepEqual(await historySnapshot(pending), before);
     assert.deepEqual(await canonicalData(pending), data);
   }
-  // A supported pending history is eligible for downtime, but the check itself
-  // must leave the catalog and the receipts unchanged.
-  assert.deepEqual(
-    await runHistoryCommand(pending, "production", "--check-for-installation", undefined, expected),
-    { ok: true, history: "preAuthenticationStates" },
-  );
+  // An application transaction can outlive the Pod that submitted it. Preflight
+  // must remain readable, but the maintenance Job cannot apply SQL yet.
+  const writeNamespace = () =>
+    pending.app.query(
+      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Pending write','ready',now())",
+      [`ns_${randomUUID()}`],
+    );
+  let applying: Promise<MigrationCommandResult> | undefined;
+  await pending.app.query("BEGIN");
+  try {
+    await writeNamespace();
+    assert.deepEqual(
+      await runHistoryCommand(
+        pending,
+        "production",
+        "--check-for-installation",
+        undefined,
+        expected,
+      ),
+      { ok: true, history: "preAuthenticationStates" },
+    );
+    applying = runHistoryCommand(
+      pending,
+      "production",
+      "--apply-for-installation",
+      /Keep writers stopped/,
+      expected,
+    );
+    assert.deepEqual(await within(applying, "refusal of an outstanding write", 10_000), {
+      ok: false,
+      code: "MIGRATION_DATABASE_BUSY",
+    });
+  } finally {
+    await pending.app.query("ROLLBACK");
+    await applying;
+  }
   assert.deepEqual(await historySnapshot(pending), before);
   assert.deepEqual(
     await runHistoryCommand(
@@ -1030,10 +1102,40 @@ export async function assertGuardedInstallationUpgrade(
   );
   assert.deepEqual(await historySnapshot(pending), before);
 
-  assert.deepEqual(
-    await runHistoryCommand(pending, "production", "--apply-for-installation", undefined, expected),
-    { ok: true, history: "preAuthenticationStates" },
-  );
+  // Hold the first pending DROP open with a reader. A different table must
+  // remain protected until Drizzle commits, even after its preflight returned.
+  await pending.migrator.query("BEGIN");
+  try {
+    await pending.migrator.query("LOCK TABLE occ.connection_sessions IN ACCESS SHARE MODE");
+    const migrationUrl = new URL(pending.migrationUrl);
+    migrationUrl.searchParams.set("options", "-c default_transaction_isolation=repeatable\\ read");
+    applying = runHistoryCommand(
+      { ...pending, migrationUrl: migrationUrl.href },
+      "production",
+      "--apply-for-installation",
+      undefined,
+      expected,
+    );
+    void applying.catch(() => {});
+    await waitFor("migration waiting for its first DDL lock", async () => {
+      const { rows } = await pending.migrator.query<{ blocked: boolean }>(`
+        SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+          AND relation = 'occ.connection_sessions'::regclass
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+      return rows[0]?.blocked || undefined;
+    });
+    await pending.app.query("BEGIN");
+    try {
+      await pending.app.query("SET LOCAL lock_timeout = '300ms'");
+      await assert.rejects(writeNamespace(), { code: "55P03" });
+    } finally {
+      await pending.app.query("ROLLBACK");
+    }
+  } finally {
+    await pending.migrator.query("ROLLBACK");
+    await applying;
+  }
+  assert.deepEqual(await applying, { ok: true, history: "preAuthenticationStates" });
   // Compare the complete canonical ledger and preserve every original receipt,
   // including its ID, regardless of how many migrations follow the predecessor.
   await assertCompletedHistory(pending, before.receipts);
@@ -1262,7 +1364,6 @@ type CredentialSourcePermission = {
   resourceKind: "credential_source";
 };
 type AdministratorFixture = {
-  namespaceId: string;
   presetSeed: HistoricalPermission[];
   releaseSeed: HistoricalPermission[];
   currentGrants: CredentialSourcePermission[];
@@ -1278,7 +1379,6 @@ function isCredentialSourcePermission(value: unknown): value is CredentialSource
 
 function assertAdministratorFixture(value: unknown): asserts value is AdministratorFixture {
   assert.ok(isRecord(value));
-  assert.equal(typeof value.namespaceId, "string");
   assert.ok(isUnknownArray(value.presetSeed) && value.presetSeed.every(isHistoricalPermission));
   assert.ok(isUnknownArray(value.releaseSeed) && value.releaseSeed.every(isHistoricalPermission));
   assert.ok(
@@ -1287,20 +1387,27 @@ function assertAdministratorFixture(value: unknown): asserts value is Administra
 }
 
 export async function assertAdministratorGrantUpgrade(
-  pool: Pool,
-  migrationsDirectory: string,
-  migration: string,
+  context: TestContext,
+  dependencies: MigrationDependencies,
   fixture: unknown,
 ) {
   assertAdministratorFixture(fixture);
-  const { namespaceId, presetSeed, releaseSeed, currentGrants } = fixture;
-  const currentUpdate = currentGrants[2];
-  assert.ok(currentUpdate);
+  const { presetSeed, releaseSeed, currentGrants } = fixture;
+  const { migrator, targetSql, namespaceId, upgradeAndOpenIAM } = await prepareHistoricalPolicy(
+    context,
+    dependencies,
+    {
+      predecessor: "0047_provisioning_configuration_release.sql",
+      target: "0048_administrator_credential_source_grants.sql",
+    },
+  );
+  const updateGrant = currentGrants.find(({ action }) => action === "update");
+  assert.ok(updateGrant);
   const release = historicalRole(releaseSeed);
   const reordered = historicalRole([...releaseSeed].reverse());
   const preCredentialSources = historicalRole(presetSeed);
   const reduced = historicalRole(releaseSeed.slice(1));
-  const current = historicalRole([...releaseSeed, currentUpdate]);
+  const current = historicalRole([...releaseSeed, updateGrant]);
   const roles = [
     release,
     reordered,
@@ -1312,18 +1419,28 @@ export async function assertAdministratorGrantUpgrade(
     historicalRole(releaseSeed, { id: `role_${randomUUID()}` }),
     historicalRole(releaseSeed, { namespace_id: namespaceId }),
   ];
-  const principals = await seedHistoricalRoles(pool, roles, [
+  const principals = await seedHistoricalRoles(migrator, roles, [
     release,
     preCredentialSources,
     reduced,
   ]);
-  assert.ok(pool instanceof pg.Pool);
   assert.ok(principals[0] && principals[1] && principals[2]);
-  const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
-    import("../../packages/iam/src/index.ts"),
-    import("../../packages/occ/src/state/postgres-state.ts"),
+  const upgraded = new Map<string, HistoricalPermission[]>([
+    [release.id, [updateGrant]],
+    [reordered.id, [updateGrant]],
+    [preCredentialSources.id, currentGrants],
   ]);
-  const iam = new NativeIAMDriver(new PostgresPlatformState(pool));
+  const expected = roles.map((entry) => ({
+    ...entry,
+    permissions: [...entry.permissions, ...(upgraded.get(entry.id) ?? [])],
+  }));
+  await migrator.query(targetSql);
+  await assertHistoricalRoles(migrator, expected);
+  // Reapplying the same migration must leave both built-in and customized Roles unchanged.
+  await migrator.query(targetSql);
+  await assertHistoricalRoles(migrator, expected);
+
+  const iam = await upgradeAndOpenIAM();
   const sourceId = `cs_${randomUUID()}`;
   const authorize = async (principalId: string, action: CredentialSourceAction) =>
     (
@@ -1337,42 +1454,6 @@ export async function assertAdministratorGrantUpgrade(
         },
       })
     ).allowed;
-  assert.equal(await authorize(principals[0], "update"), false);
-  assert.equal(await authorize(principals[0], "read"), true);
-  assert.equal(await authorize(principals[1], "read"), false);
-
-  // Run the repository migration itself, not copied UPDATE text or a test-only migrator.
-  const sql = await readFile(join(migrationsDirectory, migration), "utf8");
-  await pool.query(sql);
-  const updateGrant = currentGrants[2];
-  assert.ok(updateGrant && updateGrant.action === "update");
-  const upgraded = new Map<string, HistoricalPermission[]>([
-    [release.id, [updateGrant]],
-    [reordered.id, [updateGrant]],
-    [preCredentialSources.id, currentGrants],
-  ]);
-  const expected = (entry: HistoricalRole) => ({
-    ...entry,
-    permissions: [...entry.permissions, ...(upgraded.get(entry.id) ?? [])],
-  });
-  for (const entry of roles) {
-    const actual = (
-      await pool.query<Record<string, unknown>>("SELECT * FROM occ.iam_roles WHERE id = $1", [
-        entry.id,
-      ])
-    ).rows[0];
-    assert.deepEqual(actual, expected(entry));
-  }
-  // A repeated run changes nothing: every upgraded Role now matches the current seed.
-  await pool.query(sql);
-  for (const entry of roles) {
-    const actual = (
-      await pool.query<Record<string, unknown>>("SELECT * FROM occ.iam_roles WHERE id = $1", [
-        entry.id,
-      ])
-    ).rows[0];
-    assert.deepEqual(actual, expected(entry));
-  }
   for (const { action } of currentGrants) {
     assert.equal(await authorize(principals[0], action), true);
     assert.equal(await authorize(principals[1], action), true);

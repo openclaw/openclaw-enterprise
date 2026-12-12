@@ -142,11 +142,11 @@ Set the immutable `CONTROLLER_IMAGE` and `RUNTIME_IMAGE` references, then run:
 docker pull "$CONTROLLER_IMAGE"
 docker pull "$RUNTIME_IMAGE"
 OCC_TEST_PRODUCTION_IMAGE="$CONTROLLER_IMAGE" OCC_TEST_RUNTIME_IMAGE="$RUNTIME_IMAGE" \
-  node --test --test-concurrency=1 tests/integration/production-image-startup.test.mjs \
+  node --test --test-concurrency=1 tests/integration/production-image-startup.test.ts \
     tests/integration/runtime-image-startup.test.ts \
     tests/integration/runtime-image-gateway-workspace.test.ts \
     tests/integration/runtime-image-public-github-read.test.mjs \
-    tests/integration/runtime-image-startup-probe.test.mjs \
+    tests/integration/runtime-image-startup-probe.test.ts \
     tests/integration/runtime-image-codex-readiness.test.ts \
     tests/integration/runtime-image-startup-termination.test.ts \
     tests/integration/runtime-image-gateway-unclean-restart.test.ts \
@@ -204,7 +204,7 @@ live admission or NetworkPolicy enforcement. `OCC_HELM_BIN` can select Helm.
 With a Compose provider on `PATH`, run:
 
 ```sh
-node --test tests/integration/development-packaging.test.mjs tests/integration/logging-packaging.test.ts
+node --test tests/integration/development-packaging.test.ts tests/integration/logging-packaging.test.ts
 ```
 
 The tests inspect configuration without starting containers. Missing Compose or

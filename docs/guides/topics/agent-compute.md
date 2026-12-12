@@ -8,11 +8,11 @@ Agent. If you are setting up your own first installation, use the
 
 ## Choose an execution mode
 
-| Mode and Harness                             | Deployment and use                                                                                                                                                                       |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Embedded OpenClaw**                        | One gateway runs the OpenClaw Harness. Use it on Kubernetes or an operator-managed SSH host.                                                                                             |
-| **Dedicated Codex**                          | A gateway connects to a separate Codex Harness on Kubernetes. Use it for Codex, a ChatGPT service account, or a supported external channel.                                              |
-| **Dedicated native OpenClaw (experimental)** | A gateway connects to a native worker. Requires a provisioning SandboxDriver with all three isolation facets. The bundled OpenShell path has upstream blockers and is verification-only. |
+| Mode and Harness                             | Deployment and use                                                                                                                          |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Embedded OpenClaw**                        | One gateway runs the OpenClaw Harness. Use it on Kubernetes or an operator-managed SSH host.                                                |
+| **Dedicated Codex**                          | A gateway connects to a separate Codex Harness on Kubernetes. Use it for Codex, a ChatGPT service account, or a supported external channel. |
+| **Dedicated native OpenClaw (experimental)** | A Gateway connects to a native worker. Its Sandbox must provision the Harness and enforce networking, filesystem and process restrictions.  |
 
 The mode belongs to the Agent. Its [Configuration](../../reference/configuration.md)
 selects the model and Harness, and the two must agree. The HTTP API defaults a
@@ -23,15 +23,16 @@ supported model and credential combinations.
 
 ## What the bundled Drivers support
 
-| Driver                                                      | Current use                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Kubernetes](../../reference/drivers/kubernetes-compute.md) | Embedded OpenClaw and dedicated Codex. The OpenShell development profile implements plugin-free dedicated Codex through experimental provider APIs, subject to its upstream preconditions; dedicated native OpenClaw remains verification-only. Embedded OpenClaw uses a Secret-backed key for OpenAI, Anthropic or a configured custom provider. Dedicated native OpenClaw uses `openai/` models with a compatible Credential Source or, where Secret projection is supported, a key for OpenAI’s default endpoint. For dedicated Codex, see [Harness authentication](../../reference/harness-execution.md#harness-authentication). |
-| [SSH](../../reference/drivers/ssh-compute.md)               | Embedded OpenClaw on operator-managed Linux hosts. The operator supplies the model credential on the host; the control plane does not check model access. Dedicated Codex and platform-managed model credentials are unavailable.                                                                                                                                                                                                                                                                                                                                                                                                    |
-| [Docker](../../reference/drivers/docker-compute.md)         | Local control-plane development only with the current Agent authentication contract. Its default Docker/Podman profile cannot admit a new Agent deployment.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Driver                                                      | Current use                                                                                                                                                                                                                       |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Kubernetes](../../reference/drivers/kubernetes-compute.md) | Embedded OpenClaw, dedicated Codex and experimental dedicated native OpenClaw. Check [Harness authentication](../../reference/harness-execution.md#harness-authentication) for the selected mode.                                 |
+| [SSH](../../reference/drivers/ssh-compute.md)               | Embedded OpenClaw on operator-managed Linux hosts. The operator supplies the model credential on the host; the control plane does not check model access. Dedicated Codex and platform-managed model credentials are unavailable. |
+| [Docker](../../reference/drivers/docker-compute.md)         | Local control-plane development only with the current Agent authentication contract. Its default Docker/Podman profile cannot admit a new Agent deployment.                                                                       |
 
-A [Sandbox](../../reference/security/runtime-isolation.md) changes how a
-supported workload is contained. Dedicated Codex can use a Sandbox.
-Dedicated native OpenClaw requires one. Embedded OpenClaw cannot use one.
+A [Sandbox](sandbox.md) restricts the dedicated Harness. Embedded OpenClaw
+cannot use one. Embedded execution and dedicated Codex without a Sandbox
+require [development mode](../../reference/agents/deployment.md#development-mode)
+on each deployment. Check the credential requirements even with a Sandbox.
 
 ## Deployment and availability
 

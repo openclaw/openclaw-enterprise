@@ -19,7 +19,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { OpenClawController, PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { grantRole, type ActionsByKind } from "../helpers/iam-grants.ts";
 import type { nativeAdminCaseDependencies } from "./native-admin-access.test.mjs";
 
@@ -100,7 +100,7 @@ export function createNativeAdminSetup({
     );
     const revision = await fixture.controller.deployAgent(
       adminPrincipal(fixture).id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedHarness,
     );
     await fixture.activateRevision(namespace.id, agent.id, revision.id, undefined);

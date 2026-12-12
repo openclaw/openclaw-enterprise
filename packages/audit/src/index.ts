@@ -1,14 +1,37 @@
 import { deepFreeze } from "@openclaw-enterprise/utils";
-import type {
-  AuditEvent,
-  AuditEventKind,
-  AuditOutcome,
-  AuthorizationRequest,
+import {
+  RUNTIME_AUDIT_MESSAGE_LINK_VALUES,
+  type AuditEvent,
+  type AuditEventKind,
+  type AuditOutcome,
+  type AuthorizationRequest,
+  type ResourceRef,
 } from "@openclaw-enterprise/contracts";
 
+import { REDACTED, redactAuditText } from "./runtime-reference.ts";
+
+export { runtimeAuditReference } from "./runtime-reference.ts";
+export {
+  normalizeRuntimeToolName,
+  permittedRuntimeToolText,
+  runtimeToolArgumentSummary,
+} from "./runtime-tool-content.ts";
+export {
+  createRuntimeAuditReplaySigner,
+  runtimeAuditReplayVerifier,
+  verifyRuntimeAuditReplay,
+} from "./runtime-replay.ts";
+export type { RuntimeAuditReplayFields } from "./runtime-replay.ts";
 export type { AuditEvent, AuditEventKind, AuditOutcome } from "@openclaw-enterprise/contracts";
 
-export type AuditEventInput = Omit<AuditEvent, "id" | "occurredAt" | "kind" | "outcome">;
+// Only historical reads can name retired resources.
+export type AuditEventInput = Omit<
+  AuditEvent,
+  "id" | "occurredAt" | "kind" | "outcome" | "resource" | "authorization"
+> & {
+  readonly resource: ResourceRef;
+  readonly authorization?: AuthorizationRequest;
+};
 
 export interface AuditActor {
   readonly principalId?: string;
@@ -20,11 +43,11 @@ export interface AuditActor {
 }
 
 export interface AuditEventCreationInput extends Omit<AuditEventInput, "actorId" | "actor"> {
+  readonly id?: string;
   readonly actorId?: string;
   readonly actor?: AuditActor;
   readonly kind?: AuditEventKind;
   readonly outcome?: AuditOutcome;
-  readonly source?: "occ";
   readonly requestId?: string;
   readonly admissionDecisionId?: string;
   readonly iamDriverId?: string;
@@ -47,21 +70,20 @@ export interface AuditEventFactoryOptions {
   readonly idGenerator?: () => string;
 }
 
-const REDACTED = "[REDACTED]";
 const SENSITIVE_KEY =
   /(?:access[_-]?token|api[_-]?key|authorization|bearer|client[_-]?secret|cookie|credential|password|private[_-]?key|provider[_-]?(?:credential|token)|refresh[_-]?token|secret|session[_-]?(?:cookie|token)|token|body|content|message|prompt|text|transcript)/i;
 const SAFE_REFERENCE_KEY = /(?:id|ids|ref|reference|name|names|kind|count)$/i;
-const SENSITIVE_VALUE =
-  /(?:\bBearer\s+[\w.+/=-]+|\b(?:sk-ant-|sk-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xox[baprs]-|xapp-)[A-Za-z0-9_-]{8,})/gi;
 const UNSAFE_PROPERTY = /^(?:__proto__|constructor|prototype)$/;
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/g;
+const SAFE_MESSAGE_LINK_VALUES = new Set<string>(RUNTIME_AUDIT_MESSAGE_LINK_VALUES);
+const AUDIT_EVENT_ID_PATTERN =
+  /^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 function redact(value: unknown, visited: WeakSet<object>, depth: number): unknown {
   if (depth > 16) {
     return REDACTED;
   }
   if (typeof value === "string") {
-    return value.replace(SENSITIVE_VALUE, REDACTED).replace(CONTROL_CHARACTER, " ");
+    return redactAuditText(value);
   }
   if (value === null || typeof value !== "object") {
     return typeof value === "bigint" ? value.toString() : value;
@@ -86,7 +108,9 @@ function redact(value: unknown, visited: WeakSet<object>, depth: number): unknow
     if (UNSAFE_PROPERTY.test(key)) {
       continue;
     }
-    const sensitive = SENSITIVE_KEY.test(key) && !SAFE_REFERENCE_KEY.test(key);
+    const safeMessageLink =
+      key === "messageLink" && typeof entry === "string" && SAFE_MESSAGE_LINK_VALUES.has(entry);
+    const sensitive = SENSITIVE_KEY.test(key) && !SAFE_REFERENCE_KEY.test(key) && !safeMessageLink;
     sanitized[key] = sensitive ? REDACTED : redact(entry, visited, depth + 1);
   }
   return sanitized;
@@ -198,8 +222,14 @@ export class InMemoryAuditSink implements AuditSink {
   }
 }
 
-function validateInput(input: AuditEventInput): void {
-  if (!input.installationId || !input.actorId || !input.action || !input.resource?.id) {
+function validateInput(input: AuditEvent): void {
+  if (
+    !input.id ||
+    !input.installationId ||
+    !input.actorId ||
+    !input.action ||
+    !input.resource?.id
+  ) {
     throw new Error("Audit events require an exact scope, actor, action, and resource.");
   }
   if (input.resource.namespaceId !== input.namespaceId) {
@@ -208,7 +238,7 @@ function validateInput(input: AuditEventInput): void {
 }
 
 function safeReason(value: string): string {
-  return value.replace(SENSITIVE_VALUE, REDACTED).replace(CONTROL_CHARACTER, " ").slice(0, 120);
+  return redactAuditText(value).slice(0, 120);
 }
 
 function safeReasonCode(value: string): string {
@@ -228,6 +258,9 @@ export class AuditEventFactory {
   }
 
   create(input: AuditEventCreationInput): AuditEvent {
+    if (input.id !== undefined && !AUDIT_EVENT_ID_PATTERN.test(input.id)) {
+      throw new RangeError("Audit event id must match the aud_<uuidv4> format.");
+    }
     const actorId = input.actorId ?? input.actor?.principalId ?? input.actor?.id ?? "unresolved";
     const kind = input.kind ?? "mutation";
     const outcome = input.outcome ?? (kind === "authorization_denial" ? "denied" : "success");
@@ -239,8 +272,8 @@ export class AuditEventFactory {
         : occurredAt.toISOString();
 
     const event: AuditEvent = {
-      schemaVersion: 1,
-      id: this.idGenerator(),
+      schemaVersion: input.schemaVersion ?? 1,
+      id: input.id ?? this.idGenerator(),
       installationId: input.installationId,
       ...(input.namespaceId === undefined ? {} : { namespaceId: input.namespaceId }),
       occurredAt: timestamp,
@@ -268,3 +301,21 @@ export class AuditEventFactory {
     return sanitizeEvent(event);
   }
 }
+
+export { AuditWriteFailure, BackgroundAuditDelivery } from "./background-delivery.ts";
+export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";
+
+export {
+  auditContentCipher,
+  effectiveCapturePolicy,
+  prepareRuntimeAuditContent,
+  validateInstallationAuditCapturePolicy,
+} from "./protected-content.ts";
+export type {
+  AuditContentScope,
+  AuditContentSecret,
+  EffectiveCapturePolicy,
+  ProtectedAuditContent,
+  SealedAuditContent,
+  VersionedPolicy,
+} from "./protected-content.ts";

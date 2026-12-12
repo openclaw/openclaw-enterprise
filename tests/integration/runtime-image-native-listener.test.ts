@@ -5,7 +5,7 @@
 import type { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { plaintextGatewayComputeDrivers } from "../helpers/plaintext-gateway-compute.ts";
 import assert from "node:assert/strict";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { randomBytes } from "node:crypto";
 import { copyFile, chmod, readFile, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
@@ -31,7 +31,7 @@ import {
   createAdmittedRuntimeImageConfiguration,
   runGatewaySmoke,
 } from "../helpers/runtime-image-startup.ts";
-import { eachSettled } from "../helpers/child-processes.mjs";
+import { eachSettled } from "../helpers/child-processes.ts";
 import { redactLogLine } from "../../scripts/ci/failure-redaction.ts";
 
 type BindSettings = {

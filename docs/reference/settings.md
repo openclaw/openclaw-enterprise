@@ -13,10 +13,7 @@ Production reads Installation settings and selected Driver options from
 trusted startup YAML and requires durable state, the singleton Installation,
 and user session authentication. Both development and production
 support reviewed bundled and installed IAM, Compute, Sandbox, and Configuration
-Drivers. Production and explicit `OCC_CONFIG_PATH` Kubernetes startup
-configurations select the bundled Secret Driver for Namespace-owned Secret storage.
-Default Compose/PostgreSQL development without trusted startup YAML does not
-enable Namespace-owned Secret storage.
+Drivers.
 PostgreSQL-backed Installations may additionally select the bundled ChatGPT
 Service Account Driver.
 
@@ -43,9 +40,9 @@ node --env-file=.env apps/controller/src/server.mjs
 `OCC_CONFIG_PATH` separately selects the trusted Installation startup YAML. The
 path must be absolute and is required in production; development can omit it
 to use its existing local defaults. Both processes read the same closed-schema
-document containing `occ` and required Configuration, IAM, Compute, and Secret
-Driver selections. Development without this YAML does not select the Secret
-Driver or create Namespace-owned Secret storage. PostgreSQL-backed Installations
+document containing `occ` and the required Configuration, IAM, and Compute
+Driver selections. Include `drivers.secret` unless you select OpenShell TokenService.
+Development without this YAML selects no Secret Driver. PostgreSQL-backed Installations
 can also configure the optional
 [ChatGPT Backend and its ServiceAccount Driver](backends.md#installation-configuration);
 only the API reads its admin Secret. See
@@ -71,40 +68,24 @@ Compose or Helm. Use the [observability guide](../guides/observability.md)
 for setup and verification; the [common logging flow](../flows/common-logging.md)
 traces the lifecycle.
 
-When a production or explicit Kubernetes startup YAML is used, the required
-`drivers.secret` selection currently supports the bundled
-[Kubernetes Secret Driver](drivers/kubernetes-secret.md). It is loaded from the
-same startup YAML, stores Namespace-owned Secret values in the backing
-Kubernetes namespace, and exposes only metadata through OCC. Updating a Secret
-does not restart workloads. Harnesses and embedded Gateways need a new
-Agent deployment to refresh revision copies. A dedicated Gateway restart
-reads current channel Secret values. If a static Credential Source holds a
-Gateway copy, wait until every running Agent using that Source is idle.
-An OpenShell Source update briefly disconnects their workspace nodes and can
-interrupt turns. Update the Source before deployment. Review saved drafts and
-deploy only Agents intended to run. Follow
-[Update and redeploy](drivers/kubernetes-secret.md#update-and-redeploy)
-to verify each consumer. The selected Secret Driver is not a Credential Gateway, SecretBroker,
-rotation service, or credential issuer.
+OCC TokenService stores Source and Client credentials through the
+[Kubernetes Secret Driver](drivers/kubernetes-secret.md#tokenservice-private-custody).
+[OpenShell TokenService](credential-sources/openshell.md) uses its own Providers
+and Workspace Secrets. Neither choice changes the operator-provided Secrets
+for database access or the ChatGPT Backend.
 
-The optional `drivers.sandbox` selection currently supports the bundled
-[OpenShell SandboxDriver](drivers/openshell-sandbox.md) with the bundled Kubernetes
-Compute Driver. It is loaded from the same startup YAML, injected into the
-Kubernetes Compute Driver before workers reconcile versions, and fails startup
-when paired with SSH or an installed Compute Driver. OpenShell is
-for development. It supports dedicated Codex and experimental
-[dedicated native OpenClaw](harness-execution.md#supported-topology) with compatible
-Sandbox settings and native worker support. Embedded OpenClaw is unsupported.
-
-The [OpenShell Backend](backends.md#openshell-gateway) must connect to the
-OpenShell Gateway service and list the selected Sandbox Driver ID. The legacy
-[Credential Gateway Driver](drivers/openshell-credential-gateway.md) is optional.
-The optional [Credential Refresh Driver](drivers/credential-refresh.md) for
-OAuth2 sources requires that Gateway Driver on the same Backend. The selected Gateway
-and Refresh Driver IDs must match their Backend members.
+The optional `drivers.sandbox` selection requires bundled Kubernetes Compute.
+The bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md) also
+requires a matching [OpenShell Backend](backends.md#openshell-gateway) and
+dedicated Codex or supported dedicated OpenClaw. Select TokenService and the
+paired native Credential Proxy for managed Source delivery.
+[Driver selections](drivers/selection.md#supported-selections)
 
 For contributor test variables, fixtures, and commands, see the
 [testing guides](../testing/README.md).
+
+Choose [development mode](agents/deployment.md#development-mode) separately
+for each Agent deployment. The controller process environment cannot opt in.
 
 ## Deployment and startup
 
