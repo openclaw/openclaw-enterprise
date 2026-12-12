@@ -1488,6 +1488,7 @@ func (app *application) validateLocalOptions(command *cobra.Command) error {
 // key; Namespace commands refuse it), so neither is listed. The other string
 // flags refuse an empty value themselves.
 var emptyFlagValues = map[string]string{
+	"cursor":                              "a cursor from a previous page",
 	"facet":                               "a sandbox policy facet such as networking",
 	"file":                                "a JSON document",
 	"if-active-revision":                  "a revision ID",

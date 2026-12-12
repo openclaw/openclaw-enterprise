@@ -54,6 +54,7 @@ import { selection as boxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { WITHDRAWAL_NO_ACTIVE_VERSION } from "../helpers/refusal-credential-admission.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { callbackGate, waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
@@ -1040,6 +1041,19 @@ test(
         });
         const replaced = await rotate(model.id);
         assert.equal(replaced.statusCode, 200, replaced.body);
+
+        // Stop cleared the active version, but the withdrawal above remains recorded.
+        for (const id of [model.id, `cs_${randomUUID()}`]) {
+          const status = await inject(
+            "GET",
+            `${withdrawalPath(approved.id, id)}/withdrawal`,
+            undefined,
+            box.app,
+          );
+          assert.equal(status.statusCode, 404);
+          assert.equal(status.json().error.code, "NOT_FOUND");
+          assert.equal(status.json().error.message, WITHDRAWAL_NO_ACTIVE_VERSION);
+        }
       },
     );
 

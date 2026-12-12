@@ -305,9 +305,13 @@ test(
       assertCollected(await collect(b, login), originalKey);
     });
 
+    // Keep a second browser's result unclaimed through sign-out and issuer exit.
+    const outstanding = await callback(a);
+    const outstandingSession = await readSession(a, outstanding.cookie, recoveryUserId);
     await t.test("the peer denies an outstanding result after committed sign-out", async () => {
       const login = await callback(a);
       const originalKey = await readSession(b, login.cookie, recoveryUserId);
+      assert.ok(originalKey !== outstandingSession, "the browsers must have distinct sessions");
       const signedOut = await request(a, "/api/auth/sign-out", {
         method: "POST",
         cookie: login.cookie,
@@ -316,14 +320,14 @@ test(
       const revoked = await request(b, "/api/auth/session", { cookie: login.cookie });
       assert.equal(revoked.status, 200);
       assert.ok(revoked.hasNullData, "the peer must observe revocation before collection");
-      assertDenied(await collect(b, login), originalKey);
+      assertDenied(await collect(b, login), originalKey, outstandingSession);
+      const survivor = await readSession(b, outstanding.cookie, recoveryUserId);
+      assert.ok(survivor === outstandingSession, "sign-out must preserve the other session");
     });
 
     const spent = await callback(a);
     const spentSession = await readSession(a, spent.cookie, recoveryUserId);
     assertCollected(await collect(a, spent), spentSession);
-    const outstanding = await callback(a);
-    const outstandingSession = await readSession(a, outstanding.cookie, recoveryUserId);
     const pending = await prepareCallback(a, b);
     const before = await pool.query(
       "SELECT id, expires_at FROM occ.session WHERE user_id = $1 ORDER BY id",

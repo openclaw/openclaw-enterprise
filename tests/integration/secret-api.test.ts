@@ -56,6 +56,7 @@ import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { grantRole as grantIAMRole } from "../helpers/iam-grants.ts";
 import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 
 import { registerModelDiscoveryCases } from "./secret-api-model-discovery-cases.ts";
 
@@ -900,6 +901,15 @@ test("credential source writes commit one value-free audit row each", async (t) 
     /does not exist/,
   );
 
+  // Committed audit events reach the sink in order, in the background.
+  await waitUntil("credential source deletion audit", () =>
+    fixture.auditSink.events.some(
+      (event) =>
+        event.action === "openclaw.credential_sources.delete" &&
+        event.resource.id === created.data.id &&
+        event.outcome === "success",
+    ),
+  );
   const mutations = fixture.auditSink.events.filter(
     (event) =>
       event.kind === "mutation" &&

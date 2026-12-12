@@ -43,6 +43,7 @@ import {
 } from "../helpers/postgres-platform-state.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
 import {
   catalogDigest,
   initialSchemaState,
@@ -9221,8 +9222,13 @@ test(
            jsonb_build_object('synthetic', (SELECT string_agg(md5(random()::text),'') FROM generate_series(1,120)))`,
         [id, installation, daysOld],
       );
-    const expire = async () =>
-      (await db.app.query("SELECT occ.expire_audit_metadata(100) AS count")).rows[0].count;
+    const expire = async (expectedRows) => {
+      const { rows } = await db.app.query(
+        "SELECT occ.expire_audit_metadata(100) AS count, pg_current_xact_id()::text AS xid",
+      );
+      assert.equal(rows[0].count, expectedRows);
+      return rows[0].xid;
+    };
     const vacuum = () =>
       db.migrator.query("VACUUM occ.audit_events, occ.audit_content_descriptors");
     const measureBytes = async () =>
@@ -9231,7 +9237,10 @@ test(
     // Populate with ample capacity, placing the retained row last so plain VACUUM
     // cannot truncate trailing heap pages. Leave one byte below the old hard cap,
     // inside the new receipt reserve, without depending on the next page allocation.
-    for (let row = 0; row < 64; row++) {
+    // Expire nearly a full batch so compaction frees enough pages for both
+    // refill cycles to stay below the ordinary write threshold, including index growth.
+    const expiredRows = 96;
+    for (let row = 0; row < expiredRows; row++) {
       await append(`aud_${randomUUID()}`, 2);
     }
     const recent = `aud_${randomUUID()}`;
@@ -9241,11 +9250,13 @@ test(
     await db.app.query("SELECT set_config('occ.control_plane_audit_max_bytes',$1,false)", [
       String(cap),
     ]);
-    assert.equal(
-      (await db.app.query("SELECT occ.control_plane_audit_capacity_available() AS available"))
-        .rows[0].available,
-      true,
-    );
+    const assertOrdinaryCapacity = async () => {
+      const { rows } = await db.app.query(
+        "SELECT occ.control_plane_audit_capacity_available() AS available",
+      );
+      assert.equal(rows[0].available, true);
+    };
+    await assertOrdinaryCapacity();
 
     const before = await canonicalData(db);
     // A hand-set duration permitted by the old schema must never be silently shortened.
@@ -9285,11 +9296,27 @@ test(
     const refill = `aud_${randomUUID()}`;
     const capacityError = { code: "53400", constraint: "control_plane_audit_capacity" };
     await assert.rejects(append(refill), capacityError);
-    assert.equal(await expire(), 64);
+    const expiryXid = await expire(expiredRows);
     await vacuum();
     await assert.rejects(append(refill), capacityError);
+
+    // VACUUM FULL copies expired rows that an older snapshot can still see.
+    // A read-only session can pin that snapshot without an assigned transaction ID.
+    await waitUntil("older snapshots to drain before compacting audit history", async () => {
+      const { rows } = await db.app.query(
+        `SELECT pg_snapshot_xmin(pg_current_snapshot()) > $1::xid8
+           AND NOT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()
+               AND age(backend_xmin) >= age($1::xid8::xid)
+           ) AS removable`,
+        [expiryXid],
+      );
+      return rows[0].removable;
+    });
     await db.migrator.query("VACUUM FULL occ.audit_events, occ.audit_content_descriptors");
     assert.ok((await measureBytes()) < cap);
+    await assertOrdinaryCapacity();
     await append(refill);
 
     // Under the threshold, PostgreSQL can reuse space across further cleanup cycles.
@@ -9297,9 +9324,10 @@ test(
       for (let row = 0; row < 3; row++) {
         await append(`aud_${randomUUID()}`, 2);
       }
-      assert.equal(await expire(), 3);
+      await expire(3);
       await vacuum();
       assert.ok((await measureBytes()) < cap);
+      await assertOrdinaryCapacity();
     }
     assert.equal(
       (await db.app.query("SELECT 1 FROM occ.audit_events WHERE id IN ($1,$2)", [recent, refill]))
