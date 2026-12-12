@@ -34,10 +34,10 @@ async function stageBuild(t: TestContext) {
   const directory = await temporaryDirectory(t, "occ-console-build-");
   const source = join(directory, "source");
   const shell = join(source, sourcePath, "index.html");
-  const stamper = join(source, "scripts/build-console-metadata.mjs");
+  const stamper = join(source, "scripts/build-console-metadata.ts");
   await mkdir(join(source, sourcePath), { recursive: true });
   await mkdir(join(source, "scripts"));
-  await cp(new URL("../../scripts/build-console-metadata.mjs", import.meta.url), stamper);
+  await cp(new URL("../../scripts/build-console-metadata.ts", import.meta.url), stamper);
   await cp(new URL("../../apps/controller/src/console/index.html", import.meta.url), shell);
   return { directory, source, shell, stamper };
 }

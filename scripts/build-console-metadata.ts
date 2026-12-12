@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-export function stampConsoleBuildRevision(html, revision) {
+export function stampConsoleBuildRevision(html: string, revision: string): string {
   if (revision !== "" && !/^[a-f0-9]{40}$/.test(revision)) {
     throw new Error("OCC_BUILD_REVISION must be a full lowercase Git commit hash or empty.");
   }
