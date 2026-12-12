@@ -246,29 +246,30 @@ jq -e --arg expected "${EXPECTED_HISTORY:?}" \
 Refuse an empty or unexpected history and any failed command. The check refuses unrecognized
 schema history, catalog or grants, including unexpected ownership or CREATE
 grants on `occ` or `drizzle`; PostgreSQL before 17 is refused. It does not
-apply SQL. By default, the existing upgrade workflow owns shutdown and the Helm
-hook applies migrations. For an explicitly separate database deployment, first
-select `database.upgradeMigration: separate` in the reviewed candidate values
-through the advanced chart path and retain the original upgrade evidence. The
-helper pauses with exit 3 after both writers stop. Apply pending migrations with
-the same selected image and program, then require completed history:
+apply SQL.
 
-```bash
-set -euo pipefail
-umask 077
-docker run --rm --env NODE_ENV=production --env OCC_MIGRATION_DATABASE_URL \
-  --mount "type=bind,src=${MIGRATION_CA_DIR:?}/ca.pem,dst=/etc/openclaw/database-ca/ca.pem,readonly" \
-  "$CONTROLLER_IMAGE" -e "${MIGRATION_PROGRAM:?}" --
-docker run --rm --env NODE_ENV=production --env OCC_MIGRATION_DATABASE_URL \
-  --mount "type=bind,src=${MIGRATION_CA_DIR:?}/ca.pem,dst=/etc/openclaw/database-ca/ca.pem,readonly" \
-  "$CONTROLLER_IMAGE" -e "${MIGRATION_PROGRAM:?}" -- --require-current > migration-current.json
-jq -e '.event == "migration.checked" and .history == "completed"' migration-current.json
-```
-
-After the last selected-image command, remove the staged public CA copy with
+After the check, remove the staged CA copy with
 `rm -- "$MIGRATION_CA_DIR/ca.pem"` and `rmdir -- "$MIGRATION_CA_DIR"`.
+The Jobs use the chart's migrator Secret and any database CA Secret.
 
-Before service replacement, [resume the original upgrade](separate-database-upgrade.md#deploy-the-database).
+By default, the upgrade stops the writers and the Helm hook applies migrations.
+
+For a **separate database upgrade only**, select `database.upgradeMigration: separate`
+in the reviewed candidate values through the advanced chart path. Keep the original
+evidence directory. Confirm the helper reported the separate migration pause
+(exit 3) and both writers are stopped. Follow the
+[guarded migration procedure](separate-database-upgrade.md#apply-and-verify-the-prepared-migration).
+Skip manual SQL apply.
+
+After a restore, [isolate the target and verify accepted writes](separate-database-upgrade.md#check-current-history)
+before running the fresh read-only check. A completed migration history can
+hide a lost permission revocation. If you cannot identify a fresh verification
+Job for the current target, follow the same procedure. Keep services stopped
+while any outcome remains uncertain.
+
+Once the Jobs verify completed history for the recorded Installation and the
+Jobs and Pods are gone, [resume the original upgrade](separate-database-upgrade.md#resume-the-original-upgrade) once.
+
 On an uncertain outcome, keep writers stopped,
 use [upgrade recovery](production-upgrade-recovery.md), and use
 [UID-bound preflight cleanup](production-preflight-cleanup.md) for acknowledged
