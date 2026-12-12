@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-10
-last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
+updated: 2026-12-12
+last_updated_session: authoring-run/cfc8978d-2f91-4a16-93b0-4e4df8cd4585
 ---
 
 # Production image upgrade flow
@@ -125,8 +125,9 @@ StatefulSets matching the drain selector.
 `read_restart_inventory` requires complete authorized inventory without
 nonterminal deployments; running revisions need saved Harness settings and an
 accepted [restart assessment](../reference/repository-credentials/worker-replacement.md)
-(unknown assessments block rehearsal; standalone preflight records original-worker
-requirements). Runtime upgrades record replacements and check draft images,
+(omitted `repositoryWorkerRestart` is `assessment-unavailable` and names no API
+version; unknown assessments block rehearsal; standalone preflight records
+original-worker requirements). Runtime upgrades record replacements and check draft images,
 sizes, baseline versions and Namespace readiness, excluding stopped/deleting
 Agents and allowing pending repository cleanup.
 
@@ -396,6 +397,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-12 16:16: Name omitted restart assessments. (authoring-run/cfc8978d-2f91-4a16-93b0-4e4df8cd4585 - 152d053f1a2d24a26969a2eae82c2d0ddfdbf0af)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 
