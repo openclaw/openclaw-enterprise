@@ -63,6 +63,11 @@ must have a selected version and a reachable gateway.
 Embedded OpenClaw sole rosters follow the Gateway-announced default ID.
 Other rosters retain the explicit main target; dedicated deployment requires it.
 
+When a successful `agents.files.get` reply reports a missing file, OCC checks
+the filename. If the reply names a different file, `GET` returns
+`503 DEPENDENCY_UNAVAILABLE`. If the name matches or the reply omits it,
+`GET` returns `404 NOT_FOUND`. A valid empty file returns `200`.
+
 `PUT` accepts one `content` field:
 
 ```json

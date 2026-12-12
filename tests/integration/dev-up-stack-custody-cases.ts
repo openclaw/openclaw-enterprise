@@ -5,7 +5,7 @@ import test, { type TestContext } from "node:test";
 
 import { parseDevUpResourceState } from "../helpers/dev-up-k3d-commands.ts";
 import { readJsonLines, runCommand, runDevDown, runDevUp } from "../helpers/dev-up-commands.ts";
-import { createFixture, prepareLifecycleCommands, serviceKey } from "../helpers/dev-up.mjs";
+import { createFixture, prepareLifecycleCommands, serviceKey } from "../helpers/dev-up.ts";
 import { requireLogRecord } from "../helpers/json-lines.ts";
 
 type LifecycleScenario = NonNullable<Parameters<typeof prepareLifecycleCommands>[1]>;
@@ -97,19 +97,25 @@ export function registerFreshShellCustodyCases(kubernetesFixture: CreateKubernet
     }
     const fresh = freshShell(fixture.env);
     const beforeCleanup = await lifecycleInvocations(fixture.env);
-    const refused = await runCommand(fixture.cli, ["dev", "down"], { cwd: other, env: fresh });
-    assert.notEqual(refused.status, 0);
-    for (const expected of [
-      `development state directory ${directory} records the Kubernetes development stack occ-dev-owned of checkout ${fixture.fixtureRepository}, not this checkout ${other}`,
-      "occ dev down stopped nothing",
-      `run occ dev down from ${fixture.fixtureRepository}`,
+    // Use a different temporary directory so the explicit path is the only way to find the stack.
+    for (const env of [
+      fresh,
+      { ...fresh, TMPDIR: other, OCC_DEVELOPMENT_STATE_DIRECTORY: directory },
     ]) {
-      assert.ok(refused.stderr.includes(expected), refused.stderr);
+      const refused = await runCommand(fixture.cli, ["dev", "down"], { cwd: other, env });
+      assert.notEqual(refused.status, 0);
+      for (const expected of [
+        `development state directory ${directory} records the Kubernetes development stack occ-dev-owned of checkout ${fixture.fixtureRepository}, not this checkout ${other}`,
+        "occ dev down stopped nothing",
+        `run occ dev down from ${fixture.fixtureRepository}`,
+      ]) {
+        assert.ok(refused.stderr.includes(expected), refused.stderr);
+      }
+      assert.equal(refused.stdout, "");
+      assert.equal(await readFile(statePath, "utf8"), recordedState);
+      assert.equal((await stat(statePath)).mode & 0o777, 0o600);
+      assert.deepEqual((await lifecycleInvocations(fixture.env)).slice(beforeCleanup.length), []);
     }
-    assert.equal(refused.stdout, "");
-    assert.equal(await readFile(statePath, "utf8"), recordedState);
-    assert.equal((await stat(statePath)).mode & 0o777, 0o600);
-    assert.deepEqual((await lifecycleInvocations(fixture.env)).slice(beforeCleanup.length), []);
 
     // An explicit Kubernetes selection still stops the recorded stack from here.
     const stopped = await runCommand(fixture.cli, ["dev", "down"], {

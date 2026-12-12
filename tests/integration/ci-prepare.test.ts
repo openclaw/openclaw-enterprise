@@ -23,7 +23,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, test } from "node:test";
 import { metricsMonitoringImages } from "../../scripts/ci/metrics-monitoring-images.ts";
 import { defaultK3sImage, prepareLane, prepareFile } from "../../scripts/ci/prepare.ts";
-import { registerNativeProfileUpgradeCases } from "./ci-prepare-native-profile-upgrade-cases.ts";
 import { registerOpenShellCredentialCases } from "./ci-prepare-openshell-credential-cases.ts";
 import { withStateLock } from "../../scripts/ci/state-lock.ts";
 import { listen } from "../helpers/listen.ts";
@@ -67,8 +66,6 @@ const preparePath = join(repositoryRoot, "scripts/ci/prepare.ts");
 const packagingNodeBaseImage = JSON.parse(
   await readFile(join(repositoryRoot, "scripts/ci/test-suites/images-packaging.json"), "utf8"),
 ).prepare.defaultEnv.NODE_BASE_IMAGE;
-
-registerNativeProfileUpgradeCases({ repositoryRoot, writeState });
 
 async function writeState(path: string, state: unknown) {
   await writeFile(path, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
@@ -211,9 +208,9 @@ async function laneFakePostgres(
   return postgres;
 }
 
-// Every session reached the lane server as the superuser compose.postgres.yaml creates.
+// Every session reached the lane server as the superuser its Compose service creates.
 async function assertSuperuserSessions(postgres: Awaited<ReturnType<typeof startFakePostgres>>) {
-  const compose = await readFile(join(repositoryRoot, "compose.postgres.yaml"), "utf8");
+  const compose = await readFile(join(repositoryRoot, "compose.postgres.service.yaml"), "utf8");
   const match = compose.match(/POSTGRES_PASSWORD: (\S+)/);
   assert.ok(match?.[1]);
   const password = match[1];
@@ -256,7 +253,9 @@ function modelImageRoleNotices(stderr: string) {
 }
 
 test("model preparation notices follow completed CLI phases", async (t) => {
+  const attachedPort = 46000;
   const commands = await fixtureImageCommands(t, "local-digest", "k3d-model", {
+    CI_FIXTURE_ATTACHED_POSTGRES_PORT: String(attachedPort),
     GITHUB_ACTIONS: "true",
     GITHUB_RUN_ID: "12345",
     GITHUB_RUN_ATTEMPT: "2",
@@ -269,6 +268,17 @@ test("model preparation notices follow completed CLI phases", async (t) => {
     OCC_TEST_KUBERNETES_AGENT_IMAGE: immutableImage,
   });
   const prepared = await commands.prepare();
+  try {
+    const { resources } = await commands.readState();
+    const postgres = resources.find(({ kind }) => kind === "compose-postgres");
+    assert.equal(postgres?.port, attachedPort, "record the port after network attachment");
+    assert.ok(
+      (await commands.commands()).some(({ command }) => command === "postgres"),
+      "expected SQL on the attached PostgreSQL socket",
+    );
+  } finally {
+    await commands.cleanupSuccessfully();
+  }
   assert.equal(prepared.status, 1, prepared.stderr);
   // The fixture kubectl refuses the seccomp namespace, the first step after image import.
   assertStderrMatch(prepared.stderr, /create namespace .* failed/);
@@ -279,7 +289,6 @@ test("model preparation notices follow completed CLI phases", async (t) => {
   ]);
   assert.deepEqual(modelImageRoleNotices(prepared.stderr), []);
   assert.doesNotMatch(prepared.stderr, /^::notice title=Production Observability timing::/m);
-  await commands.cleanupSuccessfully();
 });
 
 test("model image notices time only requested builds and preserve each outcome", async (t) => {
@@ -463,6 +472,155 @@ startObservabilityPhase("k3d-observability", phase)(outcome, 5);`;
     }
     assert.equal(result.stderr, expected.join(""), `unexpected notices for ${phase} ${outcome}`);
   }
+});
+
+const startupLane = "images-runtime-startup";
+const startupNoticePrefix = "::notice title=Image Runtime Startup preparation::";
+const startupNoticeEnv = {
+  GITHUB_ACTIONS: "true",
+  GITHUB_REPOSITORY: "openclaw/openclaw-enterprise",
+  GITHUB_EVENT_NAME: "push",
+  GITHUB_REF: "refs/heads/main",
+  GITHUB_WORKFLOW_REF: "openclaw/openclaw-enterprise/.github/workflows/ci.yml@refs/heads/main",
+  GITHUB_RUN_ID: "12345",
+  GITHUB_RUN_ATTEMPT: "2",
+  GITHUB_SHA: "a".repeat(40),
+};
+const startupBinding =
+  `${startupNoticePrefix}lane=${startupLane} run_id=12345 run_attempt=2 ` +
+  `source_sha=${startupNoticeEnv.GITHUB_SHA}`;
+
+test("Image Runtime Startup retains the failed artifact and cluster preparation clocks", async (t) => {
+  const commands = await fixtureImageCommands(t, "artifact-import", startupLane, {
+    ...startupNoticeEnv,
+    // The parent and child actions fail before any real engine or cluster work.
+    OPENCLAW_CI_K3D_BIN: "/bin/false",
+    OCC_CI_RUNTIME_ARTIFACT_DIRECTORY: "/missing-runtime-artifact",
+    OCC_CI_RUNTIME_ARTIFACT_SHA256: "b".repeat(64),
+    OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: "f".repeat(40),
+    OCC_CI_RUNTIME_ARTIFACT_RUN_ID: "12345",
+    OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "2",
+  });
+  await symlink("/usr/bin/git", join(dirname(commands.statePath), "bin", "git"));
+  const prepared = await commands.prepare();
+  assert.equal(prepared.status, 1, prepared.stderr);
+  assertStderrMatch(prepared.stderr, /Runtime artifact source differs from checkout/);
+  assert.match(
+    prepared.stderr,
+    /\[ci-timing\] lane=images-runtime-startup phase=runtime-image-build duration_ms=\d+/,
+  );
+  const notices = prepared.stderr
+    .split("\n")
+    .filter((line) => line.startsWith(startupNoticePrefix))
+    .map((line) => {
+      assert.ok(line.startsWith(startupBinding), line);
+      return line.slice(startupBinding.length + 1);
+    });
+  assert.equal(notices.length, 3, prepared.stderr);
+  const [firstChild, secondChild, enclosing] = notices;
+  for (const [phase, notice] of [
+    ["image-load", [firstChild, secondChild].find((line) => line?.startsWith("phase=image-load "))],
+    ["k3d-create", [firstChild, secondChild].find((line) => line?.startsWith("phase=k3d-create "))],
+    ["runtime-image-build-cluster", enclosing],
+  ] as const) {
+    assert.match(
+      notice ?? "",
+      new RegExp(`^phase=${phase} event=finish outcome=failure elapsed_ms=[0-9]+$`),
+    );
+  }
+  await assert.rejects(() => stat(commands.githubEnv), { code: "ENOENT" });
+  await commands.cleanupSuccessfully();
+});
+
+test("Image Runtime Startup terminal notices fit one step and require canonical CI bindings and bounded timings", async () => {
+  const noticeModule = new URL("../../scripts/ci/observability-phase-notice.ts", import.meta.url);
+  const phases = [
+    "runtime-image-build-cluster",
+    "image-load",
+    "k3d-create",
+    "workspace-envoy-image",
+    "runtime-image-import",
+    "codex-seccomp-profile",
+  ];
+  const probe = `
+    import assert from "node:assert/strict";
+    import { closeSync } from "node:fs";
+    const { startImageRuntimeStartupPhase: start } = await import(process.argv[1]);
+    const [lane, ...phases] = process.argv.slice(2);
+    for (const [key, value] of [
+      ["GITHUB_ACTIONS", ""],
+      ["GITHUB_REPOSITORY", "other/openclaw-enterprise"],
+      ["GITHUB_EVENT_NAME", "pull_request"],
+      ["GITHUB_EVENT_NAME", "workflow_dispatch"],
+      ["GITHUB_REF", "refs/heads/other"],
+      ["GITHUB_WORKFLOW_REF", "openclaw/openclaw-enterprise/.github/workflows/other.yml@refs/heads/main"],
+      ["GITHUB_RUN_ID", "0"],
+      ["GITHUB_RUN_ID", "12345\\n::notice::canary"],
+      ["GITHUB_RUN_ATTEMPT", "02"],
+      ["GITHUB_RUN_ATTEMPT", "2%0A"],
+      ["GITHUB_SHA", "a".repeat(39)],
+      ["GITHUB_SHA", "a".repeat(40) + "\\n"],
+    ]) {
+      const previous = process.env[key];
+      process.env[key] = value;
+      assert.equal(start(lane, phases[0]), undefined, key);
+      process.env[key] = previous;
+    }
+    for (const other of [lane + "-2", lane + "-3", "images-packaging", "openshell"]) {
+      assert.equal(start(other, phases[0]), undefined);
+    }
+    assert.equal(start(lane, "image-load\\n::notice::canary"), undefined);
+    const finishes = phases.map((phase) => start(lane, phase));
+    for (const finish of finishes) {
+      for (const invalid of [-1, Infinity, NaN, 1.5, 86400001, Number.MAX_SAFE_INTEGER, "5"]) {
+        finish("success", invalid);
+      }
+      for (const invalid of ["skipped", "failure\\n::notice::canary", "failure%0A"]) {
+        finish(invalid, 1);
+      }
+      finish("success", 86400000);
+    }
+    closeSync(2);
+    assert.doesNotThrow(() => finishes[0]("failure", 0));
+    assert.doesNotThrow(() => start(lane, "image-load")?.("failure", 0));
+  `;
+  const result = await spawnResult(
+    process.execPath,
+    ["--input-type=module", "-e", probe, noticeModule.href, startupLane, ...phases],
+    { env: startupNoticeEnv },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "");
+  const setup = async (entry: string) => {
+    const clock = await spawnResult(
+      process.execPath,
+      [fileURLToPath(noticeModule), startupLane, entry, "101.02"],
+      { env: startupNoticeEnv },
+    );
+    assert.equal(clock.status, 0, clock.stderr);
+    assert.equal(clock.stdout, "");
+    return clock.stderr;
+  };
+  const entryNotice = await setup("99.99");
+  assert.equal(
+    entryNotice,
+    `${startupBinding.replace(" preparation::", " setup::")} phase=entry-to-prepare event=finish outcome=success elapsed_ms=1030\n`,
+  );
+  assert.equal(await setup("99.999"), "");
+  assert.ok(
+    (entryNotice + result.stderr).split("\n").filter((line) => line.startsWith("::notice "))
+      .length <= 10,
+    "setup and preparation must fit the Actions step's notice limit",
+  );
+  assert.equal(
+    result.stderr,
+    phases
+      .map(
+        (phase) =>
+          `${startupBinding} phase=${phase} event=finish outcome=success elapsed_ms=86400000\n`,
+      )
+      .join(""),
+  );
 });
 
 // Most cases wait on preparation children: fake engines, deliberate command timeouts
@@ -1202,6 +1360,153 @@ await template.cleanup();
     assert.deepEqual((await readdir(root)).sort(), ["state.json.lock"]);
   });
 
+  test("the CI state lock lets an active owner reenter directly and through another lock", async (t) => {
+    const root = await fixture(t);
+    const statePath = join(root, "state.json");
+    const otherPath = join(root, "other.json");
+    await writeState(statePath, []);
+    const update = (entry: string) =>
+      withStateLock(
+        statePath,
+        async () => {
+          const state: string[] = JSON.parse(await readFile(statePath, "utf8"));
+          await writeState(statePath, [...state, entry]);
+        },
+        { timeoutMs: 300 },
+      );
+    await withStateLock(statePath, async () => {
+      await update("direct");
+      await withStateLock(otherPath, () => update("nested"), { timeoutMs: 300 });
+    });
+    assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), ["direct", "nested"]);
+    assert.deepEqual(await readdir(root), ["state.json"]);
+  });
+
+  test("the CI state lock queues callbacks inherited from settled owners", async (t) => {
+    const lock = new URL("../../scripts/ci/state-lock.ts", import.meta.url).href;
+    for (const { outcome, nested } of [
+      { outcome: "completed", nested: false },
+      { outcome: "completed", nested: true },
+      { outcome: "rejected", nested: false },
+      { outcome: "rejected", nested: true },
+    ] as const) {
+      await t.test(`${outcome} owner with ${nested ? "nested" : "direct"} callback`, async (t) => {
+        const root = await fixture(t);
+        const statePath = join(root, "state.json");
+        const otherPath = join(root, "other.json");
+        const releasePath = join(root, "release-holder");
+        await writeState(statePath, []);
+        let releaseLate: (() => void) | undefined;
+        const gate = new Promise<void>((resolve) => {
+          releaseLate = resolve;
+        });
+        let entered = false;
+        let late: Promise<void> | undefined;
+        const schedule = () => {
+          // Register under the owner, but do not ask for the lock until it has settled.
+          late = gate.then(() =>
+            withStateLock(
+              statePath,
+              async () => {
+                entered = true;
+                const state: string[] = JSON.parse(await readFile(statePath, "utf8"));
+                await writeState(statePath, [...state, "late"]);
+              },
+              { timeoutMs: 10_000 },
+            ),
+          );
+        };
+        const failure = new Error("the original owner failed");
+        const owner = withStateLock(statePath, async () => {
+          if (nested) {
+            // A different lock copies the inherited ownership context.
+            await withStateLock(otherPath, schedule);
+          } else {
+            schedule();
+          }
+          if (outcome === "rejected") {
+            throw failure;
+          }
+        });
+        if (outcome === "rejected") {
+          await assert.rejects(owner, (error: unknown) => error === failure);
+        } else {
+          await owner;
+        }
+        assert.ok(releaseLate);
+        assert.ok(late);
+        const lateResult = late.then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+
+        // The other process retains its old state until told to save and release. An
+        // inherited callback that bypasses acquisition would have its update overwritten.
+        const holder = spawnResult(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+const { withStateLock } = await import(${JSON.stringify(lock)});
+const [statePath, root] = process.argv.slice(1);
+await withStateLock(statePath, async () => {
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  await writeFile(join(root, "holder-ready"), "held\\n");
+  const deadline = Date.now() + 25_000;
+  while (!(await readdir(root)).includes("release-holder")) {
+    if (Date.now() >= deadline) {
+      throw new Error("The test did not release the CI state lock holder.");
+    }
+    await delay(10);
+  }
+  await writeFile(statePath, JSON.stringify([...state, "holder"]) + "\\n");
+});`,
+            statePath,
+            root,
+          ],
+          { timeout: 30_000 },
+        );
+        let holderResult: Awaited<ReturnType<typeof spawnResult>> | undefined;
+        try {
+          await waitUntil(
+            "the other process to hold the state lock",
+            async () => (await readdir(root)).includes("holder-ready"),
+            { timeoutMs: 10_000, intervalMs: 10 },
+          );
+          releaseLate();
+          // Wait for an observable lock attempt instead of relying on a fixed sleep.
+          await waitUntil(
+            "the inherited callback to queue",
+            async () => entered || (await readdir(root)).some((name) => name.endsWith(".ticket")),
+            { timeoutMs: 5_000, intervalMs: 10 },
+          );
+          assert.equal(entered, false, "a settled owner's callback entered the held lock");
+          assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), []);
+        } finally {
+          releaseLate();
+          await writeFile(releasePath, "release\n");
+          holderResult = await holder;
+          await lateResult;
+        }
+        assert.ok(holderResult);
+        assert.equal(holderResult.status, 0, holderResult.stderr);
+        const result = await lateResult;
+        if (!result.ok) {
+          throw result.error;
+        }
+        assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), ["holder", "late"]);
+        assert.deepEqual((await readdir(root)).sort(), [
+          "holder-ready",
+          "release-holder",
+          "state.json",
+        ]);
+      });
+    }
+  });
+
   test("the CI state lock serves waiters in arrival order across processes", async (t) => {
     const root = await fixture(t);
     const statePath = join(root, "state.json");
@@ -1398,99 +1703,6 @@ process.exit(97);
       { env: { ...process.env, GITHUB_ENV: "", GITHUB_OUTPUT: "" } },
     );
     assert.equal(valid.status, 0, valid.stderr);
-  });
-
-  test("repository credential file preparation extracts the binary only for manifest consumers and cleans it", async (t) => {
-    const root = await fixture(t);
-    const bin = join(root, "bin");
-    const commandLog = join(root, "commands.jsonl");
-    const statePath = join(root, "state.json");
-    await mkdir(bin);
-    const docker = join(bin, "docker");
-    await writeFile(
-      docker,
-      `#!${process.execPath}
-import { appendFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(commandLog)}, JSON.stringify(args) + "\\n");
-if (args[0] === "image" && args[1] === "inspect") {
-  console.log("sha256:" + "a".repeat(64));
-} else if (args[0] === "run") {
-  const mount = args[args.indexOf("--mount") + 1];
-  const directory = /(?:^|,)src=([^,]+)/.exec(mount)?.[1];
-  if (!directory) process.exit(2);
-  writeFileSync(join(directory, "gh"), ${JSON.stringify(`#!${process.execPath}\nconsole.log("gh version 2.103.2");\n`)});
-}
-`,
-      { mode: 0o700 },
-    );
-    await writeFile(join(bin, "pnpm"), `#!${process.execPath}\n`, { mode: 0o700 });
-    const env = {
-      PATH: `${bin}:${process.env.PATH}`,
-      OCC_DOCKER_BIN: docker,
-      RUNNER_TEMP: root,
-      REPOSITORY_CREDENTIALS_GH_BINARY: "",
-    };
-    // Build commands are controlled peers. The real lane journals its images and the
-    // real file preparer decides which manifest files need delivered-binary extraction.
-    const lane = await runPrepare(
-      ["--lane", "repository-credentials-container", "--state", statePath],
-      env,
-    );
-    assert.equal(lane.status, 0, lane.stderr);
-    // The standalone CLI cannot retain the extraction callback after it exits.
-    const refused = await runPrepare(
-      [
-        "--lane",
-        "repository-credentials-container",
-        "--state",
-        statePath,
-        "--file",
-        "tests/conformance/repository-credentials-backend-conformance.test.ts",
-        "--github-env",
-        join(root, "missing", "github.env"),
-      ],
-      env,
-    );
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /must be prepared within the test runner/);
-    assert.equal(
-      (await readCommandLines(commandLog)).filter(([command]) => command === "run").length,
-      0,
-    );
-    const program = `
-import assert from "node:assert/strict";
-import { stat } from "node:fs/promises";
-const { prepareFile } = await import(process.argv[1]);
-const lane = "repository-credentials-container";
-const consumer = await prepareFile({
-  lane, statePath: process.argv[2],
-  file: "tests/conformance/repository-credentials-backend-conformance.test.ts",
-});
-assert.ok(consumer.env.REPOSITORY_CREDENTIALS_GH_BINARY);
-assert.ok((await stat(consumer.env.REPOSITORY_CREDENTIALS_GH_BINARY)).isFile());
-await consumer.cleanup();
-await assert.rejects(stat(consumer.env.REPOSITORY_CREDENTIALS_GH_BINARY), { code: "ENOENT" });
-const sibling = await prepareFile({
-  lane, statePath: process.argv[2],
-  file: "tests/integration/repository-credentials-gh.test.ts",
-});
-assert.equal(sibling.env.REPOSITORY_CREDENTIALS_GH_BINARY, undefined);
-assert.equal(sibling.cleanup, null);
-`;
-    const prepared = await runProgram(program, statePath, { ...process.env, ...env });
-    assert.equal(prepared.status, 0, prepared.stderr);
-    const calls = await readCommandLines(commandLog);
-    assert.equal(calls.filter(([command]) => command === "run").length, 1);
-    assert.equal(calls.filter(([command]) => command === "rm").length, 1);
-    const cleanup = await spawnResult(
-      process.execPath,
-      [join(repositoryRoot, "scripts/ci/cleanup.ts"), "--state", statePath],
-      { env },
-    );
-    assert.equal(cleanup.status, 0, cleanup.stderr);
-    await assert.rejects(stat(statePath), { code: "ENOENT" });
   });
 
   test("production upgrade preparation requires two distinct immutable image pairs before creating resources", async (t) => {
@@ -2202,7 +2414,7 @@ if (args[0] === "pull") {
   test("OpenShell prepares the source selection once and passes the resulting inputs to a gateway file", async (t) => {
     const root = await fixture(t);
     const lane = "openshell";
-    const file = "tests/integration/openshell-refresh-real.test.ts";
+    const file = "tests/integration/openshell-withdrawal-real.test.ts";
     const sourceRevision = "a".repeat(40);
     const baseEnv = {
       OPENAI_API_KEY: "synthetic-fixture-credential",
@@ -2221,7 +2433,7 @@ if (args[0] === "pull") {
     assert.equal(incomplete.status, 1);
     assert.match(
       incomplete.stderr,
-      /requires a source revision, all three images, and both Helm charts/,
+      /requires a source revision, all three images, and the Gateway Helm chart/,
     );
     await assert.rejects(() => stat(invalidState), { code: "ENOENT" });
 
@@ -2241,13 +2453,12 @@ if (args[0] === "pull") {
     };
     const preparedInputs = {
       OCC_TEST_OPENSHELL_HELM_CHART: join(root, "prepared-gateway-chart"),
-      OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART: join(root, "prepared-workspace-chart"),
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE: immutableImage,
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE: immutableImage,
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: immutableImage,
     };
     for (const [name, version] of tuples([
-      ["stock", { OCC_TEST_OPENSHELL_CHART_VERSION: "0.1.9" }],
+      ["stock", { OCC_TEST_OPENSHELL_CHART_VERSION: "0.1.11" }],
       [
         "candidate",
         {
@@ -2282,17 +2493,14 @@ if (args[0] === "pull") {
            assert.equal(prepared.env[key], value);
          }
          const application = new URL(prepared.env.OCC_TEST_DATABASE_URL);
-         const migration = new URL(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL);
          assert.equal(application.username, "occ_app");
-         assert.equal(migration.username, "occ_migrator");
-         assert.equal(migration.host, application.host);
-         assert.equal(migration.pathname, application.pathname);
+         assert.equal(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL, undefined);
          await prepared.cleanup();`,
         statePath,
         {
           ...baseEnv,
           ...env,
-          // Main's stock scratch case retains its PAT path; the candidate refresh uses API keys.
+          // The stock scratch case uses its PAT. The candidate withdrawal uses an API key.
           ...(name === "stock"
             ? { OPENAI_API_KEY: "", CODEX_ACCESS_TOKEN: "synthetic-fixture-credential" }
             : {}),

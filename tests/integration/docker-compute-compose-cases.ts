@@ -31,7 +31,7 @@ import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs
 import { availablePort } from "../helpers/available-port.ts";
 import { selectComposeSubnet } from "../helpers/compose-network.ts";
 import { browserEnvironment } from "../helpers/compose.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createOtelLogObservation, OTEL_RESOURCE } from "../helpers/logging-otel-observation.ts";
 import { assertDockerRuntimeOtelSettings } from "../helpers/logging-otel-runtime-settings.ts";
 import {
@@ -787,7 +787,7 @@ async function assertHarnessAuthRefusal(
   );
 
   const deploy = refusal(
-    await request("POST", `${agentPath}/deploy`),
+    await request("POST", `${agentPath}/deploy`, { development: true }),
     409,
     "RESOURCE_CONFLICT",
     `${mode} deployment without a Harness authentication binding`,

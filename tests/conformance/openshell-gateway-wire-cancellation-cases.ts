@@ -9,7 +9,7 @@ import {
   type WireReply,
   type WireRequest,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 export function registerCancellationCases(): void {
   test("OpenShell client cancels an in-flight provider request", async () => {

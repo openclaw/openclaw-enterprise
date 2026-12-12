@@ -4,10 +4,8 @@ import type {
   Agent,
   AgentRevision,
   AuditEvent,
-  HarnessAuthBinding,
   Installation,
   Namespace,
-  Secret,
 } from "@openclaw-enterprise/contracts";
 import type {
   PlatformOperation,
@@ -95,25 +93,13 @@ export async function seedPlatformState(
     generation: 1,
     createdAt: new Date().toISOString(),
   } satisfies Parameters<PlatformUnitOfWork["configurations"]["createConfiguration"]>[0];
-  const harnessSecret = {
-    id: identifier("sec"),
-    namespaceId: namespace.id,
-    name: "Harness key " + randomUUID(),
-    driverId: "secret-contract",
-    backendRef: { namespaceName: "contract", name: "harness-key", key: "value", uid: randomUUID() },
-    createdAt: new Date().toISOString(),
-  } satisfies Secret;
-  const apiKeyBinding = {
-    method: "api_key",
-    source: { kind: "secret", namespaceId: namespace.id, id: harnessSecret.id },
-  } satisfies Extract<HarnessAuthBinding, { method: "api_key" }>;
   const agent = {
     id: identifier("agt"),
     namespaceId: namespace.id,
     name: `Agent ${randomUUID()}`,
     configurationId: configuration.id,
     backendId: null,
-    harnessAuth: apiKeyBinding,
+    harnessAuth: { method: "runtime" },
     executionMode: "embedded",
     gatewayManagedMode: true,
     sandboxPolicyEditing: false,
@@ -128,6 +114,7 @@ export async function seedPlatformState(
     id: identifier("rev"),
     namespaceId: namespace.id,
     agentId: agent.id,
+    development: true,
     revision: 1,
     gatewayManagedMode: true,
     backendId: null,
@@ -143,7 +130,7 @@ export async function seedPlatformState(
       agents: { defaults: { model: "openai/gpt-5", maxConcurrent: 2 } },
       gateway: { controlUi: { enabled: false } },
     },
-    harnessAuth: { ...apiKeyBinding, secretDriverId: harnessSecret.driverId },
+    harnessAuth: { method: "runtime" },
     harness: {
       id: "openclaw",
       version: "1.0.0",
@@ -187,7 +174,6 @@ export async function seedPlatformState(
     assert.deepEqual(await transaction.namespaces.listConfigurationIds(namespace.id), [
       configuration.id,
     ]);
-    await transaction.secrets.createSecret(harnessSecret);
     // Creation defaults editing to disabled; reloads must preserve the same Agent shape.
     const { sandboxPolicyEditing: _editing, ...agentWithoutEditing } = agent;
     assert.deepEqual(await transaction.agents.createAgent(agentWithoutEditing), agent);
@@ -201,7 +187,6 @@ export async function seedPlatformState(
     installation,
     namespace,
     configuration,
-    harnessSecret,
     agent,
     revision,
     audit,

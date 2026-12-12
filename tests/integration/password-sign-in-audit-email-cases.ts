@@ -60,9 +60,6 @@ export function registerPasswordSignInEmailCases(): void {
       secret,
       database: nulRefusingDatabase(memoryDatabase),
       passwordSignInAudit: {
-        accepted: async (userId) => {
-          outcomes.push(["accepted", userId]);
-        },
         refused: async () => {
           outcomes.push(["refused"]);
         },
@@ -96,10 +93,11 @@ export function registerPasswordSignInEmailCases(): void {
 
     // The password is never stored as text, so it is not checked: such an account still signs in.
     const nulPassword = "account-password-\u0000-\ud800";
-    const account = await auth.createAccount({ email, password: nulPassword });
+    await auth.createAccount({ email, password: nulPassword });
     outcomes.length = 0;
     assert.equal((await signIn(auth, { email, password: nulPassword })).status, 200);
-    assert.deepEqual(outcomes, [["accepted", account.id]]);
+    assert.deepEqual(outcomes, []);
+    assert.equal(memoryDatabase.session.length, 1);
   });
 
   test("guarded profile: an email no account can hold is a 400 that spends the password budget", async () => {
@@ -171,7 +169,7 @@ export function registerPasswordSignInEmailCases(): void {
                 apikey: [],
               }),
               knownDeviceState: accountState,
-              passwordSignInAudit: { accepted: async () => {}, refused: recordDenied },
+              passwordSignInAudit: { refused: recordDenied },
               passwordSlowLaneFloors: { floorMs: 1, maxFloorMs: 1 },
             })
           : guardedController({
@@ -222,9 +220,6 @@ export function registerPasswordSignInEmailCases(): void {
   test("password-only distinguishes unsupported stored email from an unusual password", async () => {
     const outcomes: Outcome[] = [];
     const { auth, memoryDatabase } = controller({
-      accepted: async (id) => {
-        outcomes.push(["accepted", id]);
-      },
       refused: async () => {
         outcomes.push(["refused"]);
       },
@@ -240,6 +235,7 @@ export function registerPasswordSignInEmailCases(): void {
       200,
     );
     const sessions = memoryDatabase.session.length;
+    assert.equal(sessions, 1);
     const refused = await signIn(auth, {
       email: "stored-\ufffd@example.test",
       password: unusualPassword,
@@ -252,7 +248,7 @@ export function registerPasswordSignInEmailCases(): void {
       sessions,
       "unsupported stored email issues no session",
     );
-    assert.deepEqual(outcomes, [["accepted", ordinary.id], ["refused"]]);
+    assert.deepEqual(outcomes, [["refused"]]);
   });
 
   for (const passwordSignIn of ["all", "recovery-only"] as const) {

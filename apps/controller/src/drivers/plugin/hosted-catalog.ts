@@ -7,7 +7,12 @@ import type {
 import { PluginDiscoveryError } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
 
-const CATALOG_URL = "https://chatgpt.com/backend-api/ps/";
+const CATALOG_URL = new URL("https://chatgpt.com/backend-api/ps/");
+export const CODEX_HOSTED_PLUGIN_API = {
+  host: CATALOG_URL.hostname,
+  port: 443,
+  pathPrefix: CATALOG_URL.pathname,
+} as const;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const PAGE_SIZE = 20;
 const WORKSPACE_PLUGINS = {
@@ -86,7 +91,7 @@ async function withCredential<T>(
     let accountId: string;
     let isFedramp: boolean;
     if (input.accountId !== undefined) {
-      // Account metadata accompanies the warm token from the trusted Credential Gateway.
+      // Account metadata comes from the authorized Source, never from the browser request.
       accessToken = input.accessToken;
       accountId = input.accountId;
       isFedramp = input.isFedramp === true;

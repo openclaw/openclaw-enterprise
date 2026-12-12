@@ -1,21 +1,28 @@
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
+import candidateContract from "../../packages/contracts/openapi/occ-api.openapi.json" with { type: "json" };
 import type { AgentRuntimePodStatus } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { once as onceEvent } from "node:events";
+import { mkdir, open, readdir, readFile, rmdir, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import { listen } from "../helpers/listen.ts";
 import { createProductionTuiRequest } from "../helpers/production-tui-request.ts";
 import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { inspect } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
+import { aborted, inspect } from "node:util";
+import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { waitUntil, within } from "../helpers/wait-for.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import {
   assertProtectedEqual,
   bindLocalRehearsalCluster,
   createRehearsalCustody,
+  FixtureCommandError,
   localRehearsalEnvironment,
   runFixtureCommand,
   writeFixtureObject,
@@ -25,19 +32,60 @@ import {
   assertDistinctControllers,
   assertReturnedAgents,
   assertRunningController,
+  createReturnTemplate,
   measureUpgradeAvailability,
   readGatewayContinuity,
+  readReturnTemplate,
   rehearsalMigrationProbeArgs,
+  rehearsalPlane,
   returnedDatabaseConnections,
   returnedAgentSnapshot,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
   verifyCompletedMigrationHistory,
 } from "../helpers/staging-upgrade-return.ts";
+import { upgradeRehearsalDiagnostic } from "../helpers/upgrade-rehearsal-diagnostic.ts";
 
 const controller = (digest: string, config: string, commit: string) => ({
   reference: `localhost/oce-rehearsal/controller@sha256:${digest.repeat(64)}`,
   configDigest: `sha256:${config.repeat(64)}`,
   revision: commit.repeat(40),
+});
+
+test("direct TUI upgrades require a changed digest for each selected image", () => {
+  const image = (name: string, digit: string) => `localhost/${name}@sha256:${digit.repeat(64)}`;
+  const current = { controller: image("controller", "1"), runtime: image("runtime", "2") };
+  const controller = image("controller", "3");
+  const runtime = image("runtime", "4");
+  const next = {
+    OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+    OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: runtime,
+  };
+  assert.equal(selectIndependentUpgradeImages(current, {}), undefined);
+  assert.deepEqual(selectIndependentUpgradeImages(current, next), { controller, runtime });
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+      }),
+    /OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE/,
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: image("mirror/controller:renamed", "1"),
+      }),
+    { message: "controller upgrade image must change the digest" },
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: image("mirror/runtime:renamed", "2"),
+      }),
+    { message: "runtime upgrade image must change the digest" },
+  );
 });
 
 test("return rehearsal rejects different manifest references that contain the same controller", () => {
@@ -77,6 +125,33 @@ test("return rehearsal refuses image selection in the credentialed TUI lane", as
   await assert.rejects(
     selectRehearsalControllers(noImageInspection, { OPENAI_API_KEY: "invented-fixture-value" }),
     /without model credentials/u,
+  );
+});
+
+test("return rehearsal requires explicit in-place selection and a complete recovery pair", async () => {
+  const noCommand = () => Promise.reject(new Error("unexpected command"));
+  const recovery = {
+    OCC_TEST_REHEARSAL_RECOVERY_IMAGE: controller("7", "8", "9").reference,
+    OCC_TEST_REHEARSAL_RECOVERY_SOURCE: "/absolute/fixture",
+  };
+  for (const mode of ["1", "ordinary"]) {
+    await assert.rejects(
+      selectRehearsalControllers(noCommand, {
+        ...recovery,
+        OCC_TEST_PRODUCTION_TUI_REHEARSAL: mode,
+      }),
+      /recovery image and source require/u,
+    );
+  }
+  const mode = { OCC_TEST_PRODUCTION_TUI_REHEARSAL: "in-place" };
+  await assert.rejects(selectRehearsalControllers(noCommand, mode), /immutable controller image/u);
+  await assert.rejects(
+    selectRehearsalControllers(noCommand, {
+      ...mode,
+      ...recovery,
+      OCC_TEST_REHEARSAL_RECOVERY_SOURCE: "relative",
+    }),
+    /absolute recovery source checkout/u,
   );
 });
 
@@ -139,6 +214,162 @@ test("return readback rejects a stale restore and a recreated Agent with the sam
   );
 });
 
+const templateId = "ctp_00000000-0000-4000-8000-000000000001";
+const templateNamespace = "ns_00000000-0000-4000-8000-000000000002";
+const templateDestination = {
+  host: "api.rehearsal.test",
+  port: 443,
+  path: "/profile",
+  methods: ["GET"],
+};
+const templateRow = {
+  id: templateId,
+  namespaceId: templateNamespace,
+  current: {
+    templateId,
+    version: 1,
+    mode: "manual",
+    destinations: [templateDestination],
+  },
+};
+
+test("in-place template probe uses the candidate manual POST and verifies both reads", async () => {
+  const requests: string[] = [];
+  const result = await createReturnTemplate(
+    async (method, path, body, status) => {
+      requests.push(`${method} ${path} ${status}`);
+      if (method === "POST") {
+        assert.ok(body && "destinations" in body && "namespaceId" in body);
+        assert.equal(body.namespaceId, templateNamespace);
+        assert.deepEqual(body.destinations, [templateDestination]);
+      }
+      return method === "GET" && path === "/connection-templates" ? [templateRow] : templateRow;
+    },
+    templateNamespace,
+    candidateContract,
+  );
+  assert.equal(result.status, "acknowledged");
+  assert.deepEqual(requests, [
+    "POST /connection-templates 201",
+    `GET /connection-templates/${templateId} 200`,
+    "GET /connection-templates 200",
+  ]);
+});
+
+test("only the older closed manual destination contract permits omitting the template probe", async () => {
+  const contract = structuredClone(candidateContract);
+  const branches =
+    contract.paths["/connection-templates"].post.requestBody.content["application/json"].schema
+      .anyOf;
+  const manual = branches.find((branch) => branch.properties.mode.const === "manual");
+  assert.ok(manual?.properties.destinations);
+  const item = manual.properties.destinations.items;
+  const methods = item.properties.methods;
+  // The current response schema still mentions methods. Only the manual create
+  // branch determines whether the candidate can accept this write.
+  Reflect.deleteProperty(item.properties, "methods");
+  let requests = 0;
+  const noRequest = async () => {
+    requests++;
+    throw new Error("unexpected template request");
+  };
+  const probe = (input: unknown) => createReturnTemplate(noRequest, templateNamespace, input);
+  assert.equal((await probe(contract)).status, "not-exercised");
+  const invalid = /unrecognized candidate/u;
+  item.additionalProperties = true;
+  await assert.rejects(probe(contract), invalid);
+  item.additionalProperties = false;
+  Object.assign(item.properties, {
+    methods: { ...methods, items: { anyOf: [{ type: "string", const: "POST" }] } },
+  });
+  await assert.rejects(probe(contract), invalid);
+  Object.assign(item.properties, { methods });
+  branches.push(manual);
+  await assert.rejects(probe(contract), invalid);
+  await assert.rejects(probe({}), invalid);
+  assert.equal(requests, 0);
+});
+
+test("template readback rejects changed scope, identity, destination or methods on either endpoint", async () => {
+  const current = templateRow.current;
+  const read = (individual: unknown, list: unknown) =>
+    readReturnTemplate(
+      async (_method, path) => (path === "/connection-templates" ? list : individual),
+      templateId,
+      templateNamespace,
+    );
+  for (const changed of [
+    { ...templateRow, namespaceId: undefined },
+    { ...templateRow, id: "ctp_00000000-0000-4000-8000-000000000003" },
+    { ...templateRow, current: { ...current, mode: "mcp_discovery" } },
+    ...[
+      { ...templateDestination, host: "private-response.test" },
+      { host: templateDestination.host, port: 443, path: "/profile" },
+      { ...templateDestination, methods: ["GET", "POST"] },
+    ].map((destination) => ({
+      ...templateRow,
+      current: { ...current, destinations: [destination] },
+    })),
+  ]) {
+    const checkFailure = (error: unknown) => {
+      assert.ok(
+        error instanceof Error &&
+          /missing or changed|changed GET-only|expected the acknowledged/u.test(error.message),
+      );
+      assert.doesNotMatch(inspect(error), /private-response/u);
+      return true;
+    };
+    await assert.rejects(read(changed, [templateRow]), checkFailure);
+    await assert.rejects(read(templateRow, [changed]), checkFailure);
+  }
+  for (const list of [[], [templateRow, templateRow]]) {
+    await assert.rejects(read(templateRow, list), /exactly once/u);
+  }
+  await assert.rejects(read(templateRow, [null, templateRow]), /invalid connection template list/u);
+});
+
+test("template HTTP failures are terminal and do not expose response bodies", async () => {
+  const requests: string[] = [];
+  await assert.rejects(
+    createReturnTemplate(
+      async (method) => {
+        requests.push(method);
+        assert.equal(400, 201, "private-response");
+      },
+      templateNamespace,
+      candidateContract,
+    ),
+    { message: "POST /connection-templates failed (HTTP 400)" },
+  );
+  assert.deepEqual(requests, ["POST"]);
+  await assert.rejects(
+    createReturnTemplate(
+      async () => ({
+        ...templateRow,
+        current: { ...templateRow.current, destinations: [] },
+      }),
+      templateNamespace,
+      candidateContract,
+    ),
+    /changed GET-only/u,
+  );
+  for (const failingPath of [`/connection-templates/${templateId}`, "/connection-templates"]) {
+    await assert.rejects(
+      readReturnTemplate(
+        async (_method, path) => {
+          if (path === failingPath) {
+            assert.equal(500, 200, "private-response");
+          }
+          return templateRow;
+        },
+        templateId,
+        templateNamespace,
+      ),
+      { message: `GET ${failingPath} failed (HTTP 500)` },
+    );
+  }
+});
+
 test("return readback requires both serving Pods to use the restored database", () => {
   const podIPs = ["192.0.2.1", "192.0.2.2"];
   const restored = ["occ_return:192.0.2.1", "occ_return:192.0.2.2"];
@@ -150,10 +381,8 @@ test("return readback requires both serving Pods to use the restored database", 
   );
 });
 
-async function scratch(t: TestContext) {
-  const directory = await mkdtemp(join(tmpdir(), "oce-rehearsal-control-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  return directory;
+function scratch(t: TestContext) {
+  return temporaryDirectory(t, "oce-rehearsal-control-");
 }
 
 const continuityIdentity = {
@@ -299,6 +528,8 @@ import("./" + entry);
   assert.deepEqual(args, [...selectedImageMigrationEntry, "--check"]);
   assert.deepEqual(rehearsalMigrationProbeArgs([...legacyArgs, "--expect-empty"]), args);
   assert.deepEqual(rehearsalMigrationProbeArgs([...legacyArgs, "--require-current"]), args);
+  const requireCurrent = rehearsalMigrationProbeArgs(legacyArgs, "--require-current");
+  assert.deepEqual(requireCurrent, [...selectedImageMigrationEntry, "--require-current"]);
   assert.deepEqual(rehearsalMigrationProbeArgs(["scripts/migrate-production.mjs"]), args);
   assert.equal(rehearsalMigrationProbeArgs(["-e", legacyProgram + "\n", "--"]), undefined);
   assert.equal(
@@ -329,6 +560,9 @@ import("./" + entry);
   await declareMigration(`NODE_ENV=production ${command}`);
   await runFixtureCommand(process.execPath, args, { cwd: directory, timeout: 10_000 });
   assert.deepEqual(JSON.parse(await readFile(entryReceipt, "utf8")), ["--check"]);
+  assert.ok(requireCurrent);
+  await runFixtureCommand(process.execPath, requireCurrent, { cwd: directory, timeout: 10_000 });
+  assert.deepEqual(JSON.parse(await readFile(entryReceipt, "utf8")), ["--require-current"]);
 });
 
 test("release checkout admission rejects hidden edits and ignored execution inputs before Docker", async (t) => {
@@ -383,6 +617,24 @@ test("release checkout admission rejects hidden edits and ignored execution inpu
       OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: `localhost/oce-rehearsal/candidate@sha256:${"1".repeat(64)}`,
     }),
     /manifest digests must differ/u,
+  );
+  assert.equal(dockerCalls, 0);
+  const inPlace = {
+    ...env,
+    OCC_TEST_PRODUCTION_TUI_REHEARSAL: "in-place",
+    OCC_TEST_REHEARSAL_RECOVERY_SOURCE: candidate,
+    OCC_TEST_REHEARSAL_RECOVERY_IMAGE: env.OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE,
+  };
+  await assert.rejects(
+    selectRehearsalControllers(run, inPlace),
+    /recovery and candidate controller manifest digests must differ/u,
+  );
+  await assert.rejects(
+    selectRehearsalControllers(run, {
+      ...inPlace,
+      OCC_TEST_REHEARSAL_RECOVERY_IMAGE: controller("7", "8", "9").reference,
+    }),
+    /recovery and candidate controller source commits must differ/u,
   );
   assert.equal(dockerCalls, 0);
   // These real Git index flags hide worktree edits from porcelain status.
@@ -976,6 +1228,450 @@ test("a running controller must match the scheduled platform and the verified ch
   );
 });
 
+test("initializer timings require one successful Pod controlled by the observed Job", async () => {
+  const uid = randomUUID();
+  const podUID: string = randomUUID();
+  const createdAt = "2026-03-01T01:00:00Z";
+  const startedAt = "2026-03-01T01:00:01Z";
+  const completedAt = "2026-03-01T01:00:09Z";
+  const complete = { type: "Complete", status: "True" };
+  const job = {
+    metadata: { uid, creationTimestamp: createdAt },
+    status: { startTime: startedAt, completionTime: completedAt, conditions: [complete] },
+  };
+  const observation = { uid, createdAt, startedAt, completedAt };
+  const owner = { apiVersion: "batch/v1", kind: "Job", uid, controller: true };
+  const times = {
+    "installation-check": {
+      startedAt: "2026-03-01T01:00:02Z",
+      finishedAt: "2026-03-01T01:00:03.123456789Z",
+    },
+    migration: {
+      startedAt: "2026-03-01T01:00:03.123456789Z",
+      finishedAt: "2026-03-01T01:00:03.123456789Z",
+    },
+    bootstrap: { startedAt: "2026-03-01T01:00:06Z", finishedAt: "2026-03-01T01:00:08Z" },
+  };
+  const terminated = (
+    name: keyof typeof times,
+    change: { exitCode?: number; finishedAt?: string } = {},
+  ) => ({
+    name,
+    restartCount: 0,
+    state: { terminated: { exitCode: 0, ...times[name], message: "private", ...change } },
+  });
+  const check = terminated("installation-check");
+  const migration = terminated("migration");
+  const bootstrap = terminated("bootstrap");
+  const metadata = { uid: podUID, ownerReferences: [owner], labels: { private: "private" } };
+  const status = {
+    phase: "Succeeded",
+    initContainerStatuses: [migration, check],
+    containerStatuses: [bootstrap],
+  };
+  const pod = { metadata, status };
+  let response: string | Error = JSON.stringify({ items: [pod] });
+  let reads = 0;
+  const inputs: Parameters<typeof rehearsalPlane>[0] = {
+    release,
+    namespace,
+    kubeconfig: "fixture",
+    context: "fixture",
+    localCluster: { node, nodeUID: "node-uid", runningConfigDigest: async () => undefined },
+    get: async () => assert.fail("unexpected resource read"),
+    kube: async (...args) => {
+      assert.deepEqual(args, ["get", `job/${release}-initialization`, "-o", "json"]);
+      return JSON.stringify(job);
+    },
+    run: async (command, args, options) => {
+      reads++;
+      assert.equal(command, "kubectl");
+      assert.deepEqual(args, [
+        "--kubeconfig=fixture",
+        "--context=fixture",
+        `--namespace=${namespace}`,
+        "get",
+        "pods",
+        "-l",
+        `batch.kubernetes.io/controller-uid=${uid}`,
+        "-o",
+        "json",
+      ]);
+      assert.deepEqual(options, {
+        protectedInput: true,
+        timeout: 5_000,
+        maxStdoutBytes: 1_048_576,
+      });
+      if (response instanceof Error) {
+        throw response;
+      }
+      return response;
+    },
+  };
+  const { getInitializer } = rehearsalPlane({ ...inputs, recordRehearsalDetails: true });
+  // Sign-in and an unfinished Job need only the required Job read.
+  assert.deepEqual(await rehearsalPlane(inputs).getInitializer(), { job, observation });
+  job.status.conditions = [];
+  assert.deepEqual(await getInitializer(), { job, observation });
+  job.status.conditions = [complete];
+  assert.equal(reads, 0);
+  assert.deepEqual(await getInitializer(), {
+    job,
+    observation: { ...observation, containerTimings: { podUID, ...times } },
+  });
+  assert.equal(reads, 1);
+
+  // Bad or unavailable timing evidence leaves the original Job and observation intact.
+  const failed = {
+    exitCode: 1,
+    signal: null,
+    timedOut: false,
+    interrupted: false,
+    spawned: true,
+    terminationFailed: false,
+  };
+  const withMetadata = (change: Partial<typeof metadata>) => [
+    { metadata: { ...metadata, ...change }, status },
+  ];
+  const withStatus = (change: Partial<typeof status>) => [
+    { metadata, status: { ...status, ...change } },
+  ];
+  for (const invalid of [
+    [],
+    [pod, pod],
+    withMetadata({ ownerReferences: [{ ...owner, uid: randomUUID() }] }),
+    withMetadata({ ownerReferences: [{ ...owner, controller: false }] }),
+    withMetadata({ ownerReferences: [owner, { ...owner, uid: randomUUID() }] }),
+    withMetadata({ uid: "private" }),
+    [{ metadata: { ...metadata, deletionTimestamp: completedAt }, status }],
+    withStatus({ phase: "Failed" }),
+    withStatus({ initContainerStatuses: [check, check] }),
+    withStatus({ containerStatuses: [] }),
+    withStatus({ containerStatuses: [{ ...bootstrap, restartCount: 1 }] }),
+    withStatus({ containerStatuses: [terminated("bootstrap", { exitCode: 1 })] }),
+    // A clock reversal within one container or between two sequential containers
+    // makes the interval unusable. Preserve equal bounds and sub-millisecond precision.
+    withStatus({
+      initContainerStatuses: [
+        check,
+        terminated("migration", { finishedAt: "2026-03-01T01:00:03.123456788Z" }),
+      ],
+    }),
+    withStatus({
+      initContainerStatuses: [
+        terminated("installation-check", { finishedAt: "2026-03-01T01:00:03.123456790Z" }),
+        migration,
+      ],
+    }),
+    withStatus({
+      initContainerStatuses: [
+        check,
+        terminated("migration", { finishedAt: "2026-02-30T01:00:00Z" }),
+      ],
+    }),
+    "{",
+    new FixtureCommandError("unavailable", failed),
+    new FixtureCommandError("timeout", {
+      ...failed,
+      timedOut: true,
+      timeoutCleanupConfirmed: true,
+    }),
+  ]) {
+    response = Array.isArray(invalid) ? JSON.stringify({ items: invalid }) : invalid;
+    assert.deepEqual(await getInitializer(), { job, observation });
+  }
+  response = new FixtureCommandError("interrupted", { ...failed, interrupted: true });
+  await assert.rejects(getInitializer(), (error) => error === response);
+});
+
+test("populated return observations bind Kubernetes times to the initializer and serving Pods", async () => {
+  const image = {
+    ...controller("a", "b", "c"),
+    platform: "linux/amd64",
+    manifestDigest: `sha256:${"d".repeat(64)}`,
+  };
+  const createdAt = "2026-03-01T01:00:00Z";
+  const startedAt = "2026-03-01T01:00:02.123456789Z";
+  const completedAt = "2026-03-01T01:00:08Z";
+  const readyAt = "2026-03-01T01:00:12Z";
+  const jobUID: string = randomUUID();
+  const marker = "private-diagnostic";
+  const job = {
+    metadata: { uid: jobUID, creationTimestamp: createdAt },
+    status: { startTime: startedAt, completionTime: completedAt, message: marker },
+  };
+  const secretName = "startup";
+  const spec = (component: string) => ({
+    nodeName: node,
+    serviceAccountName: `openclaw-enterprise-${component}`,
+    containers: [
+      { name: "sidecar", image: "other" },
+      { name: component, image: image.reference },
+    ],
+    volumes: [
+      {
+        name: "installation-startup",
+        secret: { secretName, items: [{ key: "installation.yaml", path: "installation.yaml" }] },
+      },
+    ],
+  });
+  const items = ["worker", "api"].map((component) => ({
+    metadata: {
+      name: `${component}-pod`,
+      uid: randomUUID(),
+      labels: { "app.kubernetes.io/component": component },
+      creationTimestamp: component === "api" ? completedAt : "2026-02-30T01:00:00Z",
+    },
+    spec: spec(component),
+    status: {
+      phase: "Running",
+      podIP: component === "api" ? "10.0.0.1" : "10.0.0.2",
+      containerStatuses: [
+        { name: "sidecar", imageID: "other", ready: true, state: { running: { startedAt } } },
+        {
+          name: component,
+          imageID: image.manifestDigest,
+          containerID: `containerd://${component}`,
+          ready: true,
+          state: { running: { startedAt: component === "api" ? "2026-03-01T01:00:10Z" : marker } },
+        },
+      ],
+      conditions: [
+        { type: "ContainersReady", status: "True", lastTransitionTime: startedAt },
+        {
+          type: "Ready",
+          status: component === "api" ? "True" : "False",
+          lastTransitionTime: readyAt,
+        },
+      ],
+    },
+  }));
+  const phasesMs = {
+    modules: 100,
+    configuration: 20,
+    database: 10,
+    identity: 4,
+    computePreflight: 1,
+    authentication: 2,
+    controller: 3,
+    routes: 30,
+    ready: 18,
+    listen: 0,
+  };
+  const listening = {
+    severity: "INFO",
+    service: "occ-api",
+    time: readyAt,
+    event: "listening",
+    host: marker,
+    port: 8080,
+    startupMs: 189,
+    phasesMs: { ...phasesMs, [marker]: 6 },
+  };
+  const line = JSON.stringify(listening);
+  const apiPod = items[1];
+  assert.ok(apiPod);
+  let logs: string | Error = `{"event":"other","message":"${marker}"}\n${line}\n`;
+  let after: unknown = apiPod;
+  const diagnostics: string[] = [];
+  let limitedResponse: string | undefined;
+  const inputs: Parameters<typeof rehearsalPlane>[0] = {
+    release,
+    namespace,
+    kubeconfig: "fixture",
+    context: "fixture",
+    localCluster: { node, nodeUID: "node-uid", runningConfigDigest: async () => undefined },
+    kube: async (_get, resource) => {
+      if (resource === `job/${release}-initialization`) {
+        return JSON.stringify(job);
+      }
+      assert.equal(resource, "pods");
+      return JSON.stringify({ items });
+    },
+    get: async (resource) => {
+      if (resource === `node/${node}`) {
+        return {
+          metadata: { uid: "node-uid" },
+          status: { nodeInfo: { operatingSystem: "linux", architecture: "amd64" } },
+        };
+      }
+      const metadata = { uid: resource, labels: { "app.kubernetes.io/instance": release } };
+      if (resource.startsWith("deployment/")) {
+        const component = resource.slice("deployment/openclaw-enterprise-".length);
+        return { metadata, spec: { replicas: 1, template: { spec: spec(component) } } };
+      }
+      assert.ok(resource.startsWith("serviceaccount/"));
+      return { metadata };
+    },
+    run: async (command, args, options) => {
+      if (args.includes("exec")) {
+        return "fixture-db";
+      }
+      assert.equal(command, "kubectl");
+      assert.deepEqual(args.slice(0, 3), [
+        "--kubeconfig=fixture",
+        "--context=fixture",
+        `--namespace=${namespace}`,
+      ]);
+      assert.ok(options?.protectedInput);
+      assert.ok(options.timeout && options.timeout > 0 && options.timeout < 120_000);
+      assert.equal(options.maxStdoutBytes, 1_048_576);
+      const operation = args[3];
+      assert.ok(operation);
+      diagnostics.push(operation);
+      assert.equal(args[4], "pod/api-pod");
+      if (operation === "logs") {
+        assert.equal(args[args.indexOf("-c") + 1], "api");
+        if (logs instanceof Error) {
+          throw logs;
+        }
+        if (limitedResponse !== undefined) {
+          const limited = args.some((arg) => arg.startsWith("--limit-bytes"));
+          return runFixtureCommand(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
+            ...options,
+            input: limited ? limitedResponse : logs,
+          });
+        }
+        return logs;
+      }
+      assert.equal(operation, "get");
+      if (after instanceof Error) {
+        throw after;
+      }
+      return JSON.stringify(after);
+    },
+  };
+  const plane = rehearsalPlane({ ...inputs, recordRehearsalDetails: true });
+  assert.deepEqual((await plane.getInitializer()).observation, {
+    uid: jobUID,
+    createdAt,
+    startedAt,
+    completedAt,
+  });
+  // A same-name successor owns its own times. Omit malformed or unbound evidence.
+  job.metadata.uid = randomUUID();
+  job.status.completionTime = marker;
+  const successor = (await plane.getInitializer()).observation;
+  assert.equal(successor?.uid, job.metadata.uid);
+  assert.equal(successor?.completedAt, undefined);
+  job.metadata.uid = marker;
+  assert.equal((await plane.getInitializer()).observation, undefined);
+
+  const [api, worker] = await plane.controlPlane(image, "fixture-db", secretName);
+  assert.equal(api?.uid, items[1]?.metadata.uid);
+  assert.equal(api?.createdAt, completedAt);
+  assert.equal(api?.containerStartedAt, "2026-03-01T01:00:10Z");
+  assert.equal(api?.readyTransitionAt, readyAt);
+  assert.equal(worker?.uid, items[0]?.metadata.uid);
+  assert.equal(worker?.createdAt, undefined);
+  assert.equal(worker?.containerStartedAt, undefined);
+  assert.equal(worker?.readyTransitionAt, undefined);
+  assert.deepEqual(api?.apiStartup, { startupMs: 189, phasesMs });
+  assert.ok(worker && !("apiStartup" in worker));
+  assert.deepEqual(diagnostics, ["logs", "get"]);
+  assert.ok(!JSON.stringify([successor, api, worker]).includes(marker));
+
+  // A Pod or API container replacement during the log read invalidates the attribution.
+  const observe = () => plane.controlPlane(image, "fixture-db", secretName);
+  const unmeasured = async () => {
+    const [observed] = await observe();
+    assert.equal(observed?.readyTransitionAt, readyAt);
+    assert.equal(observed?.apiStartup, undefined);
+  };
+  after = { ...apiPod, metadata: { ...apiPod.metadata, uid: randomUUID() } };
+  await unmeasured();
+  for (const change of [
+    { containerID: "containerd://replacement" },
+    { state: { terminated: { exitCode: 0 } } },
+  ]) {
+    after = {
+      ...apiPod,
+      status: {
+        ...apiPod.status,
+        containerStatuses: apiPod.status.containerStatuses.map((status) =>
+          status.name === "api" ? { ...status, ...change } : status,
+        ),
+      },
+    };
+    await unmeasured();
+  }
+  after = null;
+  await unmeasured();
+  after = apiPod;
+
+  // A server byte limit can stop one byte short, at a complete line before a second event.
+  // Pass the selected response through the real command capture.
+  limitedResponse = `${line}\n`.padEnd(1_048_575, "\n");
+  logs = `${limitedResponse}${line}\n`;
+  await unmeasured();
+  // Even a unique event is unavailable if the full response exceeds local capture.
+  logs = `${limitedResponse}\n\n`;
+  await unmeasured();
+  logs = `${limitedResponse}\n`;
+  assert.deepEqual((await observe())[0]?.apiStartup, { startupMs: 189, phasesMs });
+  limitedResponse = undefined;
+
+  for (const invalid of [
+    "",
+    `{"service":"occ-api","event":"listening"}\n`,
+    `${line}\n${line}\n`,
+    `{"service":"occ-api","service":"other","event":"listening"}\n${line}\n`,
+    `${line}\n{"service":"occ-api","event":"listening","event":"other"}\n`,
+    line.replace('"startupMs":189', '"startupMs":200,"startupMs":189'),
+    `${line}\n{"event":`,
+    JSON.stringify({ ...listening, service: "other" }),
+    JSON.stringify({ ...listening, event: "other" }),
+    JSON.stringify({ ...listening, startupMs: marker }),
+    JSON.stringify({ ...listening, startupMs: 1.5 }),
+    JSON.stringify({ ...listening, phasesMs: { ...phasesMs, ready: -1 } }),
+    JSON.stringify({ ...listening, phasesMs: { [marker]: 1 } }),
+  ]) {
+    logs = invalid;
+    await unmeasured();
+  }
+
+  // Only a settled read failure can be treated as missing data. Cleanup still owns an
+  // interrupted command or an uncertain timeout, including during the identity recheck.
+  const failed = {
+    exitCode: 1,
+    signal: null,
+    timedOut: false,
+    interrupted: false,
+    spawned: true,
+    terminationFailed: false,
+  };
+  logs = new FixtureCommandError("protected read failed", failed);
+  await unmeasured();
+  logs = new FixtureCommandError("timeout", {
+    ...failed,
+    timedOut: true,
+    timeoutCleanupConfirmed: true,
+  });
+  await unmeasured();
+  logs = new FixtureCommandError("interrupted", { ...failed, interrupted: true });
+  await assert.rejects(observe(), (error) => error === logs);
+  logs = `${line}\n`;
+  after = new FixtureCommandError("protected read failed", failed);
+  await unmeasured();
+  after = new FixtureCommandError("timeout", { ...failed, exitCode: null, timedOut: true });
+  await assert.rejects(observe(), (error) => error === after);
+
+  // The sign-in fixture compares its existing control-plane snapshots.
+  diagnostics.length = 0;
+  const [signin] = await rehearsalPlane(inputs).controlPlane(image, "fixture-db", secretName);
+  assert.ok(signin && !("readyTransitionAt" in signin) && !("apiStartup" in signin));
+  assert.deepEqual(diagnostics, []);
+});
+
+function rehearsalRequest(port: number, ca: string, key: string, ...otherSecrets: string[]) {
+  return createProductionTuiRequest({
+    baseURL: `https://localhost:${port}`,
+    ca,
+    serviceKey: () => key,
+    secrets: [key, ...otherSecrets],
+  });
+}
+
 test(
   "rehearsal TLS requests reject malformed and interrupted responses without exposing bytes",
   { timeout: 10_000 },
@@ -1012,12 +1708,7 @@ test(
       }
     });
     const port = await listen(t, server);
-    const request = createProductionTuiRequest({
-      baseURL: `https://localhost:${port}`,
-      ca: tls.caBundle,
-      serviceKey: () => secret,
-      secrets: [secret],
-    });
+    const request = rehearsalRequest(port, tls.caBundle, secret);
     // These responses prove transport and parsing only; real OCC proves authentication.
     const accepted = await request("GET", "/ok");
     assert.equal(accepted.status, 200);
@@ -1043,6 +1734,50 @@ test(
     }
   },
 );
+
+// Fields these tests read from live observations and saved checkpoints.
+// A killed runner can leave a partial snapshot with no final result.
+type AvailabilitySnapshot = {
+  schemaVersion: number;
+  upgradeSucceeded: boolean | null;
+  complete: boolean;
+  nominalIntervalMs: number;
+  intervalAfterResponseMs: number | null;
+  throughOffsetMs: number;
+  maxStartGapMs: number;
+  tailGapMs: number;
+  guardedResume?: { startOffsetMs: number; endOffsetMs?: number };
+  cadence: {
+    scheduledSlots: number;
+    probedSlots: number;
+    unprobedSlots: number;
+    complete: boolean;
+    endOffsetMs: number;
+  } | null;
+  responseSummary: { successful: number; unsuccessful: number };
+  samples: {
+    phase: string;
+    outcome: string;
+    status?: number;
+    startedAt: string;
+    finishedAt: string;
+    requestId?: string;
+    upstreamSocketReused?: boolean;
+    elapsedMs: number;
+    gapMs: number | null;
+    startGapMs: number | null;
+    scheduledSlot: number | null;
+    scheduleDelayMs: number | null;
+  }[];
+};
+
+function sampleResults({ samples }: AvailabilitySnapshot) {
+  return samples.map(({ phase, outcome, status }) => [phase, outcome, status]);
+}
+
+async function readAvailability(path: string): Promise<AvailabilitySnapshot> {
+  return JSON.parse(await readFile(path, "utf8"));
+}
 
 test(
   "upgrade availability observations retain failures and gaps without overlapping TLS requests",
@@ -1132,12 +1867,7 @@ test(
       }
     });
     const port = await listen(t, server);
-    const rawRequest = createProductionTuiRequest({
-      baseURL: `https://localhost:${port}`,
-      ca: tls.caBundle,
-      serviceKey: () => key,
-      secrets: [key, protectedMarker],
-    });
+    const rawRequest = rehearsalRequest(port, tls.caBundle, key, protectedMarker);
     let actionStarted = false;
     const actionStartedAtRequest: boolean[] = [];
     // The action ends with the deadline request (case 8). That request returns to the
@@ -1156,42 +1886,11 @@ test(
         deadlineEnded.resolve();
       }
     };
-    let evidence:
-      | {
-          samples: {
-            phase: string;
-            startedAt: string;
-            finishedAt: string;
-            requestId?: string;
-            upstreamSocketReused?: boolean;
-            elapsedMs: number;
-            gapMs: number | null;
-            startGapMs: number | null;
-            scheduledSlot: number | null;
-            scheduleDelayMs: number | null;
-            outcome: string;
-            status: number | undefined;
-          }[];
-          upgradeSucceeded: boolean;
-          schemaVersion: number;
-          intervalAfterResponseMs: null;
-          nominalIntervalMs: number;
-          cadence: {
-            scheduledSlots: number;
-            probedSlots: number;
-            unprobedSlots: number;
-            complete: boolean;
-          };
-          maxStartGapMs: number;
-          tailGapMs: number;
-          complete: boolean;
-          responseSummary: { successful: number; unsuccessful: number };
-        }
-      | undefined;
+    let evidence: AvailabilitySnapshot | undefined;
+    let diagnostic: string | undefined;
     // Exercise the real HTTPS helper while the action succeeds despite failed
     // observations. Measurement must not introduce a new availability gate.
-    const directory = await mkdtemp(join(tmpdir(), "oce-availability-"));
-    t.after(() => rm(directory, { recursive: true, force: true }));
+    const directory = await temporaryDirectory(t, "oce-availability-");
     const result = await measureUpgradeAvailability(
       request,
       "original-installation",
@@ -1202,7 +1901,11 @@ test(
         return "upgrade completed";
       },
       async (details) => {
-        evidence = details as typeof evidence;
+        evidence = details as AvailabilitySnapshot;
+        diagnostic = upgradeRehearsalDiagnostic(
+          "Forward upgrade API availability observations",
+          details,
+        );
       },
     );
     assert.equal(result, "upgrade completed");
@@ -1212,33 +1915,38 @@ test(
     assert.ok(!snapshot.includes(protectedMarker));
     assert.ok(!JSON.stringify(evidence).includes(protectedMarker));
     assert.deepEqual(JSON.parse(snapshot), JSON.parse(JSON.stringify(evidence)));
-    assert.deepEqual(
-      {
-        observations: evidence.samples.map(({ phase, outcome, status }) => [
-          phase,
-          outcome,
-          status,
-        ]),
-        actionStartedAtRequest,
-      },
-      {
-        observations: [
-          ["before", "ok", 200],
-          ["during", "wrong-installation", 200],
-          ["during", "invalid-response", 200],
-          ["during", "http-error", 503],
-          ["during", "http-error", 502],
-          ["during", "request-error", undefined],
-          ["during", "ok", 200],
-          ["during", "timeout", 200],
-          ["after", "ok", 200],
-        ],
-        actionStartedAtRequest: [false, true, true, true, true, true, true, true, true],
-      },
-    );
+    assert.deepEqual(sampleResults(evidence), [
+      ["before", "ok", 200],
+      ["during", "wrong-installation", 200],
+      ["during", "invalid-response", 200],
+      ["during", "http-error", 503],
+      ["during", "http-error", 502],
+      ["during", "request-error", undefined],
+      ["during", "ok", 200],
+      ["during", "timeout", 200],
+      ["after", "ok", 200],
+    ]);
+    assert.deepEqual(actionStartedAtRequest, [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
     assert.equal(evidence.responseSummary.successful, 3);
     assert.equal(evidence.responseSummary.unsuccessful, 6);
     assert.equal(evidence.samples[0]?.requestId, requestId);
+    // The diagnostic publishes only aggregate measurements, even when the
+    // private receipt contains a validated request ID.
+    assert.ok(diagnostic);
+    assert.match(
+      diagnostic,
+      /^OBSERVED Forward upgrade API availability observations \(action \d+ ms, requests 3 successful \/ 6 unsuccessful, unsuccessful before first success 0, after last success 0, longest gap between successful samples \d+ ms, unprobed slots \d+\)$/u,
+    );
     assert.ok(evidence.samples.slice(1).every((sample) => !("requestId" in sample)));
     assert.equal(evidence.samples[0]?.upstreamSocketReused, true);
     assert.ok(evidence.samples.slice(1).every((sample) => !("upstreamSocketReused" in sample)));
@@ -1253,6 +1961,7 @@ test(
     assert.equal(evidence.intervalAfterResponseMs, null);
     assert.equal(evidence.nominalIntervalMs, 1_000);
     assert.equal(evidence.complete, true);
+    assert.ok(evidence.cadence);
     assert.equal(evidence.cadence.complete, true);
     assert.equal(evidence.cadence.probedSlots, 7);
     assert.ok(
@@ -1296,14 +2005,80 @@ test(
   },
 );
 
+test("upgrade rehearsal diagnostics include elapsed time and preserve phase dispositions", () => {
+  assert.equal(
+    upgradeRehearsalDiagnostic("Pending", {
+      cadence: null,
+      responseSummary: { successful: 1, unsuccessful: 0, maxSuccessfulResponseIntervalMs: null },
+    }),
+    "OBSERVED Pending (action unknown, requests 1 successful / 0 unsuccessful, unsuccessful before first success unknown, after last success unknown, longest gap between successful samples unknown, unprobed slots unknown)",
+  );
+  assert.equal(upgradeRehearsalDiagnostic("Untimed phase", {}), "PASS Untimed phase");
+  assert.equal(
+    upgradeRehearsalDiagnostic("Timed phase", { elapsedMs: 0 }),
+    "PASS Timed phase (0 ms)",
+  );
+  assert.equal(
+    upgradeRehearsalDiagnostic("Timed phase", { disposition: "FAIL", elapsedMs: 25 }),
+    "FAIL Timed phase (25 ms)",
+  );
+});
+
+test("upgrade diagnostics distinguish a failed final read with the same totals and longest gap", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-availability-final-");
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  // Moving one failure to the final read leaves the other reported measurements unchanged.
+  for (const { statuses, after } of [
+    { statuses: [200, 503, 200, 503, 200], after: 0 },
+    { statuses: [200, 503, 200, 200, 503], after: 1 },
+  ]) {
+    let index = 0;
+    const settled = Promise.withResolvers<string>();
+    let diagnostic: string | undefined;
+    const result = await measureUpgradeAvailability(
+      async () => {
+        const status = statuses[index++];
+        assert.ok(status !== undefined);
+        now += 1_000;
+        if (index === statuses.length - 1) {
+          settled.resolve("complete");
+        }
+        return { status, body: { data: { id: "original-installation" } } };
+      },
+      "original-installation",
+      directory,
+      () => settled.promise,
+      async (details) => {
+        diagnostic = upgradeRehearsalDiagnostic(
+          "Forward upgrade API availability observations",
+          details,
+        );
+      },
+    );
+    assert.equal(result, "complete");
+    const saved = await readAvailability(join(directory, "forward-api-availability.json"));
+    assert.deepEqual(
+      saved.samples.map(({ status }) => status),
+      statuses,
+    );
+    assert.equal(
+      diagnostic,
+      "OBSERVED Forward upgrade API availability observations (action 3000 ms, requests 3 successful / 2 unsuccessful, " +
+        `unsuccessful before first success 0, after last success ${after}, ` +
+        "longest gap between successful samples 2000 ms, unprobed slots 1)",
+    );
+  }
+});
+
 test("upgrade availability accounts for stalled slots and final tails on a monotonic clock", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "oce-availability-clock-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await temporaryDirectory(t, "oce-availability-clock-");
   let now = 100;
   t.mock.method(performance, "now", () => now);
   t.mock.timers.enable({ apis: ["Date"], now: 30_000 });
   const resumed = Promise.withResolvers<void>();
   const settled = Promise.withResolvers<string>();
+  let diagnostic: string | undefined;
   let requests = 0;
   // Synthetic time is limited to scheduler arithmetic. The adjacent TLS test
   // owns transport deadlines and serialization. No fake replaces that proof.
@@ -1345,7 +2120,7 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
   assert.equal(result, "complete");
   const controllerPath = join(directory, "forward-api-availability.json");
   const controllerBytes = await readFile(controllerPath);
-  const evidence = JSON.parse(controllerBytes.toString("utf8"));
+  const evidence: AvailabilitySnapshot = JSON.parse(controllerBytes.toString("utf8"));
   assert.deepEqual(evidence.cadence, {
     startOffsetMs: 10,
     endOffsetMs: 5_510,
@@ -1356,27 +2131,26 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
   });
   assert.deepEqual(evidence.guardedResume, { startOffsetMs: 1_260, endOffsetMs: 4_510 });
   assert.deepEqual(
-    evidence.samples.map((sample: { scheduledSlot: number | null }) => sample.scheduledSlot),
-    [null, 1, 4, null],
-  );
-  assert.deepEqual(
-    evidence.samples.map((sample: { scheduleDelayMs: number | null }) => sample.scheduleDelayMs),
-    [null, 250, 500, null],
-  );
-  assert.deepEqual(
-    evidence.samples.map((sample: { startGapMs: number | null }) => sample.startGapMs),
-    [null, 1_260, 3_250, 1_000],
-  );
-  assert.deepEqual(
-    evidence.samples.map((sample: { gapMs: number | null }) => sample.gapMs),
-    [null, 1_250, 0, 0],
+    evidence.samples.map(({ scheduledSlot, scheduleDelayMs, startGapMs, gapMs }) => [
+      scheduledSlot,
+      scheduleDelayMs,
+      startGapMs,
+      gapMs,
+    ]),
+    [
+      [null, null, null, null],
+      [1, 250, 1_260, 1_250],
+      [4, 500, 3_250, 0],
+      [null, null, 1_000, 0],
+    ],
   );
   assert.equal(evidence.maxStartGapMs, 3_250);
   assert.equal(evidence.tailGapMs, 400);
   assert.equal(evidence.throughOffsetMs, 5_910);
   assert.equal(evidence.complete, true);
-  assert.ok(evidence.samples[1].finishedAt < evidence.samples[1].startedAt);
-  assert.equal(evidence.samples[1].elapsedMs, 3_250);
+  const stalled = evidence.samples[1];
+  assert.ok(stalled && stalled.finishedAt < stalled.startedAt);
+  assert.equal(stalled.elapsedMs, 3_250);
   // The longest interval spans the 503 and a backward jump in wall-clock time.
   assert.deepEqual(evidence.responseSummary, {
     successful: 3,
@@ -1406,19 +2180,25 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
           now += duration;
           throw failure;
         },
-        async () => {},
+        async (details) => {
+          diagnostic = upgradeRehearsalDiagnostic(
+            "Runtime interruption and resume API availability observations",
+            details,
+          );
+        },
         runtimeReceiptName,
       ),
       (error: unknown) => error === failure,
     );
     assert.deepEqual(await readFile(controllerPath), controllerBytes);
-    const failed = JSON.parse(await readFile(runtimePath, "utf8"));
+    const failed = await readAvailability(runtimePath);
     assert.ok(!("guardedResume" in failed));
+    assert.ok(failed.cadence);
     assert.equal(failed.cadence.scheduledSlots, duration === 0 ? 1 : 2);
     assert.equal(failed.cadence.unprobedSlots, failed.cadence.scheduledSlots);
     assert.equal(failed.cadence.probedSlots, 0);
     assert.deepEqual(
-      failed.samples.map((sample: { phase: string }) => sample.phase),
+      failed.samples.map(({ phase }) => phase),
       ["before", "after"],
     );
     assert.deepEqual(failed.responseSummary, {
@@ -1428,6 +2208,17 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
       unsuccessfulAfterLastSuccess: duration === 0 ? null : 0,
       maxSuccessfulResponseIntervalMs: null,
     });
+    assert.equal(
+      diagnostic,
+      "OBSERVED Runtime interruption and resume API availability observations " +
+        (duration === 0
+          ? "(action 0 ms, requests 0 successful / 2 unsuccessful, " +
+            "unsuccessful before first success n/a, after last success n/a, " +
+            "longest gap between successful samples unknown, unprobed slots 1)"
+          : "(action 1000 ms, requests 1 successful / 1 unsuccessful, " +
+            "unsuccessful before first success 1, after last success 0, " +
+            "longest gap between successful samples unknown, unprobed slots 2)"),
+    );
   }
 
   // A failed return retains its outage observation and leaves both earlier
@@ -1461,28 +2252,16 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
     ),
     (error: unknown) => error === restoreFailure,
   );
-  const returnEvidence = JSON.parse(
-    await readFile(join(directory, "return-api-availability.json"), "utf8"),
-  );
+  const returnEvidence = await readAvailability(join(directory, "return-api-availability.json"));
   assert.deepEqual(returnPhaseRecord, returnEvidence);
   assert.equal(returnEvidence.complete, true);
   assert.equal(returnEvidence.upgradeSucceeded, false);
   assert.ok(!("guardedResume" in returnEvidence));
-  assert.deepEqual(
-    returnEvidence.samples.map(
-      ({ phase, status, outcome }: { phase: string; status: number; outcome: string }) => [
-        phase,
-        status,
-        outcome,
-      ],
-    ),
-    [
-      ["before", 200, "ok"],
-      ["during", 503, "http-error"],
-      ["after", 200, "ok"],
-    ],
-  );
-  // Using the recorded durations estimates finishes at 100 and 600.75 ms.
+  assert.deepEqual(sampleResults(returnEvidence), [
+    ["before", "ok", 200],
+    ["during", "http-error", 503],
+    ["after", "ok", 200],
+  ]);
   assert.deepEqual(returnEvidence.responseSummary, {
     successful: 2,
     unsuccessful: 1,
@@ -1490,6 +2269,7 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
     unsuccessfulAfterLastSuccess: 0,
     maxSuccessfulResponseIntervalMs: 501,
   });
+
   assert.deepEqual(await readFile(controllerPath), controllerBytes);
   assert.deepEqual(await readFile(runtimePath), runtimeBytes);
 
@@ -1514,51 +2294,167 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
     ),
     (error: unknown) => error === resumeFailure,
   );
-  const failedResumeEvidence = JSON.parse(await readFile(controllerPath, "utf8"));
+  const failedResumeEvidence = await readAvailability(controllerPath);
   assert.equal(failedResumeEvidence.upgradeSucceeded, false);
   assert.deepEqual(failedResumeEvidence.guardedResume, { startOffsetMs: 20, endOffsetMs: 70 });
-  assert.equal(failedResumeEvidence.cadence.endOffsetMs, 80);
+  assert.equal(failedResumeEvidence.cadence?.endOffsetMs, 80);
 });
+
+type RehearsalFixture = CleanupRegistrar & Pick<TestContext, "signal" | "diagnostic">;
+
+function rehearsalFixture(t: RehearsalFixture, cleanup: AsyncDisposableStack): RehearsalFixture {
+  return {
+    signal: t.signal,
+    diagnostic: (message) => t.diagnostic(message),
+    after: (release) => cleanup.defer(release),
+  };
+}
+
+function fixtureFailures(error: unknown): unknown[] {
+  return error instanceof SuppressedError
+    ? [...fixtureFailures(error.suppressed), ...fixtureFailures(error.error)]
+    : [error];
+}
+
+// A timeout can start after hooks while setup is still acquiring resources. Let
+// the body unwind its own acquisitions, and join that same work on cancellation.
+function withRehearsalFixture(run: (t: RehearsalFixture) => Promise<void>) {
+  return (t: TestContext) => {
+    const scenario = (async () => {
+      await using cleanup = new AsyncDisposableStack();
+      await run(rehearsalFixture(t, cleanup));
+    })().catch((error: unknown) => {
+      if (!(error instanceof SuppressedError)) {
+        throw error;
+      }
+      const errors = fixtureFailures(error);
+      throw new AggregateError(errors, errors.map(String).join("\n"), { cause: errors[0] });
+    });
+    t.after(async () => {
+      if (t.signal.aborted) {
+        // The runner ignores hook failures after a timeout. Keep cleanup failures visible.
+        await within(scenario, "waiting for rehearsal fixture cleanup").catch((error) => {
+          t.diagnostic(String(error));
+          throw error;
+        });
+      }
+    });
+    return scenario;
+  };
+}
+
+type SignalScope = "process" | "group";
+
+// Empty PID text converts to zero, which would signal the whole current group.
+function signalTarget(value: number | string | undefined, scope: SignalScope) {
+  const pid = Number(value);
+  assert.ok(
+    String(pid) === String(value) && Number.isInteger(pid) && pid > 1 && pid <= 0x7fff_ffff,
+    "invalid rehearsal fixture PID",
+  );
+  assert.notEqual(pid, process.pid, "refusing to signal the test runner");
+  return scope === "group" ? -pid : pid;
+}
+
+function killIfPresent(target: number) {
+  try {
+    process.kill(target, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+      throw error;
+    }
+  }
+}
+
+async function waitWhileActive<T>(signal: AbortSignal, result: Promise<T>) {
+  await Promise.race([result, aborted(signal, result)]);
+  signal.throwIfAborted();
+  return result;
+}
+
+async function startRunner(
+  t: RehearsalFixture,
+  fixture: string,
+  source: string,
+  scope: SignalScope,
+  flags: string[] = [],
+) {
+  t.signal.throwIfAborted();
+  await writeFile(fixture, source);
+  t.signal.throwIfAborted();
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const detached = scope === "group";
+  const child = spawn(process.execPath, [...flags, fixture], { detached, stdio: "ignore", env });
+  const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  const running = () => child.exitCode === null && child.signalCode === null;
+  t.after(async () => {
+    try {
+      // A detached runner's group can outlive its leader.
+      if (child.pid !== undefined && (detached || running())) {
+        killIfPresent(signalTarget(child.pid, scope));
+      }
+    } catch (error) {
+      t.diagnostic(`Failed to stop runner ${child.pid}, still waiting for close. ${String(error)}`);
+      throw error;
+    } finally {
+      await closed;
+    }
+  });
+  // An unsuccessful spawn emits error before close. Report it immediately, but
+  // leave the real close event as the cleanup barrier.
+  await onceEvent(child, "spawn");
+  const target = signalTarget(child.pid, scope);
+  return {
+    signal(name: NodeJS.Signals) {
+      t.signal.throwIfAborted();
+      assert.ok(running(), "rehearsal runner exited before interruption");
+      process.kill(target, name);
+    },
+    wait: () => waitWhileActive(t.signal, closed),
+  };
+}
+
+function fixtureModule(name: string) {
+  return JSON.stringify(new URL(`../helpers/${name}.ts`, import.meta.url).href);
+}
 
 test(
   "upgrade availability retains incomplete observations when its process is killed",
   { timeout: 20_000 },
-  async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "oce-availability-interrupted-"));
-    t.after(() => rm(directory, { recursive: true, force: true }));
+  withRehearsalFixture(async (t) => {
+    const directory = await temporaryDirectory(t, "oce-availability-interrupted-");
+    t.signal.throwIfAborted();
     const tls = await harnessTlsFixture(t);
+    t.signal.throwIfAborted();
     const key = `fixture-service-key-${randomUUID()}`;
     const privateBytes = `private-response-${randomUUID()}`;
-    let requests = 0;
+    const inFlight = Promise.withResolvers<void>();
+    const requests: [string | undefined, string | undefined, boolean][] = [];
     const server = createServer(tls, (incoming, response) => {
-      assert.equal(incoming.method, "GET");
-      assert.equal(incoming.url, "/installation");
-      assert.equal(incoming.headers["x-api-key"], key);
-      requests++;
-      if (requests === 3) {
+      requests.push([incoming.method, incoming.url, incoming.headers["x-api-key"] === key]);
+      if (requests.length === 3) {
         // Kill with a real TLS request in flight. The saved boundary must not
         // imply that this request completed or that its later slots were observed.
         response.writeHead(200);
         response.write(" ");
+        inFlight.resolve();
         return;
       }
-      response.writeHead(requests === 1 ? 200 : 503);
-      response.end(
-        JSON.stringify(
-          requests === 1 ? { data: { id: "original-installation" } } : { error: privateBytes },
-        ),
-      );
+      const first = requests.length === 1;
+      response.writeHead(first ? 200 : 503);
+      const body = first ? { data: { id: "original-installation" } } : { error: privateBytes };
+      response.end(JSON.stringify(body));
     });
     const port = await listen(t, server);
-    const fixture = join(directory, "runner.mjs");
     const snapshot = join(directory, "forward-api-availability.json");
     const completed = join(directory, "completed");
-    await writeFile(
-      fixture,
-      `
+    const source = `
     import { writeFile } from "node:fs/promises";
-    import { createProductionTuiRequest } from ${JSON.stringify(new URL("../helpers/production-tui-request.ts", import.meta.url).href)};
-    import { measureUpgradeAvailability } from ${JSON.stringify(new URL("../helpers/staging-upgrade-return.ts", import.meta.url).href)};
+    import { createProductionTuiRequest } from ${fixtureModule("production-tui-request")};
+    import { measureUpgradeAvailability } from ${fixtureModule("staging-upgrade-return")};
     const request = createProductionTuiRequest({
       baseURL: ${JSON.stringify(`https://localhost:${port}`)},
       ca: ${JSON.stringify(tls.caBundle)},
@@ -1568,63 +2464,32 @@ test(
     await measureUpgradeAvailability(request, "original-installation", ${JSON.stringify(directory)},
       (measureGuardedResume) => measureGuardedResume(() => new Promise(() => {})),
       () => writeFile(${JSON.stringify(completed)}, "finished"));
-  `,
-    );
-    const { spawn } = await import("node:child_process");
-    const env = { ...process.env };
-    delete env.NODE_TEST_CONTEXT;
-    const runner = spawn(process.execPath, [fixture], { env, stdio: "ignore" });
-    const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-      (resolve, reject) => {
-        runner.once("error", reject);
-        runner.once("close", (code, signal) => resolve({ code, signal }));
-      },
-    );
-    t.after(async () => {
-      runner.kill("SIGKILL");
-      await closed;
+  `;
+    const runner = await startRunner(t, join(directory, "runner.mjs"), source, "process");
+    const earlyClose = runner.wait().then(({ code, signal }) => {
+      assert.fail(`runner closed before request three (code ${code}, signal ${signal})`);
     });
-    let persisted:
-      | {
-          upgradeSucceeded: boolean | null;
-          complete: boolean;
-          throughOffsetMs: number;
-          cadence: { complete: boolean; probedSlots: number };
-          guardedResume?: { startOffsetMs: number; endOffsetMs?: number };
-          responseSummary: unknown;
-          samples: { phase: string; outcome: string }[];
-        }
-      | undefined;
-    const deadline = Date.now() + 10_000;
-    // The pending action never returns; no finally block can rescue the evidence.
-    while (persisted?.samples.at(-1)?.phase !== "during" || requests < 3) {
-      assert.ok(Date.now() < deadline, "no during-upgrade observation was persisted");
-      try {
-        persisted = JSON.parse(await readFile(snapshot, "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    runner.kill("SIGKILL");
-    assert.deepEqual(await closed, { code: null, signal: "SIGKILL" });
-    const completedPrefix = persisted.samples;
-    const completedThrough = persisted.throughOffsetMs;
+    await within(Promise.race([inFlight.promise, earlyClose]), "waiting for request three", 10_000);
+    // Each sample attempts its checkpoint before starting another request. A
+    // failed write does not stop sampling, so verify the actual file before killing.
+    const checkpoint = await readAvailability(snapshot);
+    assert.equal(checkpoint.samples.at(-1)?.phase, "during");
+    runner.signal("SIGKILL");
+    assert.deepEqual(await runner.wait(), { code: null, signal: "SIGKILL" });
+    assert.deepEqual(requests, Array(3).fill(["GET", "/installation", true]));
     const retained = await readFile(snapshot, "utf8");
-    persisted = JSON.parse(retained);
+    const persisted: AvailabilitySnapshot = JSON.parse(retained);
     assert.ok(persisted);
     assert.equal(persisted.upgradeSucceeded, null);
     assert.equal(persisted.complete, false);
+    assert.ok(persisted.cadence);
     assert.equal(persisted.cadence.complete, false);
     assert.equal(persisted.cadence.probedSlots, 1);
-    assert.equal(persisted.throughOffsetMs, completedThrough);
+    assert.equal(persisted.throughOffsetMs, checkpoint.throughOffsetMs);
     assert.ok(persisted.guardedResume);
     assert.ok(persisted.guardedResume.startOffsetMs >= 0);
-    assert.ok(persisted.guardedResume.startOffsetMs <= completedThrough);
+    assert.ok(persisted.guardedResume.startOffsetMs <= checkpoint.throughOffsetMs);
     assert.ok(!("endOffsetMs" in persisted.guardedResume));
-    assert.equal(persisted.samples.length, 2);
     assert.deepEqual(persisted.responseSummary, {
       successful: 1,
       unsuccessful: 1,
@@ -1632,26 +2497,23 @@ test(
       unsuccessfulAfterLastSuccess: 1,
       maxSuccessfulResponseIntervalMs: null,
     });
-    assert.deepEqual(persisted.samples.slice(0, completedPrefix.length), completedPrefix);
-    assert.equal(persisted.samples[0]?.phase, "before");
-    assert.equal(persisted.samples[0]?.outcome, "ok");
-    assert.ok(!("requestId" in persisted.samples[0]));
-    assert.ok(persisted.samples.length >= 2);
-    assert.ok(
-      persisted.samples
-        .slice(1)
-        .every(({ phase, outcome }) => phase === "during" && outcome === "http-error"),
-    );
+    assert.deepEqual(persisted.samples, checkpoint.samples);
+    assert.deepEqual(sampleResults(persisted), [
+      ["before", "ok", 200],
+      ["during", "http-error", 503],
+    ]);
+    assert.ok(persisted.samples[0] && !("requestId" in persisted.samples[0]));
     assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
     await assert.rejects(stat(completed), { code: "ENOENT" });
     assert.ok(!retained.includes(key));
     assert.ok(!retained.includes(privateBytes));
-  },
+  }),
 );
 
 test("upgrade availability preserves action and evidence-write failures", async (t) => {
   const tls = await harnessTlsFixture(t);
   const key = `fixture-service-key-${randomUUID()}`;
+  const installationId = "original-installation";
   // Even matching IDs must have the controller-generated UUIDv4 shape.
   const malformedId = "req_00000000-0000-1000-8000-000000000000";
   const validId = `req_${randomUUID()}`;
@@ -1660,36 +2522,26 @@ test("upgrade availability preserves action and evidence-write failures", async 
   const server = createServer(tls, (_incoming, response) => {
     response.setHeader("x-request-id", requestId);
     response.setHeader("x-oce-rehearsal-upstream-reused", reuseHeader);
-    response.end(JSON.stringify({ data: { id: "original-installation" }, meta: { requestId } }));
+    response.end(JSON.stringify({ data: { id: installationId }, meta: { requestId } }));
   });
   const port = await listen(t, server);
-  const request = createProductionTuiRequest({
-    baseURL: `https://localhost:${port}`,
-    ca: tls.caBundle,
-    serviceKey: () => key,
-    secrets: [key],
-  });
-  const directory = await mkdtemp(join(tmpdir(), "oce-availability-errors-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const request = rehearsalRequest(port, tls.caBundle, key);
+  const directory = await temporaryDirectory(t, "oce-availability-errors-");
+  const measure = measureUpgradeAvailability.bind(null, request, installationId, directory);
   const upgradeFailure = new Error("upgrade fixture failed");
   const recordFailure = new Error("evidence write failed");
+  const failRecord = () => Promise.reject(recordFailure);
   let recorded = false;
   // A synchronous action failure must still get a final observation. If the
   // recorder also fails, preserve the original failure as the primary cause.
   await assert.rejects(
-    measureUpgradeAvailability(
-      request,
-      "original-installation",
-      directory,
+    measure(
       () => {
         throw upgradeFailure;
       },
       async (details) => {
         recorded = true;
-        const evidence = details as {
-          upgradeSucceeded: boolean;
-          samples: { phase: string; outcome: string }[];
-        };
+        const evidence = details as AvailabilitySnapshot;
         assert.equal(evidence.upgradeSucceeded, false);
         assert.equal(evidence.samples.at(-1)?.phase, "after");
         assert.equal(evidence.samples.at(-1)?.outcome, "ok");
@@ -1705,17 +2557,18 @@ test("upgrade availability preserves action and evidence-write failures", async 
   );
   assert.equal(recorded, true);
   const snapshotPath = join(directory, "forward-api-availability.json");
-  const failedSnapshot = JSON.parse(await readFile(snapshotPath, "utf8"));
+  const failedSnapshot = await readAvailability(snapshotPath);
   assert.ok(!("guardedResume" in failedSnapshot));
   assert.ok(!JSON.stringify(failedSnapshot).includes(malformedId));
-  assert.ok(failedSnapshot.samples.every((sample: object) => !("upstreamSocketReused" in sample)));
+  assert.ok(failedSnapshot.samples.every((sample) => !("upstreamSocketReused" in sample)));
   assert.equal(failedSnapshot.upgradeSucceeded, false);
   assert.equal(failedSnapshot.complete, true);
+  assert.ok(failedSnapshot.cadence);
   assert.equal(failedSnapshot.cadence.complete, true);
   assert.equal(failedSnapshot.cadence.probedSlots, 0);
   assert.equal(failedSnapshot.cadence.unprobedSlots, failedSnapshot.cadence.scheduledSlots);
   assert.deepEqual(
-    failedSnapshot.samples.map((sample: { scheduledSlot: number | null }) => sample.scheduledSlot),
+    failedSnapshot.samples.map(({ scheduledSlot }) => scheduledSlot),
     [null, null],
   );
   assert.equal(failedSnapshot.samples.at(-1)?.outcome, "ok");
@@ -1728,17 +2581,15 @@ test("upgrade availability preserves action and evidence-write failures", async 
     await assert.rejects(
       measureUpgradeAvailability(
         request,
-        "original-installation",
+        installationId,
         unavailableDirectory,
         async () => {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          await delay(100);
           if (!succeeded) {
             throw upgradeFailure;
           }
         },
-        async () => {
-          throw recordFailure;
-        },
+        failRecord,
       ),
       (error: unknown) => {
         assert.ok(error instanceof AggregateError);
@@ -1758,47 +2609,80 @@ test("upgrade availability preserves action and evidence-write failures", async 
   requestId = validId;
   reuseHeader = "0";
   await assert.rejects(
-    measureUpgradeAvailability(
-      request,
-      "original-installation",
-      directory,
-      async () => {
-        throw upgradeFailure;
-      },
+    measure(
+      () => Promise.reject(upgradeFailure),
       async () => {},
     ),
     (error: unknown) => error === upgradeFailure,
   );
-  const freshSocketSnapshot = JSON.parse(await readFile(snapshotPath, "utf8"));
-  assert.equal(freshSocketSnapshot.samples[0]?.requestId, validId);
-  assert.equal(freshSocketSnapshot.samples[0]?.upstreamSocketReused, false);
+  const [fresh] = (await readAvailability(snapshotPath)).samples;
+  assert.equal(fresh?.requestId, validId);
+  assert.equal(fresh?.upstreamSocketReused, false);
 
   reuseHeader = "true";
   await assert.rejects(
-    measureUpgradeAvailability(
-      request,
-      "original-installation",
-      directory,
-      async () => "complete",
-      async () => {
-        throw recordFailure;
-      },
-    ),
-    (error: unknown) => error === recordFailure,
+    measure(async () => "complete", failRecord),
+    (error) => error === recordFailure,
   );
-  const malformedHeaderSnapshot = JSON.parse(await readFile(snapshotPath, "utf8"));
-  assert.equal(malformedHeaderSnapshot.samples[0]?.requestId, validId);
-  assert.ok(!("upstreamSocketReused" in malformedHeaderSnapshot.samples[0]));
+  const [malformed] = (await readAvailability(snapshotPath)).samples;
+  assert.ok(malformed);
+  assert.equal(malformed.requestId, validId);
+  assert.ok(!("upstreamSocketReused" in malformed));
 });
+
+// A group leader must publish its PID before starting work. Creating the entry
+// and removing its empty parent compete atomically. Either cleanup sees the PID
+// or the late child fails to publish and exits before it can start work.
+function publishPid(path: string) {
+  return `fs.mkdirSync(${JSON.stringify(path + "/")} + process.pid);`;
+}
+
+async function ownCommandGroups(t: CleanupRegistrar, paths: string[]) {
+  for (const path of paths.toReversed()) {
+    await mkdir(path);
+    t.after(async () => {
+      try {
+        await rmdir(path);
+        return;
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ENOTEMPTY" && code !== "EEXIST") {
+          throw error;
+        }
+      }
+      const entries = await readdir(path);
+      assert.equal(entries.length, 1, "expected one rehearsal fixture PID");
+      killIfPresent(signalTarget(entries[0], "group"));
+    });
+  }
+}
+
+async function waitForStart(
+  t: RehearsalFixture,
+  description: string,
+  ready: () => Promise<boolean>,
+) {
+  await waitUntil(
+    description,
+    () => {
+      t.signal.throwIfAborted();
+      return ready();
+    },
+    { timeoutMs: 5_000, intervalMs: 25 },
+  );
+}
 
 test(
   "timed-out fixture commands reject success and terminate their subprocesses without exposing output",
   { timeout: 15_000 },
-  async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "oce-timeout-control-"));
+  withRehearsalFixture(async (t) => {
+    const directory = await temporaryDirectory(t, "oce-timeout-control-");
     const marker = `protected-${randomUUID()}`;
     const parentPID = join(directory, "parent-pid");
-    const descendantPID = join(directory, "descendant-pid");
+    await using commands = new AsyncDisposableStack();
+    // runFixtureCommand starts a process group. The descendant inherits it,
+    // even if it stalls before executing its first line.
+    await ownCommandGroups(rehearsalFixture(t, commands), [parentPID]);
     const ready = join(directory, "ready");
     const terminated = join(directory, "terminated");
     const heartbeat = join(directory, "heartbeat");
@@ -1811,16 +2695,16 @@ test(
     process.send("ready");
     setInterval(() => fs.writeFileSync(${JSON.stringify(heartbeat)}, String(++beats)), 100);
   `;
+    t.signal.throwIfAborted();
     await writeFile(
       script,
       `
     const fs = require("node:fs");
     const { spawn } = require("node:child_process");
-    fs.writeFileSync(${JSON.stringify(parentPID)}, String(process.pid));
+    ${publishPid(parentPID)}
     const child = spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], {
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
-    fs.writeFileSync(${JSON.stringify(descendantPID)}, String(child.pid));
     child.on("message", () => fs.writeFileSync(${JSON.stringify(ready)}, "ready"));
     process.stdout.write(${JSON.stringify(marker)});
     process.stderr.write(${JSON.stringify(marker)});
@@ -1830,23 +2714,8 @@ test(
     });
   `,
     );
-    // Always dispose the real descendant, including when running against the buggy helper.
-    t.after(async () => {
-      try {
-        for (const path of [parentPID, descendantPID]) {
-          try {
-            process.kill(Number(await readFile(path, "utf8")), "SIGKILL");
-          } catch (error) {
-            if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-              throw error;
-            }
-          }
-        }
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    });
-    await assert.rejects(
+    t.signal.throwIfAborted();
+    const checkTimeout = assert.rejects(
       runFixtureCommand(process.execPath, [script], { timeout: 2_000, protectedInput: true }),
       (error: Error) => {
         assert.match(error.message, /timed out during a protected fixture operation/u);
@@ -1854,62 +2723,50 @@ test(
         return true;
       },
     );
+    // Cancellation must reach the PID cleanup even if the command timer breaks.
+    // The inner scope stops the processes before the outer scope joins the command.
+    t.after(async () => {
+      if (t.signal.aborted) {
+        await checkTimeout;
+      }
+    });
+    await waitWhileActive(t.signal, checkTimeout);
     assert.equal(await readFile(ready, "utf8"), "ready");
     assert.equal(await readFile(terminated, "utf8"), "handled termination");
     // The parent exits zero on SIGTERM, but its descendant ignores termination and
     // would mutate fixture state unless the helper kills the entire owned group.
     const finalHeartbeat = await readFile(heartbeat, "utf8");
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await delay(1_200, undefined, { signal: t.signal });
     assert.equal(await readFile(heartbeat, "utf8"), finalHeartbeat);
-  },
+  }),
 );
 
 test(
   "interrupted rehearsal runners stop concurrent command groups before exiting",
   { timeout: 45_000 },
-  async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "oce-interruption-control-"));
-    const runners: import("node:child_process").ChildProcess[] = [];
-    const childPIDs: string[] = [];
-    const { spawn } = await import("node:child_process");
-    t.after(async () => {
-      for (const runner of runners) {
-        try {
-          process.kill(-runner.pid!, "SIGKILL");
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
-            throw error;
-          }
-        }
-      }
-      for (const path of childPIDs) {
-        try {
-          process.kill(-Number(await readFile(path, "utf8")), "SIGKILL");
-        } catch (error) {
-          if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-            throw error;
-          }
-        }
-      }
-      await rm(directory, { recursive: true, force: true });
-    });
+  withRehearsalFixture(async (t) => {
+    const directory = await temporaryDirectory(t, "oce-interruption-control-");
     for (const mode of ["test", "process", "once", "mixed"] as const) {
       const signals = mode === "mixed" ? (["SIGINT"] as const) : (["SIGINT", "SIGTERM"] as const);
       for (const signal of signals) {
+        // Release each case after its late-write checks instead of retaining old
+        // process group IDs for the rest of the signal matrix.
+        await using cleanup = new AsyncDisposableStack();
+        const group = rehearsalFixture(t, cleanup);
         const fixture = join(directory, `${mode}-${signal}.test.mjs`);
-        const markers = [0, 1].map((index) => join(directory, `${mode}-${signal}-${index}-late`));
-        const continued = [0, 1].map((index) =>
-          join(directory, `${mode}-${signal}-${index}-continued`),
-        );
-        const ready = [0, 1].map((index) => join(directory, `${mode}-${signal}-${index}-pid`));
-        childPIDs.push(...ready);
-        const scripts = markers.map(
-          (marker, index) => `
+        const commands = [0, 1].map((index) => {
+          const path = join(directory, `${mode}-${signal}-${index}`);
+          return { pid: `${path}-pid`, late: `${path}-late`, continued: `${path}-continued` };
+        });
+        const ready = commands.map(({ pid }) => pid);
+        await ownCommandGroups(group, ready);
+        const scripts = commands.map(
+          ({ pid, late }, index) => `
       const fs = require("node:fs");
       process.on("SIGINT", () => { ${index === 0 ? "process.exit(0);" : ""} });
       process.on("SIGTERM", () => { ${index === 0 ? "process.exit(0);" : ""} });
-      fs.writeFileSync(${JSON.stringify(ready[index])}, String(process.pid));
-      setTimeout(() => fs.writeFileSync(${JSON.stringify(marker)}, "orphaned command"), 1800);
+      ${publishPid(pid)}
+      setTimeout(() => fs.writeFileSync(${JSON.stringify(late)}, "orphaned command"), 1800);
       setInterval(() => {}, 1000);
     `,
         );
@@ -1920,60 +2777,32 @@ test(
             await run().catch(() => {});`,
           mixed: 'process.on("SIGINT", () => {}); await run().catch(() => {});',
         }[mode];
-        await writeFile(
-          fixture,
-          `
+        const source = `
       import test from "node:test";
       import { writeFileSync } from "node:fs";
-      import { runFixtureCommand } from ${JSON.stringify(new URL("../helpers/production-rehearsal-custody.ts", import.meta.url).href)};
-      const continued = ${JSON.stringify(continued)};
+      import { runFixtureCommand } from ${fixtureModule("production-rehearsal-custody")};
+      const continued = ${JSON.stringify(commands.map(({ continued }) => continued))};
       const run = () => Promise.all(${JSON.stringify(scripts)}.map((script, index) =>
         runFixtureCommand(process.execPath, ["-e", script], { timeout: 10000 })
           .then(() => writeFileSync(continued[index], "advanced after interruption"))));
       ${execution}
-    `,
-        );
-        const env = { ...process.env };
-        delete env.NODE_TEST_CONTEXT;
-        const runner = spawn(process.execPath, mode === "test" ? ["--test", fixture] : [fixture], {
-          detached: true,
-          stdio: "ignore",
-          env,
+    `;
+        const flags = mode === "test" ? ["--test"] : [];
+        const runner = await startRunner(group, fixture, source, "group", flags);
+        await waitForStart(group, "both real command processes to start", async () => {
+          const markers = await Promise.all(ready.map((path) => readdir(path)));
+          return markers.every((entries) => entries.length === 1);
         });
-        runners.push(runner);
-        const closed = new Promise<{
-          code: number | null;
-          signal: NodeJS.Signals | null;
-        }>((resolve, reject) => {
-          runner.once("error", reject);
-          runner.once("close", (code, signal) => resolve({ code, signal }));
-        });
-        const deadline = Date.now() + 5000;
-        while (
-          !(
-            await Promise.all(
-              ready.map((path) =>
-                stat(path).then(
-                  () => true,
-                  () => false,
-                ),
-              ),
-            )
-          ).every(Boolean)
-        ) {
-          assert.ok(Date.now() < deadline, "real command processes did not start");
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
         // Deliver the same process-group signal as a terminal interrupt. One command
         // exits zero and the other ignores it; neither may advance the rehearsal.
-        process.kill(-runner.pid!, signal);
+        runner.signal(signal);
         if (mode === "mixed") {
           // A second terminating signal must retain its default disposition even
           // while the handled first signal's command cleanup is still running.
-          await new Promise((resolve) => setTimeout(resolve, 100));
-          process.kill(-runner.pid!, "SIGTERM");
+          await delay(100, undefined, { signal: t.signal });
+          runner.signal("SIGTERM");
         }
-        const result = await closed;
+        const result = await runner.wait();
         const expectedExit = {
           test: { code: 1, signal: null },
           process: { code: null, signal },
@@ -1981,60 +2810,37 @@ test(
           mixed: { code: null, signal: "SIGTERM" },
         }[mode];
         assert.deepEqual(result, expectedExit);
-        await new Promise((resolve) => setTimeout(resolve, 2200));
-        for (const marker of [...markers, ...continued]) {
-          await assert.rejects(stat(marker), { code: "ENOENT" });
+        await delay(2_200, undefined, { signal: t.signal });
+        for (const { late, continued } of commands) {
+          await assert.rejects(stat(late), { code: "ENOENT" });
+          await assert.rejects(stat(continued), { code: "ENOENT" });
         }
       }
     }
-  },
+  }),
 );
 
 test(
   "interrupted commands close local pipes without killing a separate-session holder",
   { timeout: 15_000 },
-  async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "oce-held-pipe-control-"));
+  withRehearsalFixture(async (t) => {
+    const directory = await temporaryDirectory(t, "oce-held-pipe-control-");
     const commandPID = join(directory, "command-pid");
     const holderPID = join(directory, "holder-pid");
     const heartbeat = join(directory, "heartbeat");
     const receipt = join(directory, "receipt");
-    const fixture = join(directory, "runner.mjs");
-    const { spawn } = await import("node:child_process");
-    t.after(async () => {
-      try {
-        if (runner?.pid) {
-          try {
-            process.kill(-runner.pid, "SIGKILL");
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
-              throw error;
-            }
-          }
-        }
-        for (const path of [commandPID, holderPID]) {
-          try {
-            process.kill(-Number(await readFile(path, "utf8")), "SIGKILL");
-          } catch (error) {
-            if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-              throw error;
-            }
-          }
-        }
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    });
+    await ownCommandGroups(t, [commandPID, holderPID]);
     const holder = `
     const fs = require("node:fs");
     let beats = 0;
-    fs.writeFileSync(${JSON.stringify(holderPID)}, String(process.pid));
+    ${publishPid(holderPID)}
     fs.writeFileSync(${JSON.stringify(heartbeat)}, String(beats));
     setInterval(() => fs.writeFileSync(${JSON.stringify(heartbeat)}, String(++beats)), 100);
     setTimeout(() => process.exit(0), 6000);
   `;
     const command = `
-    require("node:fs").writeFileSync(${JSON.stringify(commandPID)}, String(process.pid));
+    const fs = require("node:fs");
+    ${publishPid(commandPID)}
     const { spawn } = require("node:child_process");
     spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], {
       detached: true,
@@ -2043,11 +2849,9 @@ test(
     process.on("SIGTERM", () => process.exit(0));
     setInterval(() => {}, 1000);
   `;
-    await writeFile(
-      fixture,
-      `
+    const source = `
     import { writeFileSync } from "node:fs";
-    import { runFixtureCommand } from ${JSON.stringify(new URL("../helpers/production-rehearsal-custody.ts", import.meta.url).href)};
+    import { runFixtureCommand } from ${fixtureModule("production-rehearsal-custody")};
     process.on("SIGTERM", () => {});
     try {
       await runFixtureCommand(process.execPath, ["-e", ${JSON.stringify(command)}], { timeout: 60000 });
@@ -2055,40 +2859,14 @@ test(
     } catch (error) {
       writeFileSync(${JSON.stringify(receipt)}, error.message);
     }
-  `,
+  `;
+    const runner = await startRunner(t, join(directory, "runner.mjs"), source, "group");
+    await waitForStart(t, "the separate-session holder to start", async () =>
+      (await readdir(directory)).includes("heartbeat"),
     );
-    const env = { ...process.env };
-    delete env.NODE_TEST_CONTEXT;
-    const runner = spawn(process.execPath, [fixture], {
-      detached: true,
-      stdio: "ignore",
-      env,
-    });
-    const closed = new Promise<{
-      code: number | null;
-      signal: NodeJS.Signals | null;
-    }>((resolve, reject) => {
-      runner!.once("error", reject);
-      runner!.once("close", (code, signal) => resolve({ code, signal }));
-    });
-    const deadline = Date.now() + 5000;
-    while (
-      !(await readFile(heartbeat).then(
-        () => true,
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") {
-            throw error;
-          }
-          return false;
-        },
-      ))
-    ) {
-      assert.ok(Date.now() < deadline, "the separate-session holder did not start");
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
     const interruptedAt = Date.now();
-    process.kill(-runner.pid!, "SIGTERM");
-    assert.deepEqual(await closed, { code: 0, signal: null });
+    runner.signal("SIGTERM");
+    assert.deepEqual(await runner.wait(), { code: 0, signal: null });
     assert.ok(
       Date.now() - interruptedAt < 4000,
       "interruption waited for an unrelated session's output pipe",
@@ -2097,10 +2875,29 @@ test(
     // The helper may close its own pipe ends, but only this test owns the detached
     // holder. A continuing heartbeat proves it was not killed or merely left a zombie.
     const before = Number(await readFile(heartbeat, "utf8"));
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await delay(250, undefined, { signal: t.signal });
     assert.ok(Number(await readFile(heartbeat, "utf8")) > before);
-  },
+  }),
 );
+
+test("bounded fixture stdout counts bytes across writes and never returns an oversized prefix", async () => {
+  const value = "private-output-€";
+  const script = `
+    const bytes = Buffer.from(${JSON.stringify(value)});
+    process.stdout.write(bytes.subarray(0, -1));
+    setTimeout(() => process.stdout.end(bytes.subarray(-1)), 50);
+  `;
+  const read = (maxStdoutBytes: number) =>
+    runFixtureCommand(process.execPath, ["-e", script], { protectedInput: true, maxStdoutBytes });
+  assert.equal(await read(Buffer.byteLength(value)), value);
+  await assert.rejects(read(Buffer.byteLength(value) - 1), (error) => {
+    assert.ok(error instanceof FixtureCommandError);
+    assert.ok(error.settled);
+    assert.equal(error.outcome.exitCode, 0);
+    assert.doesNotMatch(error.message, /private-output/u);
+    return true;
+  });
+});
 
 test("fixture command reports independently signalled child as unsettled", async () => {
   await assert.rejects(

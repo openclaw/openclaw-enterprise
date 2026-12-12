@@ -37,6 +37,10 @@ export function grantRefusal(cause: unknown) {
   );
 }
 
+export function confirmationAgentId(id: string, agentId: string) {
+  return element("p", { id }, "Agent ID: ", element("span", { className: "resource-id" }, agentId));
+}
+
 // Agent list and detail use the same confirmation and explain which resources deletion keeps.
 export const STOP_CONFIRMATION =
   "This interrupts the current runtime gateway and ends any reply in progress; open chats can keep showing it as responding. Configuration, versions, Credentials, and workspace data are retained. Deploy a new version to start the Agent again.";
@@ -104,13 +108,12 @@ export const DELETE_CONFIRMATION =
 // opening or copying one must never delete a resource or confirm the Agent deletion.
 export function keptResources(agent: AgentRead) {
   const auth = "harnessAuth" in agent ? agent.harnessAuth : null;
-  const source = auth && "source" in auth ? auth.source : undefined;
-  const secret = source?.kind === "secret" ? source : null;
+  const modelSourceId = auth?.method === "credential_source" ? auth.sourceId : undefined;
   const summary = element(
     "p",
     { id: "agent-delete-confirm-kept" },
-    secret
-      ? "The Configuration and model credential Secret stay in this Namespace."
+    modelSourceId
+      ? "The Configuration and model Credential Source stay in this Namespace."
       : "The Configuration stays in this Namespace.",
   );
   const copyState: CleanupCopyState = { current: null };
@@ -121,12 +124,14 @@ export function keptResources(agent: AgentRead) {
     element(
       "p",
       {},
-      secret
+      modelSourceId
         ? "Delete these resources only after confirming that nothing else uses them."
         : "Delete this Configuration only after confirming that nothing else uses it.",
     ),
     cleanupCommand("Configuration", agent.namespaceId, agent.configurationId, copyState),
-    secret ? cleanupCommand("Secret", secret.namespaceId, secret.id, copyState) : null,
+    modelSourceId
+      ? cleanupCommand("Credential Source", agent.namespaceId, modelSourceId, copyState)
+      : null,
   );
   return { summary, commands };
 }
@@ -141,12 +146,13 @@ interface CleanupCopyState {
 }
 
 function cleanupCommand(
-  kind: "Configuration" | "Secret",
+  kind: "Configuration" | "Credential Source",
   namespaceId: string,
   id: string,
   copyState: CleanupCopyState,
 ) {
-  const text = `occ --namespace ${namespaceId} ${kind.toLowerCase()} delete ${id}`;
+  const resource = kind === "Configuration" ? "configuration" : "credential-source";
+  const text = `occ --namespace ${namespaceId} ${resource} delete ${id}`;
   const command = element("code", {}, text);
   const feedback = element("span", { className: "muted", role: "status" });
   const copy = button(

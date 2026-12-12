@@ -1,7 +1,10 @@
 import type {
   ChannelCredentialReader,
+  ChannelDirectoryLookupInput,
   ChannelDirectoryResult,
   ChannelDriver,
+  ErrorDetail,
+  JSONSchema,
   NetworkDestinationRule,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -11,7 +14,7 @@ import {
   slackAccountTargets,
   wholeEnvironmentReferenceName,
 } from "@openclaw-enterprise/occ";
-import { asRecord, readCappedBody } from "@openclaw-enterprise/utils";
+import { asRecord, deepFreeze, readCappedBody } from "@openclaw-enterprise/utils";
 import { isIP } from "node:net";
 import { fetch as undiciFetch, ProxyAgent, type Response as UndiciResponse } from "undici";
 
@@ -20,12 +23,20 @@ const PAGE_SIZE = 100;
 const SEARCH_PAGES = 3;
 const REQUEST_TIMEOUT_MS = 8_000;
 const INFO_BATCH_SIZE = 5;
+const SLACK_APP_TOKEN = /^xapp-/;
+const SLACK_BOT_TOKEN = /^xoxb-/;
 const PROXY_ENDPOINT =
   /^https?:\/\/((?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}):([1-9][0-9]{0,4})$/;
 const MANAGED_SERVICE_PROXY_ENDPOINT =
   /^https?:\/\/([a-z]([-a-z0-9]*[a-z0-9])?\.[a-z0-9]([-a-z0-9]*[a-z0-9])?\.svc):([1-9][0-9]{0,4})$/;
 
 type SlackRecord = Record<string, unknown>;
+
+const SLACK_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
+  type: "object",
+  additionalProperties: false,
+  properties: {},
+});
 
 /** Provider calls require the separate managed OCC channel-egress listener. */
 export class SlackRouteNotConfiguredError extends ResourceStateConflictError {
@@ -112,6 +123,23 @@ export class SlackChannelDriver implements ChannelDriver {
   readonly capability = "channel" as const;
   readonly id = "slack-channel";
   readonly implementation = "occ/slack-channel";
+
+  /** `drivers.channel[].configuration` for `slack-channel` has no settings. */
+  static readonly configurationSchema: JSONSchema = deepFreeze({
+    type: "object",
+    additionalProperties: false,
+    properties: {},
+  });
+
+  static validateConfiguration(): readonly ErrorDetail[] {
+    return [];
+  }
+
+  /** Slack lookups need only the bot token, so `context` accepts no fields. */
+  directoryContextSchema(): JSONSchema {
+    return SLACK_DIRECTORY_CONTEXT_SCHEMA;
+  }
+
   private readonly request: typeof fetch;
   private readonly proxy?: ProxyAgent;
   // Production never falls back to direct provider access.
@@ -207,7 +235,7 @@ export class SlackChannelDriver implements ChannelDriver {
           throw new ChannelCredentialError("binding_required", field);
         }
         await withSecret(ref.id, field, async (value) => {
-          if (!(role === "appToken" ? /^xapp-/ : /^xoxb-/).test(value)) {
+          if (!(role === "appToken" ? SLACK_APP_TOKEN : SLACK_BOT_TOKEN).test(value)) {
             throw new ChannelCredentialError("role_mismatch", field);
           }
           // There is no app-token auth.test equivalent. Do not open a Socket Mode consumer.
@@ -334,15 +362,12 @@ export class SlackChannelDriver implements ChannelDriver {
   }
 
   async lookupDirectory(
-    input: {
-      readonly token: string;
-      readonly kind: "users" | "channels";
-      readonly query?: string;
-      readonly cursor?: string;
-      readonly ids?: readonly string[];
-    },
+    input: ChannelDirectoryLookupInput,
     signal?: AbortSignal,
   ): Promise<ChannelDirectoryResult> {
+    if (!SLACK_BOT_TOKEN.test(input.token)) {
+      throw new ChannelDirectoryError("credentials_rejected");
+    }
     const auth = await this.call("auth.test", input.token, new URLSearchParams(), signal);
     if (!/^B[A-Z0-9]+$/.test(boundedString(auth.bot_id, 32) ?? "")) {
       throw new ChannelDirectoryError("credentials_rejected");

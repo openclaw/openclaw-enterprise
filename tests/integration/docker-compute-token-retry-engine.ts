@@ -44,7 +44,10 @@ const containerInspections = Type.Array(containerInspection);
 const createdContainer = Type.Object({ Id: containerId });
 type Container = Type.Static<typeof containerInspection>;
 
-export async function docker(args: readonly [string, ...string[]], { timeoutMs = 120_000 } = {}) {
+export async function docker(
+  args: readonly [string, ...string[]],
+  { timeoutMs = 120_000, killSignal }: { timeoutMs?: number; killSignal?: "SIGKILL" } = {},
+) {
   const env = { ...process.env };
   for (const name of [
     "DOCKER_CONTEXT",
@@ -59,6 +62,7 @@ export async function docker(args: readonly [string, ...string[]], { timeoutMs =
     return await execute("docker", ["--host", `unix://${socketPath}`, ...args], {
       env,
       timeout: timeoutMs,
+      ...(killSignal === undefined ? {} : { killSignal }),
       maxBuffer: maxResponseBytes,
     });
   } catch {

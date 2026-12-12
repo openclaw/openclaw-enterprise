@@ -7,7 +7,7 @@ import type {
   OpenShellGatewayClientOptions,
   OpenShellSandboxDeleteRequest,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { kubectlForwardPortParser } from "./kubectl-forward-port.ts";
 import { ownPortForward } from "./port-forward-cleanup.ts";
 
@@ -27,9 +27,12 @@ interface PolicyReadback {
   readonly checkPolicy: (sandbox: OpenShellSandboxResponse) => void;
 }
 
-async function waitForForwardPort(output: Readable, signal: AbortSignal): Promise<number> {
+async function waitForForwardPort(
+  output: Readable,
+  signal: AbortSignal,
+): Promise<number | undefined> {
   signal.throwIfAborted();
-  const { promise, resolve, reject } = Promise.withResolvers<number>();
+  const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
   const abort = addAbortListener(signal, () => reject(signal.reason));
   const readPort = kubectlForwardPortParser();
   const onData = (chunk: Buffer) => {
@@ -38,12 +41,20 @@ async function waitForForwardPort(output: Readable, signal: AbortSignal): Promis
       resolve(port);
     }
   };
+  const onOutputEnd = () => resolve(undefined);
+  output.once("end", onOutputEnd);
+  output.once("close", onOutputEnd);
   output.on("data", onData);
+  if (output.readableEnded || output.destroyed) {
+    onOutputEnd();
+  }
   try {
     return await promise;
   } finally {
     abort[Symbol.dispose]();
     output.off("data", onData);
+    output.off("end", onOutputEnd);
+    output.off("close", onOutputEnd);
     output.resume();
   }
 }
@@ -100,6 +111,9 @@ export async function verifyFirstAgentSandboxPolicy({
   let timer: ReturnType<typeof setTimeout> | undefined;
   let client: GatewayClient | undefined;
   let pendingRead: Promise<OpenShellSandboxResponse | undefined> | undefined;
+  const endedBeforePort = new Error(
+    "The owned OpenShell policy port-forward output ended before announcing a port",
+  );
   const failures: unknown[] = [];
   try {
     setupSignal.throwIfAborted();
@@ -117,6 +131,9 @@ export async function verifyFirstAgentSandboxPolicy({
 
     const port = await waitForForwardPort(forward.stdout, signal);
     checkActive();
+    if (port === undefined) {
+      throw endedBeforePort;
+    }
     const gateway = createClient({
       ...(identity ?? { auth: { mode: "unauthenticated" } }),
       endpoint: `${identity === undefined ? "http" : "https"}://127.0.0.1:${port}`,
@@ -183,6 +200,11 @@ export async function verifyFirstAgentSandboxPolicy({
       forward.off("exit", onExit);
       forward.stdout.off("error", onOutputError);
     }
+  }
+  // EOF can precede the child's exit event. After bounded cleanup, keep a real
+  // exit status, but do not report our own shutdown signal as the startup failure.
+  if (failures[0] === endedBeforePort && forward.exitCode !== null) {
+    failures[0] = forwardFailure.signal.reason;
   }
   if (failures.length > 1) {
     throw new AggregateError(failures, "OpenShell Sandbox policy readback and cleanup failed", {

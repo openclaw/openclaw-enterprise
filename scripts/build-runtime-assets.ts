@@ -2,16 +2,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cp,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  readlink,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+} from "node:fs";
+import { cp, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readOpenclawSource } from "./lib/openclaw-source.ts";
@@ -31,35 +31,31 @@ type RuntimeAsset =
 const appliedPatches: readonly AppliedPatch[] = [
   {
     file: "openclaw-codex-read-only-paths.patch",
-    sha256: "f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc",
+    sha256: "c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f",
     field: "openclawBridgePatchSha256",
   },
   {
     file: "openclaw-codex-full-access-profile.patch",
-    sha256: "a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7",
+    sha256: "dd689c8b85a2ac6a86cb1cfb4673acc74a9cc47e5cad1364a82dcca0d2daaf96",
   },
   {
     file: "stock-codex-0.164.0-dependency-pin.patch",
-    sha256: "cb1ff6b003dbe385fc2938b6cc46ba7fc0f91d4954eaad5b591ff29384df0197",
-  },
-  {
-    file: "openclaw-terminated-gateway-namespace.patch",
-    sha256: "09a448c28e306410dbb3d1ae002620ec4c46f11487893c107e7bebce38e55cb5",
-  },
-  {
-    file: "openclaw-google-worker-placeholder.patch",
-    sha256: "cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38",
+    sha256: "326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40",
   },
   {
     file: "openclaw-node-setup-renewal.patch",
-    sha256: "1cba704e3888ff7764d62613b0bbb4918ceccb66352a1fc2baf31d72ec8d0df6",
+    sha256: "662edc22137d8d67360de9c9e4bc28e16138269d45c07cd8d5c336572df738f3",
   },
   {
     file: "openclaw-planned-completion.patch",
-    sha256: "402c51bf4d3f815aea7be1116af08b9170214040d0c66599f0713963fdff8c15",
+    sha256: "4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef",
+  },
+  {
+    file: "openclaw-http-chat-input.patch",
+    sha256: "5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154",
   },
 ];
-const runtimePaths = [
+const runtimePaths = new Set([
   "dist",
   "node_modules",
   "package.json",
@@ -67,32 +63,13 @@ const runtimePaths = [
   "pnpm-workspace.yaml",
   "patches",
   "scripts",
-  "node-version.mjs",
-  "node-sqlite.mjs",
-  "node-sqlite-capabilities.mjs",
-  "runtime-process-bootstrap.generated.mjs",
-  "runtime-process-scripts.generated.mjs",
-  "standalone-runtime-profile.mjs",
-  "node-runtime-update.mjs",
-  "node-runtime-recovery.mjs",
-  "node-runtime-env.mjs",
-  "cli-invocation.mjs",
-  "cli-parent-lifetime.mjs",
-  "cli-root-options.mjs",
-  "gateway-prewarm.mjs",
-  "gateway-run-argv.mjs",
-  "gateway-shutdown-budget.mjs",
-  "node-host-launcher.mjs",
-  "node-compile-cache.mjs",
-  "worker-heap-flag.mjs",
-  "openclaw.mjs",
   "extensions",
   "skills",
   "docs",
   "LICENSE",
   "README.md",
   "THIRD_PARTY_NOTICES.md",
-];
+]);
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const codexPlatformByArchitecture = {
   x64: {
@@ -206,11 +183,18 @@ async function writeRuntimeInventory(
   { pruneSourceAssets = false } = {},
 ): Promise<string> {
   const inventory: RuntimeAsset[] = [];
-  async function walk(relative = "") {
-    for (const name of (await readdir(join(root, relative))).sort()) {
+  function walk(relative = ""): void {
+    const entries = readdirSync(join(root, relative), { withFileTypes: true });
+    entries.sort((left, right) => {
+      if (left.name === right.name) {
+        return 0;
+      }
+      return left.name < right.name ? -1 : 1;
+    });
+    for (const entry of entries) {
+      const { name } = entry;
       const path = join(relative, name);
       const absolute = join(root, path);
-      const info = await lstat(absolute);
       const sourceAsset = path.startsWith("extensions/") || path.startsWith("docs/");
       if (
         pruneSourceAssets &&
@@ -219,24 +203,37 @@ async function writeRuntimeInventory(
           name === "__tests__" ||
           (path.startsWith("docs/") && /\.(?:png|jpe?g|webp)$/i.test(name)))
       ) {
-        await rm(absolute, { recursive: true });
-      } else if (info.isSymbolicLink()) {
-        inventory.push({ path, link: await readlink(absolute) });
-      } else if (info.isDirectory()) {
-        await walk(path);
-      } else if (info.isFile()) {
-        inventory.push({
-          path,
-          size: info.size,
-          mode: info.mode & 0o777,
-          sha256: hash(await readFile(absolute)),
-        });
+        rmSync(absolute, { recursive: true });
+      } else if (entry.isSymbolicLink()) {
+        inventory.push({ path, link: readlinkSync(absolute) });
+      } else if (entry.isDirectory()) {
+        walk(path);
+      } else if (entry.isFile()) {
+        // Refuse final-component symlinks and avoid blocking if a FIFO replaced the file.
+        const fd = openSync(
+          absolute,
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+        try {
+          const info = fstatSync(fd);
+          if (!info.isFile()) {
+            throw new Error(`Unsupported runtime asset: ${path}`);
+          }
+          inventory.push({
+            path,
+            size: info.size,
+            mode: info.mode & 0o777,
+            sha256: hash(readFileSync(fd)),
+          });
+        } finally {
+          closeSync(fd);
+        }
       } else {
         throw new Error(`Unsupported runtime asset: ${path}`);
       }
     }
   }
-  await walk();
+  walk();
   await mkdir(output, { recursive: true });
   const contents = `${JSON.stringify(inventory)}\n`;
   await writeFile(join(output, "contents.json"), contents);
@@ -375,10 +372,31 @@ async function packageRuntime(root: string, output: string, manifestPath: string
   if (process.env.GIT_COMMIT !== source.commit) {
     throw new Error("GIT_COMMIT must match the OpenClaw source manifest");
   }
+  const { files, packageManager } = await readJsonObject(join(root, "package.json"));
+  if (!Array.isArray(files)) {
+    throw new Error("Expected a files array in the OpenClaw package.json");
+  }
+  if (packageManager !== undefined && typeof packageManager !== "string") {
+    throw new Error("Expected a package manager name and version in package.json");
+  }
+  // Upstream declares its launcher modules in files. Add only literal root filenames.
+  const publishedModules = new Set(
+    files.filter(
+      (name: unknown): name is string =>
+        typeof name === "string" && name.endsWith(".mjs") && !/[^\w.-]/.test(name),
+    ),
+  );
+  const rootEntries = await readdir(root, { withFileTypes: true });
+  if (
+    !publishedModules.has("openclaw.mjs") ||
+    !rootEntries.some((entry) => entry.name === "openclaw.mjs" && entry.isFile())
+  ) {
+    throw new Error("Expected openclaw.mjs in the OpenClaw source root and package.json files");
+  }
   // Preserve runtime templates and help text; omit upstream development/QA trees.
-  for (const name of await readdir(root)) {
-    if (!runtimePaths.includes(name)) {
-      await rm(join(root, name), { recursive: true, force: true });
+  for (const entry of rootEntries) {
+    if (!runtimePaths.has(entry.name) && !(entry.isFile() && publishedModules.has(entry.name))) {
+      await rm(join(root, entry.name), { recursive: true, force: true });
     }
   }
   for (const name of ["assets", "images", ".generated", ".i18n", "refactor", "releases"]) {
@@ -386,10 +404,6 @@ async function packageRuntime(root: string, output: string, manifestPath: string
   }
   await pruneUnusedDependencies(root);
   const contents = await writeRuntimeInventory(root, output, { pruneSourceAssets: true });
-  const { packageManager } = await readJsonObject(join(root, "package.json"));
-  if (packageManager !== undefined && typeof packageManager !== "string") {
-    throw new Error("Expected a package manager name and version in package.json");
-  }
   await writeFile(
     join(output, "provenance.json"),
     `${JSON.stringify(

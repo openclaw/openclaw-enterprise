@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -264,6 +274,10 @@ function clusterRoleRules(objects: ChartResource[], name: string): RoleRule[] {
   return rules;
 }
 
+function isRouteRule({ resources = [] }: RoleRule): boolean {
+  return resources.some((resource) => resource === "httproutes");
+}
+
 function isLogRule({ resources = [] }: RoleRule): boolean {
   return resources.some((resource) => resource === "pods/log" || resource === "events");
 }
@@ -274,8 +288,8 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
     const gateway = productionGateway(rendered);
     const { name: gatewayName, namespace: gatewayNamespace } = gateway.metadata;
     assert.ok(gatewayNamespace, "Expected the release Gateway to have a namespace");
-    const listener = gatewayListener(gateway, "sandbox");
-    assert.equal(listener.hostname, "*.previews.example.test");
+    const listener = gatewayListener(gateway, "public");
+    assert.equal(listener.hostname, undefined);
     assert.equal(listener.port, 8443);
     assert.equal(listener.tls?.certificateRefs[0]?.name, "preview-wildcard");
     assert.equal(gatewayListener(gateway, "https").port, 443);
@@ -295,7 +309,7 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
       )
       .flatMap(({ ingress }) => ingress ?? [])
       .filter(({ ports }) => ports?.some(({ port }) => port === 8443));
-    assert.equal(publicRules.length, 1, "Expected one ingress rule for the sandbox listener");
+    assert.equal(publicRules.length, 1, "Expected one ingress rule for the public listener");
     const [publicRule] = publicRules;
     assert.ok(publicRule);
     assert.deepEqual(publicRule.from, [
@@ -305,37 +319,34 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
 
     function assertDomainRejected(domain: string, expected: RegExp): Promise<void> {
       return assert.rejects(
-        render({ ...sandboxValues, "gatewayRouting.sandbox.domain": domain }),
+        render({ ...sandboxValues, "gatewayRouting.public.domains[0].hostname": `*.${domain}` }),
         expected,
       );
     }
 
-    const invalidAgentDomainMessage =
-      /gatewayRouting\.sandbox\.domain must be a DNS hostname usable after an Agent label/;
-    await assertDomainRejected("127.1", invalidAgentDomainMessage);
-    await assertDomainRejected("api.0x10", invalidAgentDomainMessage);
-    await assertDomainRejected(
-      "api.123",
-      /gatewayRouting\.sandbox\.domain must be .*Agent label; use a DNS suffix/,
-    );
-    await assertDomainRejected("999.1.2.3", invalidAgentDomainMessage);
+    for (const domain of ["127.1", "api.0x10", "api.123", "999.1.2.3"]) {
+      await assertDomainRejected(
+        domain,
+        /must be a DNS hostname without a numeric or 0x last label/,
+      );
+    }
     for (const domain of ["example.invalid", "preview.example.invalid"]) {
       await assertDomainRejected(domain, /outside the OCE shared session cookie domain/);
     }
     await assert.rejects(
-      render({ ...sandboxValues, "gatewayRouting.sandbox.listenerPort": "10443" }),
+      render({ ...sandboxValues, "gatewayRouting.public.listenerPort": "10443" }),
       /distinct from private Envoy HTTPS/,
     );
     // The public listener binds in the unprivileged Envoy container.
     await assert.rejects(
-      render({ ...sandboxValues, "gatewayRouting.sandbox.listenerPort": "1023" }),
-      /gatewayRouting\.sandbox\.listenerPort must be an integer unprivileged port/,
+      render({ ...sandboxValues, "gatewayRouting.public.listenerPort": "1023" }),
+      /gatewayRouting\.public\.listenerPort must be an integer unprivileged port/,
     );
     const lowestListener = await renderObjects({
       ...sandboxValues,
-      "gatewayRouting.sandbox.listenerPort": "1024",
+      "gatewayRouting.public.listenerPort": "1024",
     });
-    assert.equal(gatewayListener(productionGateway(lowestListener), "sandbox").port, 1024);
+    assert.equal(gatewayListener(productionGateway(lowestListener), "public").port, 1024);
     // The sandbox route takes the port after the tenant Gateway port.
     await assert.rejects(
       render({ ...sandboxValues, "gatewayRouting.tenantGatewayPort": "65535" }),
@@ -356,12 +367,12 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
     assert.equal(`agent-${"0".repeat(32)}.${longestDomain}`.length, 253);
     const longest = await renderObjects({
       ...sandboxValues,
-      "gatewayRouting.sandbox.domain": longestDomain,
+      "gatewayRouting.public.domains[0].hostname": `*.${longestDomain}`,
     });
-    assert.equal(
-      gatewayListener(productionGateway(longest), "sandbox").hostname,
-      `*.${longestDomain}`,
+    const routing = deploymentEnvironment(longest, "worker").find(
+      ({ name }) => name === "OCC_CHART_GATEWAY_ROUTING",
     );
+    assert.ok(routing?.value?.includes(`*.${longestDomain}`));
     for (const domain of [
       "a..b.com",
       "example.com-",
@@ -383,7 +394,7 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
         "agentNativeAdmin.enabled": "false",
         "gatewayRouting.enabled": "false",
       }),
-      /sandbox requires gatewayRouting.enabled/,
+      /public.domains requires gatewayRouting.enabled/,
     );
   });
 }
@@ -413,6 +424,11 @@ export function registerNativeAdminAndRuntimeLogCases(
       );
       assert.ok(!workerEnvironment.some(({ name }) => name.startsWith("OCC_AGENT_NATIVE_ADMIN_")));
       assert.ok(!workerEnvironment.some(({ name }) => name === "OCC_AUTH_COOKIE_DOMAIN"));
+      // The API reads the Agent's route before it resolves browser access. Only the worker
+      // writes it, and the API gets no route access while browser access is disabled.
+      assert.deepEqual(clusterRoleRules(objects, "oce-openclaw-tenant-api").filter(isRouteRule), [
+        { apiGroups: ["gateway.networking.k8s.io"], resources: ["httproutes"], verbs: ["get"] },
+      ]);
       assert.deepEqual(
         apiEnvironment.filter(({ name }) => name === "OCC_GATEWAY_API_KEY_PATH"),
         [{ name: "OCC_GATEWAY_API_KEY_PATH", value: "/etc/openclaw/gateway-api-key/key" }],
@@ -460,6 +476,10 @@ export function registerNativeAdminAndRuntimeLogCases(
         ],
       );
       assert.ok(!disabledApiEnvironment.some(({ name }) => name === "OCC_AUTH_COOKIE_DOMAIN"));
+      assert.deepEqual(
+        clusterRoleRules(disabledObjects, "oce-openclaw-tenant-api").filter(isRouteRule),
+        [],
+      );
     },
   );
 
@@ -838,7 +858,7 @@ export async function checkNamedYamlScalarValues(stringNameCaValues: {
     ["bootstrap.credentials.secretName", "true"],
     ["gatewayRouting.envoyNamespace", "true", gatewayRoutingValues],
     ["gatewayRouting.gatewayName", "2024", gatewayRoutingValues],
-    ["gatewayRouting.tlsSecretName", "true", gatewayRoutingValues],
+    ["gatewayRouting.private.tlsSecretName", "true", gatewayRoutingValues],
     ["api.consoleTheme.configMapName", "true"],
     ["api.consoleTheme.checksum", "1"],
     ["controlPlane.installationChecksum", "1"],
@@ -887,9 +907,20 @@ export async function checkProductionExamples(
   assert.match(example, /<actual-proxy-source-cidr>/);
   const installationPath = join(directory, "installation.yaml");
   await writeFile(installationPath, example.replace("<actual-proxy-source-cidr>", "192.0.2.10/32"));
+  // Read the Helm-derived routing that API startup sees alongside the unchanged Installation.
+  const { stdout } = await execute(helm, productionValuesTemplateArgs(productionChartPath), {
+    cwd: repository,
+    env: goToolEnvironment(),
+    maxBuffer: 2_000_000,
+  });
+  const routing = deploymentEnvironment(await resources(stdout), "api").find(
+    ({ name }) => name === "OCC_CHART_GATEWAY_ROUTING",
+  );
+  assert.ok(routing?.value);
+  const environment = { OCC_CHART_GATEWAY_ROUTING: routing.value };
   const drivers = await loadInstallationConfiguration({
     mode: "production",
-    environment: { OCC_CONFIG_PATH: installationPath },
+    environment: { ...environment, OCC_CONFIG_PATH: installationPath },
   });
   assert.ok(drivers, "Expected production Installation configuration");
   assert.equal(drivers.installation.occ.cluster, "production-west");
@@ -904,10 +935,11 @@ export async function checkProductionExamples(
   const pluginDriver = drivers.pluginDrivers?.[0];
   assert.ok(pluginDriver, "Expected the example Codex Plugin Driver");
   assert.equal(pluginDriver.id, "codex-plugin");
-  assert.equal(pluginDriver.discoveryCredential, "none");
+  assert.equal(pluginDriver.discoveryCredential, "required");
   assert.ok(pluginDriver.discoverCatalog, "Expected Plugin catalog discovery");
-  const catalog = await pluginDriver.discoverCatalog({ q: "Linear" });
-  assert.ok(catalog.plugins.some(({ name }) => name === "Linear"));
+  await assert.rejects(pluginDriver.discoverCatalog({ q: "Linear" }), {
+    reason: "credentials_rejected",
+  });
   assert.equal(drivers.computeDriver.id, "compute-kubernetes");
   const compute = drivers.installation.drivers.compute.configuration;
   assert.ok(
@@ -929,7 +961,7 @@ export async function checkProductionExamples(
   await assert.rejects(
     loadInstallationConfiguration({
       mode: "production",
-      environment: { OCC_CONFIG_PATH: unquotedPath },
+      environment: { ...environment, OCC_CONFIG_PATH: unquotedPath },
     }),
     (error) => {
       assert.ok(error instanceof ConfigurationValidationError);
@@ -960,7 +992,7 @@ export async function checkProductionExamples(
   await assert.rejects(
     loadInstallationConfiguration({
       mode: "production",
-      environment: { OCC_CONFIG_PATH: impossiblePath },
+      environment: { ...environment, OCC_CONFIG_PATH: impossiblePath },
     }),
     (error) => {
       assert.ok(error instanceof ConfigurationValidationError);
@@ -978,7 +1010,7 @@ export async function checkProductionExamples(
   assert.equal(compute.gatewayRouting.gatewayName, "oce-agent-gateways");
   assert.equal(compute.gatewayRouting.gatewayNamespace, "openclaw-system");
   assert.equal(drivers.configurationDriver.id, "config-kubernetes");
-  assert.equal(drivers.secretDriver.id, "secret-kubernetes");
+  assert.equal(drivers.secretDriver?.id, "secret-kubernetes");
   assert.equal(Object.hasOwn(drivers.installation.drivers, "service_account"), false);
 
   const bootstrapValues = yamlMapping(values, "bootstrap");
@@ -1032,27 +1064,72 @@ export async function checkInitializationHookNames(t: TestContext): Promise<void
 }
 
 export async function checkRetiredBootstrapOutputs(): Promise<void> {
-  // Earlier charts refused to render without bootstrap.password.claimName, so an existing
-  // installation's own values still carry these keys when it upgrades.
-  const retired = {
-    "bootstrap.credentials.secretName": "",
-    "bootstrap.password.claimName": "bootstrap-password",
-    "bootstrap.serviceKey.fileName": "initial-admin-service-key.json",
-  };
-  const objects = await renderObjects(retired, { isUpgrade: true });
+  const claimName = "bootstrap-password";
+  const fileName = "initial-admin-service-key.json";
+  const credentials = { "bootstrap.credentials.secretName": "bootstrap-install-input" };
+  const noCredentials = { "bootstrap.credentials.secretName": "" };
+  const password = { "bootstrap.password.claimName": claimName };
+  const serviceKey = { "bootstrap.serviceKey.fileName": fileName };
+  const retired = { ...password, ...serviceKey };
+
+  // A valid Secret lets operators reuse earlier values without changing resources or hooks.
+  const install = (await render(credentials)).stdout;
+  for (const settings of [
+    password,
+    serviceKey,
+    retired,
+    { "bootstrap.password": "", "bootstrap.serviceKey": "" },
+  ]) {
+    const mixedInstall = (await render({ ...credentials, ...settings })).stdout;
+    assert.ok(mixedInstall === install, "Retired settings must not affect install manifests");
+  }
+  await assert.rejects(render({ ...noCredentials, ...retired }), {
+    stderr: /bootstrap\.credentials\.secretName.*unused name.*--bootstrap-credentials=existing/,
+  });
+
+  // Helm template hides NOTES.txt. Render the real notes as a field in a disposable chart.
+  const chartDirectory = await mkdtemp(join(tmpdir(), "oce-bootstrap-notes-"));
+  try {
+    await cp(join(repository, "deploy/helm/openclaw-enterprise"), chartDirectory, {
+      recursive: true,
+    });
+    await writeFile(
+      join(chartDirectory, "templates/notes-probe.yaml"),
+      'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: notes-probe}\ndata:\n  notes: {{ include (print .Template.BasePath "/NOTES.txt") . | quote }}\n',
+    );
+    const notice = /occ installation migrate-values/;
+    const mixed = await render({ ...credentials, ...retired }, { chartDirectory });
+    assert.match(mixed.stdout, notice);
+    assert.ok(!mixed.stdout.includes(claimName));
+    assert.doesNotMatch((await render(credentials, { chartDirectory })).stdout, notice);
+    assert.doesNotMatch(
+      (await render(retired, { chartDirectory, isUpgrade: true })).stdout,
+      notice,
+    );
+  } finally {
+    await rm(chartDirectory, { recursive: true, force: true });
+  }
+
+  // Upgrades need neither a bootstrap Secret input nor the retired outputs.
+  const upgrade = { isUpgrade: true };
+  const cleanUpgrade = (await render(noCredentials, upgrade)).stdout;
+  for (const settings of [noCredentials, credentials]) {
+    const legacyUpgrade = (await render({ ...settings, ...retired }, upgrade)).stdout;
+    assert.ok(legacyUpgrade === cleanUpgrade, "Bootstrap settings must not affect an upgrade");
+  }
+
+  // The legacy credential PVC belongs to the operator. The upgrade Job must not mount it.
+  const upgradeObjects = await renderObjects({ ...noCredentials, ...retired }, upgrade);
   const initializerPod = resourceSpec(
-    objects.find(({ kind }) => kind === "Job"),
+    upgradeObjects.find(({ kind }) => kind === "Job"),
     jobVolumesSpec,
   ).template.spec;
   assert.ok(!initializerPod.volumes.some(({ persistentVolumeClaim }) => persistentVolumeClaim));
-  // A fresh install still has to name the precreated credentials Secret.
-  await assert.rejects(render(retired), (error: unknown) => {
-    const stderr = asRecord(error)?.stderr;
-    return (
-      typeof stderr === "string" &&
-      /bootstrap\.credentials\.secretName must reference a precreated Secret/.test(stderr)
-    );
-  });
+
+  for (const manifests of [install, cleanUpgrade]) {
+    assert.ok(!manifests.includes(claimName), "Chart uses the legacy PVC");
+    assert.ok(!manifests.includes(fileName), "Chart uses the legacy service key file");
+  }
 }
 
 export async function checkPackagedProductionChart(): Promise<void> {

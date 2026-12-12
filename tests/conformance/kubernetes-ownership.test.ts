@@ -1,3 +1,4 @@
+import { embeddedAuth, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -11,7 +12,6 @@ import {
 import type {
   AgentRevision,
   ComputeRevisionContext,
-  HarnessAuthSnapshot,
   Namespace,
 } from "../../packages/contracts/src/index.ts";
 import {
@@ -26,6 +26,7 @@ import {
   singleReplicaReadyDeploymentStatus,
 } from "./kubernetes-gateway-readiness-fixture.ts";
 
+import { registerAppliedManifestCases } from "./kubernetes-applied-manifest-cases.ts";
 import { registerSealedNamespacePolicyCase } from "./kubernetes-namespace-policy-case.ts";
 import { registerKubernetesOwnershipRoutingCases } from "./kubernetes-ownership-routing-cases.ts";
 
@@ -62,12 +63,11 @@ const deploymentPath = `${appPaths}/deployments/${gatewayName}`;
 const servicePath = `${namespacePath}/services/${gatewayName}`;
 const configMapPath = `${namespacePath}/configmaps/${gatewayName}-rev-${revisionDigest}`;
 const secretsPath = `${namespacePath}/secrets`;
-const harnessSecretName = `harness-secrets-${agentDigest}-${revisionDigest}`;
-const harnessSecretPath = `${secretsPath}/${harnessSecretName}`;
+const gatewaySecretName = `gateway-secrets-${agentDigest}-${revisionDigest}`;
+const gatewaySecretPath = `${secretsPath}/${gatewaySecretName}`;
 const browserSecretName = `browser-delegation-${agentDigest}-${revisionDigest}`;
 const browserSecretPath = `${secretsPath}/${browserSecretName}`;
-const sourceSecretName = "occ-model-key";
-const sourceSecretPath = `${secretsPath}/${sourceSecretName}`;
+
 const gatewayImage = "openclaw-enterprise/gateway-fixture:local";
 
 function asRecord(value: unknown): WireRecord {
@@ -108,27 +108,8 @@ function admittedRevision(driver: KubernetesComputeDriver): {
   revision: AgentRevision;
   context: ComputeRevisionContext;
 } {
-  const harnessAuth = {
-    method: "api_key",
-    source: {
-      kind: "secret",
-      namespaceId: tenant.id,
-      id: "sec_00000000-0000-4000-8000-000000000001",
-    },
-    secretDriverId: "kubernetes-secret",
-  } satisfies HarnessAuthSnapshot;
-  const context: ComputeRevisionContext = {
-    harnessAuth: {
-      ...harnessAuth,
-      backendRef: {
-        namespaceName: namespace,
-        name: sourceSecretName,
-        key: "value",
-        uid: "model-key-uid",
-      },
-    },
-    secretEnvironment: [],
-  };
+  const harnessAuth = embeddedAuth;
+  const context = authContext({ harnessAuth });
   const configuration = {
     agents: { defaults: { model: "openai/fixture-model" } },
     logging: { level: "info", consoleLevel: "info", consoleStyle: "json" },
@@ -151,6 +132,7 @@ function admittedRevision(driver: KubernetesComputeDriver): {
     id: revisionId,
     namespaceId: tenant.id,
     agentId,
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: "cfg_00000000-0000-4000-8000-000000000009",
@@ -183,7 +165,7 @@ function admittedRevision(driver: KubernetesComputeDriver): {
 async function ownershipLifecycleFixture(t: TestContext, name: string) {
   const objects = new Map<string, StoredResource>();
   let serviceReadinessLabel: "owned" | "foreign" = "owned";
-  let serviceApplied = false;
+  let serviceReads = 0;
   let phase: LifecyclePhase = "ensure";
   const namespacePolicy = {
     kind: "NetworkPolicy",
@@ -240,12 +222,10 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
       servicePath,
       { kind: "Service", methods: { prepare: ["GET", "PATCH"], stop: ["GET", "DELETE"] } },
     ],
-    // The canonical credential is read during preparation. Only the projection is created.
-    [sourceSecretPath, { kind: "Secret", methods: { prepare: ["GET"] } }],
     [browserSecretPath, { kind: "Secret", methods: { stop: ["GET", "DELETE"] } }],
-    [harnessSecretPath, { kind: "Secret", methods: { prepare: ["GET"], stop: ["GET", "DELETE"] } }],
+    [gatewaySecretPath, { kind: "Secret", methods: { prepare: ["GET"], stop: ["GET", "DELETE"] } }],
     [
-      `${secretsPath}/gateway-secrets-${agentDigest}-${revisionDigest}`,
+      `${secretsPath}/harness-secrets-${agentDigest}-${revisionDigest}`,
       { kind: "Secret", methods: { stop: ["GET"] } },
     ],
   ]);
@@ -255,19 +235,6 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
     return resource;
   };
 
-  objects.set(
-    sourceSecretPath,
-    persistedKubernetesObject(
-      {
-        apiVersion: "v1",
-        kind: "Secret",
-        metadata: { name: sourceSecretName, namespace },
-        type: "Opaque",
-        data: { value: Buffer.from("fixture-model-credential").toString("base64") },
-      },
-      "model-key-uid",
-    ),
-  );
   const api = await startKubernetesSdkApi(t, {
     name,
     respond(request): KubernetesSdkResponse | undefined {
@@ -277,11 +244,11 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
         const found = objects.get(namespacePath);
         return { body: kubernetesList("v1", "Namespace", found === undefined ? [] : [found]) };
       }
-      if (method === "GET" && phase === "stop" && pathname === `${namespacePath}/pods`) {
+      if (method === "GET" && pathname === `${namespacePath}/pods`) {
         assert.deepEqual(
           new Set(searchParams.get("labelSelector")?.split(",")),
           new Set([
-            `openclaw.dev/namespace=${tenant.id}`,
+            ...(phase === "stop" ? [`openclaw.dev/namespace=${tenant.id}`] : []),
             `openclaw.dev/agent=${agentId}`,
             `openclaw.dev/revision=${revisionId}`,
             "openclaw.dev/workload-role=gateway",
@@ -329,11 +296,11 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
           body.apiVersion !== "v1" ||
           body.kind !== "Secret" ||
           metadata.namespace !== namespace ||
-          metadata.name !== harnessSecretName
+          metadata.name !== gatewaySecretName
         ) {
           return undefined;
         }
-        if (objects.has(harnessSecretPath)) {
+        if (objects.has(gatewaySecretPath)) {
           return {
             status: 409,
             body: {
@@ -342,13 +309,13 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
               status: "Failure",
               reason: "AlreadyExists",
               code: 409,
-              message: `secrets "${harnessSecretName}" already exists`,
-              details: { name: harnessSecretName, kind: "secrets" },
+              message: `secrets "${gatewaySecretName}" already exists`,
+              details: { name: gatewaySecretName, kind: "secrets" },
             },
           };
         }
-        const stored = wireWrite(body, harnessSecretPath);
-        objects.set(harnessSecretPath, stored);
+        const stored = wireWrite(body, gatewaySecretPath);
+        objects.set(gatewaySecretPath, stored);
         return { status: 201, body: stored };
       }
       if (method !== "GET" && method !== "PATCH" && method !== "DELETE") {
@@ -363,7 +330,10 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
         if (resource === undefined) {
           return kubernetesNotFound(target.kind, pathname.split("/").at(-1) ?? pathname);
         }
-        if (pathname === servicePath && serviceApplied && serviceReadinessLabel === "foreign") {
+        if (pathname === servicePath) {
+          serviceReads += 1;
+        }
+        if (pathname === servicePath && serviceReads > 2 && serviceReadinessLabel === "foreign") {
           const foreign = withForeignAgent(resource, "labels", "openclaw.dev/agent");
           objects.set(pathname, foreign);
           return { body: foreign };
@@ -384,14 +354,23 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
         const previous = objects.get(pathname);
         const stored = wireWrite(asRecord(request.body), pathname, previous);
         assert.equal(stored.kind, target.kind);
+        const fieldManager = searchParams.get("fieldManager");
+        if (fieldManager !== null && fieldManager.length > 0) {
+          stored.metadata.managedFields = [
+            {
+              manager: fieldManager,
+              operation: "Apply",
+              apiVersion: stored.apiVersion,
+              fieldsType: "FieldsV1",
+              fieldsV1: { "f:metadata": {}, "f:spec": {} },
+            },
+          ];
+        }
         if (pathname === namespacePath) {
           stored.status = { phase: "Active" };
         }
         if (pathname === deploymentPath) {
           stored.metadata.generation = Number(previous?.metadata.generation ?? 0) + 1;
-        }
-        if (pathname === servicePath) {
-          serviceApplied = true;
         }
         objects.set(pathname, stored);
         return { body: stored };
@@ -435,12 +414,14 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
     namespaceReady: true,
   });
   return {
+    driver,
     requests: api.requests,
+    objects,
     observed,
     async prepare(service: "owned" | "foreign" = "owned") {
       phase = "prepare";
       serviceReadinessLabel = service;
-      serviceApplied = false;
+      serviceReads = 0;
       return driver.prepareRevision(revision, context);
     },
     setAbsentDeployment() {
@@ -499,6 +480,7 @@ async function ownershipLifecycleFixture(t: TestContext, name: string) {
 const readyRevision = { namespaceId: tenant.id, agentId, revisionId, ready: true };
 
 registerKubernetesOwnershipRoutingCases();
+registerAppliedManifestCases();
 
 test("gateway readiness rejects a foreign Service before accepting endpoint readiness", async (t) => {
   for (const service of ["foreign", "owned"] as const) {
@@ -526,12 +508,10 @@ test("gateway readiness rejects a foreign Service before accepting endpoint read
       // Reconciliation already succeeded. Only the Service observation after
       // the ready Deployment read differs between these two runs.
       const preparation = fixture.requests.slice(prepareAt);
-      const serviceAppliedAt = preparation.findIndex(
-        ({ method, pathname }) => method === "PATCH" && pathname === servicePath,
-      );
-      assert.ok(serviceAppliedAt >= 0);
       assert.deepEqual(
-        preparation.slice(serviceAppliedAt + 1).map(({ method, pathname }) => [method, pathname]),
+        preparation
+          .slice(service === "owned" ? -3 : -2)
+          .map(({ method, pathname }) => [method, pathname]),
         [
           ["GET", deploymentPath],
           ["GET", servicePath],
@@ -542,12 +522,116 @@ test("gateway readiness rejects a foreign Service before accepting endpoint read
   }
 });
 
+test("preparation reuses unchanged applies but repairs drift and recreated resources through the SDK", async (t) => {
+  const fixture = await ownershipLifecycleFixture(t, "manifest-rechecks");
+  // Repeat ensureNamespace through the real SDK to verify reserved-word models
+  // (LimitRange._default and NetworkPolicy ingress._from) also reuse receipts.
+  const ensureAgain = fixture.requests.length;
+  assert.equal((await fixture.driver.ensureNamespace(tenant)).namespaceReady, true);
+  assert.deepEqual(
+    fixture.requests
+      .slice(ensureAgain)
+      .filter(({ method }) => method !== "GET")
+      .map(({ method, pathname }) => `${method} ${pathname}`),
+    [],
+    "unchanged Namespace, ResourceQuota, LimitRange, and ingress NetworkPolicies must skip PATCH",
+  );
+
+  assert.deepEqual(await fixture.prepare(), readyRevision);
+  const firstWrites = fixture.requests.filter(({ method }) => method === "PATCH");
+  assert.ok(firstWrites.some(({ pathname }) => pathname === deploymentPath));
+  assert.ok(firstWrites.some(({ pathname }) => pathname === servicePath));
+
+  // Status progression on the Deployment advances resourceVersion without changing generation.
+  const deployment = fixture.observed(deploymentPath);
+  fixture.objects.set(deploymentPath, {
+    ...deployment,
+    metadata: { ...deployment.metadata, resourceVersion: "50" },
+  });
+
+  const unchanged = fixture.requests.length;
+  assert.deepEqual(await fixture.prepare(), readyRevision);
+  const recheck = fixture.requests.slice(unchanged);
+  assert.equal(recheck.filter(({ method }) => method !== "GET").length, 0);
+  assert.ok(
+    recheck.some(({ pathname }) => pathname === gatewaySecretPath),
+    "runtime credentials are still verified",
+  );
+  assert.ok(
+    recheck.some(({ pathname }) => pathname === endpointsPath),
+    "readiness is still observed",
+  );
+
+  // Clearing managedFields on the Deployment invalidates the generation shortcut and re-applies.
+  const deploymentWithoutOwnership = fixture.observed(deploymentPath);
+  fixture.objects.set(deploymentPath, {
+    ...deploymentWithoutOwnership,
+    metadata: {
+      ...deploymentWithoutOwnership.metadata,
+      resourceVersion: "51",
+      managedFields: [],
+    },
+  });
+  const ownershipCleared = fixture.requests.length;
+  assert.deepEqual(await fixture.prepare(), readyRevision);
+  assert.deepEqual(
+    fixture.requests
+      .slice(ownershipCleared)
+      .filter(({ method }) => method === "PATCH")
+      .map(({ pathname }) => pathname),
+    [deploymentPath],
+    "clearing Deployment managedFields must reassert SSA ownership",
+  );
+
+  // A fresh GET must expose and repair changes even after a successful earlier apply.
+  const service = fixture.observed(servicePath);
+  const selector = asRecord(asRecord(service.spec).selector);
+  fixture.objects.set(servicePath, {
+    ...service,
+    metadata: { ...service.metadata, resourceVersion: "100" },
+    spec: { ...asRecord(service.spec), selector: { "app.kubernetes.io/name": "drifted" } },
+  });
+  const drifted = fixture.requests.length;
+  assert.deepEqual(await fixture.prepare(), readyRevision);
+  assert.deepEqual(asRecord(fixture.observed(servicePath).spec).selector, selector);
+  assert.deepEqual(
+    fixture.requests
+      .slice(drifted)
+      .filter(({ method }) => method === "PATCH")
+      .map(({ pathname }) => pathname),
+    [servicePath],
+  );
+
+  // UID changes invalidate even when the wire fixture reuses a resourceVersion.
+  const replaced = fixture.observed(servicePath);
+  fixture.objects.set(servicePath, {
+    ...replaced,
+    metadata: { ...replaced.metadata, uid: randomUUID() },
+  });
+  const recreated = fixture.requests.length;
+  assert.deepEqual(await fixture.prepare(), readyRevision);
+  assert.ok(
+    fixture.requests
+      .slice(recreated)
+      .some(({ method, pathname }) => method === "PATCH" && pathname === servicePath),
+  );
+
+  fixture.objects.delete(servicePath);
+  assert.deepEqual(await fixture.prepare(), readyRevision);
+  assert.ok(fixture.objects.has(servicePath), "a missing resource is recreated");
+
+  fixture.changeAgentAnnotation(servicePath);
+  const foreign = fixture.requests.length;
+  await assert.rejects(fixture.prepare(), /Refusing unowned Kubernetes Service/);
+  assert.equal(fixture.requests.slice(foreign).filter(({ method }) => method !== "GET").length, 0);
+});
+
 test("runtime resource deletion rejects foreign resources and retains exact UID preconditions", async (t) => {
   const candidates = [
     { name: "foreign-service", foreign: servicePath, deploymentMissing: true },
     { name: "foreign-config-map", foreign: configMapPath, deploymentMissing: true },
     { name: "foreign-browser-secret", foreign: browserSecretPath, deploymentMissing: true },
-    { name: "foreign-secret", foreign: harnessSecretPath, deploymentMissing: true },
+    { name: "foreign-secret", foreign: gatewaySecretPath, deploymentMissing: true },
     {
       name: "owned-without-browser-secret",
       foreign: undefined,
@@ -569,16 +653,18 @@ test("runtime resource deletion rejects foreign resources and retains exact UID 
         servicePath,
         configMapPath,
         ...(browserSecretPresent ? [browserSecretPath] : []),
-        harnessSecretPath,
+        gatewaySecretPath,
       ];
       const expectedDeletes = orderedDeletes
         .slice(0, foreign === undefined ? undefined : orderedDeletes.indexOf(foreign))
         .map((pathname) => {
           const { uid, resourceVersion } = fixture.observed(pathname).metadata;
+          // Both shared names can survive a cutover with the same UID.
+          const shared = pathname === deploymentPath || pathname === servicePath;
           return {
             pathname,
             body: {
-              preconditions: { uid, ...(pathname === deploymentPath ? { resourceVersion } : {}) },
+              preconditions: { uid, ...(shared ? { resourceVersion } : {}) },
             },
           };
         });
@@ -609,7 +695,6 @@ test("runtime resource deletion rejects foreign resources and retains exact UID 
           .map(({ method, pathname, body }) => ({ method, pathname, body })),
         expectedDeletes.map(({ pathname, body }) => ({ method: "DELETE", pathname, body })),
       );
-      assert.ok(fixture.has(sourceSecretPath));
       for (const { pathname } of expectedDeletes) {
         assert.equal(fixture.has(pathname), false);
       }

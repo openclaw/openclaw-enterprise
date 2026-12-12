@@ -260,7 +260,9 @@ function expectedGatewayDocument(snapshot: GatewaySnapshot): WireObject {
       ...spread(models),
       providers: {
         ...spread(optionalField(models, "providers")),
-        codex: { models: [{ id: `openai-compatible/${id}`, name: id }] },
+        // The projection opts its catalog into native Codex routing (openclaw/openclaw#216474)
+        // so the first-start config migrations keep these refs executable.
+        codex: { nativeCodexRouting: true, models: [{ id: `openai-compatible/${id}`, name: id }] },
       },
     };
   }

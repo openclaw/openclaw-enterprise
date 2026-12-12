@@ -1,10 +1,14 @@
+import type { ChannelDurations } from "../drivers/compute/channel-preparation-timing.ts";
+
 interface DeployTiming {
+  channel: ChannelDurations;
   passes: number;
   passStartedAt: number;
   prepareMs: number;
   firstUnreadyAt: number | undefined;
   readinessWaitMs: number | undefined;
   readyAt: number | undefined;
+  predecessorStoppingAtMs: number | undefined;
 }
 
 const MAX_DEPLOY_TIMINGS = 256;
@@ -27,14 +31,18 @@ export class DeploymentTimings {
         this.timings.delete(this.timings.keys().next().value!);
       }
       timing = {
+        channel: {},
         passes: 0,
         passStartedAt: 0,
         prepareMs: 0,
         firstUnreadyAt: undefined,
         readinessWaitMs: undefined,
         readyAt: undefined,
+        predecessorStoppingAtMs: undefined,
       };
       this.timings.set(key, timing);
+    } else {
+      timing.channel = {};
     }
     timing.passes += 1;
     timing.passStartedAt = Date.now();
@@ -49,6 +57,7 @@ export class DeploymentTimings {
       return undefined;
     }
     return {
+      channel: timing.channel,
       observeReadiness(observation: { readonly ready: boolean }): void {
         const now = Date.now();
         if (!observation.ready) {
@@ -62,6 +71,18 @@ export class DeploymentTimings {
         timing.prepareMs += Date.now() - started;
       },
     };
+  }
+
+  recordPredecessorStopping(key: string, stoppingAt: string | undefined): void {
+    const timing = this.timings.get(key);
+    if (timing === undefined || typeof stoppingAt !== "string") {
+      return;
+    }
+    // The database retains the original time even when a later pass repeats the stop.
+    const timestamp = Date.parse(stoppingAt);
+    if (Number.isFinite(timestamp) && timestamp > 0) {
+      timing.predecessorStoppingAtMs = timestamp;
+    }
   }
 
   completionFields(
@@ -82,8 +103,12 @@ export class DeploymentTimings {
       durationMs: now - timing.passStartedAt,
       deployPasses: timing.passes,
       prepareMs: timing.prepareMs,
+      ...timing.channel,
       readinessWaitMs: readinessWait(timing, now) ?? 0,
       ...(timing.readyAt === undefined ? {} : { activationMs: now - timing.readyAt }),
+      ...(timing.predecessorStoppingAtMs === undefined
+        ? {}
+        : { predecessorStoppingAtMs: timing.predecessorStoppingAtMs }),
       elapsedMs: workAgeMs(),
     };
   }

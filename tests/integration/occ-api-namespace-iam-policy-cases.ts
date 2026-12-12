@@ -7,6 +7,7 @@ import {
   IAMAccessBindingResponse,
   IAMRoleListResponse,
   IAMRoleResponse,
+  IAMServicePrincipalResponse,
   NamespaceResponse,
   type AccessBinding,
   type CreateIAMAccessBindingBody,
@@ -41,8 +42,8 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
 
   // Pairs that no operation checks would be stored and grant nothing.
   for (const [action, resourceKind] of [
-    ["read_logs", "secret"],
-    ["administer", "secret"],
+    ["read_logs", "credential_source"],
+    ["administer", "credential_source"],
     ["deploy", "configuration"],
     ["update", "agent_revision"],
     ["operate", "preset"],
@@ -56,13 +57,7 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
     assert.match(rejectedError.message, new RegExp(`grant nothing: ${resourceKind}:${action}\\.`));
   }
   // A Role naming many of them gets a message within the 256-character error contract.
-  const kinds = [
-    "agent_revision",
-    "configuration",
-    "credential_source",
-    "preset",
-    "secret",
-  ] as const;
+  const kinds = ["agent_revision", "configuration", "credential_source", "preset"] as const;
   const actions = [
     "administer",
     "create",
@@ -102,7 +97,6 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
     "configuration",
     "credential_source",
     "preset",
-    "secret",
     "service_account",
   ] as const;
   for (const resourceKind of createKinds) {
@@ -138,7 +132,7 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
   assert.ok(Array.from(allCreatesError.message).length <= 256, allCreatesError.message);
   assert.match(
     allCreatesError.message,
-    /^Namespace IAM Roles cannot grant create Permissions: agent:create, .* and \d+ more\. .*omit them from the Role\.$/,
+    /^Namespace IAM Roles cannot grant create Permissions: agent:create, .*service_account:create\. .*omit them from the Role\.$/,
   );
   const roles = await controller.request("GET", `/namespaces/${namespaceId}/iam/roles`);
   const { data: rolesData } = checkedBody(roles, 200, IAMRoleListResponse);
@@ -147,7 +141,6 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
   // Every supported pair is still accepted.
   const supported = await createRole([
     { action: "read", resourceKind: "namespace" },
-    { action: "operate", resourceKind: "secret" },
     { action: "read_logs", resourceKind: "agent" },
     { action: "administer", resourceKind: "agent" },
     { action: "read", resourceKind: "agent_revision" },
@@ -563,8 +556,8 @@ export function registerNamespaceIAMPolicyCases() {
           subjectKind: "group",
           subjectId: binding.subjectId,
           roleId: role.id,
-          resourceKind: "secret",
-          resourceId: "sec_11111111-1111-4111-8111-111111111111",
+          resourceKind: "credential_source",
+          resourceId: "cs_11111111-1111-4111-8111-111111111111",
         },
       },
     );
@@ -584,7 +577,7 @@ export function registerNamespaceIAMPolicyCases() {
     assertApiError(broadBindingCreate, 400, "INVALID_REQUEST");
   });
 
-  test("Namespace IAM routes fail closed without policy management and roll back audit failures", async (t) => {
+  test("Namespace IAM writes require policy management and survive audit failures", async (t) => {
     const unsupported = await configuredController();
     const { fixture: unsupportedFixture } = unsupported;
     const { controller: unsupportedOcc, platformState: unsupportedState } =
@@ -603,7 +596,7 @@ export function registerNamespaceIAMPolicyCases() {
       {
         body: {
           name: "Unsupported",
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          permissions: [{ action: "operate", resourceKind: "credential_source" }],
         },
       },
     );
@@ -688,11 +681,11 @@ export function registerNamespaceIAMPolicyCases() {
       }),
     );
 
-    const rollback = await configuredController();
-    const { platformState: rollbackState } = await bootstrap(rollback);
-    const rollbackNamespace = await createNamespace(rollback, "rollback-iam");
-    const originalAppend = rollback.auditSink.append.bind(rollback.auditSink);
-    rollback.auditSink.append = async (event) => {
+    const outage = await configuredController();
+    const { platformState: outageState } = await bootstrap(outage);
+    const outageNamespace = await createNamespace(outage, "outage-iam");
+    const originalAppend = outage.auditSink.append.bind(outage.auditSink);
+    outage.auditSink.append = async (event) => {
       if (
         event.action === "openclaw.iam.roles.create" ||
         event.action === "openclaw.iam.service_principals.create"
@@ -702,33 +695,31 @@ export function registerNamespaceIAMPolicyCases() {
       await originalAppend(event);
     };
 
-    const auditFailure = await rollback.request(
+    const auditFailure = await outage.request(
       "POST",
-      `/namespaces/${rollbackNamespace.id}/iam/roles`,
+      `/namespaces/${outageNamespace.id}/iam/roles`,
       {
         body: {
-          name: "Rolled back",
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          name: "Audit outage",
+          permissions: [{ action: "operate", resourceKind: "credential_source" }],
         },
       },
     );
-    assertApiError(auditFailure, 503, "DEPENDENCY_UNAVAILABLE");
+    const role = checkedBody(auditFailure, 201, IAMRoleResponse).data;
     assert.deepEqual(
-      await rollbackState.read((unit) => unit.iamPolicy.listRoles(rollbackNamespace.id)),
-      [],
+      await outageState.read((unit) => unit.iamPolicy.listRoles(outageNamespace.id)),
+      [role],
     );
-    // A ServicePrincipal whose create cannot be audited is rolled back.
-    const principalAuditFailure = await rollback.request(
+
+    const principalAuditFailure = await outage.request(
       "POST",
-      `/namespaces/${rollbackNamespace.id}/iam/service-principals`,
+      `/namespaces/${outageNamespace.id}/iam/service-principals`,
       { body: {} },
     );
-    assertApiError(principalAuditFailure, 503, "DEPENDENCY_UNAVAILABLE");
+    const principal = checkedBody(principalAuditFailure, 201, IAMServicePrincipalResponse).data;
     assert.deepEqual(
-      await rollbackState.read((unit) =>
-        unit.iamPolicy.listServicePrincipals(rollbackNamespace.id),
-      ),
-      [],
+      await outageState.read((unit) => unit.iamPolicy.listServicePrincipals(outageNamespace.id)),
+      [{ ...principal, kind: "service_principal" }],
     );
   });
 }

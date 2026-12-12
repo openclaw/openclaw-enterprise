@@ -44,6 +44,9 @@ export function registerWorkspaceLaunchCases() {
           authHeader: false,
           request: { proxy: { mode: "explicit-proxy", url: "http://proxy.example.test:3128" } },
           localService: { command: "/bin/sh", args: ["-c", "id"] },
+          // The migration marker that keeps an explicit native Codex catalog through
+          // OpenClaw's first-start config migrations: not a transport override.
+          nativeCodexRouting: true,
           models: [
             {
               id: "gpt-test",
@@ -145,6 +148,8 @@ export function registerWorkspaceLaunchCases() {
       providers: {
         Codex: {
           maxTokens: 4096,
+          // The migration marker stays; it names no transport the built-in runtime could reach.
+          nativeCodexRouting: true,
           models: [
             {
               id: "gpt-test",
@@ -345,7 +350,13 @@ export function registerWorkspaceLaunchCases() {
     );
     assert.deepEqual(localConfig.cron, { triggers: { enabled: false } });
     assert.deepEqual(localConfig.agents, { defaults: { modelSelectionScope: "session" } });
-    assert.deepEqual(localConfig.models, localBase.models);
+    // Without its node the provider keeps its transport pinning for later, but the
+    // retained-catalog marker is applied at composition, before any pairing.
+    assert.deepEqual(localConfig.models, {
+      providers: {
+        codex: { baseUrl: "https://model.example.test/v1", models: [], nativeCodexRouting: true },
+      },
+    });
     assert.equal(
       field(
         localConfig,
@@ -508,5 +519,33 @@ export function registerWorkspaceLaunchCases() {
         /requires the file-transfer plugin/,
       );
     }
+  });
+
+  test("a Dedicated Codex Gateway marks a retained projection's catalog for native routing before startup", async () => {
+    // A revision rendered before the projection set nativeCodexRouting keeps its immutable
+    // document: its codex catalog carries no marker, and OpenClaw's first-start config
+    // migrations would move it to models.providers.openai and leave the codex/<model>
+    // refs unresolved (openclaw/openclaw#216474). The launcher's composition must mark the
+    // catalog; the renderer only marks fresh renderings.
+    const { config } = codexGatewayConfig();
+    config.models = {
+      providers: {
+        codex: {
+          models: [{ id: "openai-compatible/vendor/organization/model", name: "Primary model" }],
+        },
+      },
+    };
+    config.agents = { defaults: { model: "codex/openai-compatible/vendor/organization/model" } };
+    const { files } = await launchGateway(undefined, [], {
+      baseConfig: config,
+      // No workspace node yet, as on a first start before enrollment: the marker cannot
+      // wait for the provider transport pinning that a later pairing performs.
+      env: { APP_SERVER_URL: "ws://harness.example.test:18790" },
+    });
+    const effective = readConfig(files);
+    assert.equal(field(effective, "models", "providers", "codex", "nativeCodexRouting"), true);
+    assert.deepEqual(field(effective, "models", "providers", "codex", "models"), [
+      { id: "openai-compatible/vendor/organization/model", name: "Primary model" },
+    ]);
   });
 }

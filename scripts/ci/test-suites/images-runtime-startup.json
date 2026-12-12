@@ -52,6 +52,8 @@
     {
       "path": "tests/integration/runtime-image-gateway-workspace.test.ts",
       "expectedTests": [
+        "runtime image Docker Gateway reads and saves workspace files without a workspace node",
+        "runtime image dedicated Codex Gateway refuses file access before node enrollment without private status",
         "runtime image Gateway hot-loads its workspace node binding without restarting OpenClaw",
         "runtime image spawns custom-provider subagents with intact native model IDs in the remote workspace",
         "runtime image delivers a write-scoped run's Codex command approval to the reviewer and returns the verdict"
@@ -75,7 +77,8 @@
     {
       "path": "tests/integration/codex-plugin-stdio-real.test.ts",
       "expectedTests": [
-        "native stdio plugin preparation survives WebSocket replacement and drains failed installation"
+        "native stdio plugin preparation survives WebSocket replacement and drains failed installation",
+        "imported Codex skills and granted MCP tools survive replacement in API-key mode"
       ]
     }
   ]

@@ -26,8 +26,11 @@ tags: [nolimit]
 pages and invalid dates wherever the field is present. A date alone does not
 enable the badge. Update it only after a human review.
 
-The site consumes `title`, `published`, `searchable`, `tags`, and `last_verified`; the length checker
-validates `tags`. Other fields above guide authors. A sidebar's `hidden` list
+`verified_by` optionally names the person who reviewed the page on that date.
+Use their GitHub username without `@`. Update or remove it at the next human review.
+
+The site consumes `title`, `published`, `searchable`, `tags`, `last_verified`, and
+`verified_by`. The length checker validates `tags`. A sidebar's `hidden` list
 retains routes and search entries and is separate from frontmatter.
 
 ## Supported tags
@@ -43,9 +46,9 @@ length exception also applies, use `tags: [human_verified, nolimit]`.
 
 The badge uses only the containing page's tag, not tags on embedded snippets.
 It opens a short explanation by keyboard or pointer and is excluded from search
-text. It shows the `last_verified` date beside the label. Untagged pages have no
-badge. Human-verified pages can still be out of date, and later edits may not
-have been reviewed. The metadata records no reviewer or reviewed revision. See
+text. The site shows the review date and links to the reviewer's GitHub profile
+when supplied. Untagged pages have no badge. The badge does not identify a Git
+revision. Later edits may be unreviewed. See
 [human verification](../../../../docs/contributing/documentation.md#record-human-verification)
 for author guidance.
 
