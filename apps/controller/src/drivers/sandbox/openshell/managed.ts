@@ -200,6 +200,16 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
     };
     const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+    if (
+      context.revision.harness.mode === "dedicated" &&
+      context.revision.harness.id === "openclaw" &&
+      this.options.policy.filesystem === undefined
+    ) {
+      // Yarn resolves outside /opt/devtools. Keep the managed home writable below /opt.
+      filesystem.read_only = filesystem.read_only.map((path) =>
+        path === "/opt/devtools" ? "/opt" : path,
+      );
+    }
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,

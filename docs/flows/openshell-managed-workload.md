@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-12-07"
-last_updated_session: authoring-run/3837c984-c115-4ac0-89a1-457d5094462c
+updated: "2026-12-11"
+last_updated_session: authoring-run/a7162178-eed3-4023-a762-e3245c135b64
 ---
 
 # Managed OpenShell workload flow
@@ -76,6 +76,8 @@ workspace node startup settings and identity. Managed `sandboxRequirements`
 carries the logical directories and an empty `workspaceMounts` list.
 `ManagedOpenShellSandbox.harnessSpec` maps those directories to bootstrap paths
 and changes environment values with explicit directory bindings.
+For Dedicated OpenClaw, `managed.ts` expands the default read-only grant
+from `/opt/devtools` to `/opt` and preserves writes to `/opt/oce/managed`.
 `OpenShellSandboxDriver.harnessSpecForLayout` adds process, network and
 Provider settings. `sandboxLaunchSpec` encodes sizing in the `template.resources`
 protobuf Struct and omits `driver_config`. `canonicalSandboxSpec` normalizes resource
@@ -246,6 +248,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-11 17:41: Trace the default Dedicated OpenClaw tool grant. (authoring-run/a7162178-eed3-4023-a762-e3245c135b64 - 67116460ff338534f198c416f0c4c92eb2b03b77)
 
 - 2026-12-07 09:38: Trace permanent gateway identity refusals during Namespace cleanup. (authoring-run/3837c984-c115-4ac0-89a1-457d5094462c - b67034a69232e73972f0b3f6ce2b8edad1a0767e)
 

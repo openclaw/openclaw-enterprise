@@ -393,6 +393,7 @@ async function nativeWorkerProof({
   agentId,
   timeout,
   plainChat,
+  verifyOptTools,
   workspaceFile,
   expectedNodeId,
   session: existingSession,
@@ -629,13 +630,30 @@ async function nativeWorkerProof({
     let command;
     let message = `Reply with exactly ${marker}. Do not use tools.`;
     if (!plainChat) {
-      const program = nativeWorkerProofProgram({
-        sessionFile,
-        sessionFileContent,
-        workspaceFile,
-        toolPrefix,
-        createSessionFile: retainedSessionFile === undefined,
-      });
+      // Optional tool qualification runs in the same model-initiated exec as the
+      // workspace check. A failure prevents the worker from emitting its proof.
+      const tools = verifyOptTools
+        ? [
+            'const fs=require("node:fs"), run=require("node:child_process").execFileSync, check=require("node:assert/strict");',
+            'const yarn=fs.realpathSync("/usr/local/bin/yarn"), bun="/opt/devtools/bin/bun";',
+            'check.ok(yarn.startsWith("/opt/yarn-v"));',
+            'for(const f of [yarn,bun]){check.equal(fs.statSync(f).uid,0);check.throws(()=>fs.openSync(f,"r+"),{code:"EACCES"});}',
+            'const cwd=fs.mkdtempSync(".offline-");try{',
+            'fs.writeFileSync(cwd+"/package.json",JSON.stringify({private:true,scripts:{proof:"echo offline-ok"}}));',
+            'check.equal(String(run("yarn",["--offline","--silent","run","proof"],{cwd})).trim(),"offline-ok");',
+            'check.equal(String(run(bun,["-e","console.log(17+3)"])).trim(),"20");',
+            "}finally{fs.rmSync(cwd,{recursive:true});}",
+          ].join("")
+        : "";
+      const program =
+        tools +
+        nativeWorkerProofProgram({
+          sessionFile,
+          sessionFileContent,
+          workspaceFile,
+          toolPrefix,
+          createSessionFile: retainedSessionFile === undefined,
+        });
       command = `node -e '${program.replaceAll("'", "'\\''")}'`;
       message = `Use exec to run exactly this command:\n${command}\nAfter exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`;
     }
@@ -786,7 +804,8 @@ export async function assertNativeWorkerProofInController(
   delete safeEnvironment.OPENAI_API_KEY_FILE;
   delete safeEnvironment.CODEX_ACCESS_TOKEN;
   delete safeEnvironment.CODEX_ACCESS_TOKEN_FILE;
-  const input = `const nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst queryCredentialProxyRefusal = (${queryCredentialProxyRefusal.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeTurnErrorFields = (${nativeTurnErrorFields.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: plainChat ? 3 * 60_000 : nativeFirstAgentProofTimeout, plainChat, workspaceFile, expectedNodeId, session, sessionFile, credentialProxyScope })});`;
+  const verifyOptTools = process.env.OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN === "1";
+  const input = `const nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst queryCredentialProxyRefusal = (${queryCredentialProxyRefusal.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeTurnErrorFields = (${nativeTurnErrorFields.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: plainChat ? 3 * 60_000 : nativeFirstAgentProofTimeout, plainChat, verifyOptTools, workspaceFile, expectedNodeId, session, sessionFile, credentialProxyScope })});`;
   const command = state.deploymentMode === "k3d" ? "kubectl" : state.containerEngine;
   const args =
     state.deploymentMode === "k3d"

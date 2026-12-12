@@ -69,9 +69,19 @@ drivers:
         networkPolicies: []
 ```
 
-Set `policy.filesystem.readWrite` to include `/sandbox`. Explicit filesystem
-policies replace defaults. Include `/opt/devtools` in `policy.filesystem.readOnly`
-for packaged native tools. Deploy a new revision to change launch policy.
+For Dedicated OpenClaw in managed service mode, the default policy allows
+reads and execution throughout `/opt`. The runtime image keeps Yarn root-owned
+at `/opt/yarn-v<version>` and optional tools under `/opt/devtools`.
+
+**Keep secrets outside `/opt` in custom images and mounts.** The read grant
+adds no write permissions. The existing write grant for `/opt/oce/managed`
+still applies, including the Harness home at `/opt/oce/managed/private/home`.
+Workers share the Harness user's access to that directory.
+
+An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
+`readWrite` and the required tool directories in `readOnly`. A symlink on
+`PATH` does not grant access to its target. A retained managed Sandbox has
+a fixed filesystem policy. Changing it requires a new Sandbox.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
 `spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request
