@@ -1603,6 +1603,81 @@ test("fresh image upgrades refuse retired channel settings before dispatch", asy
   }
 });
 
+test("controller upgrades refuse the retired Box grant list before approval", async (t) => {
+  const { createStrandsCredentialProxyInstallationConfiguration } =
+    await import("../helpers/installation-driver-configuration.ts");
+  const f = await fixture(t);
+  const selected = await selectCheckout(f);
+  const values = join(f.rendered, "values.yaml");
+  // Changing registries changes the full reference even when the digest matches.
+  const installed = {
+    images: { controller: selected.images.controller.replace("registry.example", "mirror.test") },
+    repositoryCredentials: {
+      enabled: true,
+      image: "registry.example/broker@sha256:" + "d".repeat(64),
+    },
+  };
+  await writeFile(values, JSON.stringify(installed));
+  const baseline = join(f.rendered, "installation.yaml");
+  const current = createStrandsCredentialProxyInstallationConfiguration();
+  // The chart supplies Gateway routing outside the Installation file.
+  Reflect.deleteProperty(current.drivers.compute.configuration, "gatewayRouting");
+  const legacy = structuredClone(current);
+  const launcher = legacy.drivers.sandbox.configuration.kubernetes.stockLauncher;
+  const grant = {
+    profile: "openai-responses",
+    agentId: "agt_11111111-1111-4111-8111-111111111111",
+    sourceId: "cs_11111111-1111-4111-8111-111111111111",
+  };
+  Object.assign(launcher, { agentGrants: [grant] });
+  const original = JSON.stringify(legacy);
+  await writeFile(baseline, original);
+  const before = (await readdir(f.directory)).sort();
+  for (const action of ["plan", "preflight", "apply"]) {
+    const result = run(action, f, [], { automaticEvidence: true });
+    assert.equal(result.status, 2, action);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /stockLauncher\.agentGrants.*Review Agent and Source permissions/);
+    assert.ok(!result.stderr.includes(grant.sourceId) && !result.stderr.includes(grant.agentId));
+  }
+  // Removing the list from the proposed file must not hide the installed policy.
+  const candidate = join(f.rendered, "proposed.yaml");
+  await writeFile(candidate, JSON.stringify(current), { mode: 0o600 });
+  const options = ["--", "--candidate-installation", candidate];
+  const removed = run("plan", f, options);
+  assert.equal(removed.status, 2);
+  assert.match(removed.stderr, /baseline Installation.*Review Agent and Source permissions/);
+  assert.equal(await readFile(baseline, "utf8"), original);
+  assert.deepEqual((await readdir(f.directory)).sort(), before);
+
+  // A broker upgrade can require the installed controller reference.
+  await writeFile(values, JSON.stringify({ ...installed, images: selected.images }));
+  await writeFile(
+    f.profile,
+    JSON.stringify({
+      ...selected,
+      images: { ...selected.images, broker: "registry.example/broker@sha256:" + "b".repeat(64) },
+    }),
+  );
+  const retained = run("plan", f);
+  assert.equal(retained.status, 0, retained.stderr);
+  const protectedChange = run("plan", f, options);
+  assert.equal(protectedChange.status, 2);
+  assert.match(protectedChange.stderr, /changes a protected setting/);
+  await writeFile(values, JSON.stringify(installed));
+  await writeFile(f.profile, JSON.stringify(selected));
+
+  // The field itself is retired, including an empty list in a proposed file.
+  await writeFile(baseline, JSON.stringify(current));
+  const valid = run("plan", f);
+  assert.equal(valid.status, 0, valid.stderr);
+  Object.assign(launcher, { agentGrants: [] });
+  await writeFile(candidate, JSON.stringify(legacy));
+  const invalid = run("plan", f, options);
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /candidate Installation.*stockLauncher\.agentGrants/);
+});
+
 test("fresh runtime selection preserves separate stock Box images", async (t) => {
   const f = await fixture(t);
   const selected = await selectCheckout(f, runtimeImage);
