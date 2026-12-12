@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { writeCommand } from "../helpers/fake-commands.ts";
 import * as socketFixture from "../helpers/socket-directory.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
+import { preparedState, repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
 
 const execute = promisify(execFile);
 const {
@@ -17,15 +17,19 @@ const {
   socketDirectory(owner: Pick<TestContext, "after">, prefix: string): Promise<string>;
 } = socketFixture;
 
-async function listenPodmanSocket(context: TestContext): Promise<string> {
+async function listenUnixSocket(context: TestContext, name: string): Promise<string> {
   const server = createServer();
   context.after(() => new Promise<void>((resolvePromise) => server.close(() => resolvePromise())));
-  const socket = join(await socketDirectory(context, "oce-k3d-fallback-sock-"), "podman.sock");
+  const socket = join(await socketDirectory(context, "oce-k3d-engine-sock-"), name);
   await new Promise<void>((resolvePromise, reject) => {
     server.once("error", reject);
     server.listen(socket, resolvePromise);
   });
   return socket;
+}
+
+function listenPodmanSocket(context: TestContext): Promise<string> {
+  return listenUnixSocket(context, "podman.sock");
 }
 
 export function registerLauncherDispatchCases() {
@@ -100,18 +104,19 @@ exit 0
     await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
 
     await mkdir(state, { recursive: true });
+    const journalPath = join(state, "state.json");
+    // A local launch records ownership, the checkout, and the selected endpoint.
     await writeFile(
-      join(state, "state.json"),
+      journalPath,
       `${JSON.stringify({
-        version: 1,
-        resources: [{ kind: "compose-postgres", name: "openclaw_ci_pg_test", status: "ready" }],
+        ...preparedState(repositoryRoot, 1, "openclaw-ci-test", "gateway-routing", endpoint),
+        statePath: journalPath,
+        createdAt: "2026-12-12T00:00:00.000Z",
       })}\n`,
     );
     await execute("scripts/k3d", ["info"], { env: baseEnv });
-    assert.equal(
-      await readFile(calls, "utf8"),
-      `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`,
-    );
+    const seenEndpoint = `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`;
+    assert.equal(await readFile(calls, "utf8"), seenEndpoint + seenEndpoint);
 
     // A selected socket that is gone must fail by name. Machine discovery must
     // not replace it, including when no engine was requested.
@@ -135,10 +140,7 @@ exit 0
         return true;
       },
     );
-    assert.equal(
-      await readFile(calls, "utf8"),
-      `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`,
-    );
+    assert.equal(await readFile(calls, "utf8"), seenEndpoint + seenEndpoint);
 
     // A named connection overrides CONTAINER_HOST, so Machine discovery still runs.
     await assert.rejects(
@@ -151,6 +153,72 @@ exit 0
       },
     );
     assert.match(await readFile(calls, "utf8"), /inspect/);
+  });
+
+  test("bare macOS down keeps the Podman engine when the socket path does not contain podman", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-engine-down-");
+    const bin = join(root, "bin");
+    const stateHome = join(root, "state-home");
+    const journalDir = join(stateHome, "openclaw-enterprise", "k3d-podman-codex");
+    await mkdir(bin);
+    await mkdir(journalDir, { recursive: true });
+    const socket = await listenUnixSocket(context, "engine.sock");
+    assert.equal(socket.toLowerCase().includes("podman"), false);
+    const endpoint = `unix://${socket}`;
+    const journalPath = join(journalDir, "state.json");
+    await writeFile(
+      journalPath,
+      `${JSON.stringify({
+        ...preparedState(repositoryRoot, 1, "openclaw-ci-test", "gateway-routing", endpoint),
+        statePath: journalPath,
+        createdAt: "2026-12-12T00:00:00.000Z",
+      })}\n`,
+    );
+    const dockerCalls = join(root, "docker-calls");
+    const engineSeen = join(root, "engine-seen");
+    await writeCommand(bin, "uname", "printf 'Darwin\\n'\n");
+    await writeCommand(
+      bin,
+      "podman",
+      `if [ "$1" = machine ] && [ "$2" = inspect ]; then exit 1; fi
+exit 0
+`,
+    );
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(bin, "docker", `printf 'docker\\n' >> '${dockerCalls}'\nexit 0\n`);
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(
+      bin,
+      "node",
+      `if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
+if [ "$1" = scripts/ci/cleanup.ts ]; then
+  printf '%s\\n' "\${OCC_K3D_CONTAINER_ENGINE:-}" > '${engineSeen}'
+  rm -f "$3"
+  exit 0
+fi
+exec '${process.execPath}' "$@"
+`,
+    );
+    const result = await execute("scripts/k3d", ["down"], {
+      env: {
+        ...process.env,
+        DOCKER_HOST: "",
+        DOCKER_SOCK: "",
+        CONTAINER_HOST: endpoint,
+        CONTAINER_CONNECTION: "",
+        OCC_K3D_CONTAINER_ENGINE: "",
+        OCC_K3D_PODMAN_SOCKET: "",
+        OCC_K3D_STATE_DIR: "",
+        XDG_STATE_HOME: stateHome,
+        PATH: `${bin}:/usr/bin:/bin`,
+      },
+    });
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /Podman-backed k3d environment removed/);
+    assert.equal(await readFile(engineSeen, "utf8"), "podman\n");
+    await assert.rejects(readFile(journalPath, "utf8"), { code: "ENOENT" });
+    await assert.rejects(readFile(dockerCalls, "utf8"), { code: "ENOENT" });
   });
 
   test("Linux Podman clears an inherited named connection", async (context) => {

@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
-updated: "2026-12-12 16:28"
-last_updated_session: "authoring-run/16d5824c-4809-4401-923c-f9bbb5c2e5f6"
+updated: "2026-12-12 17:38"
+last_updated_session: "authoring-run/a37b9be3-3446-4c3c-9607-eb713bde658b"
 ---
 
 # Local k3d launcher
@@ -23,9 +23,13 @@ foreground demo.
 ```mermaid
 graph TD
   A["Developer action"] --> E["Select the container engine and socket"]
-  E --> P{"Linux Podman preflight"}
-  P -->|refused| F["Print the host remediation"]
-  P -->|passed| C["Export the socket environment"]
+  E -->|Docker| C["Export the socket environment"]
+  E -->|Podman| Q["Check the socket and Podman API"]
+  Q -->|refused| F["Name the socket and stop"]
+  Q -->|macOS| C
+  Q -->|Linux| P{"Host preflight for demo and test"}
+  P -->|refused| H["Print the host remediation"]
+  P -->|passed or not required| C
   C -->|copy| COPY{"One eligible demo with the requested password?"}
   COPY -->|no| COPYERR["Report failure"]
   COPY -->|yes| CLIP["Send the password to the clipboard command"]
@@ -81,18 +85,19 @@ recorded endpoint is the check that keeps a journal bound to the service
 that created it. A journal that predates endpoint recording stays
 cleanable; only a recorded mismatch is refused.
 
-### 2. Run the Linux Podman preflight
+### 2. Check the selected Podman socket
 
-`scripts/k3d:preflight_podman_engine` runs for Podman selections on Linux, before any
-cluster, database or image work. It checks, in order: the socket directory
-(a missing directory is the first-run state and receives the
+`scripts/k3d:preflight_podman_engine` runs for a Podman selection before any
+cluster, database, or image work. On macOS it checks that the selected socket
+is present and that `podman info` answers. A missing or silent socket stops
+the launcher and names that path. On Linux it checks, in order: the socket
+directory (a missing directory is the first-run state and receives the
 service-start remediation), socket access (an ACL grant remediation),
 socket presence, and the Podman API answer. The `cpuset` cgroup chain and
-the session `oom_score_adj` apply only to the `demo` and `test` actions,
+the session `oom_score_adj` apply only to Linux `demo` and `test` actions,
 which build the k3d node containers; `down`, `info`, `get`, `copy` and
 `reset` keep the socket checks only, so cleanup still runs after a reboot
-removes temporary rootless delegation. macOS skips the preflight because
-podman-machine runs a rootful virtual machine.
+removes temporary rootless delegation. macOS does not run those host checks.
 
 For `copy`, `scripts/k3d` reads each candidate demo file once. With no explicit
 selection, it requires one running demo that has the requested password.
@@ -137,6 +142,7 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-12-12 17:38: Carry the selected engine into bare down and record the macOS socket check. (authoring-run/a37b9be3-3446-4c3c-9607-eb713bde658b - 4fe87a4efd7a95b74005e5ba2f99c446d8667cdf)
 - 2026-12-12 17:03: Keep macOS `CONTAINER_HOST` selection off Linux and reject a missing macOS socket. (authoring-run/86824a11-514e-4f10-a377-8c6804721041 - b1fec13bb1cbe8b65ce39d1d09c05be085b92020)
 - 2026-12-12 16:28: Use an explicit macOS Podman `CONTAINER_HOST` when Machine discovery is unavailable. (authoring-run/16d5824c-4809-4401-923c-f9bbb5c2e5f6 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-03 06:15: Describe demo selection before copying a password. (authoring-run/33ceeffc-4f01-49a0-a635-55fa5b21a600 - 62072de9d4)
