@@ -241,9 +241,9 @@ Agent and rejects changed bindings before saving authentication. PATCH replaces
 the prior Harness `credentialSources` entry, preserving unrelated entries without
 deleting the old source or revoking grants. After PATCH, deployment admission owns exact Source delegation for direct credentials when native IAM supports it. Existing managed Proxy Source grants use `credential-access.mts:ensureCredentialOperateBinding` and retain grant-failure/retry recovery. Console verifies the Agent principal before an explicit managed grant; retries never recreate the Agent or resave the binding. Admission remains authoritative.
 
-Direct Save refuses a changed list on reread and asks for **Reload direct API credentials**.
-After PATCH, known members skip grants. Refresh, deletion or session expiry (401) stops further
-requests. The list stays saved and the warning groups Sources by next step.
+Direct Save requires **Reload direct API credentials** if the list changed. Members skip grants.
+Refresh, deletion or 401 stops requests. After uncertain role creation, later Sources can use
+a visible role but cannot recreate it during this Save. Warnings group Sources by recovery.
 
 Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
 `onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
