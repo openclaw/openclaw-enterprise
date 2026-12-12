@@ -3,7 +3,7 @@ import test from "node:test";
 import { verifyNativeGitAgent } from "../helpers/openshell-token-service-git-agent.ts";
 
 test(
-  "A Dedicated OpenClaw Agent reads a private repository after OpenShell GitHub App renewal and loses Git access on withdrawal",
+  "A Dedicated OpenClaw Agent reads a private repository after OpenShell GitHub App renewal and loses private access on withdrawal",
   {
     skip:
       process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_RENEWAL_REAL !== "1" &&

@@ -12,6 +12,7 @@ kind: reference/driver
   - [`capability`](#property-capability)
   - [`activationOrder`](#property-activation-order)
   - [`agentProvisioning`](#property-agent-provisioning)
+  - [`supportsPluginFiles`](#property-supports-plugin-files)
   - [`computeLifecycleHooks`](#property-compute-lifecycle-hooks)
   - [`namespaceLifecycleHooks`](#property-namespace-lifecycle-hooks)
   - [`maintenanceIntervalMs`](#property-maintenance-interval-ms)
@@ -61,6 +62,7 @@ kind: reference/driver
   - [`retireExpiredRepositoryAccess`](#method-retire-expired-repository-access)
   - [`rejectedExecutionWithdrawal`](#method-rejected-execution-withdrawal)
   - [`observeRevision`](#method-observe-revision)
+  - [`observeCredentialDeployment`](#method-observe-credential-deployment)
   - [`getRuntimeImages`](#method-get-runtime-images)
   - [`discoverHarnessModels`](#method-discover-harness-models)
   - [`diagnoseAgentDeployment`](#method-diagnose-agent-deployment)
@@ -86,6 +88,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="property-capability"></a>`capability`                                              | Required    | Must be `"compute"`.                                                                                                                                                            |
 | <a id="property-activation-order"></a>`activationOrder`                                   | Optional    | Defaults to `"afterCommit"`; controls traffic switching relative to saving the selected revision.                                                                               |
 | <a id="property-agent-provisioning"></a>`agentProvisioning`                               | Optional    | Lists supported execution modes; OCC rejects unlisted modes. Omission does not disable provisioning.                                                                            |
+| <a id="property-supports-plugin-files"></a>`supportsPluginFiles`                          | Optional    | Deliver pinned plugin files.                                                                                                                                                    |
 | <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`                      | Optional    | [Workload hooks](#optional-selected-driver-hooks).                                                                                                                              |
 | <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks`                  | Optional    | [Registration-level Namespace hooks](namespace-lifecycle.md).                                                                                                                   |
 | <a id="property-maintenance-interval-ms"></a>`maintenanceIntervalMs`                      | Optional    | Interval between maintenance passes, in milliseconds; positive safe integer.                                                                                                    |
@@ -141,6 +144,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="method-retire-expired-repository-access"></a>`retireExpiredRepositoryAccess`                                  | Optional    | For expiry or committed standing/finite withdrawal, report `withdrawn` only after verifying revoked Git and the same independently authorized, ready inference runtime; otherwise `pending` or `retire-runtime`. Without this method, expiry retires the runtime except for `policyReductionVersion: 2` egress plans, which use policy reduction.         |
 | <a id="method-rejected-execution-withdrawal"></a>`rejectedExecutionWithdrawal`                                       | Optional    | After release is refused, select a callback to withdraw a previously admitted grant. The worker runs it under the active revision's claim. With no callback, the refusal stands.                                                                                                                                                                          |
 | <a id="method-observe-revision"></a>`observeRevision`                                                                | Optional    | Read Harness state for an unverified repository execution. Failure yields `unknown`. This cannot establish Git execution identity.                                                                                                                                                                                                                        |
+| <a id="method-observe-credential-deployment"></a>`observeCredentialDeployment`                                       | Optional    | Read only the paired Credential Proxy status of a retained deployment, or `undefined` without its Namespace. Behind a pending non-model withdrawal, the worker enforces a 5-second wait limit and fails maintenance on `failed`.                                                                                                                          |
 | <a id="method-get-runtime-images"></a>`getRuntimeImages`                                                             | Optional    | Report revision-owned containers, excluding separate Sandbox Driver workloads. Return full lowercase 40-character Git SHAs for known commits and `null` for unknown image IDs or commits; never infer commits from tags. OCC returns entries without validation. Without a selected revision it reports `undeployed`; without this method, `unsupported`. |
 | <a id="method-discover-harness-models"></a>`discoverHarnessModels`                                                   | Optional    | Accept `authMethod`, `provider`, and `apiKey`. Return native model IDs and names. Never persist the credential. If discovery is unavailable, enter the model ID manually.                                                                                                                                                                                 |
 | <a id="method-diagnose-agent-deployment"></a>`diagnoseAgentDeployment`                                               | Optional    | Return current checks for one revision. Without support, OCC reports dependency unavailable.                                                                                                                                                                                                                                                              |
@@ -297,6 +301,9 @@ A Sandbox can create the dedicated Harness. Compute owns the gateway, workload
 identity, readiness decision, and routing. Before starting a managed Harness,
 wait for Sandbox policy and Credential Proxy delivery readiness. Complete [Sandbox cleanup](sandbox.md#lifecycle)
 even if the workload is already absent.
+
+For Box activation, forward the Worker callback to Sandbox and follow the
+[staged startup write contract](credential-proxy.md#startup-write-dispatch).
 
 ### Optional selected-driver hooks
 

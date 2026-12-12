@@ -25,6 +25,11 @@ const maximumPathLength = 255;
 /** Why Kubernetes refuses an image reference; `uppercase-repository` gets its own message. */
 export type ImageReferenceProblem = "uppercase-repository" | "invalid";
 
+/** Installation profiles and stock Box admission require a SHA-256 pin on the same reference. */
+export function sha256ImageReferenceProblem(image: string): ImageReferenceProblem | undefined {
+  return /@sha256:[a-f0-9]{64}$/.test(image) ? imageReferenceProblem(image) : "invalid";
+}
+
 /**
  * Returns why Kubernetes would refuse `image` as a container image reference, or undefined
  * when it accepts it. Callers add their own rules, such as requiring a SHA-256 digest.
