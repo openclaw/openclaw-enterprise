@@ -252,8 +252,10 @@ message above the tabs. **Logs** retains the viewed version's runtime output.
 The [HTTP API](../../reference/api.md#agent-revisions) also lists and reads
 Agent revisions; `occ agent revisions "$AGENT_ID"` lists them. Lists hold
 summaries, newest first, 50 to a page (`limit` up to 100). Pass `meta.nextCursor`
-as `cursor` (or `occ agent revisions --cursor`) for older ones. The console's
-**Load older versions** appends the next page to the picker. Read the Agent
+as `cursor` for older versions. In the CLI, omit `--cursor` for the first page.
+For older versions, pass the nonempty cursor from the previous page to `--cursor`.
+In the console, **Load older versions** appends the next page to the picker.
+Read the Agent
 revision by ID to get its saved settings. OCC never prunes Agent revisions.
 
 The **Plugins** tab shows saved Agent selections in the draft and the selections
