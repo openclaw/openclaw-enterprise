@@ -1002,6 +1002,12 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       kubernetesReads: api?.reads ?? [],
       executionReads: api?.executionReads ?? [],
       accessReviews: api?.reviews ?? [],
+      // Set this option only after execute strips ambient shell startup settings.
+      resumeWithNocasematch: () =>
+        execute("/usr/bin/env", ["BASHOPTS=nocasematch", script, ...args, "--resume"], {
+          cwd: repository,
+          env,
+        }),
       run: (...extra: string[]) => {
         const entrypoint = channelTransition
           ? join(repository, "scripts/upgrade-channel-egress")
