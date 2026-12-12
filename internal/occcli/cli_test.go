@@ -1345,6 +1345,7 @@ func TestExplicitEmptyFlagValuesAreRefusedBeforeAnyWork(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"agent", "revisions", testAgentID, "--cursor="}, "--cursor must name a cursor from a previous page"},
 		{[]string{"agent", "runtime", "agt_00000000-0000-4000-8000-000000000001", "--revision="}, "--revision must name a revision ID"},
 		{[]string{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--revision="}, "--revision must name a revision ID"},
 		{[]string{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--pod="}, "--pod must name a Pod"},
