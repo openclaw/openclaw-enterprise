@@ -15,10 +15,12 @@ Use the [OCC CLI](../cli.md#connect-to-your-installation) with an identity that
 can read the Agent, read and update its Configuration, and deploy the exact
 Agent. Deployment requires `operate` on each bound Credential Source,
 including the [model Source](../../reference/agents.md#harness-authentication).
-Deployment status and version history need `agent_revision`
-`read` on each Agent revision by ID. Without a broader Role, an administrator
-must bind it after each deployment. OCC refuses a Namespace-scoped binding of a
-Role that grants access only to Agent revisions. The Namespace must be `ready`.
+Deployment status and version history require `agent_revision` `read`.
+With Native IAM, include that permission in the
+[Role bound to the exact Agent](iam.md#let-a-person-run-an-existing-agent)
+to cover existing and future revisions. For access to just one revision,
+bind a separate Role with that permission to the revision by ID.
+The Namespace must be `ready`.
 The commands below also use `jq`.
 
 1. Set the Namespace and Agent IDs and find the Agent's Configuration:

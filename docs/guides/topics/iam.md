@@ -119,7 +119,7 @@ account keeps one that nobody uses. It is still a credential:
 - No API resets or removes it, and detach refuses password methods with `409`.
   Of the account controls, only disabling stops it, and that also stops the
   person's SSO sign-in.
-- Accounts cannot be deleted. If an attach fails, for example with `409`
+- You cannot delete a locally managed account. If an attach fails with `409`
   because another account already holds the subject, correct the subject and
   attach again. An account you abandon keeps its email, which creation will
   not reuse, so disable it. Account controls need Google or OIDC
@@ -205,12 +205,27 @@ for revocation and containment.
 
 ## Remove a person
 
-Accounts cannot be deleted; disable the account instead. As a human Installation
-administrator with your session in `OCC_SESSION_COOKIE_JAR` (step 1 of
-[Add a person](#add-a-person)), set `USER_ID` to the account's `id`, kept from its
-creation. Without it, read it from the database with your approved access:
-`SELECT id FROM occ."user" WHERE email = 'person@example.com'`. Read the account
-version, then disable:
+For a **SCIM-managed account**, ask the directory operator to
+[set the User's `active` field to `false`](../deploy/scim-users.md#user-provisioning-and-sign-in).
+Local disable and enable requests return `409`. A successful sync alone does
+not confirm deactivation. After pending updates finish, have the operator
+[check the same SCIM ID](../deploy/scim-users.md#recover-from-a-lost-response)
+with `GET /scim/v2/Users/{id}` and confirm `active: false`.
+
+Verify that an earlier session no longer works. Deactivation ends sessions
+and blocks sign-in but preserves memberships, grants and ownership.
+Reactivation requires a fresh sign-in.
+
+For a **locally managed account**, sign in as a human Installation
+administrator who holds all the person's IAM grants. You need Google or OIDC
+sign-in enabled. A password-only Installation returns `409`. You cannot disable
+the recovery account.
+
+Use the session in `OCC_SESSION_COOKIE_JAR` from step 1 of [Add a person](#add-a-person).
+Set `USER_ID` to the account's `id` from creation. If you lack the ID, use
+approved database access to run
+`SELECT id FROM occ."user" WHERE email = 'person@example.com'`.
+Read the account version, then disable the account.
 
 ```bash
 VERSION="$(curl --fail-with-body --silent --show-error \
@@ -223,16 +238,19 @@ jq -n --argjson version "$VERSION" '{expectedVersion: $version}' |
     "$OCC_URL/api/auth/accounts/$USER_ID/disable"
 ```
 
-The response acknowledges `data.userId`. Repeat the GET above to verify
-`data.disabled: true` and read the new `data.version`. Every session of the account
-ends at once, and password and Google or OIDC sign-in are refused; an external
-sign-in tells the person the account is disabled. IAM grants stay, unused. The recovery
-account cannot be disabled, and account controls need external sign-in (on a
-password-only Installation they return `409`). `POST .../enable` reverses disablement;
-use the freshly read version as `expectedVersion` in its body.
+On success, the POST returns `data.userId`. Repeat the GET without the `jq`
+filter to verify `data.disabled: true` and read the new `data.version`. If the
+response was lost, [resolve the outcome](../../reference/authentication/external-sign-in.md#session-and-recovery-controls)
+before retrying. The GET shows only the current state.
 
-Disabling does not end service keys. Keys belong to ServicePrincipals, and OCE does not
-record whom a key was issued for, so find a person's keys by the name given at issuance
+Disabling ends every session and blocks password, Google and OIDC sign-in.
+External sign-in tells the person the account is disabled. IAM grants remain.
+To enable the account again, use the latest `data.version` as `expectedVersion`
+in the body of `POST .../enable`.
+
+**For either account type, revoke service keys separately.** Keys belong to
+ServicePrincipals. OCE does not record whom a key was issued for, so find
+the person's keys by the name given at issuance
 (name them after the person, as in [CLI access](../cli.md#give-a-member-or-automation-cli-access)).
 Issuance and revocation are audited with the key's ID and name; this query lists keys
 issued with a name prefix and not yet revoked:
@@ -258,7 +276,7 @@ Revoke each with `occ service-key revoke <key-id>` or
 Keys past their expiry are already refused. If a ServicePrincipal served only this
 person, also delete its AccessBindings in each Namespace: find them with
 `occ iam access-binding list` and remove each with `occ iam access-binding delete <id>`.
-Finally, disable the person at their identity provider as well.
+If the person uses an external identity provider, disable their access there too.
 
 ## Let a person run an existing Agent
 
@@ -266,8 +284,8 @@ Exact Namespace bindings cannot grant collection-level `create`. For a person
 who will run an existing Agent, have someone with the required create
 permissions prepare the Agent, Configuration, and Credential Sources. To let the person
 edit, deploy, stop, and inspect it, keep the Namespace `read` binding from
-[Add a person](#add-a-person), create one Role with all of these permissions,
-and bind it to each target:
+[Add a person](#add-a-person). Create one Role with the permissions below and
+bind it to each target in the first column.
 
 | Target                             | Permissions                                                  |
 | ---------------------------------- | ------------------------------------------------------------ |
@@ -275,17 +293,28 @@ and bind it to each target:
 | Its Configuration                  | `read`, `update`                                             |
 | Each Source it binds               | `read`, `operate`                                            |
 | Each Preset the Configuration uses | `read`                                                       |
-| Each AgentRevision                 | `read`                                                       |
-| Its SandboxPolicy                  | `read`                                                       |
 
-A binding applies only the Role's permissions for its target's kind. Deploying
-needs `operate` on each Source the Agent binds, also for a
-person without `update`. Omit `delete` if this Role should not permit Agent
-removal. Bind each new Agent revision after it is deployed, or the person cannot
-see its status; see
-[Agent revisions](agent-revisions.md). Source reads return metadata.
-The SandboxPolicy ID is `sbp_` followed by the UUID part of the Agent ID.
-`occ agent policy get` and `occ agent policy recommendations` need its `read`.
+Include `read` for `agent_revision` in the same Role. With Native IAM, the
+exact Agent binding then covers deployment status and
+[version history](agent-revisions.md) for existing and future revisions.
+Agent `read` alone does not grant revision access. To share only one revision,
+omit `agent_revision` from this Role and bind a separate Role with
+`agent_revision` `read` to that revision's ID.
+
+`occ agent policy get AGENT_ID` and
+`occ agent policy recommendations AGENT_ID --revision REVISION_ID` require
+`read` on both the Agent and its SandboxPolicy. With Native IAM, the Role
+bound to the exact Agent covers its policy if it includes `sandbox_policy` `read`.
+
+The console can skip the policy and its suggestions when only the Agent
+binding grants policy access. For the console, you can instead bind a
+separate Role with `sandbox_policy` `read` to the policy ID (`sbp_` followed
+by the UUID part of the Agent ID). Removing the Agent binding leaves that
+separate grant in place.
+
+Omit `delete` if the person should not remove the Agent. Source reads return
+metadata. Deploying needs `operate` on each bound Source even if the person
+cannot update it.
 
 The console has no form for these grants. **Share Agent** on the Agent's
 **Access** tab grants full [native administration](../console/agent-sharing.md)
