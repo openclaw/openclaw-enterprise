@@ -660,15 +660,15 @@ function lifecycleCommand(
               ["openclaw-development/import-b9b4e5950649:occ-dev-owned", "c".repeat(64)],
               [
                 "openclaw-development/openshell-gateway:occ-dev-owned",
-                "bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
+                "c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c",
               ],
               [
                 "openclaw-development/openshell-sandbox:occ-dev-owned",
-                "bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
+                "df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362",
               ],
               [
                 "openclaw-development/openshell-supervisor:occ-dev-owned",
-                "32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
+                "3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f",
               ],
             ] satisfies [string, string][]
           )

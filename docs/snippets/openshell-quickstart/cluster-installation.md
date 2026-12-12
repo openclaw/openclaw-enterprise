@@ -35,9 +35,12 @@ jq -n --arg registry "${SANDBOX_REGISTRY:?}" \
   > "$RUN_DIR/openshell.json"
 ```
 
+Set Gateway CPU and memory requests and limits in the top-level `resources`
+field of `$RUN_DIR/openshell.json`. The chart no longer supplies defaults.
+
 On default-deny clusters, apply OpenShell NetworkPolicies in `$PLATFORM_NS`
 before Helm. Render the chart with `$RUN_DIR/openshell.json` to check Pod labels
-and ports. For stock OpenShell v0.1.11, both Pod templates have
+and ports. For stock OpenShell v0.1.12, both Pod templates have
 `app.kubernetes.io/instance=openshell-gateway`. The certificate Job has
 `app.kubernetes.io/name=openshell-certgen` and
 `app.kubernetes.io/component=certgen`. The Gateway has

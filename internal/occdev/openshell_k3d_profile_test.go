@@ -25,7 +25,7 @@ import (
 // controller downloads and network-policy probes, which only a real cluster proves
 // (see dev-up-openshell-k3d-real and local-first-agent-openshell-k3d-real).
 
-const profileTestDigest = "sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e"
+const profileTestDigest = "sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c"
 
 // fakeProfileCommands puts fake binaries on PATH. Each records its arguments and
 // answers only the listed cases, so a step that issues a new command fails.
@@ -299,9 +299,9 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 			// Fixed source pins guard the released default; candidate digests deliberately
 			// differ from the containerd manifests returned by the import fixture.
 			sources := []string{
-				"quay.io/ai-openshell/gateway:0.1.11@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
-				"quay.io/ai-openshell/sandbox:0.1.11@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
-				"quay.io/ai-openshell/supervisor:0.1.11@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
+				"quay.io/ai-openshell/gateway:0.1.12@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c",
+				"quay.io/ai-openshell/sandbox:0.1.12@sha256:df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362",
+				"quay.io/ai-openshell/supervisor:0.1.12@sha256:3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f",
 			}
 			selection := candidateOpenShellEnvironment()
 			if candidate {

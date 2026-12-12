@@ -54,7 +54,7 @@ export async function assertAllowedCredentialRoute(
           let providerEnvironmentChanges = 0;
           let selectedDestinationStaleGenerationDenials = 0;
           for (const line of logs.split("\n")) {
-            // Exact v0.1.6 shorthand grammar; discard both rendering/CRI timestamps.
+            // Discard the rendering and CRI timestamps before matching the stock shorthand.
             const record = line.match(/^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z ){1,2}OCSF (.*)$/u)?.[1];
             if (
               /^CONFIG:DETECTED \[INFO\] Settings poll: config change detected \[old_revision:\d+ new_revision:\d+ policy_changed:(?:true|false) provider_env_changed:true\]$/u.test(
@@ -64,7 +64,7 @@ export async function assertAllowedCredentialRoute(
               providerEnvironmentChanges++;
             }
             const closed = record?.match(
-              /^NET:OPEN \[MED\] DENIED (\S+) \[reason:L7 tunnel closed before inspection because policy changed: policy generation is stale \[captured_generation:\d+ current_generation:\d+\]\]$/u,
+              /^NET:OPEN \[MED\] DENIED (\S+) \[policy:- engine:opa\] \[reason:L7 tunnel closed before inspection because policy changed: policy generation is stale \[captured_generation:\d+ current_generation:\d+\]\]$/u,
             );
             if (closed !== null && closed !== undefined && closed[1] === destination) {
               selectedDestinationStaleGenerationDenials++;
@@ -150,8 +150,8 @@ function safeKubectlFailure(error, child, signal, nativeTag) {
 
 // The pinned Kubernetes driver, not policy.process, owns workload identity.
 // This k3d fixture leaves sandbox_uid/gid and OpenShift namespace ranges unset:
-// ai-openshell/openshell 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2
-// crates/openshell-driver-kubernetes/src/config.rs:493,803-844.
+// ai-openshell/openshell 2b9b535669d7348d109ca3193a8114eb30d53435
+// crates/openshell-driver-kubernetes/src/config.rs:561,892-930.
 export const OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY = Object.freeze({ uid: 10001, gid: 10001 });
 
 // Compute's dedicated Codex Harness categories: the workspace, generated images, and Codex
@@ -1001,7 +1001,7 @@ export function createOpenShellKubernetesFixture({
   openShellSupervisorImage,
   openShellHelmPath,
   openShellHelmChart,
-  openShellChartVersion = "0.1.11",
+  openShellChartVersion = "0.1.12",
   commandTimeoutMs,
   signal,
 }) {
