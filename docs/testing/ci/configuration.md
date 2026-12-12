@@ -56,8 +56,8 @@ the source commit before dispatch and confirm the run's `headSha` matches it.
 `dev-up-k3d` and `skipper-prepared-git-installed` need no credential environment,
 but manual runs still require `main` and the dispatcher's team approval. The Skipper job uses synthetic, job-local model and Git credentials for the
 [installed private Git fixture](../repository-credentials.md#verify-prepared-native-git)
-and a GitHub Actions cache token to build images. `helper-timeout` and standalone
-`logging-collector` also need no environment, but both require `main`.
+and a GitHub Actions cache token to build images. `helper-timeout`, `keycloak-oidc-k3d`, and standalone
+`logging-collector` also need no environment, but require `main`.
 
 The table distinguishes secret names from variable names. The common runtime
 image variables are optional `OCC_TEST_KUBERNETES_GATEWAY_IMAGE` and
@@ -149,6 +149,11 @@ These process environment variables are optional. First Agent Smoke has its own
 | `OPENCLAW_CI_IMAGE_CACHE_EXPORT_TIMEOUT_MS` | `1200000`                                | Maximum time for a hosted BuildKit cache export.                                   |
 | `OPENCLAW_CI_BROWSER_FAILURE_DIR`           | Unset                                    | Retain browser failure evidence locally.                                           |
 | `OPENCLAW_CI_BROWSER_FAILURE_TRACE`         | Unset                                    | Set `1` to include Playwright traces.                                              |
+
+When a k3d lane declares `prepare.kubernetesMinor: "1.36"` and a fixed
+`OPENCLAW_CI_K3S_IMAGE` (as `k3d-fixture-plugins` does for the guarded stock
+tenant test), its fixed image takes precedence over an inherited
+`OPENCLAW_CI_K3S_IMAGE` and preparation requires a Kubernetes 1.36.x server.
 
 Cleanup timeout/grace overrides that are not positive numbers use defaults.
 Deadlines include pipe drain; a wait timeout does not prove deletion. Preparation

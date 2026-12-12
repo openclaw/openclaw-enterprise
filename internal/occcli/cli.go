@@ -35,7 +35,7 @@ func dns1123Label(name string) bool {
 // the global "table" default.
 const outputFormatsAnnotation = "occ/output-formats"
 
-// Version is replaced with a release version when distribution packaging is added.
+// Version is set at link time by release packaging.
 var Version = "dev"
 
 type application struct {
@@ -105,17 +105,17 @@ func New(out, errOut io.Writer) *cobra.Command {
 		&app.namespace,
 		"namespace",
 		os.Getenv("OCC_NAMESPACE"),
-		"Namespace scope for Configuration, Secret, Preset, credential source, ServiceAccount, IAM, and Agent operations",
+		"Namespace scope for Configuration, Preset, credential source, ServiceAccount, IAM, and Agent operations",
 	)
 	flags.StringVarP(&app.output, "output", "o", "table", "Output format: table, json, or yaml")
 
 	command.AddCommand(
+		app.versionCommand(),
 		app.installationCommand(),
 		app.namespaceCommand(),
 		app.iamCommand(),
 		app.serviceKeyCommand(),
 		app.configurationCommand(),
-		app.secretCommand(),
 		app.presetCommand(),
 		app.credentialSourceCommand(),
 		app.serviceAccountCommand(),
@@ -133,7 +133,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 }
 
 func (app *application) installationCommand() *cobra.Command {
-	command := commandGroup("installation", "Inspect the singleton Installation")
+	command := commandGroup("installation", "Inspect, install, and upgrade the singleton Installation")
 	get := &cobra.Command{
 		Use:   "get",
 		Short: "Show the Installation",
@@ -173,7 +173,7 @@ func (app *application) installationCommand() *cobra.Command {
 			})
 		},
 	}
-	command.AddCommand(get, deploymentInventory, app.installationInstallCommand(), app.installationHandoffCommand("doctor"), app.installationHandoffCommand("plan"), installationUpgradeCommand())
+	command.AddCommand(get, deploymentInventory, app.installationInstallCommand(), app.installationMigrateValuesCommand(), app.installationHandoffCommand("doctor"), app.installationHandoffCommand("plan"), installationUpgradeCommand())
 	return command
 }
 
@@ -356,104 +356,6 @@ func (app *application) configurationCommand() *cobra.Command {
 	return command
 }
 
-func (app *application) secretCommand() *cobra.Command {
-	command := commandGroup("secret", "Manage Secrets in the selected Namespace")
-
-	var createFile string
-	create := &cobra.Command{
-		Use:     "create",
-		Short:   "Create a Secret from a JSON document",
-		Example: secretCreateExample,
-		Args:    cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			namespace, body, client, err := app.namespaceJSONClient(createFile)
-			if err != nil {
-				return err
-			}
-			secret, err := client.CreateSecret(namespace, body)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secret, false)
-		},
-	}
-	create.Flags().StringVar(&createFile, "file", "", "JSON document path")
-	_ = create.MarkFlagRequired("file")
-
-	get := &cobra.Command{
-		Use:   "get ID",
-		Short: "Show Secret metadata and the resources that reference it",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			secret, err := client.GetSecret(namespace, args[0])
-			if err != nil {
-				return err
-			}
-			return app.printSecretDetail(secret)
-		},
-	}
-
-	var updateFile string
-	update := &cobra.Command{
-		Use:   "update ID",
-		Short: "Update a Secret from a JSON document",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, body, client, err := app.namespaceJSONClient(updateFile)
-			if err != nil {
-				return err
-			}
-			secret, err := client.UpdateSecret(namespace, args[0], body)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secret, false)
-		},
-	}
-	update.Flags().StringVar(&updateFile, "file", "", "JSON document path")
-	_ = update.MarkFlagRequired("file")
-
-	deleteCommand := &cobra.Command{
-		Use:   "delete ID",
-		Short: "Delete an unbound Secret",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			if err := client.DeleteSecret(namespace, args[0]); err != nil {
-				return err
-			}
-			return app.printDeletion("secret", args[0])
-		},
-	}
-
-	list := &cobra.Command{
-		Use:   "list",
-		Short: "List Secret metadata",
-		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			secrets, err := client.ListSecrets(namespace)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secrets, true)
-		},
-	}
-
-	command.AddCommand(create, list, get, update, deleteCommand)
-	return command
-}
-
 func (app *application) presetCommand() *cobra.Command {
 	command := commandGroup("preset", "Manage Agent Presets in the selected Namespace")
 
@@ -514,13 +416,13 @@ func (app *application) presetCommand() *cobra.Command {
 func (app *application) credentialSourceCommand() *cobra.Command {
 	command := commandGroup(
 		"credential-source",
-		"Manage credential sources held by the selected Credential Gateway",
+		"Manage credential sources maintained by TokenService",
 	)
 
 	var createFile string
 	create := &cobra.Command{
 		Use:     "create",
-		Short:   "Register a credential source from a JSON document",
+		Short:   "Register a static credential source from a JSON document",
 		Example: credentialSourceCreateExample,
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
@@ -540,7 +442,7 @@ func (app *application) credentialSourceCommand() *cobra.Command {
 
 	list := &cobra.Command{
 		Use:   "list",
-		Short: "List credential sources without live gateway status",
+		Short: "List readable credential sources",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			namespace, client, err := app.namespaceClient()
@@ -557,7 +459,8 @@ func (app *application) credentialSourceCommand() *cobra.Command {
 
 	get := &cobra.Command{
 		Use:   "get ID",
-		Short: "Show a credential source and its live gateway status",
+		Short: "Show a credential source and its available status",
+		Long:  "Show a credential source and its available status. Use -o json or -o yaml to inspect nonsecret OAuth consent details.",
 		Args:  idArgs(credentialSourceIDArg),
 		RunE: func(_ *cobra.Command, args []string) error {
 			namespace, client, err := app.namespaceClient()
@@ -574,7 +477,7 @@ func (app *application) credentialSourceCommand() *cobra.Command {
 
 	deleteCommand := &cobra.Command{
 		Use:   "delete ID",
-		Short: "Delete an unreferenced credential source and its gateway copy",
+		Short: "Delete a credential source and retire its credential",
 		Args:  idArgs(credentialSourceIDArg),
 		RunE: func(_ *cobra.Command, args []string) error {
 			namespace, client, err := app.namespaceClient()
@@ -590,24 +493,12 @@ func (app *application) credentialSourceCommand() *cobra.Command {
 
 	var updateFile string
 	update := &cobra.Command{
-		Use:   "update ID",
-		Short: "Push current or replacement Secret values to the gateway copy",
-		Args:  idArgs(credentialSourceIDArg),
-		RunE: func(command *cobra.Command, args []string) error {
-			// An explicit empty --file was refused by refuseEmptyFlags.
-			fileSet := command.Flags().Changed("file")
-			namespace, err := app.requiredNamespace()
-			if err != nil {
-				return err
-			}
-			body := jsontext.Value("{}")
-			if fileSet {
-				body, err = readJSON(updateFile)
-				if err != nil {
-					return err
-				}
-			}
-			client, err := app.client()
+		Use:     "update ID",
+		Short:   "Update a static credential source from a JSON document",
+		Example: credentialSourceUpdateExample,
+		Args:    idArgs(credentialSourceIDArg),
+		RunE: func(_ *cobra.Command, args []string) error {
+			namespace, body, client, err := app.namespaceJSONClient(updateFile)
 			if err != nil {
 				return err
 			}
@@ -622,12 +513,13 @@ func (app *application) credentialSourceCommand() *cobra.Command {
 		&updateFile,
 		"file",
 		"",
-		"JSON document with replacement secrets; omit to re-send the current Secret values (refused for oauth2-refresh-token: put a new sign-in's refresh token in a new Secret)",
+		"JSON document with secret, config, or both",
 	)
+	_ = update.MarkFlagRequired("file")
 
 	rotate := &cobra.Command{
 		Use:   "rotate ID",
-		Short: "Force a refresh-type source to mint a new token",
+		Short: "Renew an OAuth or GitHub App installation credential source",
 		Args:  idArgs(credentialSourceIDArg),
 		RunE: func(_ *cobra.Command, args []string) error {
 			namespace, client, err := app.namespaceClient()
@@ -789,11 +681,24 @@ func (app *application) agentCommand() *cobra.Command {
 	update.Flags().StringVar(&updateFile, "file", "", "JSON document path")
 	_ = update.MarkFlagRequired("file")
 
+	const developmentHelp = "Allow this deployment to run Embedded, without a Sandbox, or with credentials that Agent tools can copy. Use test credentials only."
+	var development bool
 	var harnessOverridesFile, retainedHarnessRevision string
 	deploy := &cobra.Command{
 		Use:   "deploy ID",
 		Short: "Deploy an Agent and create an immutable revision",
-		Args:  idArgs(agentIDArg),
+		Long: "Deploy an Agent. Each accepted request creates an immutable revision.\n\n" +
+			"For a first deployment, deploy-first checks the Configuration ID and generation\n" +
+			"you reviewed. See \"occ agent deploy-first --help\" before you deploy.\n\n" +
+			"If deploy-first times out, follow its recovery instructions or see\n" +
+			"\"occ agent recover-first-deployment --help\". Use the original caller,\n" +
+			"Installation, Namespace and deployment inputs. A missing receipt can mean\n" +
+			"the request is still in progress.\n\n" +
+			"If ordinary deploy times out, loses the reply, or returns HTTP 408 or 5xx,\n" +
+			"OCC may still create the revision. Do not retry while the outcome is unknown,\n" +
+			"even after a Retry-After delay. Run \"occ agent revisions ID\". If you can\n" +
+			"identify your revision, run \"occ agent deployment-status ID REVISION_ID\".",
+		Args: idArgs(agentIDArg),
 		RunE: func(command *cobra.Command, args []string) error {
 			namespace, err := app.requiredNamespace()
 			if err != nil {
@@ -817,28 +722,14 @@ func (app *application) agentCommand() *cobra.Command {
 				if err := revisionIDArg.check(retainedHarnessRevision, namespace); err != nil {
 					return err
 				}
-				previous, err := client.GetAgentRevision(namespace, args[0], retainedHarnessRevision)
-				if err != nil {
-					return err
-				}
-				record, ok := previous.(map[string]any)
-				if !ok {
-					return fmt.Errorf("the selected revision is unavailable")
-				}
-				overrides, err = retainedHarnessOverrides(client, namespace, args[0], record, command.ErrOrStderr())
+				overrides, err = readRetainedHarnessOverrides(client, namespace, args[0], retainedHarnessRevision, command.ErrOrStderr())
 				if err != nil {
 					return err
 				}
 			}
-			revision, err := client.DeployAgent(namespace, args[0], overrides)
+			revision, err := client.DeployAgent(namespace, args[0], overrides, development)
 			if err != nil {
-				if lostMutationReply(err) {
-					notices := command.ErrOrStderr()
-					fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Another deploy can create a second revision.")
-					fmt.Fprintf(notices, "Keep the same connection options and use these read-only commands, replacing REVISION_ID with the matching revision ID.\n  occ --namespace %s agent revisions %s\n  occ --namespace %s agent deployment-status %s REVISION_ID\n", namespace, args[0], namespace, args[0])
-					fmt.Fprintln(notices, "Your request may still commit, permissions may hide its revision, or another caller may deploy concurrently. Leave the outcome unresolved if you cannot identify your revision.")
-				}
-				return err
+				return ordinaryDeployFailure(command.ErrOrStderr(), namespace, args[0], err)
 			}
 			if err := app.printItems(revision, false, []column{
 				{title: "ID", key: "id"},
@@ -852,11 +743,13 @@ func (app *application) agentCommand() *cobra.Command {
 			return nil
 		},
 	}
+	deploy.Flags().BoolVar(&development, "development", false, developmentHelp)
 	deploy.Flags().StringVar(&harnessOverridesFile, "harness-overrides", "", "JSON file containing requested Harness overrides")
 	deploy.Flags().StringVar(&retainedHarnessRevision, "retain-harness-overrides", "", "Revision ID whose requested Harness overrides to submit")
 	deploy.MarkFlagsMutuallyExclusive("harness-overrides", "retain-harness-overrides")
 	firstDeploymentCommand := func(recoverOnly bool) *cobra.Command {
 		var intent occclient.FirstDeploymentIntent
+		var firstDevelopment bool
 		var generation string
 		var overridesFile string
 		name, description := "deploy-first", "Deploy exactly the reviewed Configuration, only if never deployed"
@@ -884,6 +777,9 @@ func (app *application) agentCommand() *cobra.Command {
 					if err := json.Unmarshal(value, &intent.HarnessOverrides); err != nil || intent.HarnessOverrides == nil {
 						return fmt.Errorf("Harness overrides must be a JSON object")
 					}
+				}
+				if command.Flags().Changed("development") {
+					intent.Development = &firstDevelopment
 				}
 				intent.ExpectedGeneration = parsed
 				if err := intent.Validate(); err != nil {
@@ -922,6 +818,11 @@ func (app *application) agentCommand() *cobra.Command {
 				})
 			},
 		}
+		help := developmentHelp
+		if recoverOnly {
+			help = "Match the development choice of the original deployment"
+		}
+		cmd.Flags().BoolVar(&firstDevelopment, "development", false, help)
 		cmd.Flags().StringVar(&overridesFile, "harness-overrides", "", "JSON file containing the same requested Harness overrides for deployment and recovery")
 		cmd.Flags().StringVar(&intent.Key, "key", "", "Stable nonsecret intent key")
 		cmd.Flags().StringVar(&intent.ExpectedConfigurationID, "configuration", "", "Reviewed Configuration ID")
@@ -931,14 +832,29 @@ func (app *application) agentCommand() *cobra.Command {
 		}
 		return cmd
 	}
+	var checkRetainedHarnessOverrides bool
 	revision := &cobra.Command{
 		Use:   "revision AGENT_ID REVISION_ID",
 		Short: "Read one exact Agent revision and its saved settings",
 		Args:  idArgs(agentIDArg, revisionIDArg),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if checkRetainedHarnessOverrides && app.output != "json" {
+				return fmt.Errorf("--check-retain-harness-overrides requires --output json")
+			}
 			namespace, client, err := app.namespaceClient()
 			if err != nil {
 				return err
+			}
+			if checkRetainedHarnessOverrides {
+				if _, err := readRetainedHarnessOverrides(client, namespace, args[0], args[1], io.Discard); err != nil {
+					return err
+				}
+				return app.printStructured(map[string]any{
+					"id":                        args[1],
+					"namespaceId":               namespace,
+					"agentId":                   args[0],
+					"canRetainHarnessOverrides": true,
+				})
 			}
 			value, err := client.GetAgentRevision(namespace, args[0], args[1])
 			if err != nil {
@@ -952,6 +868,8 @@ func (app *application) agentCommand() *cobra.Command {
 			})
 		},
 	}
+	revision.Flags().BoolVar(&checkRetainedHarnessOverrides, "check-retain-harness-overrides", false, "Check whether the exact revision's requested Harness overrides can be retained")
+	_ = revision.Flags().MarkHidden("check-retain-harness-overrides")
 	var revisionLimit int
 	var revisionCursor string
 	revisions := &cobra.Command{
@@ -1046,17 +964,6 @@ func (app *application) agentCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			idle, stopping := false, false
-			if expectedActiveRevisionID == "" {
-				// A readable Agent can distinguish an idle Agent from an earlier
-				// stop with a still-active revision. A failed read keeps the plain notice.
-				if before, readErr := client.GetAgent(namespace, args[0]); readErr == nil {
-					resource, _ := before.(map[string]any)
-					active, _ := resource["activeRevisionId"].(string)
-					idle = resource["desiredRuntimeState"] == "stopped" && active == ""
-					stopping = resource["desiredRuntimeState"] == "stopped" && active != ""
-				}
-			}
 			agent, err := client.StopAgent(namespace, args[0], expectedActiveRevisionID)
 			if err != nil {
 				return err
@@ -1067,14 +974,6 @@ func (app *application) agentCommand() *cobra.Command {
 				return fmt.Errorf("OCC returned an invalid Agent stop response; the stop outcome is unknown. Run \"occ --namespace %s agent get %s\" to check the Agent's state", namespace, args[0])
 			}
 			if err := app.printAgent(agent, false); err != nil {
-				return err
-			}
-			if idle {
-				_, err := fmt.Fprintf(command.ErrOrStderr(), "notice: No version is running, so there is nothing to stop. Run \"occ --namespace %s agent deploy %s\" to start the Agent.\n", namespace, args[0])
-				return err
-			}
-			if stopping {
-				_, err := fmt.Fprintf(command.ErrOrStderr(), "notice: a stop of Agent %s was already requested and has not finished; run \"occ --namespace %s agent get %s\" to see its state, or \"occ --namespace %s agent deploy %s\" to start it again\n", args[0], namespace, args[0], namespace, args[0])
 				return err
 			}
 			_, err = fmt.Fprintf(command.ErrOrStderr(), "notice: stop requested; run \"occ --namespace %s agent deploy %s\" to start the Agent again\n", namespace, args[0])
@@ -1121,7 +1020,7 @@ func (app *application) agentCommand() *cobra.Command {
 	return command
 }
 
-// retainedHarnessOverrides returns the Harness overrides that an exact revision
+// readRetainedHarnessOverrides reads the Harness overrides that an exact revision
 // requested. OCC returns a revision whose saved settings it cannot decode with a
 // read error instead of its settings. That happens for a revision saved before
 // OCC recorded Harness settings, but also for other invalid or legacy saved
@@ -1129,7 +1028,18 @@ func (app *application) agentCommand() *cobra.Command {
 // revision summary is not decoded as strictly and carries the overrides only
 // when OCC recorded them: retain those, and retain none only when none were
 // recorded.
-func retainedHarnessOverrides(client *occclient.Client, namespace, agentID string, record map[string]any, notices io.Writer) (map[string]any, error) {
+func readRetainedHarnessOverrides(client *occclient.Client, namespace, agentID, revisionID string, notices io.Writer) (map[string]any, error) {
+	previous, err := client.GetAgentRevision(namespace, agentID, revisionID)
+	if err != nil {
+		return nil, err
+	}
+	record, ok := previous.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("the selected revision is unavailable")
+	}
+	if !matchesRevisionIdentity(record, namespace, agentID, revisionID) {
+		return nil, fmt.Errorf("OCC returned a revision that does not match the requested revision, Namespace, and Agent")
+	}
 	harness, ok := record["harness"].(map[string]any)
 	if ok {
 		overrides, ok := harness["overrides"].(map[string]any)
@@ -1144,7 +1054,6 @@ func retainedHarnessOverrides(client *occclient.Client, namespace, agentID strin
 	}
 	code, _ := readError["code"].(string)
 	field, _ := readError["field"].(string)
-	revisionID, _ := record["id"].(string)
 	number, _ := record["revision"].(float64)
 	summary, err := revisionSummary(client, namespace, agentID, revisionID, number)
 	if err != nil {
@@ -1167,6 +1076,10 @@ func retainedHarnessOverrides(client *occclient.Client, namespace, agentID strin
 	return overrides, nil
 }
 
+func matchesRevisionIdentity(record map[string]any, namespace, agentID, revisionID string) bool {
+	return record["id"] == revisionID && record["namespaceId"] == namespace && record["agentId"] == agentID
+}
+
 // revisionSummary finds one revision in the Agent's revision list, newest first.
 // It stops below the revision's number, or returns nil when the list does not
 // include it.
@@ -1180,6 +1093,9 @@ func revisionSummary(client *occclient.Client, namespace, agentID, revisionID st
 		for _, item := range page.Revisions {
 			summary, _ := item.(map[string]any)
 			if summary["id"] == revisionID {
+				if !matchesRevisionIdentity(summary, namespace, agentID, revisionID) {
+					return nil, fmt.Errorf("OCC returned a revision summary that does not match the requested Namespace and Agent")
+				}
 				return summary, nil
 			}
 			if listed, ok := summary["revision"].(float64); ok && number > 0 && listed < number {
@@ -1194,7 +1110,7 @@ func revisionSummary(client *occclient.Client, namespace, agentID, revisionID st
 }
 
 // A lost connection or interrupted request can leave a mutation unconfirmed.
-// HTTP responses and certificate errors do not trigger recovery guidance.
+// Each command handles HTTP responses separately.
 func lostMutationReply(err error) bool {
 	var op *net.OpError
 	if errors.As(err, &op) {
@@ -1202,6 +1118,20 @@ func lostMutationReply(err error) bool {
 	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+func ordinaryDeployFailure(notices io.Writer, namespace, agentID string, err error) error {
+	var unconfirmed *occclient.UnconfirmedDeployError
+	if !errors.As(err, &unconfirmed) && !lostMutationReply(err) && !errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
+		return err
+	}
+	fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Do not retry yet. Another deploy can create a second revision.")
+	if unconfirmed != nil && unconfirmed.RequestID != "" {
+		fmt.Fprintf(notices, "Agent audit lookup hint (request ID %s)\nIf you trust this OCC reply, ask an authorized reader to check the deployment event. A missing event does not make retrying safe.\n", unconfirmed.RequestID)
+	}
+	fmt.Fprintf(notices, "Keep the same connection options and use these read-only commands, replacing REVISION_ID with the matching revision ID.\n  occ --namespace %s agent revisions %s\n  occ --namespace %s agent deployment-status %s REVISION_ID\n", namespace, agentID, namespace, agentID)
+	fmt.Fprintln(notices, "Your request may still commit, permissions may hide its revision, or another caller may deploy concurrently. Leave the outcome unresolved if you cannot identify your revision.")
+	return err
 }
 
 func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespace, agentID string, intent occclient.FirstDeploymentIntent, err error, overridesFile string) {
@@ -1221,12 +1151,15 @@ func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespa
 	}
 	// Connection settings can contain shell metacharacters; the intent and IDs
 	// have already passed their restricted-ASCII validation. No key value is read.
-	overridesOption := ""
+	options := ""
+	if intent.Development != nil {
+		options = " --development=" + strconv.FormatBool(*intent.Development)
+	}
 	if overridesFile != "" {
-		overridesOption = " --harness-overrides " + quote(overridesFile)
+		options += " --harness-overrides " + quote(overridesFile)
 	}
 	fmt.Fprintf(notices, "  occ --url %s --service-key-file %s --ca-bundle %s --timeout-seconds %s --namespace %s agent recover-first-deployment %s --key %s --configuration %s --generation %d%s\n",
-		quote(app.url), quote(app.serviceKeyFile), quote(app.caBundle), quote(app.timeoutSeconds), namespace, agentID, intent.Key, intent.ExpectedConfigurationID, intent.ExpectedGeneration, overridesOption)
+		quote(app.url), quote(app.serviceKeyFile), quote(app.caBundle), quote(app.timeoutSeconds), namespace, agentID, intent.Key, intent.ExpectedConfigurationID, intent.ExpectedGeneration, options)
 }
 
 // defaultDeploymentNotice says which revision deployment-status chose without
@@ -1515,6 +1448,18 @@ func helpWithOutputFormats(help func(*cobra.Command, []string)) func(*cobra.Comm
 }
 
 func (app *application) validateOptions(command *cobra.Command) error {
+	if err := app.validateLocalOptions(command); err != nil {
+		return err
+	}
+	seconds, err := strconv.ParseUint(app.timeoutSeconds, 10, 64)
+	if err != nil || seconds == 0 || seconds > uint64((1<<63-1)/int64(time.Second)) {
+		return fmt.Errorf("OCC timeout must be a positive integer number of seconds")
+	}
+	app.parsedTimeout = time.Duration(seconds) * time.Second
+	return nil
+}
+
+func (app *application) validateLocalOptions(command *cobra.Command) error {
 	if err := refuseEmptyFlags(command); err != nil {
 		return err
 	}
@@ -1532,11 +1477,6 @@ func (app *application) validateOptions(command *cobra.Command) error {
 			strings.Join(formats, ", "),
 		)
 	}
-	seconds, err := strconv.ParseUint(app.timeoutSeconds, 10, 64)
-	if err != nil || seconds == 0 || seconds > uint64((1<<63-1)/int64(time.Second)) {
-		return fmt.Errorf("OCC timeout must be a positive integer number of seconds")
-	}
-	app.parsedTimeout = time.Duration(seconds) * time.Second
 	return nil
 }
 
@@ -1555,7 +1495,7 @@ var emptyFlagValues = map[string]string{
 	"sandbox-network-policy-ceiling-file": "a Sandbox network policy ceiling file",
 	"sandbox-network-policy-file":         "a Sandbox network policy file",
 	"level":                               "error, warn, info or debug",
-	"out":                                 "a key file path",
+	"out":                                 "an output file path",
 	"pod":                                 "a Pod",
 	"revision":                            "a revision ID",
 	"service-key-file":                    "a bootstrap or service-key response file",

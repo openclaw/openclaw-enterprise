@@ -1,0 +1,331 @@
+import { randomUUID } from "node:crypto";
+import { evaluateAuthorization } from "@openclaw-enterprise/iam";
+import { capLocalTimeoutsMs } from "./postgres-audit-client.ts";
+import type { PostgresPlatformState } from "./postgres-state.ts";
+import type { AuthorizedScimContext } from "./scim-configuration.ts";
+import { ScimError } from "./scim-users.ts";
+
+export interface ScimGroupProfile {
+  [attribute: string]: unknown;
+  schemas: string[];
+  displayName: string;
+}
+
+export interface ScimGroupInput {
+  externalId?: string;
+  profile: ScimGroupProfile;
+  members: string[];
+  /** Check intermediate additions even when a later PATCH operation removes them. */
+  addedMembers?: readonly string[];
+}
+
+export interface ScimGroupMember {
+  value: string;
+}
+
+export interface ScimGroupRecord {
+  id: string;
+  externalId: string | null;
+  profile: ScimGroupProfile;
+  members: ScimGroupMember[];
+  created: Date;
+  modified: Date;
+}
+
+export interface ScimGroupFilter {
+  attribute: "id" | "externalId" | "displayName" | "member";
+  value: string;
+}
+
+export interface ScimUserGroupReference {
+  value: string;
+}
+
+export const scimGroupMemberLimit = 5000;
+
+const scope = "g.installation_id=$1 AND g.source_id=$2 AND g.provider_id=$3 AND NOT g.deleted";
+
+function projection(includeMembers: boolean): string {
+  const members = includeMembers
+    ? `coalesce((SELECT json_agg(json_build_object('value',m.user_id) ORDER BY m.user_id)
+       FROM occ.scim_group_memberships m
+       WHERE m.group_id=g.group_id),'[]'::json)`
+    : "'[]'::json";
+  return `g.group_id AS id,g.external_id AS "externalId",g.profile,
+    ${members} AS members,g.created_at AS created,g.updated_at AS modified`;
+}
+
+/** PostgreSQL mirrors directory membership writes to the linked native IAM Group. */
+export class PostgresScimGroups {
+  private readonly state: PostgresPlatformState;
+
+  constructor(state: PostgresPlatformState) {
+    this.state = state;
+  }
+
+  private key(context: AuthorizedScimContext): string[] {
+    return [context.installationId, context.sourceId, context.providerId];
+  }
+
+  private query(context: AuthorizedScimContext, sql: string, args: unknown[] = []) {
+    return this.state.queryInTransaction(context.unit, sql, args);
+  }
+
+  private async holdMutation(context: AuthorizedScimContext): Promise<void> {
+    await capLocalTimeoutsMs(
+      (statement, parameters) => this.query(context, statement, [...(parameters ?? [])]),
+      [["lock_timeout", 5000]],
+    );
+    await this.query(context, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+      JSON.stringify(["scim-membership", context.installationId, context.sourceId]),
+    ]);
+  }
+
+  private async audit(
+    context: AuthorizedScimContext,
+    groupId: string,
+    action: "create" | "update" | "delete",
+    membersAdded: number,
+    membersRemoved: number,
+  ): Promise<void> {
+    await this.state.appendAuditReceipt(context.unit, {
+      id: "aud_" + randomUUID(),
+      installationId: context.installationId,
+      occurredAt: new Date().toISOString(),
+      kind: "mutation",
+      actorId: "scim:" + context.sourceId,
+      action: "authentication.scim.group." + action,
+      resource: { kind: "installation", id: context.installationId },
+      outcome: "success",
+      details: { groupId, membersAdded, membersRemoved },
+    });
+  }
+
+  async list(
+    context: AuthorizedScimContext,
+    start: number,
+    count: number,
+    filter: readonly ScimGroupFilter[] = [],
+    includeMembers = true,
+  ): Promise<{ total: number; records: ScimGroupRecord[] }> {
+    if (
+      !Number.isSafeInteger(start) ||
+      start < 1 ||
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count > 200
+    ) {
+      throw new ScimError(400, "Invalid Group pagination.", "invalidValue");
+    }
+    if (filter.length > 8) {
+      throw new ScimError(400, "Invalid Group filter.", "invalidFilter");
+    }
+    const args: unknown[] = this.key(context);
+    let condition = scope;
+    for (const term of filter) {
+      const parameter = "$" + args.push(term.value);
+      const expressions = {
+        id: "g.group_id=" + parameter,
+        externalId: "g.external_id=" + parameter,
+        displayName: "lower(g.profile->>'displayName')=lower(" + parameter + ")",
+        member:
+          "EXISTS (SELECT FROM occ.scim_group_memberships m WHERE m.group_id=g.group_id AND m.user_id=" +
+          parameter +
+          ")",
+      };
+      condition += " AND " + expressions[term.attribute];
+    }
+    const result = await this.query(
+      context,
+      `WITH matches AS MATERIALIZED (
+         SELECT g.group_id FROM occ.scim_groups g WHERE ${condition}
+       ), selected AS (
+         SELECT group_id FROM matches ORDER BY group_id OFFSET $${args.length + 1} LIMIT $${args.length + 2}
+       )
+       SELECT (SELECT count(*)::int FROM matches) AS total,
+         coalesce((SELECT json_agg(record ORDER BY record.id) FROM (
+           SELECT ${projection(includeMembers)} FROM occ.scim_groups g
+           JOIN selected s USING(group_id)
+         ) record),'[]'::json) AS records`,
+      [...args, start - 1, count],
+    );
+    return result.rows[0] as { total: number; records: ScimGroupRecord[] };
+  }
+
+  async get(
+    context: AuthorizedScimContext,
+    id: string,
+    includeMembers = true,
+    lock = false,
+  ): Promise<ScimGroupRecord> {
+    const result = await this.query(
+      context,
+      `SELECT ${projection(includeMembers)} FROM occ.scim_groups g
+       WHERE ${scope} AND g.group_id=$4 ${lock ? "FOR UPDATE OF g" : ""}`,
+      [...this.key(context), id],
+    );
+    if (result.rows[0] === undefined) {
+      throw new ScimError(404, "Group not found.");
+    }
+    return result.rows[0] as unknown as ScimGroupRecord;
+  }
+
+  private async replaceMembers(
+    context: AuthorizedScimContext,
+    groupId: string,
+    input: ScimGroupInput,
+  ): Promise<{ added: number; removed: number }> {
+    const members = [...new Set(input.members)].sort();
+    if (members.length > scimGroupMemberLimit) {
+      throw new ScimError(400, "A Group has too many members.", "invalidValue");
+    }
+    const checked = [...new Set([...members, ...(input.addedMembers ?? [])])];
+    if (checked.length > 0) {
+      const users = await this.query(
+        context,
+        `SELECT resource_id FROM occ.scim_users
+         WHERE installation_id=$1 AND source_id=$2 AND provider_id=$3
+           AND NOT deleted AND resource_id=ANY($4::text[])
+         ORDER BY resource_id FOR UPDATE`,
+        [...this.key(context), checked],
+      );
+      if (users.rows.length !== checked.length) {
+        throw new ScimError(
+          400,
+          "A member does not identify a current User from this directory.",
+          "invalidValue",
+        );
+      }
+    }
+    const removed = await this.query(
+      context,
+      "DELETE FROM occ.scim_group_memberships WHERE group_id=$1 AND NOT (user_id=ANY($2::text[]))",
+      [groupId, members],
+    );
+    const added = await this.query(
+      context,
+      `INSERT INTO occ.scim_group_memberships(installation_id,source_id,provider_id,group_id,user_id)
+       SELECT $1,$2,$3,$4,member FROM unnest($5::text[]) member
+       ON CONFLICT (group_id,user_id) DO NOTHING`,
+      [...this.key(context), groupId, members],
+    );
+    return { added: added.rowCount ?? 0, removed: removed.rowCount ?? 0 };
+  }
+
+  async create(context: AuthorizedScimContext, input: ScimGroupInput): Promise<ScimGroupRecord> {
+    await this.holdMutation(context);
+    // Default enrollment and configured policy replacement must see either side of takeover.
+    await context.unit.installations.holdIAMConfiguration("exclusive");
+    const recovery = await this.query(
+      context,
+      `SELECT m.group_id, r.principal_id FROM occ.human_authentication_recovery r
+       JOIN occ.iam_group_memberships m ON m.principal_id=r.principal_id
+       WHERE r.installation_id=$1 AND m.namespace_id IS NULL`,
+      [context.installationId],
+    );
+    const id = randomUUID();
+    await this.query(
+      context,
+      `INSERT INTO occ.scim_groups(installation_id,source_id,provider_id,group_id,external_id,profile)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
+      [...this.key(context), id, input.externalId ?? null, JSON.stringify(input.profile)],
+    );
+    const changed = await this.replaceMembers(context, id, input);
+    if (recovery.rows.length) {
+      const linked = await this.query(
+        context,
+        "SELECT iam_group_id FROM occ.scim_groups WHERE group_id=$1",
+        [id],
+      );
+      const { iam_group_id } = linked.rows[0] as { iam_group_id: string };
+      const memberships = recovery.rows as { group_id: string; principal_id: string }[];
+      const removed = memberships.find((row) => row.group_id === iam_group_id);
+      if (removed) {
+        await this.protectRecovery(context, removed.principal_id, removed.group_id);
+      }
+    }
+    await this.audit(context, id, "create", changed.added, changed.removed);
+    return this.get(context, id);
+  }
+
+  private async protectRecovery(
+    { unit, installationId }: AuthorizedScimContext,
+    principalId: string,
+    groupId: string,
+  ) {
+    // First sync can withdraw the recovery administrator's last grant. Compare
+    // the two policies under lock so an unrelated recovery outage cannot veto sync.
+    await this.state.holdNativeIAMPolicyForRead(unit, installationId);
+    const policy = await this.state.loadNativeIAMStateInTransaction(unit, installationId);
+    const request = {
+      principalId,
+      action: "administer",
+      resource: { kind: "installation", id: installationId },
+    } as const;
+    if (
+      !evaluateAuthorization(request, policy).allowed &&
+      evaluateAuthorization(request, {
+        ...policy,
+        memberships: [...policy.memberships, { principalId, groupId }],
+      }).allowed
+    ) {
+      throw new ScimError(409, "Group provisioning would remove recovery administrator access.");
+    }
+  }
+
+  async change(
+    context: AuthorizedScimContext,
+    id: string,
+    transform: (current: ScimGroupRecord) => ScimGroupInput | null,
+  ): Promise<ScimGroupRecord | null> {
+    await this.holdMutation(context);
+    const current = await this.get(context, id, true, true);
+    const next = transform(current);
+    if (next === null) {
+      // Retire the resource and unlink native IAM before removing the directory edges.
+      await this.query(
+        context,
+        "UPDATE occ.scim_groups SET deleted=true,updated_at=clock_timestamp() WHERE group_id=$1",
+        [id],
+      );
+      await this.audit(context, id, "delete", 0, current.members.length);
+      return null;
+    }
+    if (current.profile.displayName !== next.profile.displayName) {
+      await context.unit.installations.holdIAMConfiguration("exclusive");
+    }
+    const members = await this.replaceMembers(context, id, next);
+    const profile = await this.query(
+      context,
+      `UPDATE occ.scim_groups SET external_id=$2,profile=$3::jsonb,updated_at=clock_timestamp()
+       WHERE group_id=$1 AND (external_id IS DISTINCT FROM $2 OR profile IS DISTINCT FROM $3::jsonb)`,
+      [id, next.externalId ?? null, JSON.stringify(next.profile)],
+    );
+    if (members.added > 0 || members.removed > 0 || (profile.rowCount ?? 0) > 0) {
+      await this.audit(context, id, "update", members.added, members.removed);
+    }
+    return this.get(context, id);
+  }
+
+  async forUsers(
+    context: AuthorizedScimContext,
+    userIds: readonly string[],
+  ): Promise<Map<string, ScimUserGroupReference[]>> {
+    const references = new Map(userIds.map((id) => [id, [] as ScimUserGroupReference[]]));
+    if (references.size === 0) {
+      return references;
+    }
+    const result = await this.query(
+      context,
+      `SELECT m.user_id,g.group_id
+       FROM occ.scim_group_memberships m JOIN occ.scim_groups g USING(group_id)
+       WHERE ${scope} AND m.user_id=ANY($4::text[])
+       ORDER BY m.user_id,g.group_id`,
+      [...this.key(context), [...references.keys()]],
+    );
+    for (const row of result.rows as { user_id: string; group_id: string }[]) {
+      references.get(row.user_id)!.push({ value: row.group_id });
+    }
+    return references;
+  }
+}

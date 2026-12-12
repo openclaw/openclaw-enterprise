@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import type { OpenShellServiceResponse } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import type { OpenShellServiceResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { runDocker } from "../helpers/runtime-image-docker.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
@@ -25,7 +25,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
   test("managed native replacement restores its startup exposure and withdraws it after enrollment", async (t) => {
     const client = workspaceGatewayClient();
     const configuration = sandboxInstallation().drivers.sandbox.configuration;
-    configuration.integrationMode = "service";
+
     configuration.gateway = {};
     configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     const driver = new ManagedOpenShellSandbox(configuration, {

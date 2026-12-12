@@ -1,30 +1,29 @@
 ---
 created: "2026-09-23"
-updated: 2026-11-22
-last_updated_session: authoring-run/826943be-2c00-410c-8d78-b6eff00ea692
+updated: "2026-12-11"
+last_updated_session: "authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8"
 ---
 
 # Agent provisioning flow
 
 ## Overview
 
-Console saves Slack/model Secrets and submits Configuration, credential references, and retained Preset bindings. OCC queues setup without placeholders. The worker creates Configuration and Agent, grants credential access, and admits deployment. Its handle tracks activation or failure; later deployments use separate handles.
+Console selects Slack Credential Sources and model authentication, then submits Configuration, credential references, and retained Preset bindings. OCC queues setup without placeholders. The worker creates Configuration and Agent and submits deployment for admission. Its handle tracks activation or failure; later deployments use separate handles.
 See [worker reconciliation](controller-worker.md) and [Harness topology](harness-execution-topology.md).
 
 ## Entry Points
 
-- Console: `apps/controller/src/console/agents/create.mts`, with the shared Slack Secret select/create modal in `apps/controller/src/console/channels/slack.mts`.
+- Console: `apps/controller/src/console/agents/create.mts`, with the Slack Source picker in `apps/controller/src/console/channels/slack.mts`.
 - API: `packages/contracts/src/api/routes.ts:provisionAgent`, `apps/controller/src/http/agents.ts:createAgentHandlers`, and `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`.
-- Preconditions: ready Namespace, Dedicated runtime, selected Drivers, PostgreSQL work storage, Agent/Configuration/deploy permissions, exact Secret access and transactional IAM authority. No provisioning-input keyring required.
+- Preconditions: ready Namespace, Dedicated runtime, selected Drivers, PostgreSQL work storage, Agent/Configuration/deploy permissions, exact credential access and transactional IAM authority. No provisioning-input keyring required.
 
 ## Flow
 
 ```mermaid
 graph TD
-  Console["<b>Console</b><br/>Save entered Secrets"] --> Secrets["<b>Existing Secrets API</b><br/>Return ordinary references"]
-  Secrets --> API["<b>Provision API</b><br/>Inline config and references"]
+  Console["<b>Console</b><br/>Select or create credentials"] --> API["<b>Provision API</b><br/>Inline config and references"]
   API -->|Supported request| Queue["<b>Existing work queue</b><br/>Return job handle"]
-  API -->|Managed credential Source| Gap["<b>Implementation gap</b><br/>Return 409 before queueing"]
+  API -->|Unsupported model Source| ModelRefused["<b>Refuse provisioning</b><br/>Return 409 before queueing"]
   Queue --> Claim["<b>Worker</b><br/>Claim and authorize"]
   Claim --> Config["<b>Configuration Driver</b><br/>Write or recover Configuration"]
   Config -->|Repository selections still valid| Agent["<b>Create Agent</b><br/>Grant exact credential access"]
@@ -44,9 +43,9 @@ graph TD
   classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
   classDef condition fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
-  class Console,Secrets,API,Queue state
+  class Console,API,Queue state
   class Claim,Config,Agent,Transport,Deploy,Observe,UI,Settings operation
-  class Failed,Recovery,Terminal,Superseded,RepoRefused,Unknown,Gap condition
+  class Failed,Recovery,Terminal,Superseded,RepoRefused,Unknown,ModelRefused condition
 ```
 
 ## Execution Trace
@@ -55,34 +54,49 @@ graph TD
 
 `apps/controller/src/console/agents/create.mts:renderCreateAgent`
 
-Console keeps the configured Harness separate from execution mode: dedicated
-OpenClaw uses the same provisioning, retry, and deployment navigation as
-dedicated Codex. Preset restoration and Credentials read native model runtime
-policy through `apps/controller/src/console/agents/harness-auth.mts:configuredHarnessId`.
+On a supported Dedicated Installation, Console can provision an Agent with
+a model Source selected in a Preset, picked from Credentials or created during
+setup. The request names that Source in `harnessAuth`. Scoped repositories and
+additional Agent Source bindings require a draft. If Agent setup fails after
+enrollment, the Source remains available in Credentials.
 
-The Slack modal saves tokens through `POST /namespaces/:namespaceId/secrets` before Agent creation, then clears them. Apply stages references and environment bindings; Cancel retains created Secrets. Model discovery does not save its API key or service account token. After preflight, Create Agent saves the credential as a Namespace Secret, clears the input, and reuses its reference on retries. Bound Presets retain their credential/provider. Recover a lost Secret-save response before retrying.
+Slack accepts a ready static Source. Creating one in the Source dialog requires Namespace
+Source `create` and holds navigation. Check Credentials after an uncertain
+result or conflict before retrying. Apply sets `Configuration.secretBindings`.
+Saving requires exact Source `operate`.
 
-Console registers the model Secret as directed by the Credential Gateway catalog before provisioning. [Recovery](../reference/console/create-and-deploy.md) reuses confirmed sources or retries uncertain registration. Installation discovery preserves catalog metadata.
+Create Agent sends Configuration, credential references, Agent options and
+repository access profiles. Retry reuses the same request ID and inputs.
 
-Create Agent sends a stable request ID, inline Configuration, Secret and model-auth references, Agent options, and repository bindings with an explicit access profile. The worker grants Secret access, including Slack. After uncertain admission, Retry sends the same ID and inputs without saving Secrets again.
-
-For drafts, Console creates the Configuration and Agent, then grants Slack Secret access. Credential-access retry keeps the Agent.
+Draft creation saves the Configuration and Agent. At deployment, admission checks Source access. OCC-managed transactional Native IAM can create missing exact Agent grants; otherwise, selected IAM must authorize the Agent. Credential-access retry retains the Agent but cannot grant Slack Source access.
 
 ### 2. OCC admits one job
 
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
-`apps/controller/src/http/agents.ts:createAgentHandlers` receives schema-validated inputs after shared admission. It supplies the Namespace from the route and creates the audit event inside the controller transaction.
+[OCC checks](../../packages/occ/src/agent-credential-delivery.ts)
+[the deployment choice](../reference/agents/deployment.md#development-mode). Guided creation saves it in the plan.
+A retry must match. Each new deployment defaults to off. The Worker checks each launch or repair
+before fetching credentials or stopping a predecessor. Stop and cleanup remain available.
 
-OCC authorizes the exact Credential Source. Guided Create Agent returns `409` for TokenService-owned Sources before queueing; see the [implementation gap](../reference/credential-sources.md#implementation-status). Compute validates the catalog entry and login mode for Gateway-owned Sources.
+`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and stages the audit event in the controller transaction.
 
-OCC requires Agent `create`, Configuration `create`, and Installation `administer` for the Namespace; status and retry require the same grants or return `403`. It validates Configuration, references, workspace inputs, execution mode, and authority. A taken Agent name returns `409`; reserved Secret destinations, cross-Namespace references, or missing/`runtime` Harness authentication return `400 INVALID_REQUEST` naming the rule. An absent Secret returns `404`. Before Compute planning, Secret bindings receive Agent save’s Harness authentication check and named `400`.
+OCC checks Agent and Configuration `create` and Installation `administer`.
+Status and retry require the same grants. OCC validates the Configuration,
+workspace, execution mode and Harness authentication. It rejects cross-Namespace
+references and missing or `runtime` authentication. A taken Agent name returns
+`409`.
 
-A selected Credential Gateway requires a supported, ready model Credential Source the caller can `operate`, and OCC preserves its canonical binding. Unsupported authentication methods fail before a job or external resource is created.
+Before Channel calls and writes, `validateProvisioningModel` checks current routes.
+The API and [Worker](../../apps/controller/src/worker.ts) use the same
+`agentModelGrant` callback for Box's whole-Agent model route.
+Template edits can block queued work. Status remains readable. Replay rechecks grants.
+[Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
+rechecks the saved Agent before delivery.
 
-After a Secret Driver change, authorized request, status, and retry return `503` for Secrets owned by the previous Driver and ask for replacement Secrets and a new request. The worker fails with `PROVISIONING_REJECTED`; an unavailable Driver still retries.
+OCC applies Configuration rules before Channel credential validation. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks the caller's exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership, and delivery support. The Slack Driver checks token roles and authenticates bot tokens. This does not pin credential versions or revalidate Slack credentials in queued work.
 
-OCC applies Configuration rules before Channel credential validation. Its Secret callbacks recheck provisioning grants before storage and after I/O, then confirm current same-Namespace backend and selected-Driver ownership before provider use. Slack accepts whole `${NAME}` environment references and checks token roles and bot authentication. This does not pin Secret versions or revalidate queued work. OCC validates Namespace repository selections before queueing. Undeliverable bindings, including Sandbox repositories, retain Agent create's `409` on admission and retry ([Compute admission](../reference/drivers/compute-admission.md)). Initial workspace files require the selected Sandbox's `validateWorkspaceSetup`; Compute delegates validation or refuses unsupported placement before staging. Deployment checks the Harness topology.
+OCC validates Namespace repository selections before queueing. Undeliverable bindings, including Sandbox repositories, retain Agent create's `409` on admission and retry ([Compute admission](../reference/drivers/compute-admission.md)). Initial workspace files require the selected Sandbox's `validateWorkspaceSetup`; Compute delegates validation or refuses unsupported placement before staging. Deployment checks the Harness topology.
 
 OCC stores the request and deduplication fingerprint in `agent_provisioning_work`, then queues `controller_work` with `work_kind = 'provisioning'`. The same actor, Namespace, and request ID return existing work; changed input conflicts. Configuration and Agent creation follow.
 
@@ -92,16 +106,13 @@ The `202` response contains `data.provisioning`, with the work ID and status URL
 
 `packages/occ/src/agent-provisioning-worker.ts:processAgentProvisioning`
 
-Under its queue claim, the worker verifies ownership, Namespace readiness and authority before
-effects and result commits. Retries reuse completed outputs. It creates the Configuration from the accepted inline
-values and bindings, then creates a stopped Agent, records the auth, provider, plugin, repository and
-workspace selections, and grants its service principal the exact Secret permissions.
+The worker checks its claim, Namespace readiness and authority before effects and commits.
+Retries reuse completed outputs. The worker saves the inline Configuration and bindings,
+creates a stopped Agent and records authentication, provider, plugin, repository and
+workspace selections. It grants the Agent's service principal access to the planned Sources
+under the Source locks from the same claim check.
 
 The bundled worker uses the Installation's selected repository policy for saved selections and first revision admission. A programmatic controller without this binding uses its registered repository Driver. After fencing the claim and checking that the Namespace is ready, the worker checks the saved selections before creating the Agent. The Configuration Driver may already have written the Configuration. If the check refuses, the worker creates no new Agent or revision and follows the existing Configuration recovery rules.
-
-Source-backed provisioning records the canonical model source and grants only source `operate`.
-Admission, replay, retry and execution recheck caller authority, source readiness and Gateway
-ownership. Queued or running work prevents source deletion.
 
 Compute prepares runtime credentials without loopback HTTP. Kubernetes
 `apps/controller/src/drivers/compute/kubernetes/index.ts:provisionAgentRuntimeCredentials` confirms complete owned Secrets after
@@ -128,8 +139,8 @@ Kubernetes Configuration requests.
 Handoff records the first revision in its Read Committed admission transaction.
 Provisioning waits without using attempts. On success, PostgreSQL
 marks provisioning `succeeded`.
-If the claim has an audit attempt ID, PostgreSQL saves `openclaw.controller_work.completed`
-in the same transaction.
+If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
+for [delivery after commit](audit-ledger.md).
 
 The job reports the wait, success, or a safe deployment error. During rollout,
 Stop gives `REVISION_STOPPED`. Stop or Delete before handoff gives
@@ -195,7 +206,7 @@ Only pre-record Configuration refusals roll back, deleting the written Configura
 or marking it for later cleanup.
 
 Provisioning blocks conflicting edits and manual deployment. Stale workers
-cannot hand off. Stop or Delete saves `openclaw.agents.provision.cancelled`
+cannot hand off. Stop or Delete stages `openclaw.agents.provision.cancelled`
 with cancellation if request audit is enabled or the claim has an audit
 attempt ID. The event saves `workId` and available request and attempt IDs.
 
@@ -203,7 +214,7 @@ Agent deletion defers runtime credential removal for one lease without spending
 attempts. It saves the receipt with deletion. Deploy, Agent update, and
 runtime-credential requests return `409` until lease expiry, then settle
 the effect. Namespace deletion waits for queued or running work and effects
-without receipts. Namespace Secrets and completed Configurations remain.
+without receipts. Credential Sources and completed Configurations remain.
 
 Requests have no delete API; Agent deletion removes its requests. Agent-less requests
 remain; for migration `0049` blockers, see [legacy bindings](../reference/settings/operations.md#clear-legacy-managed-pat-bindings-before-0049).
@@ -211,10 +222,11 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 ## Debugging and Verification
 
 - Poll `data.provisioning.url` or `GET /namespaces/:namespaceId/agents/provision/:workId`; failed work reports a safe error. Status checks stored ownership and provisioning grants, while retry also revalidates the accepted plan. See [admission](#2-occ-admits-one-job) for refusal rules. Explicit pre-handoff retry uses the same URL plus `/retry` and an empty body; only the initiating actor can read or retry work. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
-- Status does not repeat repository admission, plugin policy, runtime-image support, Compute plan validation or Harness authentication checks. For source-backed Harness authentication, it omits the Gateway catalog lookup but still requires a ready source, its original Gateway owner, a Sandbox, current operator grants and the Agent grant when the Agent exists. If the Agent already exists, retry rechecks its repository selections before the lifecycle checks and can refuse a readable record. Missing accepted Secrets, Credential Sources or ServiceAccounts give `409`; changed selected Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value; other Compute refusals use fixed public text. A worker refusal fails that attempt with `PROVISIONING_REJECTED` after inspecting earlier unsettled writes; an unobservable write still retries. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`. An accepted account without an access token requires the ChatGPT Backend.
+- Status skips write-admission checks for repository selections, Plugin policy, runtime-image support, Compute planning and Harness compatibility. For a stored Source-backed job, it checks the caller's exact Source grant, a ready Source in the same Namespace, its TokenService owner and the selected Sandbox. If the Agent exists, status also checks its exact Source grant. Retry rechecks that Agent's repository selections before lifecycle checks and can refuse a readable job.
+- If a failed job's Credential Source or ServiceAccount was deleted, status and retry return `409`. Changed Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value. Other Compute refusals use fixed public text. A worker refusal fails that attempt with `PROVISIONING_REJECTED` after inspecting earlier unsettled writes. An unobservable write still retries. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
 - Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
-- Use Console browser coverage for channel Secret creation before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves actual Driver handoff, not native enrollment, model execution or Slack replies.
+- Use Console browser coverage for channel Source selection before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves actual Driver handoff, not native enrollment, model execution or Slack replies.
 
 ## Related docs
 
@@ -231,6 +243,19 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
+- 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-10 16:38: Clarify when Slack Source creation holds navigation. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
+- 2026-12-08 02:28: Trace the deployment choice through guided creation and Worker startup. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+- 2026-12-05 05:40: Trace model Source selection, the draft decision and retry after Source deletion. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 88d2605f75f97a7df82fa0d3e09a9ffd4bd655c8)
+
+- 2026-12-02 19:57: Include both Gateway Source owners in Slack validation. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
+- 2026-11-26 17:31: Trace guided dedicated model Source admission and the Worker handoff. (authoring-run/df278eec-7f07-446e-a801-052ffa4e5fda - 972a23356848ff30bc40eaa375536eb1424eddca)
+- 2026-11-26 23:36: Trace Slack enrollment failures. (authoring-run/3897c8a4-2327-47c6-a552-30b5e7ed61c2 - 0978257f991a04b699ce411820326119c09be20a)
+- 2026-11-26 15:03: Trace inline Slack Source enrollment. (authoring-run/b01217a9-df42-4b2b-9110-e266330732d6 - 95d045c383baa1eb4bac2677ff4f5067e361ee45)
+- 2026-11-26 10:14: Replace Slack Namespace Secret selection and Channel validation with Source bindings. (authoring-run/289d45aa-7fc1-43db-bc12-472d3ac827c5 - a4ca743d6a6be2bdeb50bad94cd6718e91a4239d)
+- 2026-11-26 08:44: Trace Slack Channel validation through qualified OCC-owned Gateway Sources and the existing Secret path. (authoring-run/289d45aa-7fc1-43db-bc12-472d3ac827c5 - 5ce532c9533b8f14aabb245f4dd979c2449ec23f)
 - 2026-11-22 10:05: Clarify the current guided managed-credential provisioning gap. (authoring-run/826943be-2c00-410c-8d78-b6eff00ea692 - 591f2311aa59379852d9ad57547ad00ba9b9091d)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 - 2026-11-13 16:01: Clarify provisioning audit. (authoring-run/6f9b8960-1432-46e9-97af-330142c01422 - e3e113d4111af1e467f10db2c6eef8e8d10a5b48)

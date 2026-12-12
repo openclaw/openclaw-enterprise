@@ -5,7 +5,13 @@ import type { Page, Response as BrowserResponse } from "playwright";
 import { oidcLoginConfiguration, type OidcTokenAuth } from "../../apps/controller/src/auth/oidc.ts";
 import { providerJSON } from "../../apps/controller/src/auth/provider-transport.ts";
 import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
-import { integer, record, text } from "../helpers/postgres-sign-in-test-boundaries.ts";
+import {
+  integer,
+  record,
+  recordData,
+  text,
+  type SessionHeaders,
+} from "../helpers/postgres-sign-in-test-boundaries.ts";
 
 type KeycloakSecrets = {
   admin: { username: string; password: string };
@@ -108,6 +114,66 @@ export async function readBrowserSession(page: Page): Promise<BrowserSession | n
     assertBrowserSession(data);
   }
   return data;
+}
+
+export async function assertScimLifecycle(
+  { upstream, recoveryHeaders }: { upstream: string; recoveryHeaders: SessionHeaders },
+  subject: string,
+  signIn: () => Promise<OpenedPage<unknown>>,
+) {
+  async function configure(operation: string, expectedVersion: number) {
+    const response = await fetch(`${upstream}/api/auth/scim/${operation}`, {
+      method: "POST",
+      headers: { ...recoveryHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ expectedVersion }),
+    });
+    assert.equal(response.status, 200, operation);
+    return recordData(await response.json());
+  }
+  await configure("enable", 0);
+  const { bearer } = await configure("token/issue", 1);
+  const headers = {
+    authorization: `Bearer ${text(bearer)}`,
+    "content-type": "application/scim+json",
+  };
+  const users = `${upstream}/scim/v2/Users`;
+  // Use a different email from Keycloak so only the subject can link the account.
+  const created = await fetch(users, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      schemas: ["urn:ietf:params:scim:schemas:core:2.0:User"],
+      userName: "scim-carol@example.test",
+      externalId: subject,
+    }),
+  });
+  assert.equal(created.status, 201);
+  const userId = text(record(await created.json()).id);
+  const first = await signIn();
+  assert.equal((await first.callback).headers().location, "/console/");
+  await first.page.waitForURL(/\/console\/(agents|providers|namespaces|settings)/);
+  assert.equal((await readBrowserSession(first.page))?.user.id, userId);
+
+  const disabled = await fetch(`${users}/${userId}`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({
+      schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+      Operations: [{ op: "replace", path: "active", value: false }],
+    }),
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(record(await disabled.json()).active, false);
+  assert.ok((await readBrowserSession(first.page)) === null, "SCIM must end the OCE session");
+
+  // Keycloak still authenticates Carol in a fresh context. OCE must deny the callback.
+  const fresh = await signIn();
+  const redirect = await fresh.callback;
+  assert.ok(fresh.callbacks[0]?.searchParams.get("code"));
+  assert.equal(redirect.status(), 302);
+  assert.equal(redirect.headers().location, "/console/?authError=oidc&authReason=account-disabled");
+  await fresh.page.getByRole("button", { name: "Continue with Keycloak" }).waitFor();
+  assert.ok((await readBrowserSession(fresh.page)) === null, "OCE must refuse a new session");
 }
 
 /** The kid Keycloak signs RS256 tokens with: its highest-priority active RS256 key. */
