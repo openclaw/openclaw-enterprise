@@ -26,7 +26,7 @@ import { discoverMcpAuthorization } from "../../apps/controller/src/connections/
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import {
   waitForLockWaiter,
   withNamespaceChildInsert,
@@ -2009,6 +2009,68 @@ test(
       await holdNamespace.catch(() => {});
       await blockedDiscovery?.catch(() => {});
     }
+
+    // Repository-assignment and installation-limit edits lock affected and target Namespaces
+    // with FOR NO KEY UPDATE before the Client: they must neither wait for nor block concurrent
+    // foreign-key FOR KEY SHARE child inserts while still serializing behind lockNamespace().
+    const beforeEdit = (await inject("GET", path + "?savedOnly=true")).json().data;
+    const afterChildInsertVersion = await withNamespaceChildInsert(
+      t,
+      state,
+      { namespaceId, agentId: stopAgentId, actorId: principal.id },
+      async () => {
+        const assignmentEdit = await within(
+          inject("PUT", path, {
+            version: beforeEdit.version,
+            changes: [{ ...repositories[0], namespaces: [{ namespaceId, access: "read" }] }],
+          }),
+          "GitHub repository-assignment edit while a concurrent child insert holds FOR KEY SHARE",
+          5_000,
+        );
+        assert.equal(assignmentEdit.statusCode, 200, assignmentEdit.body);
+        const limitEdit = await within(
+          inject("PUT", path, {
+            version: assignmentEdit.json().data.version,
+            installationLimits: [{ ...repositories[0], access: "read" }],
+          }),
+          "GitHub installation-limit edit while a concurrent child insert holds FOR KEY SHARE",
+          5_000,
+        );
+        assert.equal(limitEdit.statusCode, 200, limitEdit.body);
+        return limitEdit.json().data.version as string;
+      },
+    );
+    const expandedNamespaces = [
+      { namespaceId, access: "read" },
+      { namespaceId: peerId, access: "read" },
+    ];
+    const { peerAssign } = await withNamespaceLockHeld(
+      pool,
+      peerId,
+      async ({ waitForBlocked, assertNotHeld }) => {
+        const peerAssign = inject("PUT", path, {
+          version: afterChildInsertVersion,
+          changes: [{ ...repositories[0], namespaces: expandedNamespaces }],
+        });
+        await waitForBlocked(
+          "GitHub repository-assignment edit waiting behind lockNamespace FOR NO KEY UPDATE",
+          { queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%" },
+        );
+        await assertNotHeld(
+          "SELECT id FROM occ.oauth_clients WHERE id=$1 FOR UPDATE NOWAIT",
+          [client.id],
+          "repository-assignment edit must lock target Namespaces before the Client",
+        );
+        return { peerAssign };
+      },
+    );
+    const addedPeer = await peerAssign;
+    assert.equal(addedPeer.statusCode, 200, addedPeer.body);
+    const restoredPeer = await inject("PUT", path, {
+      version: addedPeer.json().data.version,
+      changes: [{ ...repositories[0], namespaces: [{ namespaceId, access: "read" }] }],
+    });
+    assert.equal(restoredPeer.statusCode, 200, restoredPeer.body);
 
     // Cancellation after a complete observation must refuse the caller and
     // preserve the removal, even if token cleanup succeeds after cancellation.
