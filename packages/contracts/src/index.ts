@@ -1,5 +1,5 @@
 export { isLabelGlob, hostPatternsMayOverlap } from "./host-pattern.ts";
-import type { Static } from "typebox";
+import Type, { type Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
 import type { AuditContentDescriptor } from "./audit-content.ts";
@@ -8,7 +8,12 @@ import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
-import type { PluginConnectionRelease } from "./drivers/plugin/import-package.ts";
+import {
+  PluginReleaseSchema,
+  type PluginRelease,
+  type PluginReleaseMap,
+  publishedPluginId,
+} from "./drivers/plugin/import-package.ts";
 import type {
   ComputeAgentProvisioningCapabilities,
   RepositoryWorkerRestartDisposition,
@@ -143,6 +148,7 @@ export {
   requireConfiguration,
   serializeStartupConfiguration,
 } from "./configuration-definition.ts";
+export type { InstallationSandboxNetworkPolicyCeiling } from "./sandbox-policy.ts";
 export type { SandboxPolicyDecision } from "./sandbox-policy.ts";
 export type { SandboxPolicyViewWire } from "./api/sandbox-policy.ts";
 export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandbox-policy.ts";
@@ -994,6 +1000,10 @@ export interface PluginToolCatalogEntry {
 }
 
 export interface PluginPolicyCapabilities {
+  /** Modes the Harness can enforce for selected MCP tools, from any package. */
+  readonly managedMcp?: {
+    readonly approval: readonly ("all_actions" | "none")[];
+  };
   /** Per-plugin policy scope; unlisted plugins use the Driver defaults. */
   readonly policyScopeByPlugin?: Readonly<
     Record<string, "enablement_only" | "tool_human_approval">
@@ -1046,6 +1056,8 @@ export interface PluginCatalogLink {
 export interface PluginCatalogEntry {
   readonly id: string;
   readonly name: string;
+  /** Display only. Never part of a plugin selection or release pin. */
+  readonly sourceLabel?: string;
   readonly remoteId?: string;
   readonly description?: string;
   /** Public HTTPS presentation image; may expire and is never selection state. */
@@ -1069,13 +1081,42 @@ export interface PluginCatalogPage {
   readonly credentialSlots?: readonly AgentPluginCredentialSlot[];
 }
 
-export function importedPluginDigest(id: string): string | undefined {
-  return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
+export function isManagedPluginId(id: string) {
+  // Native OpenClaw entries also accept the prefix, but have no release version.
+  return id.startsWith("occ-plugin:") && id.includes("@");
+}
+
+/** The directory and Agent picker add these display fields only when reading the catalog. */
+export type PluginCatalogRelease = PluginRelease & {
+  readonly sourceLabel?: string;
+  readonly logo?: string;
+};
+
+export function managedPluginEntry(release: PluginCatalogRelease): PluginCatalogEntry {
+  const { id, name, description, skills, mcpServers } = release;
+  return {
+    id,
+    name: release.displayName ?? name,
+    ...(release.sourceLabel && { sourceLabel: release.sourceLabel }),
+    ...(description !== undefined && { description }),
+    ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    selectableWithoutTools: skills.length > 0,
+    tools: [],
+  };
+}
+
+export function managedCatalogEntries(releases: readonly PluginCatalogRelease[], query?: string) {
+  const q = query?.toLowerCase() ?? "";
+  return releases
+    .map(managedPluginEntry)
+    .filter(({ id, name, description, sourceLabel }) =>
+      [id, name, description, sourceLabel].some((value) => value?.toLowerCase().includes(q)),
+    );
 }
 
 export interface PluginRevisionState {
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
-  readonly importedReleases?: Readonly<Record<string, PluginConnectionRelease>>;
+  readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
   readonly plugins: PluginDesiredState;
 }
@@ -1129,68 +1170,33 @@ export function normalizePluginDesiredState(
   return immutableCopy(plugins as PluginDesiredState);
 }
 
+const pluginRevision = Type.Object(
+  {
+    driver: PluginDriverIdentitySchema,
+    plugins: PluginDesiredStateSchema,
+    importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
+  },
+  { additionalProperties: false },
+);
+
 export function validPluginRevisionState(value: unknown): value is PluginRevisionState | undefined {
   if (value === undefined) {
     return true;
   }
-  const record = asRecord(value);
-  if (
-    record === undefined ||
-    Object.keys(record).some(
-      (key) => key !== "driver" && key !== "plugins" && key !== "importedReleases",
-    )
-  ) {
+  if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
     return false;
   }
-  if (!validPluginDriverIdentity(record.driver) || record.plugins === undefined) {
+  const { driver, plugins, importedReleases = {} } = value as PluginRevisionState;
+  if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
-  try {
-    const selections = normalizePluginDesiredState(record.plugins, (message) => {
-      throw new Error(message);
-    });
-    const pins = asRecord(record.importedReleases);
-    const ids = Object.keys(selections ?? {}).filter(
-      (id) => selections?.[id]?.enabled && importedPluginDigest(id),
-    );
-    if (
-      (record.importedReleases !== undefined && !pins) ||
-      Object.keys(pins ?? {}).length !== ids.length ||
-      !ids.every((id) => {
-        const pin = asRecord(pins?.[id]);
-        if (
-          !pin ||
-          pin.digest !== importedPluginDigest(id) ||
-          !isNonEmptyString(pin.name) ||
-          !Array.isArray(pin.mcpServers) ||
-          Object.keys(pin).length !== 3
-        ) {
-          return false;
-        }
-        const names = new Set<string>();
-        return pin.mcpServers.every((value: unknown) => {
-          const server = asRecord(value);
-          if (
-            !server ||
-            !isNonEmptyString(server.name) ||
-            names.has(server.name) ||
-            !isNonEmptyString(server.url) ||
-            (server.bearerEnv !== undefined && !isNonEmptyString(server.bearerEnv)) ||
-            Object.keys(server).some((field) => !["name", "url", "bearerEnv"].includes(field))
-          ) {
-            return false;
-          }
-          names.add(server.name);
-          return true;
-        });
-      })
-    ) {
+  return Object.entries(importedReleases).every(([id, release]) => {
+    if (!plugins[id]?.enabled || id !== release.id || id !== publishedPluginId(release)) {
       return false;
     }
-  } catch {
-    return false;
-  }
-  return true;
+    const names = release.mcpServers.map((server) => server.name);
+    return new Set(names).size === names.length;
+  });
 }
 
 /**
@@ -1878,12 +1884,17 @@ export type {
 } from "./drivers/sandbox/index.ts";
 export {
   canonicalPluginPackageContent,
+  pluginReleaseSummary,
+  publishedPluginId,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
-  ImportedPluginSkill,
-  ImportedMcpServer,
-  PluginConnectionRelease,
+  PluginSkillFiles,
+  PluginMcpServer,
+  PluginRelease,
+  PluginReleaseMap,
+  PluginPresentation,
+  PluginSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
@@ -1993,6 +2004,8 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
+export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
 export {
   ScimConfigurationStatusSchema,
   ScimConfigurationMutationSchema,

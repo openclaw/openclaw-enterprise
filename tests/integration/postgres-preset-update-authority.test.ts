@@ -59,7 +59,7 @@ function waitForBlockedWriter(
         `SELECT pid, application_name FROM pg_stat_activity
          WHERE datname = current_database() AND wait_event_type = 'Lock'
            AND $1::int = ANY(pg_blocking_pids(pid))
-           AND ($2::boolean OR query LIKE '%FROM occ.namespaces%FOR UPDATE%')`,
+           AND ($2::boolean OR query LIKE '%FROM occ.namespaces%FOR NO KEY UPDATE%')`,
         [blockerPid, lock === "session"],
       );
       assert.ok(rows.length <= 1, `Ambiguous lock wait for ${description}`);

@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
-updated: 2026-12-04
-last_updated_session: authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba
+updated: 2026-12-10
+last_updated_session: authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3
 ---
 
 # Console Credential Source discovery and creation
@@ -55,9 +55,14 @@ The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain stat
 
 ### 3. Register a static Source
 
-`apps/controller/src/console/credential-sources.mts:renderForm`, `refreshCreated`
+`apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createStaticSource`
 
-For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then refreshes the filtered inventory. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
+**Add new credential…** opens the same dialog from an Agent form.
+`openStaticCredentialSourceDialog` fixes the preset to the model delivery profile
+or a plain static credential. These pickers need no Template discovery.
+Cancel discards the value and keeps the previous selection.
+
+For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then selects the new Source in the calling picker. On the Credentials page, `credential-sources.mts:refreshCreated` refreshes the inventory instead. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
 
 ### 4. Complete Template OAuth consent
 
@@ -101,6 +106,7 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 
 ## Changelog
 
+- 2026-12-10 16:38: Document the shared create dialog and caller-specific result. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-04 23:33: Describe the Source collection as the Credentials inventory. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 
 - 2026-12-02 20:11: Distinguish available Templates from eligible Clients and trace callback validation. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)

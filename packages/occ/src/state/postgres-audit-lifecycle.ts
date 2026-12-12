@@ -8,6 +8,8 @@ import {
 import { PersistedStateInvalidError } from "../errors.ts";
 import type {
   AgentAuditDeletionJob,
+  AuditCleanupBatchHealth,
+  AuditCleanupHealth,
   AgentAuditSelection,
   DeletedAgentAuditRecord,
   DeletedAgentPosition,
@@ -25,6 +27,7 @@ import {
   text,
   timestamp,
   withAuditClient,
+  type AuditClientLease,
   type PostgresPool,
   type PostgresRow,
 } from "./postgres-audit-client.ts";
@@ -32,11 +35,46 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 export type AuditQuery = PostgresQueryClient["query"];
 
+interface ExpiryStepResult {
+  readonly count: number;
+  readonly waiting: boolean;
+}
+
+interface ExpiryPhaseResult {
+  readonly failed: boolean;
+  readonly moreWork: boolean;
+}
+
+interface PurgeSchedule {
+  readonly dueNow: boolean;
+  readonly retryDelayMs: number | null;
+}
+
+interface PurgePhaseResult {
+  readonly failed: boolean;
+  readonly schedule: PurgeSchedule;
+}
+
+const initialBatchHealth: AuditCleanupBatchHealth = {
+  state: "unknown",
+  lastSuccessAt: null,
+  lastFailureAt: null,
+  consecutiveFailures: 0,
+  removedRows: null,
+};
+
+const LIFECYCLE_BATCH_TIMEOUT_MS = 3_000;
+const LIFECYCLE_IDLE_DELAY_MS = 30_000;
+const LIFECYCLE_ACTIVE_DELAY_MS = 250;
+const LIFECYCLE_RETRY_SLACK_MS = 50;
+
 export class PostgresAuditLifecycle {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private active: AbortController | undefined;
   private wakePending = false;
+  private closed = false;
   private users = 0;
+  private readonly batches = { expiry: initialBatchHealth, purge: initialBatchHealth };
   private readonly auditPool: PostgresPool;
   private readonly auditDelivery: BackgroundAuditDelivery;
 
@@ -46,6 +84,9 @@ export class PostgresAuditLifecycle {
   }
 
   start(): void {
+    if (this.closed) {
+      return;
+    }
     this.users++;
     this.wake();
   }
@@ -53,14 +94,24 @@ export class PostgresAuditLifecycle {
   stop(): void {
     this.users = Math.max(0, this.users - 1);
     if (this.users === 0) {
+      this.wakePending = false;
       clearTimeout(this.timer);
       this.timer = undefined;
       this.active?.abort();
     }
   }
 
+  close(): void {
+    this.closed = true;
+    this.users = 0;
+    this.wakePending = false;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.active?.abort();
+  }
+
   wake(): void {
-    if (!this.users) {
+    if (this.closed || !this.users) {
       return;
     }
     if (this.active) {
@@ -72,81 +123,261 @@ export class PostgresAuditLifecycle {
     this.timer.unref?.();
   }
 
+  health(): AuditCleanupHealth {
+    return { ...this.batches };
+  }
+
+  private recordFailed(kind: keyof AuditCleanupHealth): void {
+    const previous = this.batches[kind];
+    this.batches[kind] = {
+      ...previous,
+      state: "failed",
+      removedRows: null,
+      lastFailureAt: new Date().toISOString(),
+      consecutiveFailures: previous.consecutiveFailures + 1,
+    };
+  }
+
+  private recordWaiting(kind: keyof AuditCleanupHealth): void {
+    this.batches[kind] = { ...this.batches[kind], state: "waiting", removedRows: 0 };
+  }
+
+  private recordSuccess(kind: keyof AuditCleanupHealth, removedRows: number): void {
+    this.batches[kind] = {
+      ...this.batches[kind],
+      state: removedRows > 0 ? "progressing" : "idle",
+      removedRows,
+      lastSuccessAt: new Date().toISOString(),
+      consecutiveFailures: 0,
+    };
+  }
+
+  private nextDelayMs(expiryMore: boolean, purge: PurgeSchedule): number {
+    if (this.wakePending) {
+      return 0;
+    }
+    if (expiryMore || purge.dueNow) {
+      return LIFECYCLE_ACTIVE_DELAY_MS;
+    }
+    if (purge.retryDelayMs !== null) {
+      return Math.min(
+        LIFECYCLE_IDLE_DELAY_MS,
+        Math.max(LIFECYCLE_ACTIVE_DELAY_MS, purge.retryDelayMs + LIFECYCLE_RETRY_SLACK_MS),
+      );
+    }
+    return LIFECYCLE_IDLE_DELAY_MS;
+  }
+
+  private async runPhase<T>(
+    lease: AuditClientLease,
+    signal: AbortSignal,
+    work: (client: PostgresQueryClient) => Promise<T>,
+  ): Promise<T | undefined> {
+    if (signal.aborted || lease.isReleased() || lease.isBroken()) {
+      throw new Error("Audit lifecycle client unavailable");
+    }
+    const { client } = lease;
+    try {
+      await client.query("BEGIN");
+      await capLocalTimeoutsMs(
+        (statement, parameters) => client.query(statement, parameters),
+        [
+          ["statement_timeout", 500],
+          ["lock_timeout", 100],
+        ],
+      );
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      if (!lease.isReleased() && !lease.isBroken()) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          lease.markBroken();
+        }
+      }
+      if (lease.isBroken() || signal.aborted) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
+  private async runExpiry(
+    lease: AuditClientLease,
+    signal: AbortSignal,
+    controller: AbortController,
+  ): Promise<ExpiryPhaseResult> {
+    // Run content expiry and metadata expiry in separate bounded transactions so
+    // lock contention or slow scans in one cannot stall or deadlock the other.
+    const content = await this.runPhase<ExpiryStepResult>(lease, signal, async (client) => {
+      const expired = await client.query("SELECT occ.expire_audit_content(100) AS count");
+      const count = (expired.rows[0] as { count: number }).count;
+      if (count > 0) {
+        return { count, waiting: false };
+      }
+      const due = await client.query(
+        `SELECT EXISTS (
+           SELECT 1 FROM occ.audit_content_descriptors
+           WHERE expires_at <= statement_timestamp() AND ref IS NOT NULL AND removed_at IS NULL
+         ) AS waiting`,
+      );
+      return { count, waiting: (due.rows[0] as { waiting: boolean }).waiting };
+    });
+
+    const metadata = await this.runPhase<ExpiryStepResult>(lease, signal, async (client) => {
+      const expired = await client.query("SELECT occ.expire_audit_metadata(100) AS count");
+      const count = (expired.rows[0] as { count: number }).count;
+      if (count > 0) {
+        return { count, waiting: false };
+      }
+      // SKIP LOCKED and unexpired protected content can both defer old rows.
+      const due = await client.query(
+        `SELECT EXISTS (
+           SELECT 1 FROM occ.audit_metadata_retention_policy
+           WHERE (SELECT min(occurred_at) FROM occ.audit_events) <
+             statement_timestamp() - make_interval(days => retention_days)
+         ) AS waiting`,
+      );
+      return { count, waiting: (due.rows[0] as { waiting: boolean }).waiting };
+    });
+
+    if (controller.signal.aborted) {
+      return { failed: false, moreWork: false };
+    }
+    if (content === undefined || metadata === undefined) {
+      this.recordFailed("expiry");
+      return { failed: true, moreWork: false };
+    }
+    const removedRows = content.count + metadata.count;
+    if (removedRows > 0) {
+      this.recordSuccess("expiry", removedRows);
+      return { failed: false, moreWork: content.count >= 100 || metadata.count >= 100 };
+    }
+    if (content.waiting || metadata.waiting) {
+      this.recordWaiting("expiry");
+      return { failed: false, moreWork: false };
+    }
+    this.recordSuccess("expiry", 0);
+    return { failed: false, moreWork: false };
+  }
+
+  private async runPurge(
+    lease: AuditClientLease,
+    signal: AbortSignal,
+    controller: AbortController,
+  ): Promise<PurgePhaseResult> {
+    const result = await this.runPhase<{
+      readonly removed: number;
+      readonly dueNow: boolean;
+      readonly retryDelayMs: number | null;
+    }>(lease, signal, async (client) => {
+      const purged = await client.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
+      const removed = (purged.rows[0] as { removed: number }).removed;
+      // Compute relative backoff in PostgreSQL so clock skew between controller and
+      // database never compresses or stretches retry delays.
+      const pending = await client.query(
+        `SELECT EXISTS (
+                  SELECT 1 FROM occ.agent_audit_deletion_jobs
+                  WHERE completed_at IS NULL AND blocked_reason IS NULL AND next_attempt_at <= clock_timestamp()
+                ) AS due_now,
+                (
+                  SELECT least(30000, greatest(0, ceil(extract(epoch FROM (min(next_attempt_at) - clock_timestamp())) * 1000)))::integer
+                  FROM occ.agent_audit_deletion_jobs
+                  WHERE completed_at IS NULL AND blocked_reason IS NULL
+                  HAVING min(next_attempt_at) IS NOT NULL
+                ) AS retry_delay_ms`,
+      );
+      const row = pending.rows[0] as { due_now: boolean; retry_delay_ms: number | null };
+      return { removed, dueNow: row.due_now, retryDelayMs: row.retry_delay_ms };
+    });
+
+    if (controller.signal.aborted) {
+      return { failed: false, schedule: { dueNow: false, retryDelayMs: null } };
+    }
+    if (result === undefined) {
+      this.recordFailed("purge");
+      return { failed: true, schedule: { dueNow: false, retryDelayMs: null } };
+    }
+    const schedule: PurgeSchedule = { dueNow: result.dueNow, retryDelayMs: result.retryDelayMs };
+    if (result.removed === -2) {
+      this.recordFailed("purge");
+      return { failed: true, schedule };
+    }
+    if (result.removed === -1) {
+      this.recordWaiting("purge");
+      return { failed: false, schedule };
+    }
+    if (result.removed > 0) {
+      this.recordSuccess("purge", result.removed);
+      return { failed: false, schedule };
+    }
+    if (result.dueNow) {
+      this.recordWaiting("purge");
+    } else if (result.retryDelayMs !== null) {
+      // Preserve a failed state while waiting for retry backoff so health does not flicker.
+      if (this.batches.purge.state !== "failed") {
+        this.recordWaiting("purge");
+      }
+    } else {
+      this.recordSuccess("purge", 0);
+    }
+    return { failed: false, schedule };
+  }
+
   private async runBatch(): Promise<void> {
-    if (!this.users || this.active) {
+    if (this.closed || !this.users || this.active) {
       return;
     }
     this.timer = undefined;
     const controller = new AbortController();
     this.active = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
-    let more = false;
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(LIFECYCLE_BATCH_TIMEOUT_MS),
+    ]);
+    let expiryMore = false;
+    let purgeSchedule: PurgeSchedule = { dueNow: false, retryDelayMs: null };
+    let failed = false;
+    let activePhase: keyof AuditCleanupHealth | undefined;
     try {
       await withAuditClient(
         this.auditPool,
         signal,
         async (lease) => {
-          const { client } = lease;
-          const transaction = async (run: () => Promise<void>) => {
-            try {
-              await client.query("BEGIN");
-              await capLocalTimeoutsMs(
-                (s, p) => client.query(s, p),
-                [
-                  ["statement_timeout", 500],
-                  ["lock_timeout", 100],
-                ],
-              );
-              await run();
-              await client.query("COMMIT");
-            } catch (error) {
-              if (!lease.isReleased() && !lease.isBroken()) {
-                try {
-                  await client.query("ROLLBACK");
-                } catch {
-                  lease.markBroken();
-                }
-              }
-              if (!controller.signal.aborted) {
-                this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
-              }
-              if (lease.isBroken() || signal.aborted) {
-                throw error;
-              }
-            }
-          };
-          // Expiry must commit independently of a blocked purge, and vice versa.
-          await transaction(async () => {
-            const expired = await client.query(
-              "SELECT occ.expire_audit_content(100) AS content, occ.expire_audit_metadata(100) AS metadata",
-            );
-            const row = expired.rows[0] as { content?: unknown; metadata?: unknown } | undefined;
-            more ||= Number(row?.content ?? 0) >= 100 || Number(row?.metadata ?? 0) >= 100;
-          });
-          let purgeFailed = false;
-          await transaction(async () => {
-            const result = await client.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
-            purgeFailed =
-              Number((result.rows[0] as { removed?: unknown } | undefined)?.removed) === -2;
-            const pending = await client.query(
-              "SELECT EXISTS (SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE completed_at IS NULL AND blocked_reason IS NULL) AS pending",
-            );
-            more ||= (pending.rows[0] as { pending?: boolean } | undefined)?.pending === true;
-          });
-          if (purgeFailed) {
-            this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
-          }
+          // Expiry and Agent purge commit independently so neither blocks the other.
+          activePhase = "expiry";
+          const expiry = await this.runExpiry(lease, signal, controller);
+          expiryMore = expiry.moreWork;
+          failed ||= expiry.failed;
+
+          activePhase = "purge";
+          const purge = await this.runPurge(lease, signal, controller);
+          purgeSchedule = purge.schedule;
+          failed ||= purge.failed;
         },
         { abortedMessage: "Audit lifecycle stopped" },
       );
     } catch {
       if (!controller.signal.aborted) {
-        this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+        if (activePhase === undefined) {
+          this.recordFailed("expiry");
+          this.recordFailed("purge");
+        } else {
+          this.recordFailed(activePhase);
+        }
+        failed = true;
       }
     } finally {
-      this.active = undefined;
-      if (this.users) {
-        const delay = this.wakePending ? 0 : more ? 250 : 30_000;
+      if (failed && !controller.signal.aborted) {
+        this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+      }
+      if (this.active === controller) {
+        this.active = undefined;
+      }
+      if (!this.closed && this.users) {
+        const delay = this.nextDelayMs(expiryMore, purgeSchedule);
         this.wakePending = false;
         this.timer = setTimeout(() => void this.runBatch(), delay);
         this.timer.unref?.();

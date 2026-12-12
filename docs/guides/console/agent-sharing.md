@@ -22,9 +22,10 @@ During sharing or removal, you can switch tabs. Navigation waits for the
 operation to finish. Reloading or closing the tab asks first. Signing out or
 session expiry still leaves the page.
 
-The person gains Namespace discovery and access to this Agent's native
-conversations, settings, tools and accessible credentials. They do not
-automatically receive separate personal chat identity.
+**Share Agent** grants Namespace discovery and full native administration of
+this Agent. It does not create an OCC account or a Gateway profile. When the
+person successfully connects through **Open Agent UI**, the Gateway creates or
+reuses the [native profile for their Principal](../../reference/agent-native-admin.md#native-authority-and-drift).
 
 ## Recover from a failed or uncertain share
 
@@ -36,8 +37,11 @@ cannot confirm what happened to an unanswered request.
 
 ## Remove a direct grant
 
-To withdraw one explicit Agent grant, find it under **Direct Agent grants** and
-select **Remove binding**. Namespace discovery remains, and other grants, groups
+Under **Direct Agent grants**, find the person's account name or Principal ID.
+Expand the row to compare each binding’s Role and permissions. Open the
+binding’s **Actions** menu and select **Remove binding**. Check the full
+Principal ID, Role, and Agent in the confirmation before removing the binding.
+Namespace discovery remains, and other grants, groups
 or Installation administration may still provide access. The console does not
 delete the person, Agent or Roles. Other Agent controls retain their own permission checks.
 

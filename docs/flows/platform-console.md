@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
 updated: "2026-12-11"
-last_updated_session: "authoring-run/ec034774-297a-408d-afc7-f574ad81d74a"
+last_updated_session: "authoring-run/4c435920-dfa1-4496-b823-a1d63544d993"
 ---
 
 # Platform console request flow
@@ -104,6 +104,10 @@ graph TD
 ## Execution Trace
 
 ### 1. Compose discovery metadata and serve public assets
+
+`registerConsoleAndCallbackRoutes` returns a 302 redirect to `/console` for
+`GET /` and `HEAD /`. The native Agent host hook in `createFastifyApp` runs
+before the console route handler.
 
 `apps/controller/src/api-startup.ts:startApi` loads the [theme bundle](../reference/console/theming.md) once. Invalid bundles stop startup;
 ConfigMap links stay inside the bundle. `renderConsoleThemeShell` escapes branding;
@@ -383,20 +387,12 @@ Workspace reads check gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-11 22:06: Archive November entries. (authoring-run/4c435920-dfa1-4496-b823-a1d63544d993 - a9fe0df6693cb35d4027087f0229dafb38cee4be)
+- 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-06 08:42: Correct deployment inputs and access recovery. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 
 - 2026-12-04 23:33: Trace the single Credentials inventory and its Source requests. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
-
-- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
-
-- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
-- 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
-- 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
-
-- 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
-
-- 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

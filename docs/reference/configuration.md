@@ -57,10 +57,13 @@ unsupported settings, and unavailable Drivers stop startup before requests run.
 
 [`sandboxNetworkPolicyDefaults`](repository-credentials/public-git-reads.md#select-the-default)
 selects optional Driver rules (`[]` disables them; omission uses Driver defaults).
-`sandboxNetworkPolicyCeiling` delegates bounded per-Agent network additions; it
-grants no access, and omission or `[]` delegates none. See
-[Sandbox policies](sandbox-policies.md#authority-and-admission) and
-[repository delegation](sandbox-policies.md#repository-network-policy).
+
+`sandboxNetworkPolicyCeiling` seeds the persistent network ceiling once. Later
+starts preserve saved rules; administrators change them through the API or
+Console. `sandboxNetworkPolicyCeilingOverwriteOnStartup` is rejected.
+See [Installation ceiling](sandbox-policies.md#installation-ceiling)
+for ownership, grant limits, and authorization.
+See [repository delegation](sandbox-policies.md#repository-network-policy).
 
 The optional `iam` block declares the
 [Default users](authorization/default-users.md#installation-iam-configuration)

@@ -428,8 +428,9 @@ test(
         undefined,
         writableApp,
       );
-      assert.equal(refusedDeploy.statusCode, 500, refusedDeploy.body);
-      assert.equal(refusedDeploy.json().error.code, "INTERNAL_ERROR");
+      assert.equal(refusedDeploy.statusCode, 400, refusedDeploy.body);
+      assert.equal(refusedDeploy.json().error.code, "INVALID_REQUEST");
+      assert.equal(refusedDeploy.json().error.details[0]?.path, "/policy/codexArtifactRuleNames");
       assert.deepEqual(
         await state.read((view) => view.revisions.listRevisions(namespaceId, writableAgentId)),
         [],
