@@ -678,11 +678,19 @@ function nestedStack(error: unknown): unknown {
   ) {
     return undefined;
   }
-  return nativeStack.call(error);
+  try {
+    return nativeStack.call(error);
+  } catch {
+    // A custom stack formatter must not interrupt failure reporting.
+    return undefined;
+  }
 }
 
 function sameFileLocation(nested: unknown, file: string) {
-  const message = ownFailureData(nested, "message");
+  const message =
+    !types.isProxy(nested) && types.isNativeError(nested) && !Object.hasOwn(nested, "message")
+      ? ""
+      : ownFailureData(nested, "message");
   if (typeof message !== "string" || message.length >= failureInputLimit) {
     return undefined;
   }

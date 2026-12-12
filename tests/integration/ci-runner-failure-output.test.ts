@@ -718,9 +718,10 @@ test("saved failure details include a direct cause position in the selected test
       '  throw new Error("outer longer filename failed", { cause: fromColonPath() });',
       "});",
       'test("nested failures", () => {',
+      "  function emptyFailure() { return new Error(); }",
       "  const inner = resolverFailure();",
       "  const member = { message: inner.message, stack: inner.stack };",
-      '  throw new AggregateError([member, resolverFailure()], "outer", {',
+      '  throw new AggregateError([member, resolverFailure(), emptyFailure()], "outer", {',
       '    cause: new Error("middle", { cause: inner }),',
       "  });",
       "});",
@@ -774,6 +775,7 @@ test("saved failure details include a direct cause position in the selected test
     { path: [0], line: 6, column: 10 },
   ]);
   assert.deepEqual(nested[2], { path: [1], line: 6, column: 10 });
+  assert.deepEqual(nested[3], { path: [2], line: 26, column: 36 });
   assert.doesNotMatch(savedText, /private nested synthetic detail/u);
 });
 
