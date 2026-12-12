@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { commandCalls, commandPath, writeCommand } from "../helpers/fake-commands.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   classifyAssistantFrame,
   createAssistantFrameCounters,
@@ -123,6 +125,161 @@ test("quickstart refuses a changed static Source example before writing setup sc
   const refusal = `Error: Review the changed static Source example in ${agent} before using the CI PAT.`;
   assert.ok(result.stderr.split(/\r?\n/u).includes(refusal), "expected the Source review error");
   assert.deepEqual(await readdir(output), []);
+});
+
+test("quickstart requires successful lookups before cleanup, Pod use or deployment confirmation", async (t) => {
+  const cwd = await temporaryDirectory(t, "oce-quickstart-cleanup-");
+  const bin = join(cwd, "bin");
+  await mkdir(bin);
+  const repo = new URL("../../", import.meta.url);
+  const teardown = fileURLToPath(new URL("scripts/ci/k3d-quickstart/teardown.sh", repo));
+  const snippets = new URL("docs/snippets/openshell-quickstart/", repo);
+
+  // Stop at the remote execution boundary. Record operations only, never the request.
+  // Each lookup can print a convincing result and then fail.
+  await writeCommand(
+    bin,
+    "kubectl",
+    `
+set -eu
+emit() {
+  echo "$1" >> "$RUN_DIR/calls"
+  echo "$2"
+  if [ "$FAIL" = "$1" ]; then exit 31; fi
+}
+case " $* " in
+  *" config current-context "*)
+    case "$FAIL" in
+      wrong) emit context k3d-other ;;
+      empty) emit context "" ;;
+      *) emit context k3d-demo ;;
+    esac ;;
+  *" get pods "*)
+    # Discovery must not consume the request body.
+    cat >/dev/null
+    emit pods '{"items":[{"metadata":{"name":"api"},"status":{"podIP":"127.0.0.1","containerStatuses":[{"name":"api","ready":true}]}}]}' ;;
+  *" exec -i api -c api -- env "*) emit turn "" ;;
+  *" exec -i api -c api -- node "*)
+    route=$(jq -er 'select(.ip=="127.0.0.1") |
+      if .path=="/namespaces/demo/iam/roles" and .method=="POST" and .body.name=="example" then "post"
+      else [.method, .path, .responseMode] | join(" ") end') ||
+      { emit unexpected ""; exit 2; }
+    agent=/namespaces/demo/agents/example
+    case "$route" in
+      "GET $agent status")
+        if [ -f "$RUN_DIR/deleted" ]; then emit poll 404; else emit get "$INITIAL"; fi ;;
+      "DELETE $agent body") touch "$RUN_DIR/deleted"; emit delete "" ;;
+      post) emit post "" ;;
+      "POST $agent/deploy body") emit deploy '{"data":{"id":"r1"}}' ;;
+      "GET $agent/deployments/r1 body") emit status '{"data":{"status":"succeeded"}}' ;;
+      "GET $agent body")
+        if [ "$FAIL" = mismatch ]; then emit active '{"data":{"activeRevisionId":"r0"}}'
+        else emit active '{"data":{"activeRevisionId":"r1"}}'; fi ;;
+      *) emit unexpected ""; exit 2 ;;
+    esac ;;
+  *) emit unexpected ""; exit 2 ;;
+esac
+`,
+  );
+  await writeCommand(
+    bin,
+    "occ",
+    `
+echo "$*" >> "$RUN_DIR/calls"
+[ "$OCC_DEVELOPMENT_STATE_DIRECTORY" = "$RUN_DIR/k3d-state" ] || exit 2
+mv "$RUN_DIR/k3d-state" "$RUN_DIR/removed"
+`,
+  );
+  await writeCommand(bin, "k3d", 'echo "$*" >> "$RUN_DIR/calls"; echo "[]"');
+
+  const lookup = ["context", "pods", "get"];
+  const deletion = [...lookup, "pods", "delete"];
+  const poll = [...deletion, "pods", "poll"];
+  const down = ["dev down", "cluster list -o json"];
+  // Discovery must stop a conditional caller even when the caller has pipefail off.
+  const turn = 'source "$RUN_DIR/session.sh"; set +o pipefail; turn "$RUN_DIR/prompt" || exit 1';
+  const post = 'source "$RUN_DIR/session.sh"; request POST "$base/iam/roles" --data-binary @-';
+  const deploy =
+    'source "$RUN_DIR/session.sh"; deployment_preflight(){ :; }; deployment_network(){ :; }; deploy_and_wait';
+  const submitted = ["pods", "deploy"];
+  const checked = [...submitted, "pods", "status"];
+  const confirmed = [...checked, "pods", "active"];
+  const cases: [string, string, string[], { initial?: string; command?: string }?][] = [
+    ["present", "", [...poll, ...down]],
+    ["absent", "", [...lookup, ...down], { initial: "404" }],
+    ["wrong context", "wrong", ["context"]],
+    ["empty context", "empty", ["context"]],
+    ["failed matching context", "context", ["context"], { initial: "404" }],
+    ["failed Pod list", "pods", ["context", "pods"]],
+    ["failed 200", "get", lookup],
+    ["failed 404", "get", lookup, { initial: "404" }],
+    ["failed deletion", "delete", deletion],
+    ["failed confirmation", "poll", poll],
+    ["turn", "", ["pods", "turn"], { command: turn }],
+    ["failed turn discovery", "pods", ["pods"], { command: turn }],
+    ["request keeps stdin", "", ["pods", "post"], { command: post }],
+    ["confirmed deployment", "", confirmed, { command: deploy }],
+    ["different active revision", "mismatch", confirmed, { command: deploy }],
+    ["failed deployment request", "deploy", submitted, { command: deploy }],
+    ["failed deployment status", "status", checked, { command: deploy }],
+    ["failed matching active revision", "active", confirmed, { command: deploy }],
+  ];
+  for (const [name, fail, expected, { initial = "200", command } = {}] of cases) {
+    await t.test(name, async (t) => {
+      const root = await temporaryDirectory(t, "oce-quickstart-session-");
+      const run = join(root, "oce-quickstart");
+      const state = join(run, "k3d-state");
+      await mkdir(state, { recursive: true });
+      await writeFile(join(state, "state.json"), '{"cluster":"demo"}');
+      await writeFile(join(run, "key"), '{"data":{"key":"fixture"}}');
+      await writeFile(join(run, "prompt"), "hello");
+      for (const file of ["operator-session.sh", "chat.mts", "request.mts"]) {
+        await copyFile(new URL(file, snippets), join(run, file));
+      }
+      await writeFile(
+        join(run, "session.sh"),
+        `
+PLATFORM=local-k3d
+OCC_DEVELOPMENT_STATE_DIRECTORY=$RUN_DIR/k3d-state
+KUBECONFIG=$OCC_DEVELOPMENT_STATE_DIRECTORY/kubeconfig
+CONTEXT=k3d-demo
+PLATFORM_NS=system
+RELEASE=demo
+OCC_SERVICE_KEY_FILE=$RUN_DIR/key
+namespace=demo
+base=/namespaces/$namespace
+agent=example
+source "$RUN_DIR/operator-session.sh"
+`,
+      );
+      const result = spawnSync("bash", command ? ["-euo", "pipefail", "-c", command] : [teardown], {
+        cwd,
+        env: {
+          PATH: commandPath(bin),
+          HOME: root,
+          RUNNER_TEMP: root,
+          RUN_DIR: run,
+          FAIL: fail,
+          INITIAL: initial,
+        },
+        input:
+          '{"name":"example","permissions":[{"action":"operate","resourceKind":"credential_source"}]}',
+        timeout: 10_000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.signal, null);
+      assert.deepEqual(await commandCalls(join(run, "calls")), expected);
+      assert.equal(result.status === 0, fail === "");
+      if (command === deploy) {
+        const revision = join(run, "requested-revision");
+        if (fail === "deploy") {
+          await assert.rejects(access(revision), { code: "ENOENT" });
+        } else {
+          assert.equal(await readFile(revision, "utf8"), "r1\n");
+        }
+      }
+    });
+  }
 });
 
 test(
