@@ -15,7 +15,7 @@ Creation saves the identity and exact Namespace-owned Configuration with `active
 
 Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,
 `200` for reads/updates, and `202` for deployment, stop, or deletion. Deployment
-returns the saved `AgentRevision`. Stop sets
+returns the saved `AgentRevision`. For an active Agent, Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
 
@@ -119,9 +119,10 @@ requests fresh checks for the specified Agent revision ID. It requires Agent rea
 plus AgentRevision read. It returns an Agent revision ID, observation time, and at
 most 32 checks. Kubernetes reports held startup failures and probes Slack
 configuration, authentication, and connectivity without sending. Missing Pods
-yield `unknown`; unavailable evidence yields `503`. The call changes no stored
-state and proves no model response. On OpenShell the `agent` check is always
-`unknown`; use deployment status and [Harness logs](../guides/topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs). See the [diagnostics flow](../flows/agent-deployment-diagnostics.md).
+can yield `unknown`. Unavailable Compute diagnostics return `503`. The call changes
+no stored state and proves no model response. When OpenShell provisions the
+Harness, Compute reports `unknown` for `agent` / `runtime-status`. Check the
+separate `agent` / `sandbox` result if present. See deployment status and [Harness logs](../guides/topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs). See the [diagnostics flow](../flows/agent-deployment-diagnostics.md).
 
 ## Backend association
 
@@ -275,13 +276,17 @@ See [deployment permissions and activation](agents/deployment.md#versions-and-de
 <a id="revision-guarded-stop"></a>
 
 A bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop` requires
-`operate` on that Agent and sets desired state to `stopped`.
-The worker removes execution and routing, then
-clears `activeRevisionId`; version history, credentials, and persistent state
-remain. Cleanup includes failed candidate resources and interrupted predecessor
-retirement owned by the current Compute. An unguarded retry can stop a newer
-deployment. To resume the Agent, deploy a new version. Old versions cannot be
-restarted. The new deployment may
+`operate` on that Agent. Check `data.status` in the original `202` response.
+For `active`, OCC sets the desired state to `stopped` and queues Stop.
+For `deleting`, deletion already requested shutdown. Unguarded Stop queues
+no work. Guarded Stop returns `409` during deletion.
+
+After execution and routing stop, the Worker clears a matching `activeRevisionId`
+if the desired state remains `stopped`. Stop retains version history, saved Agent
+credentials and persistent state. Cleanup includes failed candidate resources
+and interrupted predecessor retirement owned by the current Compute.
+An unguarded retry can stop a newer deployment. To resume the Agent, deploy
+a new version. Old versions cannot be restarted. The new deployment may
 [continue eligible interrupted work](agents/interrupted-turns.md). See
 [stop and resume](agents/deployment.md#stop-and-resume).
 
