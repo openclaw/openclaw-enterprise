@@ -3144,6 +3144,7 @@ exec "$0.fixture" "$@"
     assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
     assert.ok(!(stdout + stderr).includes(source));
     assert.ok(!(stdout + stderr).includes("pluginStatusProxySourceCidrs"));
+    assert.doesNotMatch(stdout + stderr, /egressCidrs/);
   });
 
   test("image upgrades preserve single-provider OIDC dollar values", async (t) => {
@@ -3314,9 +3315,15 @@ exec "$0.fixture" "$@"
     if (skipWithoutHelm(t, realHelm)) {
       return;
     }
+    const retiredCidr = "192.0.2.123/32";
     const f = await fixture(t, {
       agent: true,
       chart: {
+        // Retained Helm values must warn the operator before maintenance without printing addresses.
+        values: (values) => ({
+          ...values,
+          auth: { ...values.auth, google: { egressCidrs: [retiredCidr] } },
+        }),
         installation: (installation) => {
           installation.drivers.compute.id = "regional-compute";
           delete installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs;
@@ -3333,6 +3340,8 @@ exec "$0.fixture" "$@"
     assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
     assert.doesNotMatch(stdout, /pluginStatusProxySourceCidrs/);
     assert.match(stderr, privateStatusAdvisory);
+    assert.match(stderr, /auth\.google\.egressCidrs.*unrestricted egress.*verify/i);
+    assert.ok(!(stdout + stderr).includes(retiredCidr));
     assert.match(await f.readEvidence("preflight-worker.log"), /^installation-startup-ready$/m);
     // The API Pod checked the recorded Agent's draft with the selected image's deploy rules.
     assert.match(await f.readEvidence("preflight-api.log"), /^agent-drafts-accepted$/m);
