@@ -297,6 +297,12 @@ preserves the attempted additions for correction without changing saved state.
 `console/navigation.mts:createNavigation` admits the `policy` tab in login
 destinations, preserving an Agent's Policy denials link after sign-in.
 
+The console asks whether the caller can read the Agent's sandbox policy.
+`permission-advice.ts` passes the Agent to `canReadAgentSandboxPolicy`, which
+checks the same policy resource as the read itself. Native IAM can match
+`sandbox_policy` read through the exact Agent binding. The policy request
+checks permission again.
+
 The console reads the policy owner even without a discovery descriptor.
 This reports unsupported capability or refusal before independently
 authorized log and suggestion reads. `sandboxPolicyRead: false` skips policy
@@ -348,6 +354,7 @@ credentialed hosts, ports and paths before persistence.
 
 - 2026-12-10: Trace Strands Box public Git reads.
 - 2026-12-10: Trace OpenShell public Git defaults, OpenClaw worker CA trust, and managed baseline checks.
+- 2026-12-09 23:14: Trace the console policy check through the Agent binding. (authoring-run/0bb99895-15d1-4a45-b1a9-9bb4df9af25b - bfcf95441c5b3007f6d3deadcede3ce78f1b3b0f)
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 
 - 2026-12-08 08:38: Trace current Installation handlers, request admission, and asynchronous audit delivery after the main refactor. (authoring-run/d37176fd-2d0b-4247-a17e-262e58f194cf - 8b20080792)
