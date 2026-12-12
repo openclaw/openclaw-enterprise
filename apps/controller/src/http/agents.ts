@@ -678,6 +678,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
             agentId,
             development: body?.development,
             harnessOverrides: body?.harnessOverrides,
+            expectedConfigurationId: body?.expectedConfigurationId,
             expectedRepositoryPolicyVersion: body?.expectedRepositoryPolicyVersion,
           },
           options.resolveHarness,

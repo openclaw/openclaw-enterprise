@@ -23,7 +23,7 @@ its environment variable; `--namespace=` does so for Installation-scoped
 The service-key JSON must contain a nonempty `data.key` with no line breaks.
 The client sends it as `x-api-key` and does not follow redirects.
 Host letter case does not change same-origin redirect advice. Use a trusted
-HTTPS endpoint unless connecting to a local loopback development Installation.
+HTTPS endpoint unless connecting to a loopback development Installation.
 See [Service API Keys](authentication/service-api-keys.md) for issuing or rotating
 keys.
 
@@ -86,6 +86,7 @@ and `FILE` with a JSON file path. `--file` requires local JSON, not stdin or YAM
 | `occ agent get ID`                                                                        | Reads an Agent's desired state, selected version and [Harness Sandbox status](drivers/sandbox.md#harness-sandbox-status).                                                                                                                                                                                                                                                                         |
 | `occ agent create --file FILE`                                                            | Creates an Agent draft.                                                                                                                                                                                                                                                                                                                                                                           |
 | `occ agent update ID --file FILE`                                                         | Updates editable Agent fields; the body must include `configurationId`.                                                                                                                                                                                                                                                                                                                           |
+| `occ agent apply --file FILE`                                                             | Creates or updates the named Agent. See [Apply an Agent](../guides/topics/agent-apply.md).                                                                                                                                                                                                                                                                                                        |
 | `occ agent deploy ID [--harness-overrides FILE] [--retain-harness-overrides REVISION_ID]` | Creates an immutable version. Pass [`--development`](agents/deployment.md#development-mode) separately for each development deployment, even when retaining overrides. See [Harness destinations](../guides/topics/agent-revisions.md#choose-a-harness-destination).                                                                                                                              |
 | `occ agent deploy-first ID --configuration ID --generation N --key KEY [--development]`   | Admits the reviewed first deployment and returns its receipt. On an uncertain reply, prints a read-only recovery command without resending. See [first deployment](../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery).                                                                                                                                            |
 | `occ agent recover-first-deployment ID --configuration ID --generation N --key KEY`       | Reads the original receipt without deploying. Include `--development` if the first request used it. A missing receipt does not authorize a retry.                                                                                                                                                                                                                                                 |
@@ -210,7 +211,7 @@ occ agent logs agt_... --source gateway --follow
 
 ## Output and errors
 
-Table output is meant for people; it prints `-` for unset fields and `No
+Table output is for people; it prints `-` for unset fields and `No
 resources found.` for an empty list. A cell holding an invisible or control
 character, such as a bidirectional override in a name, is printed quoted with
 that character escaped; so is a value that starts with `"`. JSON and YAML print the exact resource or array

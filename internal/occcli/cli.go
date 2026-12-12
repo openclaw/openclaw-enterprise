@@ -596,6 +596,8 @@ func (app *application) serviceAccountCommand() *cobra.Command {
 	return command
 }
 
+const developmentHelp = "Allow this deployment to run Embedded, without a Sandbox, or with credentials that Agent tools can copy. Use test credentials only."
+
 func (app *application) agentCommand() *cobra.Command {
 	command := commandGroup("agent", "Manage Agents in the selected Namespace")
 
@@ -681,7 +683,6 @@ func (app *application) agentCommand() *cobra.Command {
 	update.Flags().StringVar(&updateFile, "file", "", "JSON document path")
 	_ = update.MarkFlagRequired("file")
 
-	const developmentHelp = "Allow this deployment to run Embedded, without a Sandbox, or with credentials that Agent tools can copy. Use test credentials only."
 	var development bool
 	var harnessOverridesFile, retainedHarnessRevision string
 	deploy := &cobra.Command{
@@ -727,7 +728,7 @@ func (app *application) agentCommand() *cobra.Command {
 					return err
 				}
 			}
-			revision, err := client.DeployAgent(namespace, args[0], overrides, development)
+			revision, err := client.DeployAgent(namespace, args[0], overrides, development, "")
 			if err != nil {
 				return ordinaryDeployFailure(command.ErrOrStderr(), namespace, args[0], err)
 			}
@@ -1003,6 +1004,7 @@ func (app *application) agentCommand() *cobra.Command {
 		list,
 		get,
 		update,
+		app.agentApplyCommand(),
 		deploy,
 		firstDeploymentCommand(false),
 		firstDeploymentCommand(true),
@@ -1109,6 +1111,13 @@ func revisionSummary(client *occclient.Client, namespace, agentID, revisionID st
 	}
 }
 
+// isDefiniteRefusal reports a reply that proves OCC did not admit the request.
+// A 5xx or 408 can follow a committed admission, so it stays unknown.
+func isDefiniteRefusal(err error) bool {
+	var apiErr *occclient.APIError
+	return errors.As(err, &apiErr) && apiErr.Status < http.StatusInternalServerError && apiErr.Status != http.StatusRequestTimeout
+}
+
 // A lost connection or interrupted request can leave a mutation unconfirmed.
 // Each command handles HTTP responses separately.
 func lostMutationReply(err error) bool {
@@ -1139,27 +1148,33 @@ func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespa
 	if errors.As(err, &dial) && dial.Op == "dial" {
 		return
 	}
-	var apiErr *occclient.APIError
-	if errors.As(err, &apiErr) && apiErr.Status < http.StatusInternalServerError && apiErr.Status != http.StatusRequestTimeout {
+	if isDefiniteRefusal(err) {
 		return
 	}
 	// A lost or unreadable reply, timeout, or server failure does not establish
 	// whether admission committed. Never turn this diagnostic into a retry.
 	fmt.Fprintln(notices, "First-deployment outcome is unconfirmed. Before another deployment, read the original receipt with the same caller (the service-key file must still identify that caller):")
-	quote := func(value string) string {
-		return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-	}
-	// Connection settings can contain shell metacharacters; the intent and IDs
-	// have already passed their restricted-ASCII validation. No key value is read.
+	// The intent and IDs have already passed their restricted-ASCII validation. No key value is read.
 	options := ""
 	if intent.Development != nil {
 		options = " --development=" + strconv.FormatBool(*intent.Development)
 	}
 	if overridesFile != "" {
-		options += " --harness-overrides " + quote(overridesFile)
+		options += " --harness-overrides " + shellQuote(overridesFile)
 	}
-	fmt.Fprintf(notices, "  occ --url %s --service-key-file %s --ca-bundle %s --timeout-seconds %s --namespace %s agent recover-first-deployment %s --key %s --configuration %s --generation %d%s\n",
-		quote(app.url), quote(app.serviceKeyFile), quote(app.caBundle), quote(app.timeoutSeconds), namespace, agentID, intent.Key, intent.ExpectedConfigurationID, intent.ExpectedGeneration, options)
+	fmt.Fprintf(notices, "  %s\n", app.targetCommand(namespace, fmt.Sprintf("agent recover-first-deployment %s --key %s --configuration %s --generation %d%s",
+		agentID, intent.Key, intent.ExpectedConfigurationID, intent.ExpectedGeneration, options)))
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+// targetCommand renders an occ command line that keeps the selected connection
+// settings and Namespace. They can contain shell metacharacters, so they are quoted.
+func (app *application) targetCommand(namespace, subcommand string) string {
+	return fmt.Sprintf("occ --url %s --service-key-file %s --ca-bundle %s --timeout-seconds %s --namespace %s %s",
+		shellQuote(app.url), shellQuote(app.serviceKeyFile), shellQuote(app.caBundle), shellQuote(app.timeoutSeconds), namespace, subcommand)
 }
 
 // defaultDeploymentNotice says which revision deployment-status chose without

@@ -300,6 +300,11 @@ func (client *Client) CreateAgent(namespaceID string, body jsontext.Value) (any,
 	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents"}, body)
 }
 
+// ProvisionAgent queues first-time provisioning of an Agent from a JSON document.
+func (client *Client) ProvisionAgent(namespaceID string, body jsontext.Value) (any, error) {
+	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", "provision"}, body)
+}
+
 // ListAgents lists Agents in a Namespace.
 func (client *Client) ListAgents(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "agents")
@@ -407,18 +412,25 @@ func (err *UnconfirmedDeployError) Error() string {
 	return message
 }
 
-// DeployAgent creates an immutable revision with this request's settings.
-func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, development bool) (any, error) {
+// DeployAgent deploys an Agent and creates an immutable revision with this request's
+// settings. Without overrides, development or an expected Configuration it sends no body,
+// which OCC treats as no overrides; servers that predate Harness overrides refuse any body.
+// A non-empty expectedConfigurationID makes OCC refuse the deploy if the Agent uses another
+// Configuration.
+func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, development bool, expectedConfigurationID string) (any, error) {
+	request := map[string]any{}
+	if len(overrides) > 0 {
+		request["harnessOverrides"] = overrides
+	}
+	if development {
+		request["development"] = true
+	}
+	if expectedConfigurationID != "" {
+		request["expectedConfigurationId"] = expectedConfigurationID
+	}
 	var body any
-	if len(overrides) > 0 || development {
-		settings := map[string]any{}
-		if len(overrides) > 0 {
-			settings["harnessOverrides"] = overrides
-		}
-		if development {
-			settings["development"] = true
-		}
-		body = settings
+	if len(request) > 0 {
+		body = request
 	}
 	status, header, responseBody, err := client.execute(
 		http.MethodPost,

@@ -1408,6 +1408,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (!lockedAgent) {
         throw new ScopeViolationError("The Agent does not belong to the exact Namespace.");
       }
+      if (
+        input.expectedConfigurationId !== undefined &&
+        input.expectedConfigurationId !== lockedAgent.configurationId
+      ) {
+        throw new ResourceStateConflictError(
+          "The Agent uses a different Configuration. Review the current binding before deploying.",
+        );
+      }
       let prepared = ordinaryPreparation;
       if (prepared !== undefined) {
         dependencies.channels.assertPreparedDeploymentDrivers(prepared);

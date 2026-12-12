@@ -3,6 +3,7 @@ import type { AuthorizationSnapshot, ControllerAuthority } from "./controller-au
 
 export interface DeployAgentInput {
   readonly development?: boolean | undefined;
+  readonly expectedConfigurationId?: string | undefined;
   readonly expectedRepositoryPolicyVersion?: number | null | undefined;
   readonly harnessOverrides?: Readonly<Record<string, unknown>> | undefined;
   readonly namespaceId: string;
