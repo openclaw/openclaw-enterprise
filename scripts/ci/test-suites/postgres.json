@@ -63,6 +63,8 @@
         "ServiceAccount Source migration preserves issued PATs and retires manual associations",
         "Legacy deleted Agents cannot claim complete retained-audit deletion after upgrade",
         "Protected audit storage enforces opt-in, exact scope, capacity, and bounded expiry",
+        "Audit retention upgrade keeps conflicting review reasons hidden through expiry and replay",
+        "Audit retention preserves populated history and restores ordinary writes after compaction",
         "Protected audit writer commits metadata and sealed content, preserving metadata when content capacity is full",
         "Policy capacity upgrade preserves a populated 32-addition row and admits 16,384"
       ]

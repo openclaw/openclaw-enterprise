@@ -313,6 +313,9 @@ runs:
       # to repay the 2-4 CPU-s it takes.
       if: inputs.lane == 'checks-baseline-1' || startsWith(inputs.lane, 'checks-browser') || inputs.lane == 'postgres-auth' || inputs.lane == 'postgres-platform'
       shell: bash
+      env:
+        # Warm shared controller imports before the browser files start in parallel.
+        NODE_COMPILE_CACHE: ${{ startsWith(inputs.lane, 'checks-browser') && format('{0}/node-compile-cache', runner.temp) || '' }}
       run: node apps/controller/src/precompile-route-schemas.ts
     - name: Prepare hosted platform disk capacity
       id: prepare-disk

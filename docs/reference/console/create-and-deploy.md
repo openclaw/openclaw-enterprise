@@ -27,12 +27,14 @@ as the reason Dedicated OpenClaw is disabled.
 2. On **Basics**, choose **Start with default Preset** (`default-codex`) or select a [Preset](../presets.md).
    If **Use Preset** appears, fill any variables and select it. Each tab names the applied Preset.
    To keep your edits, reselect it or choose **No Preset** if none is in use.
-   Decide before creating the Agent or saving a service account token, which locks **Preset**.
+   Apply or discard pending Preset changes before adding a model credential.
 3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI defaults to Dedicated **Codex** and also offers **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw starts Embedded. If the Installation supports direct model Source delivery, Embedded can create or reuse a ready static Credential Source.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
-   Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). Discovery requires Source `read`. Binding requires exact `operate`. After enrollment, creation saves a draft. Changing provider or method clears incompatible selections.
+   Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). For a new Source, review the preset, enter a name and value, then select **Create Source**. The Console selects the saved Source. **Cancel** keeps your previous selection. Listing Sources requires `read`. Binding requires exact `operate`. Changing provider or method clears incompatible selections.
 
-   The managed Credential Proxy accepts matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
+   For [managed Strands Box](../drivers/strands-box.md#use-a-managed-openai-source), use Dedicated Codex with a ready static OpenAI preset Source and no Connection Template. Leave **Gateway channel proxy** unset. In **Configure plugins**, use **More actions → Remove** for each Agent plugin, even if disabled. You can reuse the saved Source after correcting the form.
+
+   Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 
 4. Check Installation, credential, and runtime model support. Primary and
@@ -82,10 +84,8 @@ Navigation retains drafts and noncredential Preset variables. Typed credential v
 remain. Sign-out discards drafts. Reload asks first. See below
 for rejected or uncertain writes.
 
-Open **Configure plugins**. The
-[OpenAI curated catalog](../drivers/plugin-bundled.md#selection-and-catalogs)
-needs no discovery credential. Tools and account access remain unknown.
-For hosted discovery, sign in to Codex or
+Open **Configure plugins**. OpenClaw discovery uses no model credential.
+For [hosted Codex discovery](../drivers/codex-plugin.md#configuration), sign in with ChatGPT or
 [enroll a service account token](../../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
 Search the catalog or filter saved selections locally. Select a plugin to load
 tools, then **Add**. Adjust toggles and **Tool policy** across pages. **Done**
@@ -119,7 +119,7 @@ what an administrator changes. Start with
 `default-codex` to change these choices, or edit authentication later in **Credentials**.
 
 Provider changes reset Harness, credential, and model; authentication changes
-reset credential/model. Selecting OpenClaw clears an unsaved PAT and model and
+reset credential/model. Selecting OpenClaw clears the PAT selection and model and
 selects API-key auth; JSON edits preserve their explicit model. API-key Harness
 changes preserve both. Credential edits preserve the selected model.
 The starter list proves neither runtime compatibility nor provider acceptance.

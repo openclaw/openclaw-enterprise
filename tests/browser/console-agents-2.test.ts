@@ -693,7 +693,7 @@ test("Dedicated Agent creation offers Retry only for a transient provisioning fa
   assert.equal(await page.getByLabel("Agent name").isDisabled(), true);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).isDisabled(), true);
   await waitForEnabled(page.getByRole("button", { name: "Create Agent" }));
-  // Enrollment already saved the Source. Retry reuses it, and Cancel explains what stays saved.
+  // Start over must not discard the only request ID that can recover this admission.
   assert.equal(await page.getByRole("button", { name: "Start over" }).isDisabled(), true);
   await submitPolled(4, 2);
   await page.waitForURL(new RegExp(`/agents/${agentIds[2]}\\?`));
@@ -1566,8 +1566,8 @@ test("Create preserves the admitted version when the operator resends the same p
       await page.locator("#create-agent-form").waitFor();
       const name = page.getByLabel("Agent name");
       await name.fill("Recover first deployment");
-      await enterManualModel(page, "test-model-key");
       const requests = apiRequests(page, fixture.origin);
+      await enterManualModel(page, "test-model-key");
       const create = page.getByRole("button", { name: "Create Agent" });
       const retry = page.getByRole("button", { name: "Retry provisioning request" });
       const alert = page.getByRole("alert");
@@ -1752,7 +1752,7 @@ test("Agent creation rejects non-object native Configuration JSON before Configu
     await page.evaluate(() => globalThis.document.activeElement?.id),
     "configuration-json",
   );
-  assert.equal(sourcePostRequests(requests, namespace.id).length, 0);
+  assert.equal(sourcePostRequests(requests, namespace.id).length, 1);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
 });
@@ -1852,7 +1852,7 @@ test("Agent creation offers mainline Anthropic models before credentials and sav
   await enterModelCredential(page, "test-anthropic-api-key");
   assert.equal(await choice.inputValue(), "claude-fable-5-1");
   assert.equal(await page.getByLabel("Configuration JSON").inputValue(), selectedConfiguration);
-  assert.equal(sourcePostRequests(requests, namespace.id).length, 0);
+  assert.equal(sourcePostRequests(requests, namespace.id).length, 1);
   assert.equal(JSON.stringify(audit.events).includes("test-anthropic-api-key"), false);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/models`).length,
@@ -1989,7 +1989,7 @@ test("Static model selection survives credential edits and resets for provider o
     JSON.parse(await configuration.inputValue()).agents.defaults.model,
     "codex/gpt-5.6-luna",
   );
-  assert.equal(sourcePostRequests(requests, namespace.id).length, 0);
+  assert.equal(sourcePostRequests(requests, namespace.id).length, 4);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
   assert.equal(
@@ -2578,7 +2578,7 @@ test("Agent creation can return from manual model entry to the list and save the
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   assert.equal(await choice.inputValue(), "");
   assert.equal(JSON.parse(await configuration.inputValue()).agents?.defaults?.model, undefined);
-  await enterModelCredential(page, "round-trip-model-key");
+  const selectedSource = await enterModelCredential(page, "round-trip-model-key");
   await choice.selectOption("gpt-6-astra");
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   assert.equal(await choice.isVisible(), false);
@@ -2618,11 +2618,7 @@ test("Agent creation can return from manual model entry to the list and save the
     true,
   );
   assert.equal(JSON.parse(await configuration.inputValue()).agents?.defaults?.model, undefined);
-  assert.equal(await credential.inputValue(), "new");
-  assert.equal(
-    await page.getByLabel("API key", { exact: true }).inputValue(),
-    "round-trip-model-key",
-  );
+  assert.equal(await credential.inputValue(), selectedSource);
   assert.equal(await name.inputValue(), "Model selection round trip");
 
   // Replace a typed, listed ID with another choice before saving.
@@ -2772,7 +2768,7 @@ test("Agent creation accepts a manual model outside the static list and saves th
 
   // Submit manual entry after a different list choice; only the manual model may be saved.
   await enterManualModel(page, "manual-model-key", "gpt-manual-account-model");
-  assert.equal(sourcePostRequests(requests, namespace.id).length, 0);
+  assert.equal(sourcePostRequests(requests, namespace.id).length, 1);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
   const agent: AgentWire = await createAgentThroughForm(page, fixture, namespace.id);
@@ -2911,14 +2907,14 @@ test("Agent creation refuses unavailable model credential delivery before custod
   for (const method of ["codex_pat", "api_key"]) {
     await page.getByLabel("Authentication method", { exact: true }).selectOption(method);
     assert.equal(await add.isDisabled(), true);
-    assert.equal(await page.locator("#provider-api-key").isVisible(), false);
+    assert.equal(await page.locator("#credential-source-form").isVisible(), false);
   }
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   await page
     .getByText(/This Installation does not support Embedded model credential delivery/)
     .waitFor();
   assert.equal(await add.isDisabled(), true);
-  assert.equal(await page.locator("#provider-api-key").isVisible(), false);
+  assert.equal(await page.locator("#credential-source-form").isVisible(), false);
   assert.equal(sourcePostRequests(requests, namespace.id).length, 0);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
@@ -3115,8 +3111,7 @@ test("Agent creation reuses its saved Credential Source and Configuration after 
   await useDefaultPreset(page);
   requests.length = 0;
   await page.getByLabel("Agent name").fill("Retry Agent");
-  await enterModelCredential(page, "retry-model-api-key");
-  assert.equal(await page.getByLabel("Model credential", { exact: true }).inputValue(), "new");
+  const selectedSource = await enterModelCredential(page, "retry-model-api-key");
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5.1");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
@@ -3136,8 +3131,7 @@ test("Agent creation reuses its saved Credential Source and Configuration after 
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents` &&
       response.request().method() === "POST",
   );
-  // Another create takes the name after preflight, so the Source and Configuration are saved
-  // before the API refuses the Agent.
+  // Another create takes the name after preflight. Only the Configuration is saved on submit.
   await raceAgentName(page, fixture, namespace.id, "Retry Agent");
   await page.getByRole("button", { name: "Create Agent" }).click();
   const savedConfiguration = await (await configurationResponse).json();
@@ -3145,6 +3139,7 @@ test("Agent creation reuses its saved Credential Source and Configuration after 
   const firstAttempt = agentPostRequests(requests, namespace.id)[0]?.body as CreateAgentBody;
   assert.ok(firstAttempt.harnessAuth?.method === "credential_source");
   const sourceId = firstAttempt.harnessAuth.sourceId;
+  assert.equal(sourceId, selectedSource);
   await page
     .getByText(`Configuration saved: ${savedConfiguration.data.id}.`, { exact: false })
     .waitFor();
@@ -3168,7 +3163,9 @@ test("Agent creation reuses its saved Credential Source and Configuration after 
   assert.equal(await page.getByLabel("Configuration JSON").isDisabled(), true);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).inputValue(), sourceId);
   await openCreateTab(page, "basics");
-  assert.equal(await page.getByLabel("Model credential", { exact: true }).isDisabled(), true);
+  const picker = page.getByLabel("Model credential", { exact: true });
+  assert.equal(await picker.isEnabled(), true);
+  assert.equal(await picker.locator('option[value="new"]').isDisabled(), true);
   assert.equal(await page.getByLabel("Execution mode").isDisabled(), true);
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), true);

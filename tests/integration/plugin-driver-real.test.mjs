@@ -325,7 +325,7 @@ test(
 );
 
 test(
-  "curated catalog Linear selection runs in a normal Codex Agent turn",
+  "hosted catalog Linear selection runs in a normal Codex Agent turn",
   {
     skip: pluginProofSkipReason("codex_linear"),
     timeout: 900_000,
@@ -344,26 +344,10 @@ test(
     const credential = await readCodexServiceAccountCredential();
     const fixture = await createPluginDriverRealFixture(context, {
       pluginDriverId: "codex-plugin",
-      pluginDriverConfiguration: { catalogSource: "openai-curated" },
       scenario: "codex_linear",
       databaseUrl: process.env.OCC_TEST_PLUGIN_DRIVER_CODEX_LINEAR_DATABASE_URL,
       codexCredential: credential,
     });
-    const path = `/namespaces/${fixture.namespaceId}/agents/plugins`;
-    const catalog = await fixture.request("POST", path, { harnessId: "codex" });
-    assert.equal(catalog.status, 200, JSON.stringify(catalog.error));
-    const linear = catalog.data.plugins.find(
-      (entry) => entry.id === "codex-plugin:linear@openai-curated-remote",
-    );
-    assert.ok(linear, "the configured catalog must offer Linear without a discovery token.");
-    const detail = await fixture.request("POST", `${path}/details`, {
-      harnessId: "codex",
-      pluginId: linear.remoteId,
-    });
-    assert.equal(detail.status, 200, JSON.stringify(detail.error));
-    assert.equal(detail.data.id, linear.id);
-
-    // Discovery does not grant access: the deployed Agent uses its own connected account.
     const account = await fixture.createCodexServiceAccountFromToken({
       accessToken: credential.accessToken,
       name: `codex-linear-plugin-${randomUUID()}`,
@@ -373,14 +357,35 @@ test(
       [credential.accessToken, credential.workspaceId],
       "Account metadata must not expose credentials.",
     );
+
+    // Search as the account that will install Linear. Only its Source reference crosses the API.
+    const path = `/namespaces/${fixture.namespaceId}/agents/plugins`;
+    const discovery = {
+      harnessId: "codex",
+      credentialSource: {
+        kind: "credential_source",
+        namespaceId: fixture.namespaceId,
+        id: account.credentialSourceId,
+      },
+    };
+    const catalog = await fixture.request("POST", path, { ...discovery, q: "Linear" });
+    assert.equal(catalog.status, 200, JSON.stringify(catalog.error));
+    const linear = catalog.data.plugins.find(
+      (entry) => entry.id === "codex-plugin:linear@openai-curated-remote",
+    );
+    assert.ok(linear, "the configured account must have access to Linear.");
+    const detail = await fixture.request("POST", `${path}/details`, {
+      ...discovery,
+      pluginId: linear.remoteId,
+    });
+    assert.equal(detail.status, 200, JSON.stringify(detail.error));
+    assert.equal(detail.data.id, linear.id);
+
     const agent = await fixture.createAgent({
       harnessId: "codex",
       executionMode: "dedicated",
       name: `codex-linear-plugin-${randomUUID()}`,
-      harnessAuth: {
-        method: "codex_pat",
-        source: { kind: "service_account", namespaceId: account.namespaceId, id: account.id },
-      },
+      harnessAuth: { method: "credential_source", sourceId: account.credentialSourceId },
       backendId: "openai",
     });
     await fixture.selectPlugin(agent.id, {
@@ -480,20 +485,14 @@ test(
       harnessId: "codex",
       executionMode: "dedicated",
       name: `cpf-primary-${randomUUID().slice(0, 8)}`,
-      harnessAuth: {
-        method: "codex_pat",
-        source: { kind: "service_account", namespaceId: account.namespaceId, id: account.id },
-      },
+      harnessAuth: { method: "credential_source", sourceId: account.credentialSourceId },
       backendId: "openai",
     });
     const sibling = await fixture.createAgent({
       harnessId: "codex",
       executionMode: "dedicated",
       name: `cpf-sibling-${randomUUID().slice(0, 8)}`,
-      harnessAuth: {
-        method: "codex_pat",
-        source: { kind: "service_account", namespaceId: account.namespaceId, id: account.id },
-      },
+      harnessAuth: { method: "credential_source", sourceId: account.credentialSourceId },
       backendId: "openai",
     });
 
