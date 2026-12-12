@@ -83,7 +83,7 @@
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
 - [`getInstallation`](../api.md#get-installation): Get the singleton Installation.
 - [`getInstallationAuditCapturePolicy`](../api.md#get-installationauditcapturepolicy): Get the Installation audit capture policy.
-- [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer health.
+- [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer and cleanup health.
 - [`getInstallationAuditRetentionPolicy`](../api.md#get-installationauditretentionpolicy): Get configured audit retention without changing evidence.
 - [`getInstallationAuditStorageStatus`](../api.md#get-installationauditstoragestatus): Get current audit storage usage and effective writer thresholds.
 - [`getInstallationDeploymentInventory`](../api.md#get-installationdeploymentinventory): Get the complete authorized Agent deployment inventory.
@@ -94,6 +94,7 @@
 - [`bootstrapInstallation`](../api.md#post-installationbootstrap): Bootstrap the singleton Installation.
 - [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
 - [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
+- [`updateInstallationAuditRetentionPolicy`](../api.md#put-installationauditretentionpolicy): Set version-checked audit metadata retention.
 - [`updateInstallationSandboxNetworkPolicyCeiling`](../api.md#put-installationsandboxnetworkpolicyceiling): Update the Installation network policy ceiling.
 - [`updateModelProvider`](../api.md#put-modelprovidersmodelproviderid): Replace model provider settings if the saved fingerprint matches.
 - [`discoverInstallationPluginReleaseTools`](../api.md#post-pluginreleasestools): List public MCP tools at a published plugin endpoint without sending credentials.

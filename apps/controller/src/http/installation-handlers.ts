@@ -141,6 +141,11 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
       );
       await created.applyIAMConfiguration();
       deps.setController(created);
+      try {
+        await created.prewarmAgentAuditCapturePolicy();
+      } catch {
+        /* Startup remains available if audit policy cannot be loaded. */
+      }
       reply.status(201).send({
         data: clientInstallation(created.installation, deps.computeDriver, deps.nativeAdminEnabled),
         meta: { requestId: request.id },

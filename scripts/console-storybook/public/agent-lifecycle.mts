@@ -123,6 +123,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
     >
   >;
   agentPlugins?: AgentWire["plugins"];
+  additionalAgents?: readonly Pick<AgentWire, "name" | "plugins">[];
   agentPluginApprovers?: AgentWire["pluginApprovers"];
   repositoryAccess?: AgentWire["repositoryAccess"];
   repositoryAssignmentVersion?: string;
@@ -504,6 +505,10 @@ export function createAgentLifecycle(
     } else {
       agents.set(seedAgentId, agent);
       agents.set(otherAgent.id, otherAgent);
+      for (const extra of scenario.additionalAgents ?? []) {
+        const id = nextId("agt");
+        agents.set(id, { ...otherAgent, ...extra, id });
+      }
     }
   }
   if (scenario.unreadableAgentConfiguration) {

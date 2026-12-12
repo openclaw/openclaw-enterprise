@@ -1889,12 +1889,12 @@ export {
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
-  ImportedPluginSkill,
-  ImportedMcpServer,
+  PluginSkillFiles,
+  PluginMcpServer,
   PluginRelease,
   PluginReleaseMap,
   PluginPresentation,
-  ReleaseSkill,
+  PluginSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
@@ -2004,6 +2004,8 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
+export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
 export {
   ScimConfigurationStatusSchema,
   ScimConfigurationMutationSchema,

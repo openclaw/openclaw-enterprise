@@ -1665,6 +1665,22 @@ export const auditContentPayloads = occSchema.table(
   ],
 );
 
+export const auditReviewWithholding = occSchema.table(
+  "audit_review_withholding",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    identitySha256: text("identity_sha256").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.agentId, t.identitySha256] }),
+    check(
+      "audit_review_withholding_identity_sha256_check",
+      sql`${t.identitySha256} ~ '^[a-f0-9]{64}$'`,
+    ),
+  ],
+);
+
 export const auditMetadataRetentionPolicy = occSchema.table(
   "audit_metadata_retention_policy",
   {
@@ -1672,7 +1688,7 @@ export const auditMetadataRetentionPolicy = occSchema.table(
       .primaryKey()
       .references(() => installation.id),
     version: uuid("version").notNull(),
-    retentionDays: integer("retention_days").notNull(),
+    retentionDays: integer("retention_days"),
     updatedBy: text("updated_by").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -1681,14 +1697,98 @@ export const auditMetadataRetentionPolicy = occSchema.table(
   (t) => [
     check(
       "audit_metadata_retention_policy_retention_days_check",
-      sql`${t.retentionDays} BETWEEN 1 AND 3652424`,
-    ),
-    check(
-      "audit_metadata_retention_time",
-      sql`isfinite(${t.updatedAt}) AND ${t.updatedAt} + make_interval(days => ${t.retentionDays}) < '10000-01-01'::timestamptz`,
+      sql`${t.retentionDays} IS NULL OR ${t.retentionDays} BETWEEN 1 AND 36500`,
     ),
   ],
 );
+
+export const auditOtlpApprovals = occSchema.table(
+  "audit_otlp_approvals",
+  {
+    id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity().primaryKey(),
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => installation.id),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    principalId: text("principal_id").notNull(),
+    destinationId: text("destination_id").notNull(),
+  },
+  (t) => [
+    unique("audit_otlp_approvals_namespace_id_agent_id_key").on(t.namespaceId, t.agentId),
+    check("audit_otlp_approvals_destination_id_check", sql`${t.destinationId} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
+export const auditOtlpOutbox = occSchema.table(
+  "audit_otlp_outbox",
+  {
+    slot: integer("slot").primaryKey(),
+    eventId: text("event_id")
+      .notNull()
+      .unique()
+      .references(() => auditEvents.id, { onDelete: "cascade" }),
+    approvalId: bigint("approval_id", { mode: "number" }).notNull(),
+    enqueuedAt: timestamp("enqueued_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    availableAt: timestamp("available_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    leaseId: uuid("lease_id"),
+    sending: boolean("sending").notNull().default(false),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (t) => [
+    check("audit_otlp_outbox_slot_check", sql`${t.slot} BETWEEN 1 AND 4096`),
+    index("audit_otlp_outbox_due").on(t.availableAt, t.slot),
+    index("audit_otlp_outbox_approval").on(t.approvalId),
+    index("audit_otlp_outbox_lease")
+      .on(t.leaseId)
+      .where(sql`${t.leaseId} IS NOT NULL`),
+  ],
+);
+
+export const auditOtlpSlots = occSchema.table(
+  "audit_otlp_slots",
+  {
+    slot: integer("slot").primaryKey(),
+    occupied: integer("occupied")
+      .unique()
+      .references(() => auditOtlpOutbox.slot, { onDelete: "set null" }),
+  },
+  (t) => [
+    check("audit_otlp_slots_check", sql`${t.occupied} = ${t.slot}`),
+    index("audit_otlp_slots_free")
+      .on(t.slot)
+      .where(sql`${t.occupied} IS NULL`),
+  ],
+);
+
+export const auditOtlpPauses = occSchema.table(
+  "audit_otlp_pauses",
+  {
+    destinationId: text("destination_id").primaryKey(),
+    retryAt: timestamp("retry_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check("audit_otlp_pauses_destination_id_check", sql`${t.destinationId} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
+export const auditOtlpHealth = occSchema.table(
+  "audit_otlp_health",
+  {
+    singleton: boolean("singleton").primaryKey(),
+    failedRequests: bigint("failed_requests", { mode: "number" }).notNull().default(0),
+    rejectedEvents: bigint("rejected_events", { mode: "number" }).notNull().default(0),
+    unconfirmedEvents: bigint("unconfirmed_events", { mode: "number" }).notNull().default(0),
+    latestAcceptance: timestamp("latest_acceptance", { withTimezone: true }),
+  },
+  (t) => [check("audit_otlp_health_singleton_check", sql`${t.singleton}`)],
+);
+
+export const auditOtlpOverloadedWrites = occSchema.sequence("audit_otlp_overloaded_writes");
 
 export const controllerWork = occSchema.table(
   "controller_work",

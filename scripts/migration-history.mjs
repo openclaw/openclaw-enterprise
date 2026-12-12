@@ -301,6 +301,15 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 140 && completedCount > 140) {
     return "preInstallationNetworkPolicyCeiling";
   }
+  if (count === 141 && completedCount > 141) {
+    return "preAuditMetadataRetention";
+  }
+  if (count === 142 && completedCount > 142) {
+    return "preAuditOtlpOutbox";
+  }
+  if (count === 143 && completedCount > 143) {
+    return "preNamespaceNoKeyUpdateLocks";
+  }
   if (count === completedCount) {
     return "completed";
   }
