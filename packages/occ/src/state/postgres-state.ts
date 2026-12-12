@@ -1345,7 +1345,11 @@ export class PostgresPlatformState implements PlatformStateStore {
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
       if (started && !committing && transportError === undefined && !abandoned) {
         try {
-          await client.query("ROLLBACK");
+          // Never pool a client without confirmation that its transaction ended.
+          const reply: unknown = await client.query("ROLLBACK");
+          if ((reply as { command?: unknown } | null)?.command !== "ROLLBACK") {
+            discard = true;
+          }
         } catch {
           discard = true;
         }
