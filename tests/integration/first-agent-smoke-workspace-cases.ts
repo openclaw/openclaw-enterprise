@@ -12,7 +12,10 @@ import {
   createStepRecorder,
 } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { createApi } from "../../scripts/ci/first-agent-smoke/setup.ts";
-import { observeChannelProxyWorkspaceReads } from "../../scripts/ci/first-agent-smoke/workspace-reads.ts";
+import {
+  observeChannelProxyWorkspaceReads,
+  workspaceReadSummaryLines,
+} from "../../scripts/ci/first-agent-smoke/workspace-reads.ts";
 import { setEnvironment } from "../helpers/environment.ts";
 import { commandCalls, commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
@@ -385,6 +388,23 @@ export function registerWorkspaceReadCases() {
       const offsets = observed.exec(fixture.reports[0] ?? "");
       assert.ok(offsets);
       assert.ok(Number(offsets[2]) >= Number(offsets[1]));
+      const summary = workspaceReadSummaryLines(fixture.summary).join("\n");
+      assert.match(summary, /when each check finished/);
+      assert.match(summary, /gap between samples cannot establish continuous downtime/);
+      assert.ok(summary.includes("| Joint deployment | During | 1 | 1 | 0 |"));
+      assert.ok(summary.includes("| Joint deployment | After | 1 | 1 | 0 |"));
+      assert.ok(summary.includes("| Solo move | During | 1 | 0 | 0 |"));
+      assert.ok(
+        summary.includes(
+          `The previous match was the baseline before timing began. The first unconfirmed read finished at ${offsets[1]} ms. The next match finished at ${offsets[2]} ms (interval ${Number(offsets[2]) - Number(offsets[1])} ms).`,
+        ),
+      );
+      assert.match(summary, /A \(Solo move\) — .*No unconfirmed read observed/);
+      assert.ok(
+        summary.includes(
+          "B (A's move) — baseline confirmed. Read not attempted. Save and readback not attempted. Post-move read confirmed.",
+        ),
+      );
       assert.equal(
         fixture.reports[1],
         `${initial} workspace unconfirmed HTTP status during={"502":1,"unknown":0} after={"504":1,"unknown":0}`,
@@ -404,6 +424,45 @@ export function registerWorkspaceReadCases() {
       );
     },
   );
+
+  test("workspace summary marks capped offsets and omits the interval when either endpoint is capped", () => {
+    const cap = 2_147_483_647;
+    const counts = { confirmed: 1, unconfirmed: 1, mismatch: 0 };
+    const summary = workspaceReadSummaryLines({
+      [initial]: {
+        during: counts,
+        after: counts,
+        lastMatchMs: 12,
+        firstUnconfirmedMs: 13,
+        nextMatchMs: cap,
+      },
+      [move]: {
+        during: counts,
+        after: counts,
+        lastMatchMs: cap,
+        firstUnconfirmedMs: cap,
+        nextMatchMs: cap,
+      },
+      peer: {
+        read: { outcome: "confirmed", withinAction: true, completedMs: cap },
+        save: { outcome: "failed", withinAction: false, completedMs: cap },
+        after: "confirmed",
+      },
+    }).join("\n");
+    assert.ok(
+      summary.includes(
+        "The first unconfirmed read finished at 13 ms. The next match finished at ≥2147483647 ms (interval unavailable",
+      ),
+    );
+    assert.ok(
+      summary.includes(
+        "The previous match was at ≥2147483647 ms. The first unconfirmed read finished at ≥2147483647 ms.",
+      ),
+    );
+    assert.equal(summary.match(/unavailable \(offset capped\)/g)?.length, 2);
+    assert.ok(summary.includes("Read confirmed during move at ≥2147483647 ms."));
+    assert.ok(summary.includes("Save and readback failed after move (late) at ≥2147483647 ms."));
+  });
 
   test(
     "workspace reads sample only A's Gateway Service and drain a late lookup without blocking either Agent",
@@ -583,6 +642,10 @@ export function registerWorkspaceReadCases() {
       );
       assert.equal(started, false);
       assert.deepEqual(fixture.timings, []);
+      assert.match(
+        workspaceReadSummaryLines(fixture.summary).join("\n"),
+        /B \(A's move\) — baseline mismatch, deployment not started/,
+      );
       fixture.assertRequests();
     },
   );
@@ -601,6 +664,13 @@ export function registerWorkspaceReadCases() {
       );
       assert.equal(started, false);
       assert.deepEqual(fixture.timings, []);
+      const summary = workspaceReadSummaryLines(fixture.summary).join("\n");
+      assert.match(
+        summary,
+        /A \(Joint deployment\) — baseline unconfirmed, deployment not started/,
+      );
+      assert.match(summary, /A \(Solo move\) — not observed/);
+      assert.match(summary, /B \(A's move\) — not observed/);
       fixture.assertRequests();
     },
   );
@@ -663,6 +733,18 @@ export function registerWorkspaceReadCases() {
         fixture.reports.filter((line) => line.includes("workspace unconfirmed HTTP status")),
         "statuses" in scenario ? [scenario.statuses] : [],
       );
+      const summary = workspaceReadSummaryLines(fixture.summary).join("\n");
+      if (scenario.post[0] === "unconfirmed") {
+        assert.ok(summary.includes("| Solo move | After | 0 | 3 | 0 |"));
+        assert.match(
+          summary,
+          /The previous match was at \d+ ms\. The first unconfirmed read finished at \d+ ms\. No later match observed/,
+        );
+      } else {
+        const when = scenario.post[0] === "mismatch" ? "After" : "During";
+        assert.ok(summary.includes(`| Solo move | ${when} | 0 | 0 | 1 |`));
+        assert.match(summary, /No unconfirmed read observed/);
+      }
       assert.doesNotMatch(fixture.reports.join("\n"), /synthetic|USER\.md/);
     });
   }
@@ -895,6 +977,21 @@ export function registerWorkspaceReadCases() {
         fixture.reports[3],
         `${move} workspace unconfirmed HTTP status during={"503":1,"unknown":0} after={"unknown":0}`,
       );
+      const summary = workspaceReadSummaryLines(fixture.summary).join("\n");
+      const readOutcome = scenario.reply === "saved" ? "confirmed" : scenario.reply;
+      const readWhen = scenario.timing === "inside-action" ? "during move" : "after move (late)";
+      let saved = "not attempted";
+      if (save) {
+        const saveOutcome = save.expected === "failed" ? "failed" : "confirmed";
+        const saveWhen = save.timing === "inside-action" ? "during move" : "after move (late)";
+        saved = `${saveOutcome} ${saveWhen} at ${peerSaveMs} ms`;
+      }
+      assert.ok(
+        summary.includes(
+          `B (A's move) — baseline confirmed. Read ${readOutcome} ${readWhen} at ${peerReadMs} ms. Save and readback ${saved}. Post-move read ${failDeployment ? "not attempted" : after}.`,
+        ),
+      );
+      assert.doesNotMatch(summary, /synthetic|USER\.md/);
       assert.doesNotMatch(fixture.reports.join("\n"), /synthetic|USER\.md/);
     });
   }
@@ -933,6 +1030,10 @@ export function registerWorkspaceReadCases() {
       assert.match(
         fixture.reports[0] ?? "",
         /duringUnconfirmed=1 .*afterConfirmed=0 afterUnconfirmed=0/,
+      );
+      assert.match(
+        workspaceReadSummaryLines(fixture.summary).join("\n"),
+        /No later match observed/,
       );
     },
   );
