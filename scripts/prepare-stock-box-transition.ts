@@ -330,6 +330,11 @@ async function run(argv: string[]) {
     await mkdir(temp, { mode: 0o700 });
     const bootstrapInstallation = await render(temp, "bootstrap", site);
     const boundInstallation = await render(temp, "bound", bound);
+    // The Installation checksum covers the runtime pair but not the controller in Helm values.
+    stage = "controller image comparison";
+    requireCondition(
+      record(record(values).images).controller === record(site.controlPlane).controllerImage,
+    );
     stage = "predecessor and transition";
     const result = prepareStockBoxTransition({
       direction,
