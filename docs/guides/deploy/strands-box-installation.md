@@ -172,9 +172,9 @@ if [[ "$binding" == bind ]]; then
 fi
 ```
 
-Refresh `current-secret.json`. Verify exact binding, unchanged UID and bytes
-now and after drain. Use the refreshed resourceVersion. In `bind-request.json`,
-include exactly these fields. Paths are relative to this request.
+Refresh `current-secret.json`. Match binding, UID and bytes now and
+after drain. Use its resourceVersion. Match site `controlPlane.controllerImage`
+to live Helm `images.controller`. Paths are relative to `bind-request.json`.
 
 ```json
 {
@@ -477,11 +477,11 @@ all three Restricted modes at `v1.36`, blocks return to Baseline, and verifies
 [native Restricted enforcement](../integrations/build-strands-box-companion.md#verify-restored-enforcement)
 on every server **before unbinding**.
 
-In a fresh private `OCC_INPUT_DIRECTORY`, copy the original bootstrap
-`stock-bootstrap.json`. Set `OLD` to the bound Secret name. Repeat step 3’s capture
-and match step 5’s UID/bytes. In `unbind-request.json`, specify
-`direction: "unbind"`, unchanged tenant pins, fresh predecessor details
-and an unused successor name.
+Copy `stock-bootstrap.json` into a fresh private `OCC_INPUT_DIRECTORY`.
+After a verified controller upgrade, update only the copy’s `controlPlane.controllerImage`.
+Set `OLD` to the bound Secret. Repeat step 3’s capture, checking step 5’s UID/bytes.
+Use `direction: "unbind"`, unchanged tenant pins, fresh predecessor details
+and an unused successor name in `unbind-request.json`.
 
 ```bash
 node scripts/prepare-stock-box-transition.ts \

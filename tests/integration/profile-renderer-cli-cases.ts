@@ -571,7 +571,10 @@ export function registerCliCases(): void {
         assert.equal(result.status, 1, label);
         assert.equal(
           result.stderr,
-          "prepare-stock-box-transition: refused at " + refusalStage + ".\n",
+          `prepare-stock-box-transition: refused at ${refusalStage}.\n` +
+            (refusalStage === "controller image comparison"
+              ? "Verify the running release, then recapture Helm images.controller or correct controlPlane.controllerImage in a private copy of the bootstrap site.\n"
+              : ""),
           label,
         );
       }
@@ -788,6 +791,16 @@ export function registerCliCases(): void {
         saved,
       );
       const refused = join(root, "refused");
+      // Exercise bind and zero-Worker recovery with unchanged mounted bytes.
+      if (typeof count === "number") {
+        const otherRelease = structuredClone(values);
+        objectAt(otherRelease, "images").controller =
+          `registry.example.invalid/other@sha256:${"a".repeat(64)}`;
+        save("values.json", otherRelease);
+        invoke(refused, "controller image comparison", "different controller, same mounted bytes");
+        assert.equal(existsSync(refused), false);
+        save("values.json", values);
+      }
       if (binding && typeof count === "number") {
         // Atomic mkdir must refuse even a pre-existing empty directory.
         const preExistingEmpty = join(root, "empty-dir");
