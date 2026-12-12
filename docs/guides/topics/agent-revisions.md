@@ -156,7 +156,10 @@ To retain the requested overrides from an earlier Agent revision, use its ID.
 occ agent deploy "$AGENT_ID" --retain-harness-overrides '<revision-id>' --output json
 ```
 
-The flags are mutually exclusive. With neither flag, the CLI sends no override.
+The flags are mutually exclusive. Omit both for defaults or supply a JSON file
+containing `{}`. The CLI rejects an empty value for either flag before any
+request. This also applies to `--harness-overrides` on `deploy-first` and
+`recover-first-deployment`.
 If OCC cannot read the revision's saved settings, the CLI retains the overrides
 that the revision list records for it. For a revision that predates saved
 overrides, the CLI prints a notice and deploys without an override. See

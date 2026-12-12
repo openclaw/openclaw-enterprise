@@ -55,6 +55,7 @@ graph TD
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
+CLI rejects empty override flags.
 OCC locks the authorized Agent and Configuration, resolves `agentRuntime.id`,
 and validates primary/fallback routes and Harness modes. Fallbacks preserve native order,
 primary provider and Harness. Only unambiguous built-in configuration defaults
