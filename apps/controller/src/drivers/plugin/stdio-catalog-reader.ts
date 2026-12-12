@@ -92,16 +92,27 @@ function releaseCatalogProcess(child: ChildProcess, output: Interface): void {
     closePipes();
     return;
   }
-  const kill = setTimeout(() => {
-    signalProcessGroup(pid, "SIGKILL");
-  }, CHILD_KILL_GRACE_MS);
-  const watch = setInterval(() => {
-    if (!groupIsGone(pid)) {
+  let released = false;
+  const stop = () => {
+    if (released) {
       return;
     }
-    clearTimeout(kill);
+    released = true;
     clearInterval(watch);
+    clearTimeout(kill);
     closePipes();
+  };
+  const kill = setTimeout(() => {
+    signalProcessGroup(pid, "SIGKILL");
+    // A killed descendant can remain a zombie when PID 1 does not reap it.
+    // kill(-pid, 0) still succeeds, so waiting for the group to disappear
+    // would keep this caller alive.
+    stop();
+  }, CHILD_KILL_GRACE_MS);
+  const watch = setInterval(() => {
+    if (groupIsGone(pid)) {
+      stop();
+    }
   }, 50);
 }
 

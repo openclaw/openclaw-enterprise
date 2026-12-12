@@ -353,7 +353,17 @@ test("native Codex catalog reader stops a descendant after a successful catalog 
 
 test("catalog discovery exits after the launcher leaves a pipe-holding descendant", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "occ-codex-plugin-reader-"));
-  context.after(() => rm(directory, { recursive: true, force: true }));
+  context.after(async () => {
+    const descendant = await readDescendantPid(directory);
+    if (descendant !== undefined) {
+      try {
+        process.kill(descendant, "SIGKILL");
+      } catch {
+        // Already gone: the reader stopped it.
+      }
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
   const executable = await installPeer(directory, {
     scenario: "group-descendant",
     mode: "exit-early",
