@@ -478,6 +478,99 @@ exit 0
     await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
   });
 
+  test("macOS Podman commands use the DOCKER_HOST socket when CONTAINER_HOST differs", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-two-sockets-");
+    const bin = join(root, "bin");
+    const state = join(root, "state");
+    await mkdir(bin);
+    await mkdir(state);
+    const selected = await listenUnixSocket(context, "engine-a.sock");
+    const other = await listenUnixSocket(context, "engine-b.sock");
+    const endpoint = `unix://${selected}`;
+    const calls = join(root, "podman-calls");
+    await writeCommand(bin, "uname", "printf 'Darwin\\n'\n");
+    await writeCommand(
+      bin,
+      "podman",
+      `if [ "$1" = ps ]; then printf 'DOCKER_HOST=%s CONTAINER_HOST=%s\\n' "\${DOCKER_HOST:-}" "\${CONTAINER_HOST:-}" >> '${calls}'; exit 0; fi
+exit 0
+`,
+    );
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+    const journalPath = join(state, "state.json");
+    await writeFile(
+      journalPath,
+      `${JSON.stringify({
+        ...preparedState(repositoryRoot, 1, "openclaw-ci-test", "gateway-routing", endpoint),
+        statePath: journalPath,
+        createdAt: "2026-12-12T00:00:00.000Z",
+      })}\n`,
+    );
+    await execute("scripts/k3d", ["info"], {
+      env: {
+        ...process.env,
+        DOCKER_HOST: endpoint,
+        CONTAINER_HOST: `unix://${other}`,
+        CONTAINER_CONNECTION: "",
+        OCC_K3D_CONTAINER_ENGINE: "podman",
+        OCC_K3D_PODMAN_SOCKET: "",
+        OCC_K3D_STATE_DIR: state,
+        PATH: `${bin}:/usr/bin:/bin`,
+      },
+    });
+    const seen = `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`;
+    assert.equal(await readFile(calls, "utf8"), seen + seen);
+  });
+
+  test("macOS get context reads saved state when the pinned socket is offline", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-offline-get-");
+    const bin = join(root, "bin");
+    const state = join(root, "state");
+    await mkdir(bin);
+    await mkdir(state);
+    const missing = join(root, "engine.sock");
+    const endpoint = `unix://${missing}`;
+    await writeCommand(bin, "uname", "printf 'Darwin\\n'\n");
+    await writeCommand(bin, "podman", "exit 1\n");
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+    const journalPath = join(state, "state.json");
+    await writeFile(
+      journalPath,
+      `${JSON.stringify({
+        ...preparedState(repositoryRoot, 1, "openclaw-ci-test", "gateway-routing", endpoint),
+        statePath: journalPath,
+        createdAt: "2026-12-12T00:00:00.000Z",
+      })}\n`,
+    );
+    await writeFile(
+      join(state, "env"),
+      "OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig\nOCC_TEST_KUBERNETES_CONTEXT=k3d-demo\n",
+    );
+    const env = {
+      ...process.env,
+      DOCKER_HOST: endpoint,
+      CONTAINER_HOST: "",
+      CONTAINER_CONNECTION: "",
+      OCC_K3D_CONTAINER_ENGINE: "podman",
+      OCC_K3D_PODMAN_SOCKET: "",
+      OCC_K3D_STATE_DIR: state,
+      PATH: `${bin}:/usr/bin:/bin`,
+    };
+    const read = await execute("scripts/k3d", ["get", "context"], { env });
+    assert.equal(read.stderr, "");
+    assert.equal(read.stdout, "k3d-demo\n");
+    await assert.rejects(execute("scripts/k3d", ["info"], { env }), {
+      code: 1,
+      stderr: new RegExp(`the selected Podman socket ${missing} is not present`),
+    });
+  });
+
   test("k3d rejects unknown flags and extra positional args with exit 2 and accepts --help after a subcommand", async () => {
     for (const helpArgs of [
       ["--help"],

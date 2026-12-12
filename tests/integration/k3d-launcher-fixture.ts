@@ -558,16 +558,13 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     assert.equal(recorded.harness, selectedHarness);
   }
   assert.equal(recorded.dockerHost, expectedDockerHost);
-  // The socket exports exist only for a Linux Podman engine selection; the
-  // Docker engine and macOS podman-machine must stay unchanged.
+  // Linux also exports DOCKER_SOCK. macOS exports CONTAINER_HOST so Podman
+  // uses the selected socket, and leaves DOCKER_SOCK unchanged.
   assert.equal(
     recorded.dockerSock,
     engine === "podman" && platform === "Linux" ? expectedDockerSock : "",
   );
-  assert.equal(
-    recorded.containerHost,
-    engine === "podman" && platform === "Linux" ? expectedDockerHost : "",
-  );
+  assert.equal(recorded.containerHost, engine === "podman" ? expectedDockerHost : "");
   // A named Podman connection overrides CONTAINER_HOST, so a Linux Podman
   // selection clears an inherited selector to keep every command on the
   // pinned socket; other selections must not disturb it.

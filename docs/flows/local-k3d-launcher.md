@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
-updated: "2026-12-12 17:38"
-last_updated_session: "authoring-run/a37b9be3-3446-4c3c-9607-eb713bde658b"
+updated: "2026-12-12 18:21"
+last_updated_session: "authoring-run/cea09466-4e9a-4e1e-97c7-a8d631e76aba"
 ---
 
 # Local k3d launcher
@@ -50,12 +50,16 @@ graph TD
 `scripts/k3d:select_engine` discovers a running Docker daemon or Podman API socket.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`, `podman` or `podman-rootful`
 explicitly; `OCC_K3D_PODMAN_SOCKET` names one exact socket. An exported
-`DOCKER_HOST=unix://…` socket is used instead of discovery. On macOS, when
-`DOCKER_HOST` is not a unix socket and `CONTAINER_CONNECTION` is unset, an
-exported `CONTAINER_HOST=unix://…` socket is used the same way, including when
-the default Podman Machine socket is absent. The launcher checks that socket
-and stops, naming the path, when it is missing or not answering. Linux
-selection does not read `CONTAINER_HOST`, so a stale value still lets
+`DOCKER_HOST=unix://…` socket is used instead of discovery. On macOS, when `DOCKER_HOST` is not a unix socket and `CONTAINER_CONNECTION`
+is unset, an exported `CONTAINER_HOST=unix://…` socket is used the same way,
+including when the default Podman Machine socket is absent. A unix
+`DOCKER_HOST` wins when both are set. After selection, macOS sets
+`CONTAINER_HOST` to the selected socket so later Podman commands use it. A
+named `CONTAINER_CONNECTION` stays set and still overrides `CONTAINER_HOST`
+for the Podman CLI. The launcher checks that socket before `info` and
+commands that use the engine, and stops, naming the path, when it is missing
+or not answering. `get` and `copy` read saved files and do not require the
+socket to be listening. Linux selection does not read `CONTAINER_HOST`, so a stale value still lets
 automatic selection try Docker after Podman discovery fails. Discovery,
 including macOS `podman machine inspect`, runs only when no socket is already
 selected.
@@ -69,8 +73,9 @@ it ignores `DOCKER_HOST`) beside `DOCKER_HOST`, so k3d and the Podman CLI
 use one socket and one image store. A named Podman connection overrides
 `CONTAINER_HOST`, so the selection also clears an inherited
 `CONTAINER_CONNECTION`; otherwise the CLI and the preflight probe would
-follow the named connection to another service. macOS exports stay
-unchanged.
+follow the named connection to another service. On macOS the selection
+exports `CONTAINER_HOST` to the selected socket and does not export
+`DOCKER_SOCK`. It leaves `CONTAINER_CONNECTION` unchanged.
 
 The selection exports `OCC_K3D_CONTAINER_ENDPOINT`, the identity of the
 chosen service. `scripts/ci/prepare.ts:baseState` records it in the state
@@ -90,7 +95,8 @@ cleanable; only a recorded mismatch is refused.
 `scripts/k3d:preflight_podman_engine` runs for a Podman selection before any
 cluster, database, or image work. On macOS it checks that the selected socket
 is present and that `podman info` answers. A missing or silent socket stops
-the launcher and names that path. On Linux it checks, in order: the socket
+`info` and commands that use the engine, and names that path. `get` and
+`copy` read saved files and skip this check. On Linux it checks, in order: the socket
 directory (a missing directory is the first-run state and receives the
 service-start remediation), socket access (an ACL grant remediation),
 socket presence, and the Podman API answer. The `cpuset` cgroup chain and
@@ -142,6 +148,7 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-12-12 18:21: Point macOS Podman commands at the selected socket and let saved-state reads skip a stopped socket. (authoring-run/cea09466-4e9a-4e1e-97c7-a8d631e76aba - 27acf4322d03bfbbf2858bad2df02b4a1d27aefe)
 - 2026-12-12 17:38: Carry the selected engine into bare down and record the macOS socket check. (authoring-run/a37b9be3-3446-4c3c-9607-eb713bde658b - 4fe87a4efd7a95b74005e5ba2f99c446d8667cdf)
 - 2026-12-12 17:03: Keep macOS `CONTAINER_HOST` selection off Linux and reject a missing macOS socket. (authoring-run/86824a11-514e-4f10-a377-8c6804721041 - b1fec13bb1cbe8b65ce39d1d09c05be085b92020)
 - 2026-12-12 16:28: Use an explicit macOS Podman `CONTAINER_HOST` when Machine discovery is unavailable. (authoring-run/16d5824c-4809-4401-923c-f9bbb5c2e5f6 - 01fb35f3b80ad8547facf92b15ad95f548519d77)

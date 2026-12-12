@@ -105,6 +105,10 @@ preflight_podman_engine() {
     # has to exist and answer before info reports a prepared state. Linux
     # keeps the checks below; other platforms have no Podman discovery.
     [ "$(uname -s)" = "Darwin" ] || return 0
+    # get and copy read saved files. A stopped socket must not block them.
+    case "${action:-}" in
+      get | copy) return 0 ;;
+    esac
     if [ ! -S "$podman_socket" ]; then
       preflight_reject "$preflight_mode" "the selected Podman socket $podman_socket is not present. On macOS, start the Podman Machine or point CONTAINER_HOST, DOCKER_HOST, or OCC_K3D_PODMAN_SOCKET at a listening socket."
       return 1
@@ -279,6 +283,11 @@ configure_podman() {
     # while k3d uses the pinned socket. Clear it to keep every Podman command
     # on one socket and one image store.
     unset CONTAINER_CONNECTION
+  elif [ "$(uname -s)" = "Darwin" ]; then
+    # Podman follows CONTAINER_HOST and ignores DOCKER_HOST. Point it at the
+    # socket this selection already chose. A named connection still overrides
+    # CONTAINER_HOST, so leave CONTAINER_CONNECTION unchanged.
+    export CONTAINER_HOST="$DOCKER_HOST"
   fi
   export PODMAN_COMPOSE_PROVIDER="$podman_compose_bin"
 }
