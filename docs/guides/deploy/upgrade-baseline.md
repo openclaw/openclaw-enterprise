@@ -29,39 +29,53 @@ occ_json=(/secure/occ/bin/occ --output json)
 
 ## Record the release and its configuration
 
-From the repository root, use Bash, yq v4, and jq to capture the live release
-and compare its configuration with the protected files. Set the inputs above
-first and keep shell tracing disabled. The subshell stops if a read or comparison
-fails; read failures exit 2 without printing configuration.
+Use Bash, yq v4 and jq at the repository root. Read the Installation ID and
+configuration from the same Secret version.
 
 ```bash
 (
+  set +x
+  set +a
   set -euo pipefail
-  trap 'echo "Baseline read failed: check access, tools, and inputs before retrying." >&2; exit 2' ERR
+  trap 'echo "Baseline capture failed. Check access, tools, inputs and storage." >&2; exit 2' ERR
   helm history oce "${helm_args[@]}" 2>/dev/null >"$BASELINE/helm-history.txt"
   helm get values oce "${helm_args[@]}" --output yaml 2>/dev/null >"$BASELINE/live-values.yaml"
   scripts/compare-upgrade-baseline /secure/occ/values.yaml "$BASELINE/live-values.yaml" || exit "$?"
   OCC_INSTALLATION_SECRET="$(yq -er '.installation.secretName // "occ-installation-startup"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   OCC_INSTALLATION_KEY="$(yq -er '.installation.key // "installation.yaml"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   "${kube[@]}" -n openclaw-system get secret "$OCC_INSTALLATION_SECRET" -o json 2>/dev/null |
-    jq '{installationId: .metadata.annotations["openclaw.dev/installation-id"]}' 2>/dev/null >"$BASELINE/installation-secret.json"
-  "${kube[@]}" -n openclaw-system get secret "$OCC_INSTALLATION_SECRET" -o json 2>/dev/null |
-    jq -ej --arg key "$OCC_INSTALLATION_KEY" '.data[$key] | strings | @base64d' 2>/dev/null >"$BASELINE/live-installation.yaml"
+    jq -sej --arg key "$OCC_INSTALLATION_KEY" '
+      select(length == 1) | .[0] |
+      .data[$key] as $encoded | ($encoded | @base64d) as $yaml |
+      select(($yaml | @base64) == $encoded) |
+      ({installationId: .metadata.annotations["openclaw.dev/installation-id"]} | tojson),
+      "\n", $yaml
+    ' 2>/dev/null | {
+      # Copy the YAML after the JSON line unchanged.
+      unset installation_id_json
+      IFS= read -r installation_id_json &&
+        printf '%s\n' "$installation_id_json" >"$BASELINE/installation-secret.json" &&
+        cat >"$BASELINE/live-installation.yaml"
+    }
   scripts/compare-upgrade-baseline /secure/occ/installation.yaml "$BASELINE/live-installation.yaml" || exit "$?"
 )
 ```
 
-The comparison prints `Configurations match.` and exits 0 for equal mappings,
-including `{}`. It ignores field order and formatting; scalar types and array
-order must match. Each file must contain exactly one YAML mapping. Exit 1 means
-configuration drift: reconcile the files before maintenance. Exit 2 means a
-missing, unreadable, empty, invalid, nonmapping, or multiple-document input, or a
-parser failure. Correct the input or tool setup and retry. The comparison does
-not print paths or configuration or write parsed data to disk.
+Check the exit status immediately. Even if both files exist, discard a failed
+capture. Correct the problem and restart in a fresh baseline directory.
 
-`installation-secret.json` records the `openclaw.dev/installation-id`
-annotation. When it is missing, [bind the Installation once](production-upgrade.md#bind-the-installation-once)
-before the upgrade.
+- Exit 0 means both comparisons printed `Configurations match.`
+- On exit 1, reconcile configuration drift before maintenance.
+- On exit 2, check reads, writes, decoding and parsing.
+
+Each input must contain one YAML mapping (possibly `{}`).
+Comparisons ignore formatting and field order but check scalar types and array order.
+They print no paths or configuration and save no parsed data.
+
+If `installation-secret.json` records `null` for a missing
+`openclaw.dev/installation-id` annotation,
+[bind the Installation once](production-upgrade.md#bind-the-installation-once)
+and repeat the capture before [checking access](upgrade-checklist.md#check-operator-access).
 
 ## Record images and Kubernetes state
 
@@ -117,14 +131,11 @@ and no deployment in progress, it also checks Agent `deploy` and revision read
 access. An authorization or connection failure does not mean the endpoint is
 unavailable on that release.
 
-If the controller predates this endpoint, obtain the expected Namespace and Agent
-IDs, desired states and selected revisions from an independent inventory held by
-the resource or database owner. Include stopped Agents. Compare those records
-with the lists below before changing production. If an ID or state is missing
-or the expected inventory is unknown, stop. This fallback does not replace the
-deployment inventory required by the image helper for every upgrade.
+For older controllers, ask the resource or database owner for Namespace and
+Agent IDs, desired states and selected revisions. Include stopped Agents.
+The image helper still requires the deployment inventory endpoint.
 
-For either release, collect the remaining records in Bash:
+Collect the remaining records in Bash.
 
 ```bash
 (
@@ -134,17 +145,19 @@ For either release, collect the remaining records in Bash:
   jq -r '.[].id' "$BASELINE/occ-namespaces.json" | while read -r ns; do
     "${occ_json[@]}" --namespace "$ns" agent list >"$BASELINE/occ-$ns-agents.json"
     jq -e 'all(.[]; .configurationReadError == null)' "$BASELINE/occ-$ns-agents.json" >/dev/null
-    "${occ_json[@]}" --namespace "$ns" secret list >"$BASELINE/occ-$ns-secrets.json"
+    "${occ_json[@]}" --namespace "$ns" credential-source list >"$BASELINE/occ-$ns-credential-sources.json"
     "${occ_json[@]}" --namespace "$ns" iam role list >"$BASELINE/occ-$ns-roles.json"
     "${occ_json[@]}" --namespace "$ns" iam access-binding list >"$BASELINE/occ-$ns-access-bindings.json"
   done
 )
 ```
 
-Treat a failed command or unreadable saved configuration as an incomplete
-baseline. Even on success, ordinary Namespace and Agent lists omit resources
-the caller cannot read. Reconcile IDs and states with the expected inventory;
-matching counts alone do not establish coverage. `secret list` returns metadata only.
+Lists omit resources you cannot read. Compare IDs and states with the owner's
+inventory before changing production. Stop on any missing record, unknown
+inventory, failed command or unreadable Configuration. Record Client IDs
+separately. Keep only credential metadata.
+
+For older Namespace Secrets, [complete cleanup on the installed release](one-off-upgrades.md#prepare-the-maintenance-window).
 
 ## Record the database
 

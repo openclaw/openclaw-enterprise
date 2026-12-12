@@ -13,10 +13,9 @@ share a Configuration, but you must deploy each Agent that should use the change
 
 Use the [OCC CLI](../cli.md#connect-to-your-installation) with an identity that
 can read the Agent, read and update its Configuration, and deploy the exact
-Agent. Deploying also needs `operate` on each bound Secret or credential source,
-including an API-key or token model Secret; other
-[model credentials](../../reference/agents.md#harness-authentication) have their
-own requirements. Deployment status and version history need `agent_revision`
+Agent. Deployment requires `operate` on each bound Credential Source,
+including the [model Source](../../reference/agents.md#harness-authentication).
+Deployment status and version history need `agent_revision`
 `read` on each Agent revision by ID. Without a broader Role, an administrator
 must bind it after each deployment. OCC refuses a Namespace-scoped binding of a
 Role that grants access only to Agent revisions. The Namespace must be `ready`.
@@ -49,19 +48,16 @@ The commands below also use `jq`.
    generation you reviewed. If OCC accepts the request, it saves a receipt you
    can look up after a timeout.
 
-   To use current Installation defaults, run the command below. To retain or
-   change a provider override, run one command from
-   [Choose a Harness destination](#choose-a-harness-destination) instead.
-   If the Agent uses a provider override, using current Installation defaults
-   can change its model endpoint.
+   The command below deploys without a provider override. This can change
+   the model endpoint. To retain or change an override, use
+   [Choose a Harness destination](#choose-a-harness-destination).
 
-   When replacing an active revision, if either revision uses managed credential
-   delivery, [complete Stop](../../reference/agents/deployment.md#stop-and-resume)
-   first. Stop requires `operate` on the Agent. The OpenShell Proxy removes its
-   delivery copy after the last binding is removed; the Source remains available
-   for redeployment. Source credential rotation does not require Stop. See
-   [credential implementation status](../../reference/credential-sources.md#implementation-status)
-   for delivery recovery limits.
+   When replacing an active revision, check both revisions. If either uses
+   Credential Proxy for its model, [complete Stop](../../reference/agents/deployment.md#stop-and-resume)
+   before deploying the replacement. Stop requires `operate` on the Agent.
+   The Source remains available for redeployment. Check the
+   [delivery limits](../../reference/credential-sources.md#implementation-status)
+   before rotating a credential.
 
    ```bash
    occ agent deploy "$AGENT_ID" --output json
@@ -80,6 +76,16 @@ The commands below also use `jq`.
    deploy concurrently. If you cannot identify your revision, ask an
    administrator to inspect the result. Do not retry while the outcome is
    uncertain. A second accepted request creates another version.
+
+   For some HTTP 503 errors, the CLI shows a request ID when the response
+   header and the error agree. Use this hint only if you trust that OCC sent
+   this reply for your request. A human who can
+   [read this Agent’s audit events](audit-log.md#read-an-agents-audit-events)
+   can check the pages for that time. Look for one successful
+   `openclaw.agents.deploy` lifecycle event with the expected actor and
+   matching `requestId`. Each page has its own request ID. Use the event’s
+   `agentRevisionId` in step 4. A missing or ambiguous match leaves the
+   outcome unresolved. Never deploy again to obtain a request ID.
 
 4. Check the Agent revision ID you saved in step 3.
 
@@ -115,12 +121,14 @@ The commands below also use `jq`.
 
 ## Choose a Harness destination
 
-Open **Harness destination** to choose the Installation default, retain the previous
-requested overrides, or enter a provider override. The checklist shows the
-requested URL or an inherited-default label. Select **Deploy new version** to
-validate and admit the request. If admission refuses it, correct the settings or
-source permissions and retry. The admitted version shows the actual resolved
-settings; the default is selected at admission.
+Open **Harness destination** to omit, retain or enter a provider override.
+**Use Installation default** sends no override. The [effective default](../../reference/drivers/kubernetes-compute/model-provider.md)
+depends on the Harness and key. For example, Dedicated OpenClaw with a managed
+static OpenAI Source reads the Agent Configuration.
+
+Select **Deploy new version**. If admission refuses the request, correct the
+settings or Source permissions and retry. Check the admitted revision for
+the resolved destination.
 
 To supply a new override with the CLI, create `harness-overrides.json` with the
 following contents.
@@ -148,14 +156,17 @@ To retain the requested overrides from an earlier Agent revision, use its ID.
 occ agent deploy "$AGENT_ID" --retain-harness-overrides '<revision-id>' --output json
 ```
 
-The flags are mutually exclusive. With neither flag, deployment uses current
-Installation defaults. If OCC cannot read the revision's saved settings, the CLI
-retains the overrides that the revision list records for it. A revision saved
-before OCC recorded overrides has none, so the CLI prints a notice and uses
-current Installation defaults. The CLI sends one deployment request; inspect the
-returned revision's settings for the resolved destination. Explicit provider overrides require an authorized
-API-key Credential Source. The [provider reference](../../reference/drivers/kubernetes-compute/model-provider.md)
-defines replacement semantics and authentication and network limits.
+The flags are mutually exclusive. With neither flag, the CLI sends no override.
+If OCC cannot read the revision's saved settings, the CLI retains the overrides
+that the revision list records for it. For a revision that predates saved
+overrides, the CLI prints a notice and deploys without an override. See
+[provider overrides](../../reference/drivers/kubernetes-compute/model-provider.md#deployment-overrides)
+for authentication and network limits.
+
+To opt in to [development mode](../../reference/agents/deployment.md#development-mode),
+pass `--development` for each new deployment. Retaining Harness overrides
+does not retain this choice. If the first deployment used `--development`,
+include it on receipt recovery.
 
 For `deploy-first`, use the same `--harness-overrides` file on
 `recover-first-deployment`. Normalized overrides are part of the intent identity;
