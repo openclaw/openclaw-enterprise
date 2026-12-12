@@ -607,10 +607,7 @@ test("SSH refuses an existing user even when its primary gid matches a newly cre
   await missing(join(f.root, "accounts", `${account}.json`));
   await assert.rejects(f.driver.prepareRevision(rev), /foreign ownership|snapshot/);
   await missing(join(f.root, "accounts", `${account}.json`));
-  await f.driver.deleteAgentRuntimeCredentials({
-    namespace: tenant,
-    agent: { id: rev.agentId, namespaceId: tenant.id, servicePrincipalId: rev.servicePrincipalId },
-  });
+  await f.driver.deleteAgentRuntimeCredentials(agentBinding(rev));
   assert.equal(await readFile(join(users, account), "utf8"), foreign);
   assert.equal((await f.driver.deleteNamespace(tenant)).namespaceDeleted, true);
   assert.equal(await readFile(join(users, account), "utf8"), foreign);
