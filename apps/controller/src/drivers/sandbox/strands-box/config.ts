@@ -14,8 +14,8 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
 import {
-  isGitHubActionsReadRequest,
-  isGitHubRepositoryReadRequest,
+  isGitHubApiReadRequest,
+  isGitHubRepositoryWriteRequest,
 } from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
 
@@ -194,6 +194,18 @@ export const OPENAI_RESPONSES = {
 } as const;
 
 export const GITHUB_GIT_ENV = "OCE_GITHUB_GIT_AUTH";
+export const STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME = "oce-public-git-reads";
+
+// Box removes dot segments before policy, so `..` and `/./` never reach these
+// predicates. It keeps `//`, which GitHub collapses, and escapes such as `%2f`.
+const PUBLIC_GIT_READ_ESCAPE_GUARD =
+  '!(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*")';
+
+/** Public GitHub smart-HTTP clone/fetch only. Exact two-segment paths; never permits git-receive-pack. */
+export const PUBLIC_GIT_READ_CEDAR_PREDICATES = Object.freeze([
+  `context.input.method == "GET" && context.input.path like "/*/*/info/refs" && !(context.input.path like "/*/*/*/info/refs") && ${PUBLIC_GIT_READ_ESCAPE_GUARD}`,
+  `context.input.method == "POST" && context.input.path like "/*/*/git-upload-pack" && !(context.input.path like "/*/*/*/git-upload-pack") && ${PUBLIC_GIT_READ_ESCAPE_GUARD}`,
+] as const);
 
 export interface StockStagedSourceDescriptor {
   readonly sourceId: string;
@@ -216,7 +228,7 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
   "HEAD",
 ]);
 
-type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryRead?: boolean };
+type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryFamily?: boolean };
 
 /** Cedar's * crosses dots. The negative match fixes the number of DNS labels. */
 function hostPredicate(host: string): string {
@@ -260,7 +272,7 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
-function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
+function cedarPathPredicate(path: string, guardRepositoryFamily = false): string {
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -269,12 +281,12 @@ function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
     return 'context.input.path like "/*"';
   }
   const family = `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
-  if (!guardRepositoryRead) {
+  if (!guardRepositoryFamily) {
     return family;
   }
   // Box forwards the canonical URI path. Exclude escapes and segments an origin
   // could normalize again across the repository boundary. Keep .diff and .patch.
-  // These forms match the read families, so this guard is the only rule that refuses them.
+  // These forms match the read and write families, so this guard is the only rule that refuses them.
   return `${family} && !(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like ${JSON.stringify(`${base}/*..*`)}) && !(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`;
 }
 
@@ -323,11 +335,15 @@ export function interceptedEndpoint(
   port: number,
   requests: readonly [StockHttpRequest, ...StockHttpRequest[]],
   balance = false,
+  extraPredicates: readonly string[] = [],
 ) {
-  const predicates = requests.map(
-    ({ method, path, guardRepositoryRead }) =>
-      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryRead)}`,
-  );
+  const predicates = [
+    ...requests.map(
+      ({ method, path, guardRepositoryFamily }) =>
+        `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryFamily)}`,
+    ),
+    ...extraPredicates,
+  ];
   const alternatives = cedarAlternatives(predicates, balance);
   const requestScope = ` && context.input.intercepted && ${alternatives}`;
   const destinations = [
@@ -476,6 +492,7 @@ export function httpDestinations(matches: readonly DeploymentRequestMatch[]): st
 export function compileStockRoutes(
   policy: DeploymentPolicy,
   credentialSources?: readonly CredentialSourceSnapshot[],
+  publicGitReads = false,
 ): {
   readonly routes: readonly {
     readonly policy: string;
@@ -486,11 +503,12 @@ export function compileStockRoutes(
   readonly expectedPhantomEnvs: readonly string[];
 } {
   const repository = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
-  const repositoryReads = policy.injectionPolicies
+  // Credentialed GitHub API families get the escape guard so no path leaves its family.
+  const guardedRequests = policy.injectionPolicies
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
     .filter(
-      (request) => isGitHubRepositoryReadRequest(request) || isGitHubActionsReadRequest(request),
+      (request) => isGitHubApiReadRequest(request) || isGitHubRepositoryWriteRequest(request),
     );
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
@@ -514,8 +532,8 @@ export function compileStockRoutes(
       group.requests.push({
         method,
         path: req.path,
-        guardRepositoryRead:
-          repositoryReads?.some((read) => isDeepStrictEqual(read, match)) ?? false,
+        guardRepositoryFamily:
+          guardedRequests?.some((guarded) => isDeepStrictEqual(guarded, match)) ?? false,
       });
     }
   }
@@ -574,15 +592,21 @@ export function compileStockRoutes(
     }
     shared.hosts.push(group.host);
   }
+  let hasGitHubGitSlot = false;
   for (const slot of orderedSlots) {
     if (slot.kind === "single") {
+      const appendPublicGit = publicGitReads && slot.host === "github.com" && slot.port === 443;
+      if (appendPublicGit) {
+        hasGitHubGitSlot = true;
+      }
       policies.push(
         interceptedEndpoint(
           endpointIndex++,
           slot.host,
           slot.port,
           slot.requests,
-          !!repositoryReads?.length,
+          Boolean(guardedRequests?.length || appendPublicGit),
+          appendPublicGit ? PUBLIC_GIT_READ_CEDAR_PREDICATES : [],
         ).policy,
       );
       continue;
@@ -602,6 +626,16 @@ export function compileStockRoutes(
         ),
       );
     }
+  }
+  if (publicGitReads && !hasGitHubGitSlot) {
+    policies.push(
+      endpointPermit(
+        endpointIndex,
+        "github.com",
+        443,
+        ` && context.input.intercepted && ${cedarAlternatives(PUBLIC_GIT_READ_CEDAR_PREDICATES, false)}`,
+      ),
+    );
   }
 
   const injections = new Map(
@@ -717,9 +751,16 @@ export function compileStockRoutes(
     policies.push(
       `@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == ${JSON.stringify(SHELL_SKILLS)} || context.input.path like ${JSON.stringify(`${SHELL_SKILLS}/*`)} };`,
     );
-  } else if (hasDirectApi) {
+  } else if (publicGitReads || hasDirectApi) {
+    const programs = [
+      ...(publicGitReads ? ["/usr/bin/git"] : []),
+      ...(hasDirectApi ? ["/usr/bin/curl"] : []),
+    ];
+    const spawnMatch = programs
+      .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
+      .join(" || ");
     policies.push(
-      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { context.input.program_path == ${JSON.stringify("/usr/bin/curl")} };`,
+      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
     );
   }
 
@@ -736,8 +777,9 @@ export function compileStockPolicy(
   policy: DeploymentPolicy,
   workspace = "/home/node/workspace",
   credentialSources?: readonly CredentialSourceSnapshot[],
+  publicGitReads = false,
 ): string {
-  const { routes } = compileStockRoutes(policy, credentialSources);
+  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,

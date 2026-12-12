@@ -4,6 +4,7 @@ import type { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialMethodLimits,
+  OpenShellPublicGitReadConflict,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
@@ -11,10 +12,12 @@ export function supportsOpenShellCredentialDeployment({
   sandbox,
   proxy,
   policy,
+  explain,
 }: {
   sandbox: OpenShellSandboxDriver;
   proxy: OpenShellCredentialProxyDriver;
   policy: DeploymentPolicy;
+  explain?: ((reason: string) => void) | undefined;
 }): boolean {
   try {
     const { credentialRoutes } = compileOpenShellCredentialPolicy(
@@ -45,7 +48,10 @@ export function supportsOpenShellCredentialDeployment({
     }
     // TODO(1.0 strict policy): require HTTPS when native support is available.
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof OpenShellPublicGitReadConflict) {
+      explain?.(error.message);
+    }
     return false;
   }
 }

@@ -633,191 +633,209 @@ exec "$0.fixture" "$@"
     assert.deepEqual(field(renderedValues, "bootstrap"), candidate.bootstrap);
   });
 
-  test("separate migration requires a guarded check before stopping writers", async (t) => {
-    if (skipWithoutHelm(t, realHelm)) {
-      return;
-    }
-    assert.ok(realHelm);
-    const helm = realHelm;
-    const ordinary = {
-      phase: "Succeeded",
-      log: '{"event":"migration.checked","history":"providerCompleted"}\n',
-    };
-    const unsupported =
-      '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
-    const login =
-      '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
-    const cutover =
-      '{"event":"migration.failed","code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED","message":"private detail"}\n';
-    const cleanup =
-      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
-    const connections =
-      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
-    for (const [scenario, guarded, refusal] of [
-      [
-        "old Configuration binding",
-        {
-          phase: "Failed",
-          log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_CONFIGURATION_BINDINGS"}\n',
-        },
-        /MIGRATION_LEGACY_CONFIGURATION_BINDINGS.*No Agent or OCC writer was stopped.*Configuration drafts.*retained revision/,
-      ],
-      [
-        "old authenticated channel proxy",
-        {
-          phase: "Failed",
-          log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_REFERENCES"}\n',
-        },
-        /MIGRATION_LEGACY_PROXY_REFERENCES.*Clear.*drafts.*settle.*provisioning.*only if a retained revision/,
-      ],
-      [
-        "credential cutover blocked",
-        { phase: "Failed", log: "diagnostic\n" + cutover },
-        /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
-      ],
-      [
-        "conflicting cutover receipt",
-        { phase: "Failed", log: cutover + ordinary.log },
-        /failed the guarded database migration check/,
-      ],
-      [
-        "retained OAuth connections",
-        { phase: "Failed", log: "diagnostic\n" + connections },
-        /MIGRATION_OAUTH_CONNECTIONS_PENDING.*No OCC writer was stopped.*credential owner.*installed release.*consent cleanup/,
-      ],
-      [
-        "conflicting OAuth receipts",
-        { phase: "Failed", log: connections + cleanup },
-        /failed the guarded database migration check/,
-      ],
-      [
-        "confidential OAuth Client",
-        { phase: "Failed", log: "diagnostic\n" + cleanup },
-        /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED.*No OCC writer was stopped.*Client owner.*installed release.*private-material cleanup/,
-      ],
-      [
-        "conflicting cleanup receipt",
-        { phase: "Failed", log: cleanup + ordinary.log },
-        /failed the guarded database migration check/,
-      ],
-      [
-        "pending device login",
-        { phase: "Failed", log: "diagnostic\n" + login },
-        /MIGRATION_DEVICE_LOGIN_PENDING.*No OCC writer was stopped.*Cancel .* or wait for them to expire/,
-      ],
-      [
-        "conflicting login receipt",
-        { phase: "Failed", log: login + ordinary.log },
-        /failed the guarded database migration check/,
-      ],
-      [
-        "unsupported option",
-        { phase: "Failed", log: '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' },
-        /failed the guarded database migration check/,
-      ],
-      [
-        "unsupported history",
-        { phase: "Failed", log: "diagnostic\n" + unsupported },
-        /does not support the installed database history \(MIGRATION_HISTORY_UNSUPPORTED\).*Preserve the database and select an image verified against this history/,
-      ],
-      [
-        "successful Job with a conflicting failure receipt",
-        {
-          phase: "Succeeded",
-          log:
-            '{"event":"migration.checked-for-installation","history":"completed"}\n' + unsupported,
-        },
-        /did not report a successful guarded database migration check/,
-      ],
-      [
-        "conflicting guarded receipt",
-        {
-          phase: "Failed",
-          log:
-            '{"event":"migration.checked-for-installation","history":"completed"}\n' + unsupported,
-        },
-        /failed the guarded database migration check/,
-      ],
-      [
-        "conflicting ordinary receipt",
-        { phase: "Failed", log: ordinary.log + unsupported },
-        /failed the guarded database migration check/,
-      ],
-      [
-        "ordinary receipt",
-        ordinary,
-        /did not report a successful guarded database migration check/,
-      ],
-    ] as const) {
-      await t.test(scenario, async (t) => {
-        const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
-        const blocksBothModes =
-          scenario === "old Configuration binding" ||
-          scenario === "old authenticated channel proxy" ||
-          scenario === "credential cutover blocked" ||
-          scenario === "pending device login" ||
-          scenario === "confidential OAuth Client" ||
-          scenario === "retained OAuth connections";
-        await writeFile(
-          join(f.directory, "state.json"),
-          JSON.stringify({
-            ...(await f.state()),
-            // A confirmed migration refusal applies to both modes. An ordinary success
-            // must never substitute for a guarded check before writer shutdown.
-            preflightResults: {
-              "--check": blocksBothModes ? guarded : ordinary,
-              "--check-for-installation": guarded,
-            },
+  test(
+    "separate migration requires a guarded check before stopping writers",
+    { concurrency: 3 },
+    async (t) => {
+      if (skipWithoutHelm(t, realHelm)) {
+        return;
+      }
+      assert.ok(realHelm);
+      const helm = realHelm;
+      const ordinary = {
+        phase: "Succeeded",
+        log: '{"event":"migration.checked","history":"providerCompleted"}\n',
+      };
+      const unsupported =
+        '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
+      const login =
+        '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
+      const cutover =
+        '{"event":"migration.failed","code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED","message":"private detail"}\n';
+      const cleanup =
+        '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
+      const connections =
+        '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
+      const runs: Promise<void>[] = [];
+      for (const [scenario, guarded, refusal] of [
+        [
+          "old Configuration binding",
+          {
+            phase: "Failed",
+            log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_CONFIGURATION_BINDINGS"}\n',
+          },
+          /MIGRATION_LEGACY_CONFIGURATION_BINDINGS.*No Agent or OCC writer was stopped.*Configuration drafts.*retained revision/,
+        ],
+        [
+          "old authenticated channel proxy",
+          {
+            phase: "Failed",
+            log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_REFERENCES"}\n',
+          },
+          /MIGRATION_LEGACY_PROXY_REFERENCES.*Clear.*drafts.*settle.*provisioning.*only if a retained revision/,
+        ],
+        [
+          "credential cutover blocked",
+          { phase: "Failed", log: "diagnostic\n" + cutover },
+          /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
+        ],
+        [
+          "conflicting cutover receipt",
+          { phase: "Failed", log: cutover + ordinary.log },
+          /failed the guarded database migration check/,
+        ],
+        [
+          "retained OAuth connections",
+          { phase: "Failed", log: "diagnostic\n" + connections },
+          /MIGRATION_OAUTH_CONNECTIONS_PENDING.*No OCC writer was stopped.*credential owner.*installed release.*consent cleanup/,
+        ],
+        [
+          "conflicting OAuth receipts",
+          { phase: "Failed", log: connections + cleanup },
+          /failed the guarded database migration check/,
+        ],
+        [
+          "confidential OAuth Client",
+          { phase: "Failed", log: "diagnostic\n" + cleanup },
+          /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED.*No OCC writer was stopped.*Client owner.*installed release.*private-material cleanup/,
+        ],
+        [
+          "conflicting cleanup receipt",
+          { phase: "Failed", log: cleanup + ordinary.log },
+          /failed the guarded database migration check/,
+        ],
+        [
+          "pending device login",
+          { phase: "Failed", log: "diagnostic\n" + login },
+          /MIGRATION_DEVICE_LOGIN_PENDING.*No OCC writer was stopped.*Cancel .* or wait for them to expire/,
+        ],
+        [
+          "conflicting login receipt",
+          { phase: "Failed", log: login + ordinary.log },
+          /failed the guarded database migration check/,
+        ],
+        [
+          "unsupported option",
+          { phase: "Failed", log: '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' },
+          /failed the guarded database migration check/,
+        ],
+        [
+          "unsupported history",
+          { phase: "Failed", log: "diagnostic\n" + unsupported },
+          /does not support the installed database history \(MIGRATION_HISTORY_UNSUPPORTED\).*Preserve the database and select an image verified against this history/,
+        ],
+        [
+          "successful Job with a conflicting failure receipt",
+          {
+            phase: "Succeeded",
+            log:
+              '{"event":"migration.checked-for-installation","history":"completed"}\n' +
+              unsupported,
+          },
+          /did not report a successful guarded database migration check/,
+        ],
+        [
+          "conflicting guarded receipt",
+          {
+            phase: "Failed",
+            log:
+              '{"event":"migration.checked-for-installation","history":"completed"}\n' +
+              unsupported,
+          },
+          /failed the guarded database migration check/,
+        ],
+        [
+          "conflicting ordinary receipt",
+          { phase: "Failed", log: ordinary.log + unsupported },
+          /failed the guarded database migration check/,
+        ],
+        [
+          "ordinary receipt",
+          ordinary,
+          /did not report a successful guarded database migration check/,
+        ],
+      ] as const) {
+        runs.push(
+          t.test(scenario, async (t) => {
+            const { f, originalSecrets } = await separateMigrationFixture(
+              t,
+              fixture,
+              helm,
+              repository,
+            );
+            const blocksBothModes =
+              scenario === "old Configuration binding" ||
+              scenario === "old authenticated channel proxy" ||
+              scenario === "credential cutover blocked" ||
+              scenario === "pending device login" ||
+              scenario === "confidential OAuth Client" ||
+              scenario === "retained OAuth connections";
+            await writeFile(
+              join(f.directory, "state.json"),
+              JSON.stringify({
+                ...(await f.state()),
+                // A confirmed migration refusal applies to both modes. An ordinary success
+                // must never substitute for a guarded check before writer shutdown.
+                preflightResults: {
+                  "--check": blocksBothModes ? guarded : ordinary,
+                  "--check-for-installation": guarded,
+                },
+              }),
+            );
+            if (scenario === "unsupported option" || blocksBothModes) {
+              const check = f.run(
+                "--migration-check-only",
+                "--candidate-installation",
+                "",
+                "--evidence-dir",
+                join(f.directory, "standalone-migration-check"),
+              );
+              if (blocksBothModes) {
+                await assert.rejects(check, { code: 1, stderr: refusal });
+              } else {
+                assert.match((await check).stdout, /Migration check passed/);
+              }
+            }
+            await assert.rejects(f.run(), (error: unknown) => {
+              assert.ok(error instanceof Error && "code" in error && "stderr" in error);
+              assert.equal(error.code, 1);
+              assert.match(String(error.stderr), refusal);
+              assert.doesNotMatch(String(error.stderr), /private detail/);
+              if (scenario === "conflicting cutover receipt") {
+                assert.doesNotMatch(String(error.stderr), /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED/);
+              }
+              if (scenario === "conflicting cleanup receipt") {
+                assert.doesNotMatch(
+                  String(error.stderr),
+                  /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED/,
+                );
+              }
+              if (scenario === "conflicting login receipt") {
+                assert.doesNotMatch(String(error.stderr), /MIGRATION_DEVICE_LOGIN_PENDING/);
+              }
+              return true;
+            });
+            await assertStoppedBeforeWriters(f, [], originalSecrets);
+            const observed = await f.state();
+            assert.equal(observed.helmSubmissions ?? 0, 0);
+            const pod = await readPreflightPod(f, "migration");
+            const [migration] = podContainers(pod.spec);
+            assert.equal(migration?.image, newController);
+            assert.deepEqual(migration?.args, [
+              ...selectedImageMigrationEntry,
+              "--check-for-installation",
+              "ins_test",
+            ]);
+            assert.equal(existsSync(join(f.evidence, "database-migration-handoff.json")), false);
+            assert.equal(existsSync(join(f.evidence, "migration-deploy-apply")), false);
+            assert.equal(existsSync(`${f.evidence}.migration-state.json`), false);
+            assert.equal(existsSync(join(f.evidence, "helm-started")), false);
           }),
         );
-        if (scenario === "unsupported option" || blocksBothModes) {
-          const check = f.run(
-            "--migration-check-only",
-            "--candidate-installation",
-            "",
-            "--evidence-dir",
-            join(f.directory, "standalone-migration-check"),
-          );
-          if (blocksBothModes) {
-            await assert.rejects(check, { code: 1, stderr: refusal });
-          } else {
-            assert.match((await check).stdout, /Migration check passed/);
-          }
-        }
-        await assert.rejects(f.run(), (error: unknown) => {
-          assert.ok(error instanceof Error && "code" in error && "stderr" in error);
-          assert.equal(error.code, 1);
-          assert.match(String(error.stderr), refusal);
-          assert.doesNotMatch(String(error.stderr), /private detail/);
-          if (scenario === "conflicting cutover receipt") {
-            assert.doesNotMatch(String(error.stderr), /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED/);
-          }
-          if (scenario === "conflicting cleanup receipt") {
-            assert.doesNotMatch(String(error.stderr), /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED/);
-          }
-          if (scenario === "conflicting login receipt") {
-            assert.doesNotMatch(String(error.stderr), /MIGRATION_DEVICE_LOGIN_PENDING/);
-          }
-          return true;
-        });
-        await assertStoppedBeforeWriters(f, [], originalSecrets);
-        const observed = await f.state();
-        assert.equal(observed.helmSubmissions ?? 0, 0);
-        const pod = await readPreflightPod(f, "migration");
-        const [migration] = podContainers(pod.spec);
-        assert.equal(migration?.image, newController);
-        assert.deepEqual(migration?.args, [
-          ...selectedImageMigrationEntry,
-          "--check-for-installation",
-          "ins_test",
-        ]);
-        assert.equal(existsSync(join(f.evidence, "database-migration-handoff.json")), false);
-        assert.equal(existsSync(join(f.evidence, "migration-deploy-apply")), false);
-        assert.equal(existsSync(`${f.evidence}.migration-state.json`), false);
-        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
-      });
-    }
-  });
+      }
+      await Promise.all(runs);
+    },
+  );
 
   test("separate migration checks apply prerequisites before stopping writers", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
@@ -905,511 +923,533 @@ exec "$0.fixture" "$@"
     await assertHeld(2);
   });
 
-  test("separate migration apply holds uncertain operations before Helm", async (t) => {
-    if (skipWithoutHelm(t, realHelm)) {
-      return;
-    }
-    assert.ok(realHelm);
-    const helm = realHelm;
-    const prepare = (t: TestContext) => prepareSeparateMigration(t, fixture, helm, repository);
+  test(
+    "separate migration apply holds uncertain operations before Helm",
+    { concurrency: 3 },
+    async (t) => {
+      if (skipWithoutHelm(t, realHelm)) {
+        return;
+      }
+      assert.ok(realHelm);
+      const helm = realHelm;
+      const prepare = (t: TestContext) => prepareSeparateMigration(t, fixture, helm, repository);
+      const runs: Promise<void>[] = [];
 
-    await t.test(
-      "a lost apply CREATE response preserves the original create witness",
-      async (t) => {
-        const { f, initializer, statePath, stopped, attempt, assertHeld } = await prepare(t);
+      runs.push(
+        t.test("a lost apply CREATE response preserves the original create witness", async (t) => {
+          const { f, initializer, statePath, stopped, attempt, assertHeld } = await prepare(t);
 
-        await chmod(f.directory, 0o777);
-        try {
-          await assert.rejects(attempt(), {
-            stderr: /migration journal's parent must protect files/,
-          });
-          await assertHeld(0);
-        } finally {
-          await chmod(f.directory, 0o700);
-        }
-        // The Deployment name and zero replicas alone cannot authorize SQL.
-        for (const worker of [{ uid: "replacement-worker" }, { generation: 999 }]) {
+          await chmod(f.directory, 0o777);
+          try {
+            await assert.rejects(attempt(), {
+              stderr: /migration journal's parent must protect files/,
+            });
+            await assertHeld(0);
+          } finally {
+            await chmod(f.directory, 0o700);
+          }
+          // The Deployment name and zero replicas alone cannot authorize SQL.
+          for (const worker of [{ uid: "replacement-worker" }, { generation: 999 }]) {
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...stopped,
+                deploymentIdentities: { ...asRecord(stopped.deploymentIdentities), worker },
+              }),
+            );
+            await assert.rejects(attempt(), /worker Deployment changed/);
+            await assertHeld(0);
+          }
+          // A changed migrator reference in the live hook invalidates the
+          // original predecessor even with the same release revision.
+          const otherInitializer = structuredClone(initializer);
+          const pod = jobTemplate(
+            evidenceObject(asRecord(otherInitializer)?.spec, "initializer spec"),
+          );
+          const migration = podContainers(pod.spec, "initContainers").find(
+            ({ name }) => name === "migration",
+          );
+          assert.ok(migration);
+          const database = containerEnvironment(migration).find(
+            ({ name }) => name === "OCC_MIGRATION_DATABASE_URL",
+          );
+          assert.ok(database);
+          evidenceObject(
+            evidenceObject(database.valueFrom, "migrator value source").secretKeyRef,
+            "migrator Secret reference",
+          ).key = "replacement-key";
           await writeFile(
             statePath,
             JSON.stringify({
               ...stopped,
-              deploymentIdentities: { ...asRecord(stopped.deploymentIdentities), worker },
+              installationRelease: { hooks: [{ manifest: JSON.stringify(otherInitializer) }] },
             }),
           );
-          await assert.rejects(attempt(), /worker Deployment changed/);
+          await assert.rejects(attempt(), /deployed Helm revision or hooks changed/);
           await assertHeld(0);
-        }
-        // A changed migrator reference in the live hook invalidates the
-        // original predecessor even with the same release revision.
-        const otherInitializer = structuredClone(initializer);
-        const pod = jobTemplate(
-          evidenceObject(asRecord(otherInitializer)?.spec, "initializer spec"),
-        );
-        const migration = podContainers(pod.spec, "initContainers").find(
-          ({ name }) => name === "migration",
-        );
-        assert.ok(migration);
-        const database = containerEnvironment(migration).find(
-          ({ name }) => name === "OCC_MIGRATION_DATABASE_URL",
-        );
-        assert.ok(database);
-        evidenceObject(
-          evidenceObject(database.valueFrom, "migrator value source").secretKeyRef,
-          "migrator Secret reference",
-        ).key = "replacement-key";
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...stopped,
-            installationRelease: { hooks: [{ manifest: JSON.stringify(otherInitializer) }] },
-          }),
-        );
-        await assert.rejects(attempt(), /deployed Helm revision or hooks changed/);
-        await assertHeld(0);
 
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...stopped,
-            preflightFault: { target: "migration", mode: "lost" },
-          }),
-        );
-        const deletesBeforeApply = await readDeleteRequests(f);
-        await assert.rejects(attempt(), /apply Job create outcome is unknown/);
-        assert.match(
-          await f.readEvidence("migration-deploy-apply/preflight-migration-create.err"),
-          /create acknowledgement lost/,
-        );
-        const retained = await assertHeld(1);
-        const jobs = evidenceObject(retained.jobs, "retained migration Jobs");
-        assert.equal(Object.keys(jobs).length, 1);
-        await assert.rejects(attempt(), /evidence directory is locked/);
-        await assert.rejects(
-          f.run("--resume", "--migration-history-checked"),
-          /evidence directory is locked/,
-        );
-        assert.deepEqual(await readDeleteRequests(f), deletesBeforeApply);
-        const stages = await readMigrationStages(f);
-        const originalJob = field(stages.apply, "name");
-        assert.ok(typeof originalJob === "string");
-        assert.deepEqual(Object.keys(jobs), [originalJob]);
-        // Explicit preflight cleanup can reconcile its own resources. It must
-        // leave the SQL Job from the separate migration journal alone.
-        await f.cleanup("--previous-process-settled", "--evidence-unrestored");
-        assert.deepEqual((await assertHeld(1)).jobs, jobs);
-        const deleted = await readDeleteRequests(f);
-        assert.ok(deleted.every(({ resource }) => resource !== `job.batch/${originalJob}`));
-        // The accepted Job was observed directly. Restoring local evidence
-        // after the original helper exited still must not replay CREATE.
-        await clearSettledMigrationLock(f);
-        await rm(join(f.evidence, "migration-deploy-apply"), { recursive: true });
-        await assert.rejects(attempt(), /original separate migration journal/);
-        await assertHeld(1);
-      },
-    );
-
-    await t.test(
-      "an accepted apply CREATE with failed local receipt publication keeps writers stopped",
-      async (t) => {
-        const { f, statePath, frozen, stopped, beforeJobs, attempt, assertHeld } = await prepare(t);
-        assert.deepEqual([frozen.api, frozen.worker], [0, 0]);
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...stopped,
-            preflightFault: { target: "migration", mode: "migration-ack-staging" },
-            preflightResults: {
-              "--apply-for-installation": {
-                phase: "Succeeded",
-                log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
-              },
-            },
-          }),
-        );
-        const failure = await runForFailure(attempt);
-        assert.equal(failure.code, 1);
-        assert.match(
-          failure.stderr,
-          /preflight create acknowledged, but local identity evidence could not be confirmed/i,
-        );
-        const preflight = await assertHeld(1);
-        const jobs = evidenceObject(preflight.jobs, "accepted apply Job");
-        const pods = evidenceObject(preflight.pods, "accepted apply Pod");
-        const [name] = Object.keys(jobs);
-        assert.ok(name);
-        assert.deepEqual(Object.keys(jobs), [name]);
-        const uid = field(field(jobs[name], "metadata"), "uid");
-        assert.ok(typeof uid === "string" && uid.length > 0);
-        assert.deepEqual(
-          evidenceArray(preflight.created, "preflight creations").slice(beforeJobs),
-          [{ kind: "job.batch", name, uid }],
-        );
-        assert.deepEqual(Object.keys(pods), [`${name}-child`]);
-        const child = evidenceObject(pods[`${name}-child`], "original apply Pod");
-        const childMetadata = evidenceObject(child.metadata, "original apply Pod metadata");
-        assert.ok(typeof childMetadata.uid === "string" && childMetadata.uid.length > 0);
-        assert.deepEqual(childMetadata.ownerReferences, [
-          { apiVersion: "batch/v1", kind: "Job", name, uid, controller: true },
-        ]);
-
-        const directory = "migration-deploy-apply";
-        const obstacle = join(directory, ".preflight-migration-identity.json.tmp");
-        assert.equal(await f.readEvidence(obstacle), uid + "\n");
-        assert.equal(await f.readEvidence(join(directory, "preflight-migration-create.err")), "");
-        assert.equal(
-          existsSync(join(f.evidence, directory, "preflight-migration-identity.json")),
-          false,
-        );
-        const journalPath = `${f.evidence}.migration-state.json`;
-        const journal = await readFile(journalPath, "utf8");
-        const stages = await readMigrationStages(f);
-        assert.deepEqual(Object.keys(stages), ["apply"]);
-        assert.equal(field(stages.apply, "name"), name);
-        assert.equal(field(stages.apply, "state"), "creating");
-        assert.equal(field(stages.apply, "job"), null);
-        const intentPath = join(directory, "migration-intent.json");
-        const intent = await f.readEvidence(intentPath);
-        assert.equal(readJsonObject(intent, "original apply intent").name, name);
-        const manifestPath = join(directory, "preflight-migration-job.json");
-        const manifest = await f.readEvidence(manifestPath);
-
-        await assert.rejects(attempt(), /evidence directory is locked/);
-        const retained = await assertHeld(1);
-        assert.deepEqual(retained.jobs, jobs);
-        assert.deepEqual(retained.pods, pods);
-        assert.equal(await readFile(journalPath, "utf8"), journal);
-        assert.equal(await f.readEvidence(intentPath), intent);
-        assert.equal(await f.readEvidence(manifestPath), manifest);
-        assert.equal(await f.readEvidence(obstacle), uid + "\n");
-        assert.match(failure.stderr, /Both OCC writers \(API and worker\) are stopped/);
-        assert.match(
-          failure.stderr,
-          /preserve the original evidence directory .*sibling migration journal/i,
-        );
-        assert.match(failure.stderr, /keep writers stopped/i);
-        assert.doesNotMatch(failure.stderr, /no OCC writer was stopped/i);
-      },
-    );
-
-    await t.test("recovers unreadable successful Jobs by their original UID", async (t) => {
-      const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
-
-      const failedLogRead = {
-        phase: "Succeeded",
-        logExitCode: 1,
-        logWarning: "log stream interrupted\n",
-      };
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          ...stopped,
-          preflightResults: {
-            "--apply-for-installation": {
-              ...failedLogRead,
-              log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
-            },
-            "--require-current-for-installation": {
-              ...failedLogRead,
-              log: '{"event":"migration.checked","history":"completed"}\n',
-            },
-          },
-        }),
-      );
-      const receipts = new Map<string, { job: unknown; pod: unknown }>();
-      for (const [index, stage] of ["apply", "verify"].entries()) {
-        await assert.rejects(attempt(), /cannot read the original migration Pod logs/);
-        const held = await assertHeld(index + 1);
-        const stages = await readMigrationStages(f);
-        assert.equal(Object.keys(stages).length, index + 1);
-        const recorded = evidenceObject(stages[stage], `${stage} journal entry`);
-        assert.equal(recorded.state, "creating");
-        assert.equal(recorded.history, null);
-        const jobs = Object.values(evidenceObject(held.jobs, "retained Jobs"));
-        assert.equal(jobs.length, 1);
-        const pods = Object.entries(evidenceObject(held.pods, "retained Pods"));
-        const [onlyPod] = pods;
-        assert.ok(pods.length === 1 && onlyPod);
-        const [podName, pod] = onlyPod;
-        assert.equal(field(pod, "phase"), "Succeeded");
-        const attemptPath = `migration-deploy-${stage}`;
-        const jobReceipt = await readEvidenceObject(
-          f,
-          `${attemptPath}/preflight-migration-identity.json`,
-        );
-        const podReceipt = await readEvidenceObject(
-          f,
-          `${attemptPath}/preflight-migration-pod-identity.json`,
-        );
-        assert.equal(jobReceipt.uid, field(field(jobs[0], "metadata"), "uid"));
-        assert.equal(podReceipt.uid, field(field(pod, "metadata"), "uid"));
-        assert.equal(podReceipt.name, podName);
-        assert.match(
-          await f.readEvidence(`${attemptPath}/preflight-migration-logs.err`),
-          /log stream interrupted/,
-        );
-        assert.equal(existsSync(join(f.evidence, attemptPath, "preflight-migration.log")), false);
-        await assert.rejects(
-          f.run("--resume", "--migration-history-checked"),
-          /evidence directory is locked/,
-        );
-        receipts.set(stage, { job: jobReceipt, pod: podReceipt });
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...(await f.state()),
-            preflight: {
-              ...held,
-              pods: { [podName]: { ...evidenceObject(pod, "original Pod"), logExitCode: 0 } },
-            },
-          }),
-        );
-        // The original Job and Pod are terminal, their UIDs still match, and
-        // the fixture restored log access for that same Pod.
-        await clearSettledMigrationLock(f);
-      }
-      await attempt();
-      const cleaned = await assertHeld(2);
-      assert.deepEqual(cleaned.jobs, {});
-      assert.deepEqual(cleaned.pods, {});
-      const stages = await readMigrationStages(f);
-      assert.deepEqual(Object.keys(stages).sort(), ["apply", "verify"]);
-      for (const [stage, expected] of receipts) {
-        const completed = evidenceObject(stages[stage], `${stage} journal entry`);
-        assert.equal(completed.state, "cleaned");
-        assert.deepEqual({ job: completed.job, pod: completed.pod }, expected);
-      }
-      assert.equal(field(stages.verify, "history"), "completed");
-    });
-
-    await t.test(
-      "verification rejects pending history, retries only verification, and resumes",
-      async (t) => {
-        const {
-          f,
-          statePath,
-          stopped,
-          databaseSecretName,
-          databaseSecret,
-          migrationSecrets,
-          attempt,
-          assertHeld,
-        } = await prepare(t);
-
-        // The first Job's classification describes pre-apply history. Only
-        // the verification Job may authorize the later Helm phase.
-        const applyResult = {
-          phase: "Succeeded",
-          log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
-        };
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...stopped,
-            preflightResults: {
-              "--apply-for-installation": applyResult,
-              "--require-current-for-installation": {
-                phase: "Failed",
-                log: '{"event":"migration.failed","code":"MIGRATION_HISTORY_PENDING"}\n',
-              },
-            },
-          }),
-        );
-        await assert.rejects(attempt(), /verification Job did not report completed history/);
-        const apply = await readEvidenceObject(
-          f,
-          "migration-deploy-apply/preflight-migration-job.json",
-        );
-        const verify = await readEvidenceObject(
-          f,
-          "migration-deploy-verify/preflight-migration-job.json",
-        );
-        assert.deepEqual(
-          podContainers(jobTemplate(evidenceObject(apply.spec, "apply Job")).spec)[0]?.args,
-          [...selectedImageMigrationEntry, "--apply-for-installation", "ins_test"],
-        );
-        assert.deepEqual(
-          podContainers(jobTemplate(evidenceObject(verify.spec, "verify Job")).spec)[0]?.args,
-          [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
-        );
-        assert.deepEqual((await assertHeld(2)).jobs, {});
-        const stages = await readMigrationStages(f);
-        assert.equal(field(stages.apply, "history"), "preAuthenticationStates");
-        assert.equal(field(stages.verify, "history"), "verificationFailed");
-        await assert.rejects(
-          f.run("--resume", "--migration-history-checked"),
-          /Job outcomes or cleanup are unresolved/,
-        );
-        await assertHeld(2);
-        const failed = await f.state();
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...failed,
-            preflightResults: {
-              "--require-current-for-installation": {
-                phase: "Succeeded",
-                log: '{"event":"migration.checked","history":"completed"}\n',
-              },
-            },
-          }),
-        );
-        await attempt();
-        assert.deepEqual((await assertHeld(3)).jobs, {});
-        const retried = await readEvidenceObject(
-          f,
-          "migration-deploy-verify-2/preflight-migration-job.json",
-        );
-        assert.notEqual(field(retried.metadata, "name"), field(verify.metadata, "name"));
-        assert.deepEqual(
-          podContainers(jobTemplate(evidenceObject(retried.spec, "retry Job")).spec)[0]?.args,
-          [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
-        );
-
-        // The migrator can now reach an older copy of the same Installation.
-        // Its pending history contradicts the successful verification on disk.
-        const resume = ["--resume", "--migration-history-checked"];
-        const values = join(f.directory, "values.json");
-        const originalValues = await stat(values);
-        const journal = f.evidence + ".migration-state.json";
-        const verified = await readFile(journal);
-        await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
-        const held = await f.state();
-        assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
-        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
-        assert.equal((await stat(values)).ino, originalValues.ino);
-        assert.deepEqual(held.secret, stopped.secret);
-        assert.deepEqual(await readFile(journal), verified);
-
-        // Resume the same attempt once the database reports the completed history.
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...held,
-            preflightResults: {
-              "--check-for-installation": {
-                phase: "Succeeded",
-                log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
-              },
-            },
-          }),
-        );
-        const created = async () =>
-          list(requireRecoveryPreflight(await f.state()).created, "preflight creations").length;
-        const beforeRejection = await created();
-        await runWithInjectedFault(f, "reject-helm-submission", ...resume);
-        const rejected = await f.state();
-        assert.equal(rejected.helmSubmissions, 1);
-        const resumeCreations = (await created()) - beforeRejection;
-        assert.ok(resumeCreations > 0);
-        assert.equal(existsSync(join(f.evidence, "helm-started")), true);
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...rejected,
-            preflight: {
-              ...requireRecoveryPreflight(rejected),
-              secrets: {
-                ...migrationSecrets,
-                [databaseSecretName]: {
-                  metadata: { ...databaseSecret.metadata, resourceVersion: "2" },
-                },
-              },
-            },
-          }),
-        );
-        await assert.rejects(f.run(...resume), /migrator or database CA Secret changed/);
-        assert.equal((await f.state()).helmSubmissions, 1);
-
-        const writers = evidenceObject(
-          rejected.deploymentIdentities,
-          "stopped writer Deployment identities",
-        );
-        const api = evidenceObject(writers.api, "stopped API Deployment identity");
-        const worker = evidenceObject(writers.worker, "stopped worker Deployment identity");
-        const handoff = await readEvidenceObject(f, "database-migration-handoff.json");
-        const generation = field(handoff.api, "generation");
-        const workerGeneration = field(handoff.worker, "generation");
-        assert.ok(typeof generation === "number" && typeof workerGeneration === "number");
-        const restoreWriters = async (status: string, identities = writers) => {
-          const state = await f.state();
           await writeFile(
             statePath,
             JSON.stringify({
-              ...state,
-              helmStatus: status,
-              preflight: { ...requireRecoveryPreflight(state), secrets: migrationSecrets },
-              deploymentIdentities: identities,
+              ...stopped,
+              preflightFault: { target: "migration", mode: "lost" },
             }),
           );
-        };
-        const stoppedState = async () => {
-          const { version, helmSubmissions, dispatches, api, worker } = await f.state();
-          return { version, helmSubmissions, dispatches, api, worker, events: await f.events() };
-        };
-        const protectedState = async () =>
-          Promise.all(
-            [
-              join(f.directory, "values.json"),
-              join(f.directory, "installation.json"),
-              join(f.evidence, "helm-started"),
-              join(f.evidence, "database-migration-handoff.json"),
-              `${f.evidence}.migration-state.json`,
-            ].map(async (path) => ({
-              digest: createHash("sha256")
-                .update(await readFile(path))
-                .digest("hex"),
-              inode: (await stat(path)).ino,
-            })),
+          const deletesBeforeApply = await readDeleteRequests(f);
+          await assert.rejects(attempt(), /apply Job create outcome is unknown/);
+          assert.match(
+            await f.readEvidence("migration-deploy-apply/preflight-migration-create.err"),
+            /create acknowledgement lost/,
           );
-        const progress = async () => ({
-          attempts: (await readdir(join(f.evidence, "helm-attempts"))).length,
-          preflights: (await readdir(f.evidence)).filter((name) =>
-            name.startsWith("upgrade-preflight-resume."),
-          ).length,
-          created: await created(),
-        });
+          const retained = await assertHeld(1);
+          const jobs = evidenceObject(retained.jobs, "retained migration Jobs");
+          assert.equal(Object.keys(jobs).length, 1);
+          await assert.rejects(attempt(), /evidence directory is locked/);
+          await assert.rejects(
+            f.run("--resume", "--migration-history-checked"),
+            /evidence directory is locked/,
+          );
+          assert.deepEqual(await readDeleteRequests(f), deletesBeforeApply);
+          const stages = await readMigrationStages(f);
+          const originalJob = field(stages.apply, "name");
+          assert.ok(typeof originalJob === "string");
+          assert.deepEqual(Object.keys(jobs), [originalJob]);
+          // Explicit preflight cleanup can reconcile its own resources. It must
+          // leave the SQL Job from the separate migration journal alone.
+          await f.cleanup("--previous-process-settled", "--evidence-unrestored");
+          assert.deepEqual((await assertHeld(1)).jobs, jobs);
+          const deleted = await readDeleteRequests(f);
+          assert.ok(deleted.every(({ resource }) => resource !== `job.batch/${originalJob}`));
+          // The accepted Job was observed directly. Restoring local evidence
+          // after the original helper exited still must not replay CREATE.
+          await clearSettledMigrationLock(f);
+          await rm(join(f.evidence, "migration-deploy-apply"), { recursive: true });
+          await assert.rejects(attempt(), /original separate migration journal/);
+          await assertHeld(1);
+        }),
+      );
 
-        // A rejected Helm submission can leave the same revision failed. A
-        // replacement API Deployment must refuse before allocating another attempt.
-        const stoppedRelease = await stoppedState();
-        const originalFiles = await protectedState();
-        const beforeRetry = await progress();
-        const apiChanged = { code: 1, stderr: /api Deployment changed/i };
-        for (const [identities, refusal] of [
-          [{ ...writers, api: { ...api, uid: "replacement-api" } }, apiChanged],
-          [
-            {
-              ...writers,
-              worker: {
-                ...worker,
-                generation: workerGeneration + 1,
-                resourceVersion: String(Number(worker.resourceVersion) + 1),
+      runs.push(
+        t.test(
+          "an accepted apply CREATE with failed local receipt publication keeps writers stopped",
+          async (t) => {
+            const { f, statePath, frozen, stopped, beforeJobs, attempt, assertHeld } =
+              await prepare(t);
+            assert.deepEqual([frozen.api, frozen.worker], [0, 0]);
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...stopped,
+                preflightFault: { target: "migration", mode: "migration-ack-staging" },
+                preflightResults: {
+                  "--apply-for-installation": {
+                    phase: "Succeeded",
+                    log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
+                  },
+                },
+              }),
+            );
+            const failure = await runForFailure(attempt);
+            assert.equal(failure.code, 1);
+            assert.match(
+              failure.stderr,
+              /preflight create acknowledged, but local identity evidence could not be confirmed/i,
+            );
+            const preflight = await assertHeld(1);
+            const jobs = evidenceObject(preflight.jobs, "accepted apply Job");
+            const pods = evidenceObject(preflight.pods, "accepted apply Pod");
+            const [name] = Object.keys(jobs);
+            assert.ok(name);
+            assert.deepEqual(Object.keys(jobs), [name]);
+            const uid = field(field(jobs[name], "metadata"), "uid");
+            assert.ok(typeof uid === "string" && uid.length > 0);
+            assert.deepEqual(
+              evidenceArray(preflight.created, "preflight creations").slice(beforeJobs),
+              [{ kind: "job.batch", name, uid }],
+            );
+            assert.deepEqual(Object.keys(pods), [`${name}-child`]);
+            const child = evidenceObject(pods[`${name}-child`], "original apply Pod");
+            const childMetadata = evidenceObject(child.metadata, "original apply Pod metadata");
+            assert.ok(typeof childMetadata.uid === "string" && childMetadata.uid.length > 0);
+            assert.deepEqual(childMetadata.ownerReferences, [
+              { apiVersion: "batch/v1", kind: "Job", name, uid, controller: true },
+            ]);
+
+            const directory = "migration-deploy-apply";
+            const obstacle = join(directory, ".preflight-migration-identity.json.tmp");
+            assert.equal(await f.readEvidence(obstacle), uid + "\n");
+            assert.equal(
+              await f.readEvidence(join(directory, "preflight-migration-create.err")),
+              "",
+            );
+            assert.equal(
+              existsSync(join(f.evidence, directory, "preflight-migration-identity.json")),
+              false,
+            );
+            const journalPath = `${f.evidence}.migration-state.json`;
+            const journal = await readFile(journalPath, "utf8");
+            const stages = await readMigrationStages(f);
+            assert.deepEqual(Object.keys(stages), ["apply"]);
+            assert.equal(field(stages.apply, "name"), name);
+            assert.equal(field(stages.apply, "state"), "creating");
+            assert.equal(field(stages.apply, "job"), null);
+            const intentPath = join(directory, "migration-intent.json");
+            const intent = await f.readEvidence(intentPath);
+            assert.equal(readJsonObject(intent, "original apply intent").name, name);
+            const manifestPath = join(directory, "preflight-migration-job.json");
+            const manifest = await f.readEvidence(manifestPath);
+
+            await assert.rejects(attempt(), /evidence directory is locked/);
+            const retained = await assertHeld(1);
+            assert.deepEqual(retained.jobs, jobs);
+            assert.deepEqual(retained.pods, pods);
+            assert.equal(await readFile(journalPath, "utf8"), journal);
+            assert.equal(await f.readEvidence(intentPath), intent);
+            assert.equal(await f.readEvidence(manifestPath), manifest);
+            assert.equal(await f.readEvidence(obstacle), uid + "\n");
+            assert.match(failure.stderr, /Both OCC writers \(API and worker\) are stopped/);
+            assert.match(
+              failure.stderr,
+              /preserve the original evidence directory .*sibling migration journal/i,
+            );
+            assert.match(failure.stderr, /keep writers stopped/i);
+            assert.doesNotMatch(failure.stderr, /no OCC writer was stopped/i);
+          },
+        ),
+      );
+
+      runs.push(
+        t.test("recovers unreadable successful Jobs by their original UID", async (t) => {
+          const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
+
+          const failedLogRead = {
+            phase: "Succeeded",
+            logExitCode: 1,
+            logWarning: "log stream interrupted\n",
+          };
+          await writeFile(
+            statePath,
+            JSON.stringify({
+              ...stopped,
+              preflightResults: {
+                "--apply-for-installation": {
+                  ...failedLogRead,
+                  log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
+                },
+                "--require-current-for-installation": {
+                  ...failedLogRead,
+                  log: '{"event":"migration.checked","history":"completed"}\n',
+                },
               },
-            },
-            { code: 1, stderr: /worker Deployment changed/i },
-          ],
-        ] as const) {
-          await restoreWriters("failed", identities);
-          await assert.rejects(f.run(...resume), refusal);
-          assert.deepEqual(await progress(), beforeRetry);
-          assert.deepEqual(await stoppedState(), stoppedRelease);
-          assert.deepEqual(await protectedState(), originalFiles);
-        }
+            }),
+          );
+          const receipts = new Map<string, { job: unknown; pod: unknown }>();
+          for (const [index, stage] of ["apply", "verify"].entries()) {
+            await assert.rejects(attempt(), /cannot read the original migration Pod logs/);
+            const held = await assertHeld(index + 1);
+            const stages = await readMigrationStages(f);
+            assert.equal(Object.keys(stages).length, index + 1);
+            const recorded = evidenceObject(stages[stage], `${stage} journal entry`);
+            assert.equal(recorded.state, "creating");
+            assert.equal(recorded.history, null);
+            const jobs = Object.values(evidenceObject(held.jobs, "retained Jobs"));
+            assert.equal(jobs.length, 1);
+            const pods = Object.entries(evidenceObject(held.pods, "retained Pods"));
+            const [onlyPod] = pods;
+            assert.ok(pods.length === 1 && onlyPod);
+            const [podName, pod] = onlyPod;
+            assert.equal(field(pod, "phase"), "Succeeded");
+            const attemptPath = `migration-deploy-${stage}`;
+            const jobReceipt = await readEvidenceObject(
+              f,
+              `${attemptPath}/preflight-migration-identity.json`,
+            );
+            const podReceipt = await readEvidenceObject(
+              f,
+              `${attemptPath}/preflight-migration-pod-identity.json`,
+            );
+            assert.equal(jobReceipt.uid, field(field(jobs[0], "metadata"), "uid"));
+            assert.equal(podReceipt.uid, field(field(pod, "metadata"), "uid"));
+            assert.equal(podReceipt.name, podName);
+            assert.match(
+              await f.readEvidence(`${attemptPath}/preflight-migration-logs.err`),
+              /log stream interrupted/,
+            );
+            assert.equal(
+              existsSync(join(f.evidence, attemptPath, "preflight-migration.log")),
+              false,
+            );
+            await assert.rejects(
+              f.run("--resume", "--migration-history-checked"),
+              /evidence directory is locked/,
+            );
+            receipts.set(stage, { job: jobReceipt, pod: podReceipt });
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...(await f.state()),
+                preflight: {
+                  ...held,
+                  pods: { [podName]: { ...evidenceObject(pod, "original Pod"), logExitCode: 0 } },
+                },
+              }),
+            );
+            // The original Job and Pod are terminal, their UIDs still match, and
+            // the fixture restored log access for that same Pod.
+            await clearSettledMigrationLock(f);
+          }
+          await attempt();
+          const cleaned = await assertHeld(2);
+          assert.deepEqual(cleaned.jobs, {});
+          assert.deepEqual(cleaned.pods, {});
+          const stages = await readMigrationStages(f);
+          assert.deepEqual(Object.keys(stages).sort(), ["apply", "verify"]);
+          for (const [stage, expected] of receipts) {
+            const completed = evidenceObject(stages[stage], `${stage} journal entry`);
+            assert.equal(completed.state, "cleaned");
+            assert.deepEqual({ job: completed.job, pod: completed.pod }, expected);
+          }
+          assert.equal(field(stages.verify, "history"), "completed");
+        }),
+      );
 
-        // Let the next resume pass startup preflight and read the drained Pods
-        // before the API Deployment rolls to a new generation.
-        await restoreWriters("deployed");
-        const kubectl = join(f.directory, "bin", "kubectl");
-        const marker = join(f.directory, "changed-api-generation");
-        const passed = (await readdir(f.evidence)).filter(
-          (name) =>
-            name.startsWith("upgrade-preflight-resume.") &&
-            existsSync(join(f.evidence, name, "startup-preflight-passed")),
-        ).length;
-        await rename(kubectl, `${kubectl}.fixture`);
-        await writeFile(
-          kubectl,
-          `#!/bin/bash
+      runs.push(
+        t.test(
+          "verification rejects pending history, retries only verification, and resumes",
+          async (t) => {
+            const {
+              f,
+              statePath,
+              stopped,
+              databaseSecretName,
+              databaseSecret,
+              migrationSecrets,
+              attempt,
+              assertHeld,
+            } = await prepare(t);
+
+            // The first Job's classification describes pre-apply history. Only
+            // the verification Job may authorize the later Helm phase.
+            const applyResult = {
+              phase: "Succeeded",
+              log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
+            };
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...stopped,
+                preflightResults: {
+                  "--apply-for-installation": applyResult,
+                  "--require-current-for-installation": {
+                    phase: "Failed",
+                    log: '{"event":"migration.failed","code":"MIGRATION_HISTORY_PENDING"}\n',
+                  },
+                },
+              }),
+            );
+            await assert.rejects(attempt(), /verification Job did not report completed history/);
+            const apply = await readEvidenceObject(
+              f,
+              "migration-deploy-apply/preflight-migration-job.json",
+            );
+            const verify = await readEvidenceObject(
+              f,
+              "migration-deploy-verify/preflight-migration-job.json",
+            );
+            assert.deepEqual(
+              podContainers(jobTemplate(evidenceObject(apply.spec, "apply Job")).spec)[0]?.args,
+              [...selectedImageMigrationEntry, "--apply-for-installation", "ins_test"],
+            );
+            assert.deepEqual(
+              podContainers(jobTemplate(evidenceObject(verify.spec, "verify Job")).spec)[0]?.args,
+              [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
+            );
+            assert.deepEqual((await assertHeld(2)).jobs, {});
+            const stages = await readMigrationStages(f);
+            assert.equal(field(stages.apply, "history"), "preAuthenticationStates");
+            assert.equal(field(stages.verify, "history"), "verificationFailed");
+            await assert.rejects(
+              f.run("--resume", "--migration-history-checked"),
+              /Job outcomes or cleanup are unresolved/,
+            );
+            await assertHeld(2);
+            const failed = await f.state();
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...failed,
+                preflightResults: {
+                  "--require-current-for-installation": {
+                    phase: "Succeeded",
+                    log: '{"event":"migration.checked","history":"completed"}\n',
+                  },
+                },
+              }),
+            );
+            await attempt();
+            assert.deepEqual((await assertHeld(3)).jobs, {});
+            const retried = await readEvidenceObject(
+              f,
+              "migration-deploy-verify-2/preflight-migration-job.json",
+            );
+            assert.notEqual(field(retried.metadata, "name"), field(verify.metadata, "name"));
+            assert.deepEqual(
+              podContainers(jobTemplate(evidenceObject(retried.spec, "retry Job")).spec)[0]?.args,
+              [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
+            );
+
+            // The migrator can now reach an older copy of the same Installation.
+            // Its pending history contradicts the successful verification on disk.
+            const resume = ["--resume", "--migration-history-checked"];
+            const values = join(f.directory, "values.json");
+            const originalValues = await stat(values);
+            const journal = f.evidence + ".migration-state.json";
+            const verified = await readFile(journal);
+            await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+            const held = await f.state();
+            assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+            assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+            assert.equal((await stat(values)).ino, originalValues.ino);
+            assert.deepEqual(held.secret, stopped.secret);
+            assert.deepEqual(await readFile(journal), verified);
+
+            // Resume the same attempt once the database reports the completed history.
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...held,
+                preflightResults: {
+                  "--check-for-installation": {
+                    phase: "Succeeded",
+                    log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+                  },
+                },
+              }),
+            );
+            const created = async () =>
+              list(requireRecoveryPreflight(await f.state()).created, "preflight creations").length;
+            const beforeRejection = await created();
+            await runWithInjectedFault(f, "reject-helm-submission", ...resume);
+            const rejected = await f.state();
+            assert.equal(rejected.helmSubmissions, 1);
+            const resumeCreations = (await created()) - beforeRejection;
+            assert.ok(resumeCreations > 0);
+            assert.equal(existsSync(join(f.evidence, "helm-started")), true);
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...rejected,
+                preflight: {
+                  ...requireRecoveryPreflight(rejected),
+                  secrets: {
+                    ...migrationSecrets,
+                    [databaseSecretName]: {
+                      metadata: { ...databaseSecret.metadata, resourceVersion: "2" },
+                    },
+                  },
+                },
+              }),
+            );
+            await assert.rejects(f.run(...resume), /migrator or database CA Secret changed/);
+            assert.equal((await f.state()).helmSubmissions, 1);
+
+            const writers = evidenceObject(
+              rejected.deploymentIdentities,
+              "stopped writer Deployment identities",
+            );
+            const api = evidenceObject(writers.api, "stopped API Deployment identity");
+            const worker = evidenceObject(writers.worker, "stopped worker Deployment identity");
+            const handoff = await readEvidenceObject(f, "database-migration-handoff.json");
+            const generation = field(handoff.api, "generation");
+            const workerGeneration = field(handoff.worker, "generation");
+            assert.ok(typeof generation === "number" && typeof workerGeneration === "number");
+            const restoreWriters = async (status: string, identities = writers) => {
+              const state = await f.state();
+              await writeFile(
+                statePath,
+                JSON.stringify({
+                  ...state,
+                  helmStatus: status,
+                  preflight: { ...requireRecoveryPreflight(state), secrets: migrationSecrets },
+                  deploymentIdentities: identities,
+                }),
+              );
+            };
+            const stoppedState = async () => {
+              const { version, helmSubmissions, dispatches, api, worker } = await f.state();
+              return {
+                version,
+                helmSubmissions,
+                dispatches,
+                api,
+                worker,
+                events: await f.events(),
+              };
+            };
+            const protectedState = async () =>
+              Promise.all(
+                [
+                  join(f.directory, "values.json"),
+                  join(f.directory, "installation.json"),
+                  join(f.evidence, "helm-started"),
+                  join(f.evidence, "database-migration-handoff.json"),
+                  `${f.evidence}.migration-state.json`,
+                ].map(async (path) => ({
+                  digest: createHash("sha256")
+                    .update(await readFile(path))
+                    .digest("hex"),
+                  inode: (await stat(path)).ino,
+                })),
+              );
+            const progress = async () => ({
+              attempts: (await readdir(join(f.evidence, "helm-attempts"))).length,
+              preflights: (await readdir(f.evidence)).filter((name) =>
+                name.startsWith("upgrade-preflight-resume."),
+              ).length,
+              created: await created(),
+            });
+
+            // A rejected Helm submission can leave the same revision failed. A
+            // replacement API Deployment must refuse before allocating another attempt.
+            const stoppedRelease = await stoppedState();
+            const originalFiles = await protectedState();
+            const beforeRetry = await progress();
+            const apiChanged = { code: 1, stderr: /api Deployment changed/i };
+            for (const [identities, refusal] of [
+              [{ ...writers, api: { ...api, uid: "replacement-api" } }, apiChanged],
+              [
+                {
+                  ...writers,
+                  worker: {
+                    ...worker,
+                    generation: workerGeneration + 1,
+                    resourceVersion: String(Number(worker.resourceVersion) + 1),
+                  },
+                },
+                { code: 1, stderr: /worker Deployment changed/i },
+              ],
+            ] as const) {
+              await restoreWriters("failed", identities);
+              await assert.rejects(f.run(...resume), refusal);
+              assert.deepEqual(await progress(), beforeRetry);
+              assert.deepEqual(await stoppedState(), stoppedRelease);
+              assert.deepEqual(await protectedState(), originalFiles);
+            }
+
+            // Let the next resume pass startup preflight and read the drained Pods
+            // before the API Deployment rolls to a new generation.
+            await restoreWriters("deployed");
+            const kubectl = join(f.directory, "bin", "kubectl");
+            const marker = join(f.directory, "changed-api-generation");
+            const passed = (await readdir(f.evidence)).filter(
+              (name) =>
+                name.startsWith("upgrade-preflight-resume.") &&
+                existsSync(join(f.evidence, name, "startup-preflight-passed")),
+            ).length;
+            await rename(kubectl, `${kubectl}.fixture`);
+            await writeFile(
+              kubectl,
+              `#!/bin/bash
 set -eu
 root=\${0%/bin/kubectl}
 case " $* " in
@@ -1429,220 +1469,232 @@ case " $* " in
 esac
 exec "$0.fixture" "$@"
 `,
-          { mode: 0o700 },
-        );
-        await assert.rejects(f.run(...resume), apiChanged);
-        assert.ok(existsSync(marker), "expected the generation change after writer drain");
-        assert.deepEqual(await progress(), {
-          attempts: beforeRetry.attempts + 1,
-          preflights: beforeRetry.preflights + 1,
-          created: beforeRetry.created + resumeCreations,
-        });
-        assert.deepEqual(await stoppedState(), stoppedRelease);
-        assert.deepEqual(await protectedState(), originalFiles);
+              { mode: 0o700 },
+            );
+            await assert.rejects(f.run(...resume), apiChanged);
+            assert.ok(existsSync(marker), "expected the generation change after writer drain");
+            assert.deepEqual(await progress(), {
+              attempts: beforeRetry.attempts + 1,
+              preflights: beforeRetry.preflights + 1,
+              created: beforeRetry.created + resumeCreations,
+            });
+            assert.deepEqual(await stoppedState(), stoppedRelease);
+            assert.deepEqual(await protectedState(), originalFiles);
 
-        // Retry with the original handoff. Losing Helm's success response must
-        // not replay the accepted submission or the migration Jobs.
-        await restoreWriters("failed");
-        await runWithInjectedFault(f, "lost-helm-response", ...resume);
-        const accepted = await f.state();
-        assert.equal(accepted.helmSubmissions, 2);
-        assert.equal(accepted.version, Number(rejected.version) + 1);
-        const acceptedProgress = await progress();
-        const acceptedFiles = await protectedState();
-        await restoreWriters("deployed", {
-          ...writers,
-          api: {
-            ...api,
-            generation: generation + 1,
-            resourceVersion: String(Number(api.resourceVersion) + 1),
-          },
-        });
-        await f.run("--resume");
-        assert.deepEqual(await progress(), acceptedProgress);
-        assert.deepEqual(await protectedState(), acceptedFiles);
-        assert.deepEqual(await stoppedState(), {
-          ...stoppedRelease,
-          version: accepted.version,
-          helmSubmissions: 2,
-          api: 1,
-          worker: 1,
-          events: [...stoppedRelease.events, "migration"],
-        });
-        assert.deepEqual(acceptedFiles.at(-1), originalFiles.at(-1));
-      },
-    );
-
-    const busy = '{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n';
-    const completed = '{"event":"migration.completed","history":"completed"}\n';
-    for (const [name, phase, log] of [
-      ["busy migration names the lock while keeping the original Job", "Failed", busy],
-      [
-        "a check result alongside completion holds the original apply Job",
-        "Succeeded",
-        completed + '{"event":"migration.checked","history":"providerCompleted"}\n',
-      ],
-      ["conflicting apply receipts hold a successful Job", "Succeeded", completed + busy],
-      ["conflicting apply receipts do not diagnose a lock", "Failed", busy + completed],
-    ] as const) {
-      await t.test(name, async (t) => {
-        const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
-        const marker = "private-job-marker";
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...stopped,
-            preflightResults: {
-              "--apply-for-installation": {
-                phase,
-                log: marker + "\n" + log,
+            // Retry with the original handoff. Losing Helm's success response must
+            // not replay the accepted submission or the migration Jobs.
+            await restoreWriters("failed");
+            await runWithInjectedFault(f, "lost-helm-response", ...resume);
+            const accepted = await f.state();
+            assert.equal(accepted.helmSubmissions, 2);
+            assert.equal(accepted.version, Number(rejected.version) + 1);
+            const acceptedProgress = await progress();
+            const acceptedFiles = await protectedState();
+            await restoreWriters("deployed", {
+              ...writers,
+              api: {
+                ...api,
+                generation: generation + 1,
+                resourceVersion: String(Number(api.resourceVersion) + 1),
               },
-            },
+            });
+            await f.run("--resume");
+            assert.deepEqual(await progress(), acceptedProgress);
+            assert.deepEqual(await protectedState(), acceptedFiles);
+            assert.deepEqual(await stoppedState(), {
+              ...stoppedRelease,
+              version: accepted.version,
+              helmSubmissions: 2,
+              api: 1,
+              worker: 1,
+              events: [...stoppedRelease.events, "migration"],
+            });
+            assert.deepEqual(acceptedFiles.at(-1), originalFiles.at(-1));
+          },
+        ),
+      );
+
+      const busy = '{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n';
+      const completed = '{"event":"migration.completed","history":"completed"}\n';
+      for (const [name, phase, log] of [
+        ["busy migration names the lock while keeping the original Job", "Failed", busy],
+        [
+          "a check result alongside completion holds the original apply Job",
+          "Succeeded",
+          completed + '{"event":"migration.checked","history":"providerCompleted"}\n',
+        ],
+        ["conflicting apply receipts hold a successful Job", "Succeeded", completed + busy],
+        ["conflicting apply receipts do not diagnose a lock", "Failed", busy + completed],
+      ] as const) {
+        runs.push(
+          t.test(name, async (t) => {
+            const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
+            const marker = "private-job-marker";
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...stopped,
+                preflightResults: {
+                  "--apply-for-installation": {
+                    phase,
+                    log: marker + "\n" + log,
+                  },
+                },
+              }),
+            );
+            await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
+              const message = error.stderr ?? "";
+              assert.equal(message.includes("MIGRATION_DATABASE_BUSY"), log === busy);
+              assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
+              assert.match(message, /Do not replay the Job/);
+              assert.equal(message.includes(marker), false);
+              return true;
+            });
+            assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
+            await assert.rejects(attempt(), /evidence directory is locked/);
+            await assertHeld(1);
           }),
         );
-        await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
-          const message = error.stderr ?? "";
-          assert.equal(message.includes("MIGRATION_DATABASE_BUSY"), log === busy);
-          assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
-          assert.match(message, /Do not replay the Job/);
-          assert.equal(message.includes(marker), false);
-          return true;
-        });
-        assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
-        await assert.rejects(attempt(), /evidence directory is locked/);
-        await assertHeld(1);
-      });
-    }
+      }
 
-    await t.test("an older candidate rejecting guarded apply never advances", async (t) => {
-      const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
+      runs.push(
+        t.test("an older candidate rejecting guarded apply never advances", async (t) => {
+          const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
 
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          ...stopped,
-          preflightResults: {
-            "--apply-for-installation": {
-              phase: "Failed",
-              log: '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n',
-            },
-          },
-        }),
-      );
-      await assert.rejects(attempt(), /apply Job did not succeed with a valid migration result/);
-      const retained = await assertHeld(1);
-      assert.equal(Object.keys(evidenceObject(retained.jobs, "retained apply Job")).length, 1);
-      const apply = await readEvidenceObject(
-        f,
-        "migration-deploy-apply/preflight-migration-job.json",
-      );
-      assert.deepEqual(
-        podContainers(jobTemplate(evidenceObject(apply.spec, "apply Job")).spec)[0]?.args,
-        [...selectedImageMigrationEntry, "--apply-for-installation", "ins_test"],
-      );
-      const stages = await readMigrationStages(f);
-      assert.deepEqual(Object.keys(stages), ["apply"]);
-      assert.equal(field(stages.apply, "state"), "creating");
-      assert.equal(field(stages.apply, "history"), null);
-      await assert.rejects(attempt(), /evidence directory is locked/);
-      await assertHeld(1);
-    });
-
-    await t.test(
-      "credential rotation refuses verification after apply cleanup starts",
-      async (t) => {
-        const prepared = await prepare(t);
-        const {
-          f,
-          statePath,
-          databaseSecretName,
-          databaseSecret,
-          migrationSecrets,
-          attempt,
-          assertHeld,
-        } = prepared;
-        const { known, preflight } = await stopAtApplyCleanup(prepared);
-        // Independently settle the original Job and Pod, then rotate the credential.
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...known,
-            preflightFault: null,
-            preflight: {
-              ...preflight,
-              jobs: {},
-              pods: {},
-              secrets: {
-                ...migrationSecrets,
-                [databaseSecretName]: {
-                  metadata: { ...databaseSecret.metadata, resourceVersion: "2" },
+          await writeFile(
+            statePath,
+            JSON.stringify({
+              ...stopped,
+              preflightResults: {
+                "--apply-for-installation": {
+                  phase: "Failed",
+                  log: '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n',
                 },
               },
-            },
-          }),
-        );
-        await clearSettledMigrationLock(f);
-        await assert.rejects(attempt(), /migrator or database CA Secret changed/);
-        await assertHeld(1);
-      },
-    );
+            }),
+          );
+          await assert.rejects(
+            attempt(),
+            /apply Job did not succeed with a valid migration result/,
+          );
+          const retained = await assertHeld(1);
+          assert.equal(Object.keys(evidenceObject(retained.jobs, "retained apply Job")).length, 1);
+          const apply = await readEvidenceObject(
+            f,
+            "migration-deploy-apply/preflight-migration-job.json",
+          );
+          assert.deepEqual(
+            podContainers(jobTemplate(evidenceObject(apply.spec, "apply Job")).spec)[0]?.args,
+            [...selectedImageMigrationEntry, "--apply-for-installation", "ins_test"],
+          );
+          const stages = await readMigrationStages(f);
+          assert.deepEqual(Object.keys(stages), ["apply"]);
+          assert.equal(field(stages.apply, "state"), "creating");
+          assert.equal(field(stages.apply, "history"), null);
+          await assert.rejects(attempt(), /evidence directory is locked/);
+          await assertHeld(1);
+        }),
+      );
 
-    await t.test(
-      "cleaning-state recovery observes the original Job and Pod without deleting them again",
-      async (t) => {
-        const prepared = await prepare(t);
-        const { f, statePath, migrationSecrets, attempt, assertHeld } = prepared;
-        const { known, preflight, job, pod } = await stopAtApplyCleanup(prepared);
-        const originalResource = `job.batch/${job.name}`;
-        const beforeCleanup = await readDeleteRequests(f);
-        const originalDelete = {
-          resource: originalResource,
-          uid: job.uid,
-          propagationPolicy: "Foreground",
-        };
-        assert.deepEqual(
-          beforeCleanup.filter(({ resource }) => resource === originalResource),
-          [originalDelete],
-        );
-        const credentials = await f.readEvidence("migration-secret-identities.json");
-        assert.deepEqual(preflight.secrets, migrationSecrets);
-        // An independent actor settled the original objects after the prior process exited.
-        // Recovery may now verify the database, but must not replay DELETE for either object.
-        await writeFile(
-          statePath,
-          JSON.stringify({
-            ...known,
-            preflightFault: null,
-            preflight: { ...preflight, jobs: {}, pods: {} },
-          }),
-        );
-        await clearSettledMigrationLock(f);
-        await attempt();
-        const cleaned = await assertHeld(2);
-        assert.deepEqual(cleaned.jobs, {});
-        assert.deepEqual(cleaned.pods, {});
-        assert.deepEqual(cleaned.secrets, migrationSecrets);
-        assert.equal(await f.readEvidence("migration-secret-identities.json"), credentials);
+      runs.push(
+        t.test("credential rotation refuses verification after apply cleanup starts", async (t) => {
+          const prepared = await prepare(t);
+          const {
+            f,
+            statePath,
+            databaseSecretName,
+            databaseSecret,
+            migrationSecrets,
+            attempt,
+            assertHeld,
+          } = prepared;
+          const { known, preflight } = await stopAtApplyCleanup(prepared);
+          // Independently settle the original Job and Pod, then rotate the credential.
+          await writeFile(
+            statePath,
+            JSON.stringify({
+              ...known,
+              preflightFault: null,
+              preflight: {
+                ...preflight,
+                jobs: {},
+                pods: {},
+                secrets: {
+                  ...migrationSecrets,
+                  [databaseSecretName]: {
+                    metadata: { ...databaseSecret.metadata, resourceVersion: "2" },
+                  },
+                },
+              },
+            }),
+          );
+          await clearSettledMigrationLock(f);
+          await assert.rejects(attempt(), /migrator or database CA Secret changed/);
+          await assertHeld(1);
+        }),
+      );
 
-        const stages = await readMigrationStages(f);
-        assert.deepEqual(Object.keys(stages).sort(), ["apply", "verify"]);
-        assert.equal(field(stages.apply, "state"), "cleaned");
-        assert.deepEqual(field(stages.apply, "job"), job);
-        assert.deepEqual(field(stages.apply, "pod"), pod);
-        assert.equal(field(stages.verify, "state"), "cleaned");
-        assert.equal(field(stages.verify, "history"), "completed");
-        const verify = evidenceObject(field(stages.verify, "job"), "verification Job receipt");
-        assert.notEqual(verify.uid, job.uid);
-        assert.deepEqual((await readDeleteRequests(f)).slice(beforeCleanup.length), [
-          {
-            resource: `job.batch/${verify.name}`,
-            uid: verify.uid,
-            propagationPolicy: "Foreground",
+      runs.push(
+        t.test(
+          "cleaning-state recovery observes the original Job and Pod without deleting them again",
+          async (t) => {
+            const prepared = await prepare(t);
+            const { f, statePath, migrationSecrets, attempt, assertHeld } = prepared;
+            const { known, preflight, job, pod } = await stopAtApplyCleanup(prepared);
+            const originalResource = `job.batch/${job.name}`;
+            const beforeCleanup = await readDeleteRequests(f);
+            const originalDelete = {
+              resource: originalResource,
+              uid: job.uid,
+              propagationPolicy: "Foreground",
+            };
+            assert.deepEqual(
+              beforeCleanup.filter(({ resource }) => resource === originalResource),
+              [originalDelete],
+            );
+            const credentials = await f.readEvidence("migration-secret-identities.json");
+            assert.deepEqual(preflight.secrets, migrationSecrets);
+            // An independent actor settled the original objects after the prior process exited.
+            // Recovery may now verify the database, but must not replay DELETE for either object.
+            await writeFile(
+              statePath,
+              JSON.stringify({
+                ...known,
+                preflightFault: null,
+                preflight: { ...preflight, jobs: {}, pods: {} },
+              }),
+            );
+            await clearSettledMigrationLock(f);
+            await attempt();
+            const cleaned = await assertHeld(2);
+            assert.deepEqual(cleaned.jobs, {});
+            assert.deepEqual(cleaned.pods, {});
+            assert.deepEqual(cleaned.secrets, migrationSecrets);
+            assert.equal(await f.readEvidence("migration-secret-identities.json"), credentials);
+
+            const stages = await readMigrationStages(f);
+            assert.deepEqual(Object.keys(stages).sort(), ["apply", "verify"]);
+            assert.equal(field(stages.apply, "state"), "cleaned");
+            assert.deepEqual(field(stages.apply, "job"), job);
+            assert.deepEqual(field(stages.apply, "pod"), pod);
+            assert.equal(field(stages.verify, "state"), "cleaned");
+            assert.equal(field(stages.verify, "history"), "completed");
+            const verify = evidenceObject(field(stages.verify, "job"), "verification Job receipt");
+            assert.notEqual(verify.uid, job.uid);
+            assert.deepEqual((await readDeleteRequests(f)).slice(beforeCleanup.length), [
+              {
+                resource: `job.batch/${verify.name}`,
+                uid: verify.uid,
+                propagationPolicy: "Foreground",
+              },
+            ]);
           },
-        ]);
-      },
-    );
-  });
+        ),
+      );
+
+      await Promise.all(runs);
+    },
+  );
 
   test("upgrade startup checks both writers for direct access and shared public routing", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
@@ -3894,6 +3946,10 @@ exec "$0.fixture" "$@"
           assert.match(
             failure.stderr,
             /Stop affected Agents and settle their pending legacy Proxy work on the installed controller/,
+          );
+          assert.match(
+            failure.stderr,
+            /protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
           );
           assert.match(failure.stderr, /No Agent or OCC writer was stopped/);
           assert.deepEqual(f.stopRequests, []);

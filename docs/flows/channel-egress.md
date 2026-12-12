@@ -191,6 +191,7 @@ the script confirms the Agent is stopped and rechecks override retention.
 It records `sending` before invoking Deploy with `--retain-harness-overrides`.
 The CLI rereads the original revision and submits its requested overrides
 with the current draft. Empty overrides select current Installation defaults.
+If Deploy cannot write the fallback notice to stderr, it stops before submission.
 Even a failed second read leaves `sending`. [Reconcile the journal](../guides/deploy/one-off-upgrades.md#recover-and-verify)
 before resuming. Never replay an uncertain request. The script waits for each
 accepted deployment and verifies the new revision.

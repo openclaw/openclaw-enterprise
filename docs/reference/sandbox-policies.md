@@ -57,22 +57,16 @@ repository grants, GET returns the saved policy with `protectedExecution`,
 authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
-The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
-`host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
-access; the ceiling grants no access. An absent or empty ceiling delegates no
-additions. A changed ceiling governs future admission and pending application;
-it does not revoke already running access automatically.
+## Installation ceiling
 
-```yaml
-sandboxNetworkPolicyCeiling:
-  - id: approved-service
-    binary: /usr/bin/python3.11
-    host: service.example.com
-    ports:
-      - from: 443
-        to: 443
-```
+The separate field
+`sandboxNetworkPolicyDefaults` selects optional Driver rules, such as
+[public Git reads](repository-credentials/public-git-reads.md).
+
+The [persisted Installation ceiling](settings/installation-network-policy-ceiling.md)
+bounds future network additions and pending applications. Startup seeds absent
+state once; Installation administrators manage saved rules through Settings or
+the owner API. It grants no access and does not revoke running access.
 
 The complete requested scope must fit the ceiling. An addition's `binary` must
 equal the ceiling entry's text: a symlink or alternate interpreter path is a
@@ -105,7 +99,8 @@ the same host. A saved wildcard addition that covers the host on port 443 blocks
 make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
 emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
 `repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
-for a direct host keeps working and can be removed. The OpenShell compile accepts
+for a direct host keeps working and can be removed. A Template destination on `github.com:443`
+conflicts with [public Git reads](repository-credentials/public-git-reads.md#conflicts-with-agent-access). The OpenShell compile accepts
 `binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
 routes with it. OCC does not check a Template host against the
 Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
@@ -185,6 +180,10 @@ role `admin` for `UpdateConfig`. Recommendations through `GetDraftPolicy` need
 on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
+
+Repository grants govern managed access. OpenShell and eligible Strands Box
+Sandboxes separately allow [public Git reads](repository-credentials/public-git-reads.md)
+by default.
 
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
 omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. Keep the Sandbox network ceiling.
