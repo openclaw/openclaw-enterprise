@@ -76,6 +76,8 @@ endpoints.
 ### 2. Mark the active version in version history
 
 Version history pages hold summaries, newest first (`--limit`, `--cursor`).
+The CLI rejects an empty `--cursor` before it sends a request. If you omit
+`--cursor`, the CLI requests the first page.
 `revisionSummaryFromRow` in `packages/occ/src/state/postgres-state.ts` keeps the
 recorded Harness identity, version and mode. It includes overrides and resolved
 configuration only when they were recorded, without inventing defaults. Summaries
@@ -85,7 +87,8 @@ missing; it does not expose the incomplete saved payload.
 `packages/occ/src/agent-queries.ts:listRevisions` adds each version's
 `deploymentStatus` and `deploymentErrorCode` from its deployment work record in
 the same read, so a version or Agent with unreadable saved settings keeps its
-status. A version without a deployment work record has `null` for both.
+status. It reads the work records for a page in one `findWorkByKeys` query. A
+version without a deployment work record has `null` for both.
 
 `internal/occcli/cli.go:describeAgentRevisions` reads the Agent to determine its
 selected version, clones each summary, and sets its `active` marker. It keeps

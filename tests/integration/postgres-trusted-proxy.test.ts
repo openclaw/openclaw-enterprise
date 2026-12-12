@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
-import { clientAddressConfiguration } from "../../apps/controller/src/auth/index.ts";
+import {
+  clientAddressConfiguration,
+  humanLoginConfiguration,
+} from "../../apps/controller/src/auth/index.ts";
 import { resolveApprovedProductionHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
@@ -12,9 +15,12 @@ import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import {
   injectLocalhost,
+  parseAuthResponse,
+  record,
   text,
   type Credentials,
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
+import { fixtureOidcIssuer } from "../helpers/production-sign-in.mjs";
 
 test(
   "sign-in admission keys on the client behind a trusted ingress and ignores other peers' headers",
@@ -62,12 +68,18 @@ test(
       state,
       iamDriver,
       clientAddress,
-      google: {
-        clientId: "proxy-test-client",
-        clientSecret: "proxy-test-secret",
-        allowedDomains: [],
-        recoveryUserId,
-      },
+      ...humanLoginConfiguration({
+        OCC_AUTH_RECOVERY_USER_ID: recoveryUserId,
+        OCC_AUTH_GOOGLE_CLIENT_ID: "proxy-test-client",
+        OCC_AUTH_GOOGLE_CLIENT_SECRET: "proxy-test-secret",
+        OCC_AUTH_OIDC_PROVIDERS: "corp",
+        OCC_AUTH_OIDC_CORP_ISSUER: fixtureOidcIssuer.issuer,
+        OCC_AUTH_OIDC_CORP_AUTHORIZATION_URL: fixtureOidcIssuer.authorizationUrl,
+        OCC_AUTH_OIDC_CORP_TOKEN_URL: fixtureOidcIssuer.tokenUrl,
+        OCC_AUTH_OIDC_CORP_JWKS_URL: fixtureOidcIssuer.jwksUrl,
+        OCC_AUTH_OIDC_CORP_CLIENT_ID: "proxy-oidc-client",
+        OCC_AUTH_OIDC_CORP_CLIENT_SECRET: "proxy-oidc-secret",
+      }),
     });
     // Real production auth, State, IAM and Fastify admission; no Controller routes are used.
     const app = createFastifyApp({
@@ -109,6 +121,32 @@ test(
         assert.equal((await guess(ingress, { "x-forwarded-for": "5.6.7.8" }, 21)).statusCode, 401);
       },
     );
+
+    await t.test("Google and named OIDC share each client's start and result limits", async () => {
+      const client = "198.51.100.40";
+      const other = "198.51.100.41";
+      for (const step of ["start", "result"]) {
+        // A valid result body without a receipt reaches admission, then fails authentication.
+        const admittedStatus = step === "start" ? 200 : 401;
+        const post = (provider: string, address: string) =>
+          injectLocalhost(app, "POST", `/api/auth/providers/${provider}/${step}`, {
+            remoteAddress: ingress,
+            headers: { origin, "x-forwarded-for": address },
+            body: step === "result" ? { attemptId: "a".repeat(43) } : undefined,
+          });
+        for (let index = 0; index < 30; index += 1) {
+          assert.equal((await post("google", client)).statusCode, admittedStatus);
+        }
+        for (const provider of ["oidc/corp", "google"]) {
+          const limited = await post(provider, client);
+          assert.equal(limited.statusCode, 429, `${provider} ${step}`);
+          const body = record(parseAuthResponse("Rate limit", limited));
+          assert.equal(record(body.error).code, "RATE_LIMITED");
+          assert.ok(text(record(body.meta).requestId));
+        }
+        assert.equal((await post("oidc/corp", other)).statusCode, admittedStatus);
+      }
+    });
 
     await t.test("an untrusted peer cannot choose its client address", async () => {
       for (let index = 0; index < 20; index += 1) {

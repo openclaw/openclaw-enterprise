@@ -47,13 +47,13 @@ Verify access to a password recovery administrator before making changes. Config
 the API otherwise sees a shared proxy address, so sign-in admission limits use the
 intended client address.
 
-The following route assumes a Keycloak HTTPS endpoint with a publicly trusted
-certificate. OCE requires:
+The production example uses one Keycloak host with a publicly trusted certificate.
 
-- **One HTTPS host on port 443:** the issuer, authorization, token and JWKS URLs
-  use the same DNS host. Write the issuer without a port; the authorization, token
-  and JWKS URLs may explicitly include `:443`. Browsers reach and trust the
-  authorization endpoint; the API must reach and trust the token and JWKS endpoints.
+- **HTTPS on port 443.** The issuer, authorization, token and JWKS URLs can use
+  different DNS hosts. Write the issuer without a port. The other three URLs can
+  include `:443`. Browsers must reach and trust the authorization endpoint.
+  The API must reach and trust the token and JWKS endpoints. These can use private
+  DNS names for the same realm. See [OIDC controller settings](../../reference/settings/oidc.md).
 - **A stable issuer:** configure Keycloak's fixed hostname, for example
   `https://sso.example.com` or `https://sso.example.com/auth` for a context path.
   The discovery document's issuer, such as
@@ -70,11 +70,8 @@ For a private CA, set `auth.oidc.caSecretName` and `auth.oidc.caSecretKey`; see
 the Keycloak root with any selected Gateway CA for the API only. Do not set
 `NODE_EXTRA_CA_CERTS` separately.
 
-The chart's OIDC NetworkPolicy permits API egress on TCP 443. For an in-cluster
-Keycloak endpoint behind a Service with a non-443 `targetPort`, add a separate
-[egress policy](oidc-sign-in.md#configure-the-chart) for the destination Pod port;
-`auth.oidc.egressCidrs` alone cannot change that port. Verify the selected topology
-and policy in your deployment.
+The API has unrestricted control-plane egress. Verify the Keycloak endpoint's
+DNS, route, TLS trust, and destination-side ingress in the selected topology.
 
 ## Create the OCE client
 
@@ -144,8 +141,9 @@ helm template oce deploy/helm/openclaw-enterprise --namespace openclaw-system \
 ```
 
 Copy the JSON to a protected operator input file and replace every site value.
-Copy the issuer and endpoints from Keycloak's discovery document; OCE does not
-fetch it. The JSON stores Secret names and keys, never credentials. Keep the rendered
+Copy the issuer and endpoints from Keycloak's discovery document. If you use
+private token or JWKS endpoints, enter those URLs instead. OCE does not fetch the
+discovery document. The JSON stores Secret names and keys, never credentials. Keep the rendered
 `values.yaml`, `installation.yaml`, and checksum together. Review the
 preflight prerequisites, including the
 actual ingress proxy CIDRs, database CA, storage class, DNS, and routing.
@@ -250,25 +248,28 @@ schema history, catalog or grants, including unexpected ownership or CREATE
 grants on `occ` or `drizzle`; PostgreSQL before 17 is refused. It does not
 apply SQL.
 
-After the last selected-image command, remove the staged public CA copy with
+After the check, remove the staged CA copy with
 `rm -- "$MIGRATION_CA_DIR/ca.pem"` and `rmdir -- "$MIGRATION_CA_DIR"`.
-The operator-host CA copy serves only the read-only rehearsal. The maintenance
-Jobs use the chart's migrator Secret and any referenced database CA Secret.
+The Jobs use the chart's migrator Secret and any database CA Secret.
 
-By default, the existing upgrade workflow owns shutdown and the Helm hook applies
-migrations.
+By default, the upgrade stops the writers and the Helm hook applies migrations.
 
-For an explicitly separate database deployment, first select
-`database.upgradeMigration: separate` in the reviewed candidate values through
-the advanced chart path and retain the original upgrade evidence. After the
-helper exits 3 with both writers stopped, follow the
-[guarded migration application and verification](separate-database-upgrade.md#apply-and-verify-the-prepared-migration)
-with the original evidence directory. The Jobs check the saved Installation ID
-before applying SQL and when verifying completed history. After verification and
-confirmed Job and Pod cleanup, resume once through the original entry point
-with the original evidence directory and candidate options. For script syntax,
-consult only [step 3](separate-database-upgrade.md#deploy-the-database). Skip the
-manual Jobs in steps 1 and 2.
+For a **separate database upgrade only**, select `database.upgradeMigration: separate`
+in the reviewed candidate values through the advanced chart path. Keep the original
+evidence directory. Confirm the helper reported the separate migration pause
+(exit 3) and both writers are stopped. Follow the
+[guarded migration procedure](separate-database-upgrade.md#apply-and-verify-the-prepared-migration).
+Skip manual SQL apply.
+
+After a restore, [isolate the target and verify accepted writes](separate-database-upgrade.md#check-current-history)
+before running the fresh read-only check. A completed migration history can
+hide a lost permission revocation. If you cannot identify a fresh verification
+Job for the current target, follow the same procedure. Keep services stopped
+while any outcome remains uncertain.
+
+Once the Jobs verify completed history for the recorded Installation and the
+Jobs and Pods are gone, [resume the original upgrade](separate-database-upgrade.md#resume-the-original-upgrade) once.
+
 On an uncertain outcome, keep writers stopped,
 use [upgrade recovery](production-upgrade-recovery.md), and use
 [UID-bound preflight cleanup](production-preflight-cleanup.md) for acknowledged

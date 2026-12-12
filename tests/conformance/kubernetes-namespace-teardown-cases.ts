@@ -11,7 +11,11 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { captureNamespaceHint } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { reconcileNamespaceLifecycle } from "../../packages/occ/src/namespace-lifecycle.ts";
+import {
+  namespaceCleanupPlan,
+  reconcileNamespaceLifecycle,
+  type NamespaceLifecycleEvidence,
+} from "../../packages/occ/src/namespace-lifecycle.ts";
 import { conformanceKubeconfig } from "../helpers/kubernetes-compute.ts";
 import {
   digest,
@@ -137,6 +141,7 @@ export async function checkSandboxCleanupBeforeNamespaceDeletion() {
     namespaceId: tenant.id,
     namespaceDeleted: false,
     failure: "retryable",
+    reason: "Namespace cleanup failed.",
   });
   assert.equal(present, true);
   assert.deepEqual(calls, ["sandbox-cleanup"]);
@@ -149,6 +154,9 @@ export async function checkSandboxCleanupBeforeNamespaceDeletion() {
 }
 
 export async function checkNamespaceDeletionPermissionHint() {
+  // These are adopted and ready namespaces: a refused participant cleanup stays permanent, so a
+  // genuinely blocked teardown still fails closed. Never-ready OCC-owned namespaces skip
+  // participant cleanup instead; see checkNeverReadyNamespaceDeletion.
   const deleteWith = (cleanupError: Error) => {
     const fixture = adoptedNamespaceTeardownFixture();
     fixture.state.fail["delete ResourceQuota"] = cleanupError;
@@ -187,12 +195,24 @@ export async function checkNamespaceDeletionPermissionHint() {
     });
   };
   assert.deepEqual(await sandboxDeleteWith(forbidden()), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
+    observation: {
+      namespaceId: tenant.id,
+      namespaceDeleted: false,
+      failure: "permanent",
+      reason: "Namespace cleanup failed.",
+    },
     hintCode: "KUBERNETES_TENANT_ACCESS_DENIED",
   });
   assert.deepEqual(
     await sandboxDeleteWith(Object.assign(new Error("unavailable"), { statusCode: 503 })),
-    { observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "retryable" } },
+    {
+      observation: {
+        namespaceId: tenant.id,
+        namespaceDeleted: false,
+        failure: "retryable",
+        reason: "Namespace cleanup failed.",
+      },
+    },
   );
 
   // Tenant RoleBindings cannot authorize the control-plane Gateway namespace, so its denial stays unhinted.
@@ -229,6 +249,95 @@ export async function checkNamespaceDeletionPermissionHint() {
   assert.deepEqual(
     await captureNamespaceHint(() => twoCluster.deleteNamespace({ ...tenant, status: "deleting" })),
     { observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" } },
+  );
+}
+
+export async function checkNeverReadyNamespaceDeletion() {
+  // An OCC-owned Namespace that never reached ready has no tenant resources to clean, and
+  // deleting it must not depend on tenant RoleBindings that provisioning never installed.
+  // Kubernetes evaluates RBAC before existence, so the Sandbox cleanup below returns 403 for
+  // objects that were never created; the never-ready skip must keep it from running.
+  const namespaceName = previousTenantNamespaceName;
+  let present = true;
+  let eligibilityReads = 0;
+  const namespaceResource = {
+    apiVersion: "v1",
+    kind: "Namespace",
+    metadata: {
+      name: namespaceName,
+      uid: "never-ready-uid",
+      labels: {
+        "app.kubernetes.io/managed-by": "openclaw-enterprise",
+        "openclaw.dev/namespace": tenant.id,
+      },
+      annotations: { "openclaw.dev/namespace-id": tenant.id },
+    },
+    status: { phase: "Active" },
+  };
+  const apiClients = {
+    core: {
+      async listNamespace() {
+        return { items: present ? [structuredClone(namespaceResource)] : [] };
+      },
+      async readNamespace({ name }: { name: string }) {
+        eligibilityReads += 1;
+        if (!present || name !== namespaceName) {
+          throw Object.assign(new Error("Not found"), { code: 404 });
+        }
+        return structuredClone(namespaceResource);
+      },
+      async deleteNamespace(request: unknown) {
+        assert.deepEqual(request, {
+          name: namespaceName,
+          body: { preconditions: { uid: namespaceResource.metadata.uid } },
+        });
+        present = false;
+      },
+    },
+    objects: {},
+  };
+  const sandboxDriver: SandboxDriver = {
+    id: "sandbox-never-ready",
+    implementation: "test/never-ready",
+    capability: "sandbox",
+    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    facets: ["networking"],
+    async cleanup() {
+      throw forbidden();
+    },
+  };
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
+  Object.assign(driver, { apiClients: Promise.resolve(apiClients) });
+  const { hooks } = sandboxNamespaceLifecycleBinding(driver, sandboxDriver);
+  // Compute never completed its ensure, so participants never ran and nothing exists to clean.
+  const record = { ...tenant, status: "deleting" as const, participantsRan: false };
+  const plan = namespaceCleanupPlan(record);
+  assert.equal(plan.skipParticipantCleanup, true);
+  const evidence: NamespaceLifecycleEvidence[] = [];
+  const result = await reconcileNamespaceLifecycle(
+    driver,
+    [{ id: sandboxDriver.id, hooks }],
+    plan.namespace,
+    "deleted",
+    new AbortController().signal,
+    (entry) => {
+      evidence.push(entry);
+    },
+    { skipParticipantCleanup: true },
+  );
+  // Eligibility succeeded without any tenant grant, then Compute deleted the backing namespace
+  // wholesale. A future 403 inside checkNamespaceDeletion would fail this case rather than
+  // silently revert never-ready namespaces to deleting forever.
+  assert.ok(eligibilityReads > 0, "deletion eligibility must run before the skip");
+  assert.deepEqual(result, { namespaceId: tenant.id, namespaceDeleted: true });
+  assert.equal(present, false);
+  assert.deepEqual(
+    evidence.map(({ registrationId, outcome, cleanupSkip }) => [
+      registrationId,
+      outcome,
+      cleanupSkip,
+    ]),
+    [[driver.id, "complete", "never-ready"]],
   );
 }
 

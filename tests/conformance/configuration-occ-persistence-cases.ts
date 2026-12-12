@@ -19,7 +19,7 @@ import {
   type OpenClawController,
   type UpdateConfigurationInput,
 } from "../../packages/occ/src/index.ts";
-import { admittedConfiguration } from "../helpers/admitted-configuration.mjs";
+import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
 import { servedAs } from "../helpers/agent-identity.ts";
 import type { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 
@@ -151,7 +151,7 @@ export function registerConfigurationPersistenceCases({
     await assert.rejects(
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       DependencyUnavailableError,
@@ -541,7 +541,7 @@ export function registerConfigurationPersistenceCases({
     await assert.rejects(
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       DependencyUnavailableError,
@@ -597,7 +597,7 @@ export function registerConfigurationPersistenceCases({
     // Deployment after recovery snapshots the recorded generation and its content.
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
     assert.equal(revision.configurationGeneration, 4);

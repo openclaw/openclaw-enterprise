@@ -1,27 +1,6 @@
-import type { HeaderFields, RequestHead, ResponsePolicy } from "../../access/backend-contracts.ts";
-import { classifyResource, createResourceRewriter } from "./response-resources.ts";
-import { createUrlRewriter, rewritePaginationLinks } from "./response-urls.ts";
+import type { HeaderFields, ResponsePolicy } from "../../access/backend-contracts.ts";
 
-interface ResponsePolicyOptions {
-  readonly repository: string;
-  readonly repositoryId: string;
-  readonly apiOrigin: string;
-  readonly gatewayOrigin: string;
-}
-
-function responseBody(git: boolean, rawResponse: boolean): ResponsePolicy["body"] {
-  if (git) {
-    return "stream";
-  }
-  return rawResponse ? "bounded-raw" : "bounded-json";
-}
-
-function rewriteHeaders(
-  git: boolean,
-  status: number,
-  headers: HeaderFields,
-  rewriteUrl: (value: string) => string,
-): HeaderFields {
+function rewriteHeaders(status: number, headers: HeaderFields): HeaderFields {
   if (status >= 300 && status < 400) {
     throw new Error("upstream-redirect");
   }
@@ -46,30 +25,14 @@ function rewriteHeaders(
   if (retry !== undefined && /^[0-9]{1,10}$/.test(retry)) {
     output["retry-after"] = retry;
   }
-  const link = headers.link;
-  if (link === undefined) {
-    return Object.freeze(output);
-  }
-  if (git || link.length > 8192) {
+  if (headers.link !== undefined) {
     throw new Error("unsafe-upstream-url");
   }
-  output.link = rewritePaginationLinks(link, rewriteUrl);
   return Object.freeze(output);
 }
 
-export function createResponsePolicy(
-  options: ResponsePolicyOptions,
-  allowsRoute: (head: RequestHead) => boolean,
-): (git: boolean, target: string, rawResponse?: boolean) => ResponsePolicy {
-  const rewriteUrl = createUrlRewriter({ ...options, allowsRoute });
-  return (git, target, rawResponse = false) =>
-    Object.freeze({
-      body: responseBody(git, rawResponse),
-      rewriteJson:
-        git || rawResponse
-          ? undefined
-          : createResourceRewriter(classifyResource(options.repository, target), { rewriteUrl }),
-      headers: (status: number, headers: HeaderFields) =>
-        rewriteHeaders(git, status, headers, rewriteUrl),
-    });
-}
+export const gitResponsePolicy: ResponsePolicy = Object.freeze({
+  body: "stream",
+  rewriteJson: undefined,
+  headers: rewriteHeaders,
+});

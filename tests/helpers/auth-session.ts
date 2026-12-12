@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import type { ControllerAuthOptions } from "../../apps/controller/src/auth/index.ts";
 import type { ControllerApp, createFastifyApp } from "../../apps/controller/src/index.ts";
 import { cookieHeaderFromSetCookie } from "../../packages/utils/src/index.ts";
-import { createControllerAuth } from "./password-hasher.ts";
 
 export { cookieHeaderFromSetCookie };
 
@@ -154,6 +153,7 @@ export async function createTestAuthPrincipal({
   secret = `test-auth-secret-${randomUUID()}-${randomUUID()}`,
   agentDomain = "agents.oce.localhost",
 }: TestAuthPrincipalOptions = {}) {
+  const { createControllerAuth } = await import("./password-hasher.ts");
   const auth = createControllerAuth({
     mode,
     installationId,
@@ -206,4 +206,45 @@ export async function signInToControllerApp(
     email: credentials.email,
     password: credentials.password,
   });
+}
+
+type InjectableApp = Pick<ReturnType<typeof createFastifyApp>, "inject">;
+type InjectionOptions = Exclude<
+  InjectableApp["inject"] extends {
+    (options: infer Options): Promise<unknown>;
+    (): unknown;
+  }
+    ? Options
+    : never,
+  string
+>;
+
+export async function createAuthenticatedControllerRequest(
+  app: SignInApp & InjectableApp,
+  credentials: SignInCredentials,
+  requestOrigin = "https://console.oce.localhost",
+) {
+  const session = await signInToControllerApp(app, credentials, { origin: requestOrigin });
+  const headers = authenticatedHeaders(session, {
+    host: new URL(requestOrigin).host,
+    origin: requestOrigin,
+  });
+  return async (
+    method: NonNullable<InjectionOptions["method"]>,
+    url: string,
+    payload?: InjectionOptions["payload"],
+  ) => {
+    const response = await app.inject({
+      method,
+      url,
+      headers,
+      ...(payload === undefined ? {} : { payload }),
+    });
+    // This fixture serves many endpoints; their suites own the response contracts.
+    // Preserve Fastify's dynamic JSON envelope rather than asserting a shared body shape.
+    return {
+      status: response.statusCode,
+      ...(response.body.length === 0 ? {} : response.json()),
+    };
+  };
 }

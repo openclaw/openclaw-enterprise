@@ -2,12 +2,15 @@ import type { AgentRevision } from "@openclaw-enterprise/contracts";
 import type { AuthorizationSnapshot, ControllerAuthority } from "./controller-authority.ts";
 
 export interface DeployAgentInput {
+  readonly development?: boolean | undefined;
+  readonly expectedRepositoryPolicyVersion?: number | null | undefined;
   readonly harnessOverrides?: Readonly<Record<string, unknown>> | undefined;
   readonly namespaceId: string;
   readonly agentId: string;
 }
 
 export type NormalizedDeploymentInput = DeployAgentInput & {
+  readonly development: boolean;
   readonly harnessOverrides: Readonly<Record<string, unknown>>;
 };
 

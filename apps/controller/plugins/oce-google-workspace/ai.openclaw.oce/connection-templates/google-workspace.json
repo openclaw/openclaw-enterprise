@@ -1,0 +1,32 @@
+{
+  "displayName": "Google Workspace",
+  "mode": "mcp_discovery",
+  "issuer": "https://accounts.google.com",
+  "authorizationParameters": {
+    "access_type": "offline",
+    "prompt": "consent"
+  },
+  "mcpServers": [
+    {
+      "serverUrl": "https://gmailmcp.googleapis.com/mcp/v1",
+      "scopes": [
+        "https://www.googleapis.com/auth/gmail.messages.readonly",
+        "https://www.googleapis.com/auth/gmail.modify"
+      ]
+    },
+    {
+      "serverUrl": "https://drivemcp.googleapis.com/mcp/v1",
+      "scopes": [
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive"
+      ]
+    },
+    {
+      "serverUrl": "https://calendarmcp.googleapis.com/mcp/v1",
+      "scopes": [
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+        "https://www.googleapis.com/auth/calendar.events"
+      ]
+    }
+  ]
+}
