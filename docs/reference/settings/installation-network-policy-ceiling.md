@@ -36,6 +36,12 @@ unreadable, or invalid state causes dependent operations to fail explicitly.
 Workers refuse startup until the API has initialized the ceiling. They never
 initialize it or fall back to their startup configuration.
 
+The API can save version 1 before it starts listening. If the first start fails,
+restore API access and read the saved rules before resuming deployments.
+If the rules need to change, send a PUT with the intended `rules` and use the
+version you just read for `expectedVersion`. Read back the saved rules to verify
+the change.
+
 Saved state is the only runtime authority. Startup never reconciles existing
 rules or disables administrator edits. API replicas need no ceiling ownership
 lease or coordinated restart to change the saved rules. The retired
