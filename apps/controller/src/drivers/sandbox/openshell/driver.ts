@@ -3038,13 +3038,17 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         },
       ]);
     }
-    if (hasPublicGitReads(rules)) {
-      const index = additions.findIndex((grant) =>
-        openShellNetworkRouteMayOverlap(
-          openShellAgentNetworkRules([grant]),
+    if (
+      hasPublicGitReads(rules) &&
+      openShellNetworkRouteMayOverlap(agentRules, PUBLIC_GIT_DESTINATION)
+    ) {
+      const index = additions.findIndex((grant) => {
+        const name = `${AGENT_POLICY_PREFIX}${grant.id}`;
+        return openShellNetworkRouteMayOverlap(
+          { [name]: agentRules[name] },
           PUBLIC_GIT_DESTINATION,
-        ),
-      );
+        );
+      });
       if (index >= 0) {
         throw new ConfigurationValidationError([
           {
