@@ -5505,7 +5505,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   }
 
   // A clipped option is still "visible" to Playwright. Hit-test each label without scrolling it.
-  async function expectPage(identities: [string, string][]) {
+  async function expectPage(identities: [string, string][], active: string | null = null) {
     await nextFrames(page);
     for (const [name, handle] of identities) {
       const option = tool.getByRole("option").filter({ hasText: handle });
@@ -5527,7 +5527,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
       await tool.locator(".slack-directory-input").evaluate(ringFits),
       "the search and its focus ring fit inside the pane",
     );
-    assert.equal(await people.getAttribute("aria-activedescendant"), null);
+    assert.equal(await people.getAttribute("aria-activedescendant"), active);
     assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
     assert.equal(await draft.inputValue(), before);
   }
@@ -5554,18 +5554,62 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await expectPage([["Alex Chen", "@alex.chen"]]);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
 
-  // A later cursor reply must respect a scroll the reader made while waiting.
+  // Put the short menu above the search before growing it. Resize after scrolling so the
+  // open picker measures the available space, as it does when the user resizes the window.
+  async function pageFromAbove(button: Locator, width: number, height: number) {
+    const field = tool.locator(".slack-directory-field");
+    await page.setViewportSize({ width, height: height - 4 });
+    await field.evaluate((node) => node.scrollIntoView({ block: "end" }));
+    await page.setViewportSize({ width, height });
+    await nextFrames(page);
+    await page.keyboard.press("Tab");
+    if (button === next) {
+      await page.keyboard.press("Tab");
+    }
+    assert.ok(await button.evaluate(hasVisibleFocus));
+    assert.ok(
+      await field.evaluate((node) => {
+        const panel = node.querySelector(".slack-directory-panel")!.getBoundingClientRect();
+        const clip = node.closest(".plugin-detail")!;
+        return (
+          panel.top >= clip.getBoundingClientRect().top + clip.clientTop &&
+          panel.bottom <= node.getBoundingClientRect().top
+        );
+      }),
+      "the short page fits above the search before paging",
+    );
+    await page.keyboard.press("Enter");
+  }
+
+  function holdPage(region: "east" | "west") {
+    // Give each reply distinct people while preserving the same tall and short pages.
+    const rows = candidates.map(({ id, displayName, name }) => ({
+      id: `${id}${region.toUpperCase()}`,
+      displayName,
+      name: `${name}.${region}`,
+    }));
+    if (region === "west") {
+      // The final batch ends with one person on the last page.
+      rows.pop();
+      rows[1] = { id: "UTEST102WEST", displayName: "Alexandra Chen", name: "alexandra.chen.west" };
+    }
+    const data =
+      region === "west"
+        ? { ...workspace, candidates: rows, complete: true }
+        : { ...workspace, candidates: rows, complete: false, nextCursor: "last-people" };
+    return holdRequests(t, page, directoryUrl, {
+      method: "POST",
+      once: true,
+      fulfill: { json: { data, meta } },
+    });
+  }
+
+  // A taller page must respect a scroll the reader made while waiting.
   await next.click();
   await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed/u }).waitFor();
-  const more = { id: "UTEST108", displayName: "Casey Hill", name: "casey.hill" };
-  const held = await holdRequests(t, page, directoryUrl, {
-    method: "POST",
-    once: true,
-    fulfill: { json: { data: { ...workspace, candidates: [more], complete: true }, meta } },
-  });
-  await next.click();
+  const held = await holdPage("east");
+  await pageFromAbove(next, 1440, 524);
   await held.requested;
-  assert.equal(lastBody(pathRequests(requests, "POST", lookupPath)).cursor, "more-people");
   await nextFrames(page);
   const height = await pane.evaluate((node) => node.clientHeight);
   await pane.hover({ position: { x: 2, y: 2 } });
@@ -5584,13 +5628,77 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     ...browse,
     cursor: "more-people",
   });
-  await tool.getByRole("option", { name: /Casey Hill.*@casey\.hill/u }).waitFor();
+  await tool.getByRole("option", { name: /Alex Chen.*@alex\.chen\.east/u }).waitFor();
   await nextFrames(page);
   assert.equal(await pane.evaluate((node) => node.scrollTop), moved);
   assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await people.getAttribute("aria-activedescendant"), null);
+  assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
   assert.equal(await draft.inputValue(), before);
+
+  // This time, leave the pane alone. The first new person must be readable on arrival.
+  await next.click();
+  await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed\.east/u }).waitFor();
+  const arriving = await holdPage("west");
+  await pageFromAbove(next, 1440, 524);
+  await arriving.requested;
+  await nextFrames(page);
+  assert.ok(await people.evaluate(hasVisibleFocus));
+  const reply = await discoveryResponse(page, directoryUrl, async () => arriving.release());
+  assert.deepEqual(lookupBody(reply.request().postDataJSON()), {
+    ...browse,
+    cursor: "last-people",
+  });
+  await tool.getByRole("option", { name: /Alex Chen.*@alex\.chen\.west/u }).waitFor();
+  await expectPage([["Alex Chen", "@alex.chen.west"]]);
+
+  // Going back and forward must keep the same person readable without another lookup.
+  await previous.click();
+  await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed\.east/u }).waitFor();
+  await pageFromAbove(next, 1440, 524);
+  await expectPage([["Alex Chen", "@alex.chen.west"]]);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Tab");
+  assert.ok(await previous.evaluate(hasVisibleFocus));
+
+  // Return from the single result at a width where the second person's handle wraps.
+  async function returnToWrappedPage() {
+    await next.click();
+    await tool.getByRole("option", { name: /Jordan Bell.*@jordan\.bell\.west/u }).waitFor();
+    await pageFromAbove(previous, 390, 416);
+    await expectPage([["Alex Chen", "@alex.chen.west"]]);
+  }
+  await returnToWrappedPage();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const second = tool.getByRole("option", { name: /Alexandra Chen.*@alexandra\.chen\.west/u });
+  assert.ok(
+    await second.evaluate(
+      (row) =>
+        row.querySelector("strong")!.getBoundingClientRect().bottom <=
+        row.querySelector(".hint")!.getBoundingClientRect().top,
+    ),
+    "the handle wraps below the name",
+  );
+  const active = await second.getAttribute("id");
+  assert.ok(active);
+  await expectPage([["Alexandra Chen", "@alexandra.chen.west"]], active);
+
+  // Start from the same page without activating anyone. Wheel down by one row.
+  await returnToWrappedPage();
+  await tool.getByRole("option").filter({ hasText: "@alex.chen.west" }).hover();
+  const { top, distance } = await second.evaluate((row) => {
+    const top = row.getBoundingClientRect().top;
+    return { top, distance: top - row.previousElementSibling!.getBoundingClientRect().top };
+  });
+  await page.mouse.wheel(0, distance);
+  await page.waitForFunction(
+    ({ id, top }) => document.getElementById(id)!.getBoundingClientRect().top < top,
+    { id: active, top },
+  );
+  await expectPage([["Alexandra Chen", "@alexandra.chen.west"]]);
   await settlePageRequests(page);
-  assert.equal(pathRequests(requests, "POST", lookupPath).length, 2);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 3);
   assert.deepEqual(pathRequests(requests, "PATCH", path), []);
 
   // On a phone, selecting Morgan wraps the last row and makes the results scrollable.
@@ -5771,6 +5879,119 @@ test("A saved plugin keeps an unfinished approver search when its catalog loads"
   await lookup("Alex", () => page.keyboard.press("x"));
   await expectSearch("Alex");
   assert.equal(pathRequests(requests, "POST", `${path}/plugins`).length, 1);
+});
+
+async function openSavedApproverPicker(t: TestContext) {
+  const { fixture, namespace, agent, pluginId, toolId, page, requests } =
+    await savedSlackDirectoryAgent(t, { harnessAuth: null });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  const people = [
+    { id: "UTEST123", name: "alex.design", displayName: "Alex Chen" },
+    { id: "UTEST456", name: "alex.engineering", displayName: "Alex Chen" },
+  ];
+  const answerDirectory = (route: Route) => {
+    const { ids } = lookupBody(route.request().postDataJSON());
+    return route.fulfill({
+      status: 200,
+      json: {
+        data: {
+          workspaceId: "TTEST123",
+          workspaceName: "Test workspace",
+          candidates: ids ? people.filter((person) => ids.includes(person.id)) : people,
+          complete: true,
+        },
+        meta: { requestId: "req_test_slack_directory" },
+      },
+    });
+  };
+  await page.route(directoryUrl, answerDirectory);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const catalog = responseTo(page, "POST", `${fixture.origin}${path}/plugins`);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  assert.equal((await catalog).status(), 200);
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await waitForEnabled(dialog.getByText("Load plugins", { exact: true }));
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await pluginRow(dialog, pluginId).click();
+  const card = pluginCard(dialog, pluginId);
+  await card.getByRole("combobox", { name: / plugin approvers mode$/u }).selectOption("chosen");
+  const search = card.getByRole("combobox", { name: / plugin approvers people$/u });
+  // Scroll just far enough to see the field, as when opening the picker from the top of the pane.
+  await search.evaluate((node) => node.scrollIntoView({ block: "end" }));
+  await discoveryResponse(page, directoryUrl, () => search.click());
+  async function expectDraft(id: string) {
+    await settlePageRequests(page);
+    assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+      [pluginId]: {
+        enabled: true,
+        tools: { [toolId]: { enabled: true } },
+        approvers: [{ channel: "slack", id }],
+      },
+    });
+    assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+  }
+  return { page, card, search, directoryUrl, answerDirectory, expectDraft };
+}
+
+test("A saved plugin shows both matching approvers before keyboard navigation", async (t) => {
+  const { page, card, search, directoryUrl, expectDraft } = await openSavedApproverPicker(t);
+  const reply = await discoveryResponse(page, directoryUrl, () => page.keyboard.insertText("Ale"));
+  assert.equal(lookupBody(reply.request().postDataJSON()).query, "Ale");
+  await card.getByText("2 results", { exact: true }).waitFor();
+  await nextFrames(page);
+  for (const handle of ["@alex.design", "@alex.engineering"]) {
+    const option = card.getByRole("option").filter({ hasText: handle });
+    await option.waitFor();
+    // Playwright's visibility check alone passes for a label clipped by the scrolling pane.
+    for (const text of ["Alex Chen", handle]) {
+      const label = option.getByText(text, { exact: true });
+      assert.ok(
+        await label.evaluate((node) => {
+          const { left, right, top, bottom } = node.getBoundingClientRect();
+          return [left + 1, right - 1].every((x) =>
+            [top + 1, bottom - 1].every((y) => node.contains(document.elementFromPoint(x, y))),
+          );
+        }),
+        `${text} is readable before moving through the matches`,
+      );
+    }
+  }
+  assert.ok(await search.evaluate((node) => document.activeElement === node));
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expectDraft("team:TTEST123:user:UTEST456");
+});
+
+test("A saved plugin adds the exact ID when its lookup finishes during the press", async (t) => {
+  const { page, card, search, directoryUrl, answerDirectory, expectDraft } =
+    await openSavedApproverPicker(t);
+  const pending = Promise.withResolvers<Route>();
+  await page.route(directoryUrl, pending.resolve, { times: 1 });
+  await search.fill("UTEST123");
+  const route = await within(pending.promise, "the exact approver lookup");
+  assert.deepEqual(lookupBody(route.request().postDataJSON()).ids, ["UTEST123"]);
+  const add = card.getByRole("button", { name: "Add UTEST123", exact: true });
+  const box = await add.boundingBox();
+  assert.ok(box);
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const hitsAdd = () =>
+    add.evaluate((node, { x, y }) => node.contains(document.elementFromPoint(x, y)), point);
+  await page.mouse.move(point.x, point.y);
+  assert.ok(await hitsAdd(), "press starts over Add");
+  await page.mouse.down();
+  try {
+    // Let the simulated directory return one match while the pointer stays still.
+    await discoveryResponse(page, directoryUrl, () => answerDirectory(route));
+    await card.getByRole("option", { name: /Alex Chen.*@alex\.design/u }).waitFor();
+    await nextFrames(page);
+    assert.ok(await hitsAdd(), "release still lands on Add");
+  } finally {
+    await page.mouse.up();
+  }
+  // Choosing the search result instead would commit a workspace-qualified ID.
+  await expectDraft("UTEST123");
 });
 
 test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
