@@ -37,6 +37,10 @@ logging:
       sizeLimit: 64Mi
 
 installation:
+  # For the experimental Argo CD workflow only. Omit for occ and Helm releases.
+  # Set phase in the site values. Pin installationId in the Application.
+  # Bootstrap once with zero workers, then verify the recorded ID on every full sync.
+  # argoCD: {phase: bootstrap, installationId: ""}
   # Set by occ installation install to bind retained initialization evidence.
   attemptId: ""
   # Set by upgrade-production-images for one actual Helm submission.
@@ -44,45 +48,28 @@ installation:
   name: openclaw-enterprise
   secretName: occ-installation-startup
   key: installation.yaml
+  # Set to false when OpenShell owns the credentials and installation.yaml omits drivers.secret.
+  # This setting controls only the private storage Namespace and its access grants.
+  provisionSecretStore: true
 
 auth:
   baseUrl: ""
   secretName: occ-auth
   secretKey: secret
-  # Existing local password administrator's user ID. Required with auth.github,
-  # auth.google or auth.oidc; it designates the recovery account when the API first starts with
+  # Existing local password administrator's user ID. Required with auth.google or auth.oidc; it designates the recovery account when the API first starts with
   # external sign-in.
   recoveryUserId: ""
-  # Who may sign in with a password once auth.github, auth.google or auth.oidc is enabled:
+  # Who may sign in with a password once auth.google or auth.oidc is enabled:
   # "all" (every enrolled account) or "recovery-only" (only the recovery account; everyone
-  # else uses an external provider). Attach every ordinary account's external identity first:
-  # accounts without one cannot sign in until an administrator attaches it.
+  # else uses an external provider). Prepare manual identity attachments or OIDC enrollment before switching.
+  # For SCIM, verify recovery sign-in after the upgrade, then enable provisioning and synchronize directory users.
   passwordSignIn: all
-  # Optional GitHub browser sign-in for existing password accounts (API Pod only).
-  # Needs an HTTPS baseUrl, auth.recoveryUserId and agentNativeAdmin.enabled: false.
-  # Create the dedicated Secret first.
-  github:
+  scim:
     enabled: false
-    secretName: occ-github-login
-    clientIdKey: client-id
-    clientSecretKey: client-secret
-    # Optional allowlist (RFC-0061): GitHub organization logins, and "org/team-slug" entries,
-    # whose active members may sign in; at most 10 entries together. Empty admits any
-    # attached GitHub identity. Set, the GitHub App needs the organization permission
-    # Members: read and an installation on each listed organization; sign-in fails closed
-    # when GitHub cannot answer the membership lookup.
-    allowedOrgs: []
-    allowedTeams: []
-    # Optional existing Installation IAM Group. Enroll active allowedTeams members on login.
-    # Requires allowedTeams and no allowedOrgs; the GitHub App also needs Email addresses: read.
-    autoEnrollGroupId: ""
-    # API Pod HTTPS egress for github.com and api.github.com. Empty allows TCP 443 to any
-    # address except link-local 169.254.0.0/16; list the web and api IPv4 ranges from
-    # api.github.com/meta to narrow it.
-    egressCidrs: []
-  # Optional Google sign-in (OpenID Connect) for existing password accounts (API Pod
-  # only). Same requirements as auth.github; its Secret must differ from auth.github's.
-  # Create the dedicated Secret first.
+    source: ""
+    anchor: sub
+  # Optional Google sign-in for existing accounts (API Pod only).
+  # Requires HTTPS, a recovery account and a dedicated operator-created Secret.
   google:
     enabled: false
     secretName: occ-google-login
@@ -91,16 +78,11 @@ auth:
     # Google Workspace hosted domains (the ID token's hd claim). Empty accepts any
     # Google account; set, it also requires a verified email address.
     allowedDomains: []
-    # API Pod HTTPS egress for oauth2.googleapis.com and www.googleapis.com; browsers,
-    # not the API, reach accounts.google.com. Empty allows TCP 443 to any address except
-    # link-local 169.254.0.0/16; Google publishes no small stable range, so narrow it with
-    # an egress proxy.
-    egressCidrs: []
   # Optional generic OpenID Connect sign-in (Keycloak, Okta, Entra ID, Auth0) for
-  # existing password accounts (API Pod only). Same requirements as auth.github; its
-  # Secret must differ from auth.github's and auth.google's. Copy issuer and the three URLs
-  # from the IdP's discovery document: each must be https on port 443 on the issuer's
-  # host, with no query or fragment. The API never runs discovery.
+  # existing password accounts (API Pod only). Requires HTTPS and a recovery account. Its
+  # Secret must differ from auth.google's. Copy issuer and the three URLs
+  # from the IdP's discovery document: each must use https on port 443 with a DNS host,
+  # no query or fragment. Hosts can differ. The API never runs discovery.
   oidc:
     enabled: false
     # The exact "iss" value, trailing slash included where the IdP uses one.
@@ -115,23 +97,37 @@ auth:
     # API-only process-wide Node trust, combined with Gateway roots. Replace API Pods on rotation.
     # Requires a separate database.caSecretName and an application URL with a DNS host
     # (not an IP), sslmode=verify-full and sslrootcert=database.caMountPath/database.caKey.
-    # May share a public CA bundle Secret with gatewayRouting.caSecretName.
+    # May share a public CA bundle Secret with gatewayRouting.private.caSecretName.
     caSecretName: ""
     caSecretKey: ""
     # client_secret_post (default) or client_secret_basic.
     tokenAuth: client_secret_post
     # Console button label ("Continue with <displayName>"); empty means "single sign-on".
     displayName: ""
-    # API Pod HTTPS egress for the token and JWKS URLs. Empty allows TCP 443 to any
-    # address except link-local 169.254.0.0/16; list the IdP's IPv4 ranges to narrow it.
-    egressCidrs: []
+    # Optional space-delimited scope override; empty preserves the default or enrollment scopes.
+    # Must include openid. An Entra oid anchor also requires profile.
+    scopes: ""
+    # Optional enrollment: see docs/reference/authentication/team-enrollment.md.
+    # createAccount.requireVerifiedEmail defaults to true; false permits an absent
+    # or false email_verified claim without marking the email as verified.
+    # Admission group strings are one exact group; arrays contain exact strings.
+    # Optional multi-provider OIDC map (auth.oidc.providers.<key>, up to 8 providers).
+    # Quote provider keys in YAML (for example, "corp":, "on":) so Helm's YAML 1.1
+    # parser does not rewrite bare boolean spellings (on/yes/off/no) to true/false.
+    # Mutually exclusive with the top-level single-provider fields above; caSecretName
+    # and caSecretKey remain API-wide under auth.oidc. Each named provider requires a
+    # dedicated secretName; at most one provider may set legacyCallback: true
+    # (legacyCallback is only supported under auth.oidc.providers.<key>).
+    providers: {}
 
 agentNativeAdmin:
+  # Agent DNS suffix: at most 214 characters, reserving the per-Agent host prefix.
   enabled: false
+  # host-only-exchange is an explicit opt-in for guarded OIDC sign-in.
+  sessionMode: shared-cookie
+  # Required even when browser access is disabled; shares a non-public DNS suffix
+  # with auth.baseUrl for automatically scoped browser session cookies.
   domain: ""
-  # Must not be a public suffix such as co.uk or github.io. Helm has no public suffix
-  # list: the installation profile renderer and API startup refuse one.
-  sharedCookieDomain: ""
 
 # Console and API runtime status and container log reads (Agent administer for text).
 # Grants pods/log get and events get,list to the tenant API and Gateway observer roles
@@ -139,36 +135,70 @@ agentNativeAdmin:
 agentRuntimeLogs:
   enabled: true
 
+# Control Plane audit collection and the Agent audit API. With Gateway routing, also
+# configures a private receiver for audit events from managed Agent runtimes.
+controlPlaneAudit:
+  enabled: false
+  # "cert-manager" (default) auto-provisions and renews certificates; "existingSecret" reuses
+  # pre-created openclaw-enterprise-runtime-audit-tls (tls.crt, tls.key) and openclaw-enterprise-runtime-audit-root (tls.crt),
+  # delegating certificate provisioning, trust distribution, and rotation to the operator or local launcher.
+  tlsMode: cert-manager
+  # Require a committed access record before returning an Agent audit page,
+  # linked message or protected content. Set the same value on every API replica.
+  # Defaults to false. Leave this key absent so Helm preserves an explicit null
+  # for validation and upgrades can reuse values from before the setting existed.
+  # requireDisclosureReceipt: false
+  # Retired. Helm rejects a non-empty value.
+  openShellExporterSecret: ""
+  # Optional dedicated Secret for encrypting protected audit content (separate from
+  # auth.secretName so rotating OCC_AUTH_SECRET never invalidates retained content).
+  # Leave empty to fall back to OCC_AUTH_SECRET for simple demos; configure a dedicated
+  # Secret in production. Optional key `previous-secrets` holds retired keys for rotation.
+  contentEncryptionSecretName: ""
+  contentEncryptionSecretKey: secret
+  contentEncryptionPreviousSecretsKey: previous-secrets
+
 bootstrap:
   adminEmail: ""
-  password:
-    claimName: ""
-    mountPath: /var/lib/openclaw/bootstrap
-    fileName: initial-admin-password
-  serviceKey:
-    fileName: initial-admin-service-key.json
+  credentials:
+    secretName: ""
+    passwordKey: admin-password
+    serviceKeyKey: admin-service-key
 
 backend:
   openshell:
     # Mount a dedicated administrator mTLS Secret only in API and worker.
     # Keys: ca.crt, tls.crt, tls.key. Configure the Backend paths separately.
     clientSecretName: ""
+    # Mounts the OIDC client secret for an external OpenShell gateway connection
+    # into the API and worker Deployments. The Installation's Backend references
+    # the exact file at oidcFilePath; empty disables the mount, and the openshell
+    # Backend owns the connection settings.
+    oidcSecretName: ""
+    oidcSecretKey: client-secret
+    oidcFilePath: /run/openclaw-development/openshell-client-secret
+    # Mounts a PEM CA bundle for an external OpenShell gateway connection into
+    # the API and worker Deployments. The Installation's Backend references it
+    # at rootCertificatePath for gRPC, and both Deployments trust it for the
+    # OIDC token request through NODE_EXTRA_CA_CERTS. Empty uses system trust.
+    caSecretName: ""
+    caSecretKey: ca.crt
+    caFilePath: /etc/openclaw/openshell/ca.crt
+    # This optional operator mTLS Secret grants access across Workspaces.
+    # Set the Backend's operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
+    operatorSecretName: ""
+    # By default the API and Worker share the key. Set true when only the Worker
+    # reads Provider values, for example to start Embedded OpenClaw. API features
+    # that read credentials, such as Slack directory lookup, need the shared mount.
+    operatorWorkerOnly: false
   chatgpt:
     enabled: false
     secretName: occ-chatgpt-admin
     key: admin-key
-    # IPv4 /32 destination seen by the pod network for api.chatgpt.com:443.
-    # This permits network egress; it does not configure a forward proxy.
-    providerCidr: ""
 
 repositoryCredentials:
   # Deploy the native repository sender. Select repository.nativeSender in Installation YAML.
-  # Leave false for protected Git, which selects repository and the installed protected Driver.
   enabled: false
-  # Select credential-proxy to supply the prepared Git issuer, registry and custody to an
-  # independently installed sender. Empty leaves selection to enabled or openshellGit.enabled.
-  # See docs/reference/drivers/selection.md#supply-protected-git-credentials-with-helm.
-  delivery: ""
   # prepared-git gives the worker the App key and custody. Only the explicitly selected native sender needs its socket.
   authority: prepared-git
   image: ""
@@ -183,7 +213,9 @@ repositoryCredentials:
   # Preserve the current hostname during upgrades; it pins TLS and sessions.
   hostname: ""
   backendId: ""
-  # Operator-created immutable, versioned ConfigMap shared by all three consumers.
+  # Mount this operator-created versioned ConfigMap in API, worker and Installation checks.
+  # Leave empty for Console-managed Git. For configured Git, set the Backend's
+  # registryPath to /etc/openclaw/repository-registry/registry.json.
   registryConfigMapName: ""
   registryKey: registry.json
   serviceConfigSecretName: ""
@@ -196,11 +228,9 @@ repositoryCredentials:
   preparedProviderCaConfigMapName: ""
   tlsSecretName: ""
   # Public trust only. May share a Secret with database.caSecretName and
-  # gatewayRouting.caSecretName, never with a credential Secret.
+  # gatewayRouting.private.caSecretName, never with a credential Secret.
   publicCaSecretName: ""
   publicCaKey: ca.crt
-  upstreamCidrs: []
-  upstreamPort: 443 # decimal, without leading zeros
 
 # Anonymous reads of known public GitHub repositories, for ordinary dedicated
 # Codex Agents whose authored proxy allows the exact Service IP. No GitHub App or token required.
@@ -211,41 +241,54 @@ publicGithubRead:
   # Operator-approved IPv4 CIDRs for api.github.com; no default Internet grant.
   upstreamCidrs: []
 
+# Enable when the Installation selects the in-Pod Strands Box Sandbox Driver.
+strandsBox:
+  workerReadiness: false
+
 gatewayRouting:
   # Requires operator-installed routing controllers/CRDs, an existing GatewayClass,
   # and the service-key Secret below. Helm does not install those prerequisites.
   enabled: true
-  # Empty derives the private Envoy Service DNS name:
-  # occ-gateway-<route-hash>.<envoyNamespace>.svc.
-  hostname: ""
   gatewayClassName: ""
   gatewayName: ""
   envoyNamespace: envoy-gateway-system
-  apiKeySecretName: ""
-  # Set caSecretName/caSecretKey only with an external issuerRef.name to mount
-  # public CA trust into the API. Empty issuerRef.name generates a private CA.
-  caSecretName: ""
-  caSecretKey: ""
-  tlsSecretName: ""
+  # Optional digest-pinned image for the private Envoy data plane.
+  # envoyImage: registry.example.invalid/envoy@sha256:...
   serviceType: ClusterIP
-  remoteNodeCidrs: []
   tenantGatewayPort: 8080
-  envoyHttpsTargetPort: 10443
-  sandbox:
-    enabled: false
-    # A dedicated wildcard domain outside the OCE session cookie domain, at most
-    # 214 characters so agent-<32 hex>.<domain> fits the 253-character limit.
-    domain: ""
-    # Existing wildcard HTTPS certificate in the release namespace.
+  private:
+    # Empty derives occ-gateway-<route-hash>.<envoyNamespace>.svc.
+    hostname: ""
+    apiKeySecretName: ""
+    # "cert-manager" (default) auto-provisions and renews certificates; "existingSecret" reuses
+    # pre-created tlsSecretName (and optional caSecretName/caSecretKey),
+    # delegating certificate provisioning, trust distribution, and rotation to the operator or local launcher.
+    tlsMode: cert-manager
     tlsSecretName: ""
-    # Separate listener: public ingress must not admit the private admin port.
+    # Helm derives the Envoy Pod port. Envoy adds 10000 to listener ports below 1024.
+    listenerPort: 443
+    # For external forwarding, override the client port (defaults to listenerPort).
+    # endpointPort: 443
+    remoteNodeCidrs: []
+    issuerRef:
+      # Empty bootstraps a namespaced SelfSigned root and CA Issuer for the leaf.
+      name: ""
+      kind: ClusterIssuer
+      group: cert-manager.io
+    # With an external issuer or tlsMode existingSecret. Mount public CA trust into the API and worker.
+    caSecretName: ""
+    caSecretKey: ""
+  public:
+    # An empty list omits the public listener. List each purpose at most once.
+    # - { hostname: "*.previews.example.com", purpose: sandbox }
+    # - { hostname: channels.example.com, purpose: channels }
+    domains: []
     listenerPort: 8443
+    externalPort: 443
+    # Existing release Secret covering every public name. Keep it separate from private TLS.
+    tlsSecretName: ""
+    # Require a restricted CIDR or a positive selector. Every peer can reach both purposes.
     ingressPeers: []
-  issuerRef:
-    # Empty bootstraps a namespaced SelfSigned root and CA Issuer for the leaf.
-    name: ""
-    kind: ClusterIssuer
-    group: cert-manager.io
   envoyGatewayPodLabels:
     control-plane: envoy-gateway
     app.kubernetes.io/name: gateway-helm
@@ -254,6 +297,8 @@ database:
   secretName: occ-database
   appUrlKey: application-url
   migrationUrlKey: migration-url
+  # On upgrade, separate requires the candidate schema before Helm can replace services.
+  upgradeMigration: hook
   # Public CA trust; may share a Secret with the other CA settings, not secretName.
   caSecretName: ""
   caKey: ca.pem
@@ -262,7 +307,7 @@ database:
   port: 5432
 
 api:
-  # Public branding files: theme.json and referenced images. The API and the pre-upgrade
+  # Public branding files: theme.json and referenced images. The API and the initialization Job's
   # installation check mount them. The check refuses a bundle that API startup would refuse.
   consoleTheme:
     configMapName: ""
@@ -270,18 +315,6 @@ api:
     checksum: ""
   port: 8080
   clients: []
-  # Optional exact HTTP(S) proxy endpoint for API-side Slack directory lookup.
-  # The proxy must allow CONNECT to slack.com:443; empty disables lookup in production.
-  channelDirectoryProxyUrl: ""
-  # API-only HTTPS egress to explicit provider IPv4 /32 hosts for discovery and login.
-  # Hosted codex-plugin needs auth.openai.com and chatgpt.com. Its installation
-  # profile resolves these unless CIDRs are supplied; refresh on DNS changes.
-  # Console model selection does not require discovery.
-  modelDiscoveryCidrs: []
-  # Independent API-only HTTPS egress for managed MCP plugin discovery.
-  # List reviewed endpoint IPv4 /32 hosts; refresh on DNS changes.
-  # This grants TCP 443. Other ports require an external egress policy.
-  pluginDiscoveryCidrs: []
   # Trust client-address headers from a proxy in front of the API. Off by default:
   # the API then rejects forwarded headers and keys sign-in limits on the socket peer.
   # With a preset, requests whose socket peer is inside cidrs may carry forwarded
@@ -301,19 +334,33 @@ api:
     # generic only; ingress-nginx and aws always read x-forwarded-for.
     clientAddressHeader: ""
 
-slackProxy:
-  # Optional chart-managed HTTP CONNECT proxy for Slack channel traffic. It is
-  # inert until enabled. HTTPS egress excludes private and reserved IPv4 ranges.
-  enabled: false
-  serviceName: openclaw-enterprise-slack-proxy
-  port: 3128
+channelEgress:
+  enabled: true
+  gatewayName: openclaw-channel-egress
+  gatewayClassName: eg
+  envoyNamespace: envoy-gateway-system
+  serviceName: openclaw-channel-egress
+  listenerPortStart: 10001
+  listenerPortEnd: 10062
+  occListenerPort: 10000
+  inspectionPort: 19004
+  # Include every Pod, Service and node CIDR, including public node addresses.
+  excludedCidrs: []
+  # Installation-approved proxy endpoints and their exact IPv4 /32 addresses.
+  upstreamProxies: []
+  # Complete public/private trust bundle in the Envoy namespace.
+  proxyTrust:
+    caSecretName: ""
+    caKey: ca.pem
+  image: envoyproxy/envoy@sha256:ccb37e93d8274a525fe00d67287716dbe3d58bc4237d7627af9e64fae0fd25c8
+  replicas: 1
   resources:
     requests:
-      cpu: 25m
-      memory: 64Mi
+      cpu: 100m
+      memory: 128Mi
     limits:
-      cpu: 250m
-      memory: 256Mi
+      cpu: "1"
+      memory: 512Mi
 
 cluster:
   cidrs: []
@@ -330,8 +377,6 @@ executionCluster:
   apiKubeconfigSecretName: ""
   workerKubeconfigSecretName: ""
   kubeconfigKey: kubeconfig
-  apiCidrs: []
-  apiPort: 6443
 
 dns:
   namespace: kube-system
@@ -355,49 +400,13 @@ worker:
   maxAttempts: 5
   convergenceTimeoutMs: 900000
 
-# Optional credential authority listener owned by the single API process.
-# The Installation Credential Proxy authority must use the same port and file paths, on
-# host 0.0.0.0 or ::; startup and the upgrade check refuse a mismatch.
-egressAuthority:
-  enabled: false
-  port: 9444 # decimal, without leading zeros
-  tlsSecretName: ""
-  issuerSecretName: ""
-  # Only public.pem is projected from the Gateway's issuer Secret.
-  # Every client requires both namespaceSelector and podSelector.matchLabels.
-  clients: []
-
-# Optional request-phase Git middleware listener in the worker.
-# Requires repositoryCredentials.authority: prepared-git and matching Installation
-# repository.openShell configuration for protected delivery: its authority uses this
-# port and the chart's file paths, on host 0.0.0.0 or ::, or startup and the upgrade
-# check refuse it.
-# Only the Gateway issuer's public key is mounted.
-openshellGit:
-  enabled: false
-  # protected requires repositoryCredentials.enabled: false and a qualified sender.
-  # Drain an earlier broker trial on its original owner before switching.
-  mode: protected
-  port: 8445 # decimal, without leading zeros
-  tlsSecretName: ""
-  issuerPublicKeyConfigMapName: ""
-  # Trusted OpenShell Gateway and supervisor callers: namespace and Pod labels required.
-  clients: []
-
-# Optional OCE custody for explicitly enrolled, Agent-scoped GitHub metadata reads.
-# In the Installation's drivers.credential_proxy.configuration.preparedGitHub set
-# custodyKeyPath: /etc/openclaw/prepared-github/custody.key. Supply a dedicated
-# Secret with exactly 32 random binary bytes at custody.key, keep it stable across
-# API and worker restarts, and protect its backup separately from the database.
-# The issuer's App key belongs to an OCC Secret, never to this Secret or Helm values.
-preparedGitHub:
-  custodySecretName: ""
-  # Operator-maintained, exact api.github.com IPv4 destinations for issue/retire.
-  issuerCidrs: []
-  issuerPort: 443 # decimal, without leading zeros
-  # Optional public ca.crt for an explicitly configured private HTTPS issuer.
-  issuerCaConfigMapName: ""
-
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.
 preprovisionedNamespace: {}
+
+# Mount login credentials for the vault-kv-v2 Secret Driver only in API and Worker containers.
+# Set installation.provisionSecretStore to false when using Vault.
+vaultPrivateStore:
+  enabled: false
+  audience: vault
+  caConfigMapName: ""

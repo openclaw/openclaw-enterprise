@@ -1,31 +1,21 @@
-import type { Clock } from "../../drivers/repo/credentials/backend-contracts.ts";
-import type { CredentialService } from "../../drivers/repo/credentials/service-contracts.ts";
+import type { Clock } from "../../drivers/repo/access/backend-contracts.ts";
+import type { CredentialService } from "../../drivers/repo/access/service-contracts.ts";
 import type { LoadedConfiguration } from "./contracts.ts";
-import type { BoundListeners } from "../../drivers/repo/credentials/server.ts";
+import type { BoundListeners } from "../../drivers/repo/access/server.ts";
 
 export interface RunningService {
   readonly service: CredentialService;
   readonly listeners: BoundListeners;
 }
 
-export interface StartOptions {
-  /** Process-level opt-in for the development-only GitHub token authority. */
-  readonly developmentAuthority?: boolean;
-}
-
 /** Start the service using its protected, operator-owned configuration. */
-export async function startCredentialService(
-  configurationPath: string,
-  options: StartOptions = {},
-): Promise<RunningService> {
+export async function startCredentialService(configurationPath: string): Promise<RunningService> {
   const [{ createSystemClock }, { loadConfiguration }] = await Promise.all([
-    import("../../drivers/repo/credentials/clock.ts"),
+    import("../../drivers/repo/access/clock.ts"),
     import("./config.ts"),
   ]);
   const clock = createSystemClock();
-  const loaded = await loadConfiguration(configurationPath, clock, {
-    developmentAuthority: options.developmentAuthority === true,
-  });
+  const loaded = await loadConfiguration(configurationPath, clock);
   return runService(loaded, clock);
 }
 
@@ -35,17 +25,15 @@ export async function runService(
   clock: Clock,
 ): Promise<RunningService> {
   const [{ createCredentialService }, { startListeners }] = await Promise.all([
-    import("../../drivers/repo/credentials/service.ts"),
-    import("../../drivers/repo/credentials/server.ts"),
+    import("../../drivers/repo/access/service.ts"),
+    import("../../drivers/repo/access/server.ts"),
   ]);
   const constructSession =
     "createPrepared" in loaded.factory
       ? (
-          await import("../../drivers/repo/credentials/session-construction.ts")
+          await import("../../drivers/repo/access/session-construction.ts")
         ).preparedSessionConstructor(loaded.factory)
-      : (
-          await import("../../drivers/repo/credentials/development-session.ts")
-        ).developmentSessionConstructor({
+      : (await import("../../drivers/repo/access/owned-session.ts")).ownedSessionConstructor({
           config: loaded.config,
           factory: loaded.factory,
           clock,
@@ -115,12 +103,6 @@ export async function runService(
   };
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
-  if (loaded.authority === "github-token-development") {
-    // Name the development authority and token class (never the token) at startup.
-    process.stderr.write(
-      `${JSON.stringify({ event: "started", authority: loaded.authority, tokenClass: loaded.tokenClass })}\n`,
-    );
-  }
   const controls = Object.freeze<CredentialService>({
     open: (input) => service.open(input),
     status: (sessionId) => service.status(sessionId),

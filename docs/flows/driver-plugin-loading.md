@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-10-29
-last_updated_session: 01a1891d-5b6b-7071-b482-793a9dd01044
+updated: 2026-12-04
+last_updated_session: authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d
 ---
 
 # Installation Driver Package Loading Flow
@@ -58,6 +58,12 @@ graph TD
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`,
 `apps/controller/src/composition/driver-packages.ts:loadDriverPackage`
+
+The API, worker, and Helm Installation check validate and construct the bundled
+OpenShell Drivers only when selected. Kubernetes Compute also imports managed
+OpenShell classes to select the Harness runtime. These imports do not load gRPC.
+The selected [OpenShell Backend](../reference/backends.md#openshell-gateway)
+supplies the Gateway transport.
 
 Each process reads the same trusted startup YAML. Configuration, IAM, Compute,
 and optional Sandbox selections may name an operator-installed package;
@@ -122,7 +128,7 @@ validation and lockfile integrity do not establish publisher trust.
 
 Local Setup also calls the shared admission path before provisioning:
 `internal/occdev/sandbox_network_policy.go:loadSandboxNetworkPolicies` invokes
-`scripts/validate-sandbox-network-policy.mjs`, which uses `requireConfiguration`
+`scripts/validate-sandbox-network-policy.ts`, which uses `requireConfiguration`
 for platform structural validation and Driver semantic checks. A failure stops before creating development state
 or invoking a container engine. API and worker startup log
 `DRIVER_CONFIGURATION_INVALID` with field diagnostics that identify the setting
@@ -146,16 +152,32 @@ with only `NODE_ENV`, `OCC_CONFIG_PATH`, the API's optional `OCC_CONSOLE_THEME_D
 and the Installation, theme and repository mounts, so factories must defer other
 environment and file reads past construction.
 
+`apps/controller/src/composition/driver-packages.ts:createExternalSandboxDriver`
+calls the package factory once. The factory can return a Sandbox Driver. With
+OCC TokenService, it can also return one registration for `sandbox` and
+`credential_proxy`. The Sandbox selection configures the package. TokenService
+selects credential delivery through that registration.
+
+`packages/occ/src/installed-driver.ts:InstalledDriver` checks capability
+contracts and identity. If validation fails, the loader calls the package's
+close hook when present and preserves the startup error. The Worker uses the
+registration's lifecycle hooks and closes the registration on shutdown.
+Deployment also requires an admitted Sandbox and Credential Proxy pair. The pair
+validates the staged policy before Compute starts the Harness.
+
 Kubernetes-specific image and projected-credential requirements apply only to
 bundled Kubernetes Compute. SSH preflight verifies local SSH files and probes
 each configured host. Startup enforces the
 [production version-stage contract](../reference/drivers/compute.md#production-revision-stages)
-before returning any production runtime; development can use a four-operation
-Driver, and the worker still fails closed if a required stage becomes unavailable.
+before returning any production runtime. Development requires the five core
+operations: `ensureNamespace`, `deleteNamespace`, `prepareRevision`,
+`stopRevision`, and `retireRevision`. It permits Drivers without
+`activateRevision` and `deactivateRevision`. The worker still fails closed if a
+required stage becomes unavailable.
 
 ### 3. Construct the API-only Backend branch
 
-[`api-startup.mjs:startApi`](../../apps/controller/src/api-startup.mjs) handles a selected
+[`api-startup.ts:startApi`](../../apps/controller/src/api-startup.ts) handles a selected
 ServiceAccount Driver after loading the common bundle. It requires PostgreSQL,
 Compute credential-storage methods, and an owning Backend definition. It reads
 that Backend's `apiKeyPath`, constructs `ChatGPTClient`, and supplies the
@@ -182,7 +204,7 @@ forwards each selected identity and its retained redacted snapshot to the regist
 The registry keeps no raw startup input. Later startup-file edits do not change
 these values; there are no Driver projection callbacks.
 
-`packages/occ/src/index.ts:OpenClawController.discoverConfigurations` checks
+`packages/occ/src/setup-discovery.ts:SetupDiscovery.discoverConfigurations` checks
 Installation `administer` before returning these projections as
 `startupConfiguration`. The Console renders them in expandable Driver sections.
 Agent discovery retains its resource-owned actions and does not return startup
@@ -197,7 +219,7 @@ their existing Harness-owned runtime topology.
 
 ## Debugging and Verification
 
-- Run `node --test tests/integration/driver-plugin-installation.test.mjs` for
+- Run `node --test tests/integration/driver-plugin-installation.test.ts` for
   real installed IAM, Compute, and Configuration packages; production admission;
   IAM allow/deny evidence; Configuration CRUD; and OCC provisioning of an
   evidence file in a per-run temporary directory.
@@ -219,6 +241,15 @@ their existing Harness-owned runtime topology.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 07:05: Trace Gateway transport after removal of the last supervisor middleware listener. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 9de069f3b056c723fe844cac53c7918e86d37cd9)
+- 2026-11-24 02:40: Trace external Sandbox and credential-delivery package admission in the accompanying implementation. (authoring-run/b90389a6-2971-47ba-96d9-576c6f384595 - 09e5b0f9886e8aa07e8c8d573414638ac3b5cdf8)
+
+- 2026-11-20 16:36: Point discovery to the setup catalog module. (authoring-run/81560d43-8d6a-40f6-8c1a-fa669ed36e0d - d7da2d9c7716128fb51147656fec44d22b896cc2)
+
+- 2026-11-17 19:59: Defer authority transport imports until selected listeners start in the accompanying startup fix. (authoring-run/99088afe-0245-41c6-a780-56606a3d8e0c - ac11ec583a723a11044f1037c935b58a78704f32)
+
+- 2026-11-12 15:38: Document when startup loads the bundled OpenShell transport. (01a117f8-113d-7610-83db-37431b054e44 - d9233e2cde)
 
 - 2026-10-29 17:21: Capture shared schema-redacted startup values before Driver construction. (01a1891d-5b6b-7071-b482-793a9dd01044 - 8585197fae261c7e45160b9420ffba7942d28e11)
 

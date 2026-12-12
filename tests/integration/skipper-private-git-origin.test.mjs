@@ -1,21 +1,30 @@
 import assert from "node:assert/strict";
-import { Agent, request } from "node:https";
-import { once } from "node:events";
-import { connect } from "node:net";
-import { connect as connectTls } from "node:tls";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { get as httpGet } from "node:http";
+import { json } from "node:stream/consumers";
+import { request } from "node:https";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { withSkipperPrivateGitFixture } from "../../scripts/qualification/skipper-private-git-fixture.mjs";
 import {
   assertOnlyTokenRetirement,
   fetchAfterWithdrawalCommand,
   startSkipperPrivateGitOrigin,
   withdrawDuringFetchCommand,
 } from "../fixtures/skipper-private-git-origin.mjs";
-import { cleanEnvironment, run } from "../fixtures/repository-credentials/process.mjs";
+import { cleanEnvironment, run } from "../fixtures/repository-credentials/process.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { waitUntil } from "../helpers/wait-for.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
+import { registerSkipperPrivateGitReplacementCases } from "./skipper-private-git-replacement-cases.ts";
 
+/**
+ * @param {{ origin: string, tls: { ca?: Buffer, cert?: Buffer } }} fixture
+ * @param {string} method
+ * @param {string} path
+ * @param {string} [authorization]
+ * @param {unknown} [body]
+ * @param {{ afterHeaders?: () => Promise<void>, contentType?: string, agent?: import("node:https").Agent | false }} [options]
+ */
 function api(
   fixture,
   method,
@@ -60,6 +69,103 @@ function api(
     }
   });
 }
+
+test("private origin reports a denied process-group probe before starting Git", async (t) => {
+  const kill = process.kill;
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (pid < 0 && signal === 0) {
+      throw Object.assign(new Error("restricted runner detail"), { code: "EPERM" });
+    }
+    return kill(pid, signal);
+  });
+  // The invalid ref bounds startup even where the group probe must not run.
+  const message =
+    process.platform === "win32"
+      ? "fixture requires POSIX process groups"
+      : process.pid === 1
+        ? "command failed (exit 1)"
+        : "Private Git process-group probe denied (EPERM). Run this fixture on a worker that permits process-group signals.";
+  await assert.rejects(startSkipperPrivateGitOrigin({ approvalRef: "refs/heads/invalid.." }), {
+    message,
+  });
+});
+
+test("private Git witness remains reachable from direct and nested temporary roots", async (t) => {
+  const shortRoot = await mkdtemp("/tmp/skipper-test-");
+  t.after(() => rm(shortRoot, { recursive: true, force: true }));
+  const longRoot = join(shortRoot, "nested-".repeat(16));
+  await mkdir(longRoot);
+  const originalRoot = process.env.TMPDIR;
+  t.after(() => {
+    if (originalRoot === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = originalRoot;
+    }
+  });
+  for (const [name, root] of [
+    ["direct", "/tmp"],
+    ["short nested", shortRoot],
+    ["long nested", longRoot],
+  ]) {
+    await t.test(name, async () => {
+      process.env.TMPDIR = root;
+      let directory;
+      let socketPath;
+      let originDirectory;
+      const childFailure = new Error("fixture command failed");
+      const fixture = withSkipperPrivateGitFixture(
+        { host: "127.0.0.1", teamReview: false },
+        async (env) => {
+          directory = env.OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY;
+          socketPath = env.OCC_TEST_SKIPPER_PRIVATE_GIT_WITNESS;
+          assert.equal(dirname(directory), root);
+          assert.match(socketPath, /^\/tmp\/oce-skipper-[a-zA-Z0-9]+\/witness\.sock$/);
+          if (root === "/tmp") {
+            assert.equal(dirname(socketPath), directory);
+          } else {
+            // Only inspect this test's own root to find the live synthetic Git origin.
+            const origins = (await readdir(root)).filter((entry) =>
+              entry.startsWith("skipper-private-git-"),
+            );
+            assert.equal(origins.length, 1);
+            originDirectory = join(root, origins[0]);
+          }
+          assert.equal((await stat(directory)).mode & 0o777, 0o700);
+          assert.equal((await stat(join(directory, "registry.json"))).mode & 0o777, 0o600);
+          assert.equal((await stat(dirname(socketPath))).mode & 0o777, 0o700);
+          const socket = await stat(socketPath);
+          assert.ok(socket.isSocket());
+          assert.equal(socket.mode & 0o777, 0o600);
+          const response = await new Promise((resolve, reject) => {
+            httpGet(
+              { socketPath, path: "/input", signal: AbortSignal.timeout(10_000) },
+              resolve,
+            ).on("error", reject);
+          });
+          assert.equal(response.statusCode, 200);
+          const input = await json(response);
+          assert.equal(input.repository, "fixture/skipper-" + input.id);
+          assert.match(input.initialSha, /^[0-9a-f]{40}$/);
+          // Exercise cleanup when the fixture's command fails after connecting.
+          if (root === longRoot) {
+            throw childFailure;
+          }
+        },
+      );
+      if (root === longRoot) {
+        await assert.rejects(fixture, (error) => error === childFailure);
+      } else {
+        await fixture;
+      }
+      for (const path of [socketPath, dirname(socketPath), directory, originDirectory].filter(
+        Boolean,
+      )) {
+        await assert.rejects(stat(path), { code: "ENOENT" });
+      }
+    });
+  }
+});
 
 test(
   "private origin authenticates Git, constrains pushes, witnesses objects, and revokes tokens",
@@ -345,7 +451,7 @@ test(
     };
     const held = run("sh", ["-c", command], {
       cwd: client,
-      env: { ...env, ...envAuth },
+      env: { ...env, ...envAuth, TMPDIR: join(client, "absent-temp-dir") },
       allowFailure: true,
     }).then(
       (result) => ({ result }),
@@ -380,9 +486,63 @@ test(
       allowFailure: true,
     });
     assert.equal(refused.code, 0, "new authenticated Git process sees the explicit refusal");
+    const incorrectStatus = await run("sh", ["-c", fetchAfterWithdrawalCommand(".", 503)], {
+      cwd: client,
+      env: { ...env, ...envAuth },
+      allowFailure: true,
+    });
+    assert.equal(incorrectStatus.code, 43, "an authenticated 401 cannot satisfy a 503 oracle");
     assert.ok(fixture.snapshot().requests > beforeFresh);
     const uncredentialed = await run("sh", ["-c", fresh], { cwd: client, env, allowFailure: true });
-    assert.notEqual(uncredentialed.code, 0, "anonymous refusal must fail the withdrawal oracle");
+    assert.equal(uncredentialed.code, 42, "anonymous refusal must fail the withdrawal oracle");
+    // Check the content-free return codes even when a process reports only exit 128.
+    const trace = (method, status, basic = true) => [
+      "=> Send header: " +
+        method +
+        " /fixture/repo.git/" +
+        (method === "GET" ? "info/refs?service=git-upload-pack" : "git-upload-pack") +
+        " HTTP/1.1",
+      ...(basic ? ["=> Send header: Authorization: Basic <redacted>"] : []),
+      ...(status === undefined ? [] : ["<= Recv header: HTTP/1.1 " + status]),
+    ];
+    const discovery = trace("GET", 200);
+    for (const [cmd, lines, code] of [
+      [fresh, [...trace("GET", 401), ...trace("GET", 401)], 0],
+      [fresh, [...trace("GET", 200), ...trace("GET", 401)], 43],
+      [command, trace("GET", undefined), 41],
+      [command, ["oce-fixture-git-ready-failed"], 57],
+      [command, discovery, 42],
+      [command, [...discovery, ...trace("POST", 401, false)], 47],
+      [command, [...discovery, ...trace("POST", 401)], 0],
+      [command, [...discovery, ...trace("POST", 503)], 48],
+      [command, [...discovery, ...trace("POST", 403)], 43],
+    ]) {
+      const git =
+        "git() { printf '%s\\n' " +
+        lines.map((line) => "'" + line + "'").join(" ") +
+        " >&2; return 128; }";
+      const result = await run("sh", ["-c", git + "\n" + cmd], {
+        cwd: client,
+        env,
+        allowFailure: true,
+      });
+      assert.equal(result.code, code);
+    }
+    const marker = ".oce-git-withdrawal-0123456789abcdef";
+    const failedCleanup = await run(
+      "sh",
+      [
+        "-c",
+        "git() { if [ \"$1\" = remote ]; then printf '%s\\n' 'https://fixture.invalid/repo'; return; fi; " +
+          ": > " +
+          marker +
+          "/unexpected; return 128; }\n" +
+          withdrawDuringFetchCommand(".", 401, marker),
+      ],
+      { cwd: client, env, allowFailure: true },
+    );
+    assert.equal(failedCleanup.code, 41, "cleanup must preserve the original Git oracle result");
+    assert.ok((await stat(join(client, marker, "unexpected"))).isFile());
     assert.notEqual(
       (await git(["clone", fixture.cloneUrl, "revoked"], token, { allowFailure: true })).code,
       0,
@@ -437,135 +597,7 @@ test(
   },
 );
 
-test("replacement permits only the original B credential's first issuer retirement", async (t) => {
-  const origin = await startSkipperPrivateGitOrigin({ witnessIssuedGit: true });
-  t.after(() => origin.close());
-  const issue = async () => {
-    const response = await api(
-      origin,
-      "POST",
-      `/app/installations/${origin.installationId}/access_tokens`,
-      `Bearer ${origin.createAppJwt()}`,
-      { repository_ids: [73], permissions: { metadata: "read", contents: "write" } },
-    );
-    assert.equal(response.status, 201);
-    return { auth: "Bearer " + response.body.token, index: origin.snapshot().tokens.at(-1).index };
-  };
-  const a = await issue();
-  const b = await issue();
-  const observe = () => origin.observeReplacementOrigin(a.index, b.index);
-  const revoke = async (auth, options) =>
-    (await api(origin, "DELETE", "/installation/token", auth, undefined, options)).status;
-  const denied = (check) => assert.throws(check, { code: "ERR_ASSERTION" });
-  const clean = observe();
-  clean();
-  assert.equal(await origin.probeIssuedGit(a.index), 200);
-  denied(clean);
-  clean(1);
-  const git = observe();
-  assert.equal(await origin.probeIssuedGit(b.index), 200);
-  denied(() => git(1));
-  const discovery = `/${origin.repository}.git/info/refs?service=git-upload-pack`;
-  for (const [path, auth, status] of [
-    [discovery, b.auth, 200],
-    [discovery, undefined, 401],
-    ["/unrecognized", a.auth, 404],
-  ]) {
-    const check = observe();
-    assert.equal((await api(origin, "GET", path, auth)).status, status);
-    denied(check);
-  }
-  origin.refuseTokenRetirement(a.index);
-  const wrong = observe();
-  assert.equal(await revoke(a.auth), 503);
-  denied(wrong);
-  const unknown = observe();
-  assert.equal(await revoke("Bearer invalid"), 401);
-  denied(unknown);
-  const issuance = observe();
-  await issue();
-  denied(issuance);
-
-  // B's first HTTP request can use TLS accepted before observation. A bare
-  // connection opened afterward must still fail even though the totals rise by one each.
-  const url = new URL(origin.origin);
-  const options = { host: url.hostname, port: Number(url.port) };
-  // The TLS connection already belongs to the baseline. Only the parsed request
-  // can distinguish this traffic from an idle connection.
-  for (const [name, headers, status] of [
-    [
-      "unsupported expectation",
-      "GET / HTTP/1.1\r\nHost: fixture.invalid\r\nExpect: unsupported",
-      417,
-    ],
-    ["missing Host", "GET / HTTP/1.1", 400],
-    ["CONNECT", "CONNECT fixture.invalid:443 HTTP/1.1\r\nHost: fixture.invalid", undefined],
-    [
-      "upgrade",
-      "GET / HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: upgrade\r\nUpgrade: example",
-      404,
-    ],
-  ]) {
-    await t.test(name, { timeout: 5000 }, async (t) => {
-      const socket = connectTls({ ...options, ca: origin.tls.ca });
-      t.after(() => socket.destroy());
-      await once(socket, "secureConnect");
-      const check = observe();
-      check();
-      socket.setEncoding("ascii");
-      let response = "";
-      socket.on("data", (chunk) => (response += chunk));
-      socket.end(headers + "\r\n\r\n");
-      await once(socket, "end");
-      if (status === undefined) {
-        assert.equal(response, "");
-      } else {
-        assert.ok(response.startsWith(`HTTP/1.1 ${status} `));
-      }
-      denied(check);
-    });
-  }
-  const tls = connectTls({ ...options, ca: origin.tls.ca });
-  t.after(() => tls.destroy());
-  await once(tls, "secureConnect");
-  const withExtra = observe();
-  const prior = origin.snapshot().connections;
-  const raw = connect(options);
-  t.after(() => raw.destroy());
-  await once(raw, "connect");
-  await waitUntil(
-    "extra raw connection accepted",
-    () => origin.snapshot().connections === prior + 1,
-    3000,
-  );
-  const preconnected = observe();
-  const agent = new Agent();
-  agent.createConnection = () => tls;
-  assert.equal(await revoke(b.auth, { agent }), 204);
-  preconnected();
-  denied(withExtra);
-  assert.equal(await revoke(b.auth), 401);
-  denied(preconnected);
-
-  const next = await issue();
-  const fresh = origin.observeReplacementOrigin(a.index, next.index);
-  assert.equal(await revoke(next.auth), 204);
-  fresh();
-
-  const pipelined = await issue();
-  const checkPipeline = origin.observeReplacementOrigin(a.index, pipelined.index);
-  const pipeline = connectTls({ ...options, ca: origin.tls.ca });
-  t.after(() => pipeline.destroy());
-  await once(pipeline, "secureConnect");
-  pipeline.resume();
-  pipeline.write(
-    `DELETE /installation/token HTTP/1.1\r\nHost: fixture.invalid\r\nAuthorization: ${pipelined.auth}\r\n\r\n` +
-      "GET /unrecognized HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n",
-  );
-  await once(pipeline, "end");
-  assert.equal(origin.snapshot().endpoints["other:503"], 1);
-  denied(checkPipeline);
-});
+registerSkipperPrivateGitReplacementCases(api);
 
 test(
   "private origin accepts caller TLS and an explicit bridge listener",

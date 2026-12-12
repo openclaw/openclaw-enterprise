@@ -1,6 +1,7 @@
 import { STATUS_CODES } from "node:http";
 import {
   parameterExamples,
+  repositoryOptionsExamples,
   requestExamples,
   responseExamples,
   errorExamples,
@@ -11,11 +12,29 @@ const methods = new Set(["get", "post", "put", "patch", "delete", "head", "optio
 const example = (value: unknown, summary: string) => ({ example: { summary, value } });
 const cursorExamples: Record<string, string | undefined> = {
   listAgentRevisions: "v1.1",
+  listAgentAuditEvents: "YXVkaXQtbmV4dC1wYWdl",
+  listDeletedAgents: "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U",
   getAgentDeploymentRuntimeLogs: "v1.ZXhhbXBsZQ." + "x".repeat(43),
 };
+const externalSignInOperations = new Set([
+  "startGoogleSignIn",
+  "confirmGoogleSignIn",
+  "startOidcSignIn",
+  "confirmOidcSignIn",
+  "startNamedOidcSignIn",
+  "confirmNamedOidcSignIn",
+]);
 const rateLimitCodes: Record<string, string | undefined> = {
+  createAuthAccount: "RATE_LIMITED",
   signInEmail: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
+  completeNamespaceConnectionAtCallback: "RATE_LIMITED",
+  listInstallationPluginMarketplace: "RATE_LIMITED",
+  previewInstallationPluginRelease: "RATE_LIMITED",
+  publishInstallationPluginRelease: "RATE_LIMITED",
+  listPluginMarketplace: "RATE_LIMITED",
+  previewPluginRelease: "RATE_LIMITED",
+  publishPluginRelease: "RATE_LIMITED",
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntime: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntimeLogs: "RUNTIME_LOGS_RATE_LIMITED",
@@ -25,6 +44,8 @@ const rateLimitCodes: Record<string, string | undefined> = {
   lookupChannelDirectory: "CHANNEL_DIRECTORY_RATE_LIMITED",
   discoverAgentPlugins: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverAgentPluginDetails: "PLUGIN_DISCOVERY_RATE_LIMITED",
+  discoverPluginReleaseTools: "PLUGIN_DISCOVERY_RATE_LIMITED",
+  discoverInstallationPluginReleaseTools: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverSavedAgentPlugins: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverSavedAgentPluginDetails: "PLUGIN_DISCOVERY_RATE_LIMITED",
 };
@@ -80,12 +101,12 @@ export function documentApiExamples<T>(document: T): T {
         if (typeof parameterName !== "string") {
           throw new Error(`Missing parameter name: ${name}`);
         }
-        const value =
-          parameterName === "cursor"
-            ? Object.hasOwn(cursorExamples, name)
-              ? cursorExamples[name]
-              : undefined
-            : lookup(parameterExamples, parameterName);
+        let value = lookup(parameterExamples, parameterName);
+        if (parameterName === "cursor") {
+          value = lookup(cursorExamples, name);
+        } else if (parameterName === "credentialClientId" && path.includes("/github-app/")) {
+          value = parameterExamples.githubAppClientId;
+        }
         if (value === undefined) {
           throw new Error(`Missing parameter example: ${name}.${parameterName}`);
         }
@@ -113,14 +134,18 @@ export function documentApiExamples<T>(document: T): T {
         const response = record(rawResponse, `${name} ${status} response`);
         const isError = Number(status) >= 400;
         let failure = lookupFailure(status);
-        if (status === "429") {
+        // External sign-in omits Retry-After. Keep its example separate from other RATE_LIMITED responses.
+        const externalSignInLimit = status === "429" && externalSignInOperations.has(name);
+        if (externalSignInLimit) {
+          failure = ["RATE_LIMITED", "Too many attempts. Wait a minute, then try again."];
+        } else if (status === "429") {
           const code = Object.hasOwn(rateLimitCodes, name) ? rateLimitCodes[name] : undefined;
           if (!code) {
             throw new Error(`Missing rate limit example: ${name}`);
           }
           failure = [code, "Too many requests. Wait for Retry-After and try again."];
         }
-        if (status === "504") {
+        if (status === "504" && name !== "chatWithAgent") {
           failure = ["RUNTIME_LOGS_TIMEOUT", "The runtime status or log read timed out."];
         }
         if (!response.description || response.description === "Default Response") {
@@ -132,15 +157,37 @@ export function documentApiExamples<T>(document: T): T {
         const responseContent = record(response.content ?? {}, `${name} ${status} content`);
         for (const [mediaType, rawContent] of Object.entries(responseContent)) {
           const content = record(rawContent, `${name} ${status} media`);
-          if (isError) {
+          if (name === "chatWithAgent" && status === "default") {
+            content.examples = example(
+              { error: { type: "invalid_request_error", message: "Invalid completion request." } },
+              "Native application error",
+            );
+          } else if (isError) {
             if (!failure) {
               throw new Error(`Missing error example: ${name} ${status}`);
             }
-            sharedExamples[failure[0]] = {
+            const key = externalSignInLimit ? "ExternalSignInRateLimit" : failure[0];
+            sharedExamples[key] = {
               summary: failure[0],
               value: { error: { code: failure[0], message: failure[1] }, meta },
             };
-            content.examples = { example: { $ref: `#/components/examples/${failure[0]}` } };
+            content.examples = { example: { $ref: `#/components/examples/${key}` } };
+          } else if (name === "listRepositoryOptions" || name === "listAgentRepositoryOptions") {
+            content.examples = repositoryOptionsExamples;
+          } else if (mediaType === "text/event-stream") {
+            content.examples = example(
+              'data: {"object":"chat.completion.chunk","choices":[{"delta":{"content":"Hello."},"index":0}]}\n\ndata: [DONE]\n\n',
+              "Native SSE completion",
+            );
+          } else if (
+            (name === "completeNamespaceConnection" ||
+              name === "completeNamespaceConnectionAtCallback") &&
+            mediaType === "text/html"
+          ) {
+            content.examples = example(
+              "<!doctype html><html>Account connected</html>",
+              "Browser consent completion page",
+            );
           } else if (mediaType === "text/plain") {
             content.examples = example(
               "2026-10-01T12:00:00.000Z Agent ready\n",
@@ -154,7 +201,7 @@ export function documentApiExamples<T>(document: T): T {
             const responseMeta =
               name === "listAgentRevisions" ? { ...meta, nextCursor: null } : meta;
             const examples: Record<string, unknown> = example(
-              { data, meta: responseMeta },
+              name === "chatWithAgent" ? data : { data, meta: responseMeta },
               "Example response",
             );
             if (Array.isArray(data) && data.length) {

@@ -1,123 +1,45 @@
-# Implement a Credential Proxy Driver
+<a id="legacy-credential-egress-driver"></a>
 
-Start with the [Credential Proxy contract](../reference/drivers/credential-proxy.md)
-and choose a delivery profile that your backend can enforce. This guide connects
-one package's Sandbox and Credential Proxy capabilities to the normal Agent
-workflow. You will register the pair, implement installation and request
-handling for the chosen profile, and then qualify those guarantees through a
-real Agent and backend. An implementation does not need to use OpenShell.
+# Develop a Credential Proxy Driver
 
-## 1. Choose the enforcement boundary
+Start with [who decides which requests may carry a credential](../design/credential-proxy-architecture.md).
+The [Installation selects the Credential Proxy](../reference/drivers/selection.md#select-a-credential-proxy)
+and a compatible Sandbox. TokenService owns the credential lifecycle. The Proxy
+controls injection and the Sandbox enforces network policy. Compare the
+[Driver contract](../reference/drivers/credential-proxy.md#interface) with
+[current support](../reference/credential-sources.md#implementation-status).
 
-Decide whether the transport owns request-time resolution and response custody,
-or installs prepared repository material into a verified recipient. The public
-repository authority supports Git and GitHub installation profiles; it is not a
-generic credential installation service. Document which guarantees your backend
-provides before selecting it.
+Follow one binding through [admission](../flows/credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision).
+Inspect the [policy OCC saves](../../packages/contracts/src/deployment-policy.ts)
+before changing a [Driver implementation](../../apps/controller/src/drivers/credential-proxy/README.md).
+For a model request, check the [preset or Template](../../apps/controller/src/composition/model-credential-presets.ts)
+and the [Harness settings](../reference/drivers/kubernetes-compute/model-provider.md).
+If the saved rule is correct, check whether the runtime can express it and what
+the launcher actually installs. A launcher that verifies the installed route
+against the saved rule can detect a mismatch. Comparing both to a built-in
+default would also reject an approved override.
 
-Follow the contract's [ownership boundaries](../reference/drivers/credential-proxy.md#overview).
-Installed material and request-time exchange require different evidence.
+The [Credential Design 1.0 RFC](../../specs/rfcs/20261124-credential-design-1-0/index.md)
+records the design. Check amendments for the selected Driver, including
+[proposed Strands changes](../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime).
+Follow the [Driver RFC requirements](../../AGENTS.md#submit-an-rfc-before-changing-a-driver-contract)
+before changing the contract.
 
-## 2. Return one registration
+<a id="1-choose-the-enforcement-boundary"></a>
+<a id="2-return-one-registration"></a>
+<a id="3-implement-preparation-and-release"></a>
+<a id="4-bind-the-selected-transport"></a>
+<a id="5-exercise-the-normal-agent-path"></a>
+<a id="6-qualify-the-backend"></a>
 
-Follow the [package loader contract](../reference/drivers/selection.md#package-identity-and-factory-exports)
-for schema, validation, ESM packaging and exact dependency pinning. The factory
-returns `DriverRegistration` with `capabilities.sandbox` and
-`capabilities.credential_proxy`. Both use the supplied ID and implementation.
-Place shared `computeLifecycleHooks` and optional `close()` on the registration,
-not on either capability object.
+Exercise [the Agent deployment lifecycle](../reference/drivers/credential-proxy.md#lifecycle)
+through the selected Sandbox. Check that the Proxy refuses a mismatched target
+before resolving a credential, reports readiness for the expected bindings and
+removes access on the specified target. Compare an approved substitution with
+a network-only request that must receive no credential. For rotating Sources,
+check what the next request uses after renewal and after delivery fails. Follow the
+[Driver verification guide](driver-development.md#3-verify-and-document-the-change).
 
-The smallest implemented non-OpenShell example is the
-[protected-execution fixture](../../tests/fixtures/driver-packages/protected-execution-driver/index.ts).
-Its `createDriver` has an explicit `DriverRegistration` return type. Follow its
-single factory, shared configuration and paired capability shape. It reads
-installation evidence through an authenticated TLS peer and implements the
-startup release handshake. It deliberately rejects operations outside its
-deny-all profile and uses a placeholder provider. It is a fixture, not a complete
-production Driver or evidence of credential delivery.
-
-Select the package once under `drivers.sandbox.package`; put configuration under
-`drivers.sandbox.configuration`. Select the same ID under
-`drivers.credential_proxy.id` with empty proxy configuration. Keep bundled
-Kubernetes Compute for the current protected release path. API and worker load
-separate process instances of this same registration; they compare the admitted
-ID, implementation and configuration digest.
-
-## 3. Implement preparation and release
-
-Implement `configureRevision` to produce nonsecret configuration for exactly the
-admitted plan. Have the paired Sandbox install that configuration before
-`wiringStatus` returns evidence. Query authenticated enforced state, including
-execution, policy and recipient identity; desired state is insufficient.
-
-Implement `verifyInstallation` as a new counterpart query. Compute calls it
-around committed installation custody and Sandbox enrollment, and checks current
-custody inside the fresh startup challenge. A stored receipt alone cannot release
-work. Follow [ProtectedExecutionDriver](../../apps/controller/src/drivers/compute/protected-execution-driver.ts)
-for the actual `configure`, `observe`, `enroll`, `current` and `verify` checks.
-
-Implement removal for owned resources and return incomplete results honestly.
-Keep deny-all effective when no routes remain. If advertising `policyReduction`,
-implement persistent compare-and-reduce operations and independent observation;
-stale enrollment must not restore withdrawn access. Use the contract's
-[withdrawal and uncertainty rules](../reference/drivers/credential-proxy.md#cancellation-retries-and-uncertainty).
-
-## 4. Bind the selected transport
-
-For request-time delivery, implement `bindExchange` before accepting traffic.
-Follow the contract's [request-time exchange ordering](../reference/drivers/credential-proxy.md#request-time-exchange),
-live transport custody, deadlines, response protection and uncertainty requirements.
-
-For prepared repository delivery, implement `bindRepositoryGit` and Sandbox
-`repositoryAccess`. The larger
-[non-OpenShell repository fixture](../../tests/fixtures/driver-packages/protected-execution-driver/repository-git.ts)
-stores material in its loopback sender and reads back the attempt and version
-over authenticated HTTPS before confirming. Its capability listener is separate;
-its installation endpoint reads the sender's own in-memory state. A real Driver
-must obtain evidence from the actual enforcing recipient, independently of the
-write acknowledgment. OCC cannot make that observation on the Driver's behalf.
-The fixture then authorizes a captured request once and checks exact-dispatch
-deadlines before connecting and again after TLS setup, before writing.
-
-That fixture confines origins to controlled loopback HTTPS peers. Its direct
-upstream response pipe is not an implementation of the stronger exchange
-response-custody profile. Do not copy its test controls or treat it as production
-qualification. Use its public authority calls as the example, not its simulated
-placement or provider behavior.
-
-## 5. Exercise the normal Agent path
-
-Configure the selected pair through Installation composition. Create an Agent
-with the supported credential source or repository binding through the normal
-API. Admission records the registration and profile; the worker prepares the
-revision; Compute observes, records and verifies its installation before Sandbox
-release. The Agent's ordinary client then reaches the selected sender without
-receiving provider credentials. Use the [operator setup](../guides/credential-proxy.md)
-to follow the source or repository binding through deployment and withdrawal.
-
-For a repository request, correlate the Agent revision, observed recipient,
-installation fence, preparation attempt, material version, request digest and
-exchange decision. After renewal, require the newly confirmed version before
-use. After restart, reject stale execution evidence and retain unresolved
-installation or send outcomes. Merely invoking `authorize` in a standalone test
-does not prove this workflow.
-
-## 6. Qualify the backend
-
-Use the existing [exchange checks](../testing/static-egress.md#check-a-credential-proxy-change)
-and [repository workflow checks](../testing/protected-repository-custody.md#check-useful-git-work-and-conversation-continuity)
-as starting points. Their owning testing pages specify prerequisites and explain
-what the fixtures prove. Extend relevant conformance and integration coverage
-through the real Agent caller for a new implementation.
-
-Require real backend evidence for installation, renewal, withdrawal while a token
-is still valid, stale execution refusal, restart and uncertain installation/send
-outcomes. Verify that a second client or replacement process cannot claim another
-exchange's response. Independently test direct network bypass and withheld
-responses, including trailers. Successful registration, mock decisions or a
-matching policy hash cannot establish these backend guarantees.
-
-Record the tested build, profile and remaining gaps. Keep detailed qualification
-procedures under `docs/testing/`; keep backend setup and diagnostics in its own
-implementation page. Link those pages from the contract once the implementation
-is available.
+The `LegacyEgressProxyDriver` and its protected exchanges were removed. The
+[former implementation walkthrough](https://github.com/openclaw/openclaw-enterprise/blob/691409b2130052b4403d396dd91c7f20b468cd47/docs/contributing/credential-proxy-driver.md)
+applies to that earlier source revision.

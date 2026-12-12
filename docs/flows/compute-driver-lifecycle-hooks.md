@@ -1,14 +1,15 @@
 ---
 created: 2026-08-20
-updated: 2026-10-31 05:00
-last_updated_session: fix-3022
+updated: 2026-12-07
+last_updated_session: authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261
 ---
 
 # Compute Driver Lifecycle Hooks Flow
 
 ## Overview
 
-Selected non-Compute Drivers can participate in Namespace and workload lifecycles without owning
+Selected Drivers can participate in workload lifecycles through Compute and
+Namespace lifecycles through OCC without owning
 infrastructure or receiving deployment authority. This flow starts when trusted startup composition
 selects hook owners, follows Compute readiness, workload preparation, revocation, and teardown, and
 stops when Compute returns its existing lifecycle observation to OCC or the independent worker.
@@ -17,7 +18,7 @@ stops when Compute returns its existing lifecycle observation to OCC or the inde
 
 - Trigger: OCC reconciliation or an independently claimed Namespace or Agent revision lifecycle job.
 - Source: `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`,
-  `packages/occ/src/index.ts:OpenClawController.selectDriver`, and
+  `packages/occ/src/driver-registry.ts:DriverRegistry.selectDriver`, and
   `apps/controller/src/worker.ts:ControllerWorker`.
 - Assumptions: one server-owned Installation, exact selected Driver identities, established IAM
   authorization, a Namespace or saved Agent version, and an unchanged concrete ComputeDriver.
@@ -33,14 +34,14 @@ graph TD
 
   subgraph Lifecycle["Compute-owned lifecycle"]
     C --> D{"Lifecycle operation"}
-    D -->|ensure Namespace| E["Prepare tenant infrastructure and run namespace hooks"]
+    D -->|ensure Namespace| E["OCC prepares infrastructure, then registration hooks"]
     D -->|prepare version| F["Prepare or stage version resources"]
     D -->|retire version| G["Revoke workload access before stopping"]
-    D -->|delete Namespace| H["Revoke workloads and namespace before deletion"]
+    D -->|delete Namespace| H["OCC checks eligibility and cleans registrations"]
     E -->|success| I["Report ready"]
     F -->|ready| J["Return readiness for worker activation"]
-    E -->|failure| K["Compensate completed owners in reverse"]
-    F -->|failure| K
+    E -->|pending or failed| M["Block readiness and keep completed effects"]
+    F -->|beforeWorkloadStart fails| K["Try stop hooks for completed owners in reverse order"]
     G -->|revocation fails| L["Preserve owned runtime for retry"]
     H -->|revocation fails| L
   end
@@ -53,8 +54,8 @@ graph TD
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
 The [Driver package loading flow](driver-plugin-loading.md) resolves exact IAM,
-Configuration, and Compute identities. OCC and worker startup attach selected
-non-Compute lifecycle owners once before the first operation. The selected IAM
+Configuration, and Compute identities. During OCC and worker startup, the OCC Driver registry gives Compute its selected
+lifecycle hooks before publishing each new selection. The selected IAM
 Driver remains stable and loads current policy for every authorization decision.
 
 Trusted startup enforces the
@@ -85,11 +86,22 @@ request. Invalid selectors stop configuration loading instead of creating a tena
 that later fails NetworkPolicy admission. Empty values, qualified keys, and valid
 length boundaries remain unchanged.
 
-Both [Kubernetes](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and
-[Docker](../../apps/controller/src/drivers/compute/docker/index.ts) Compute implementations
-prepare tenant infrastructure first, then run `afterNamespacePrepared` before reporting ready.
-No gateway exists until Agent revision preparation. Failed preparation compensates completed
-owners with `beforeNamespaceDelete` in reverse.
+`packages/occ/src/namespace-lifecycle.ts:reconcileNamespaceLifecycle` first asks
+Compute to prepare infrastructure, then runs selected Namespace participants.
+Pending or failed setup blocks readiness. Retries recheck completed effects;
+there is no Namespace compensation. OpenShell can create its namespace-owned
+gateway before any Agent exists. See [Namespace hooks](../reference/drivers/namespace-lifecycle.md).
+
+For the guarded stock Box tenant, Compute resolves the live Namespace before
+infrastructure writes. `apps/controller/src/drivers/compute/kubernetes/index.ts:StockKubernetesNamespace.verify`
+checks the UID, owner, Gateway membership, lifecycle, and six Pod Security labels.
+Compute leaves Namespace metadata to the operator, reconciles tenant resources,
+and verifies the binding again before reporting readiness.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:resolveKubernetesControlNamespace`
+checks the same binding before the Configuration Driver accesses a tenant
+ConfigMap. The Secret Driver stores Source and Client values in a separate
+Installation namespace. Both deletion paths refuse the bound tenant. See the
+[operator sequence](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
 
 ### 4. Validate launch contributions before starting a workload
 
@@ -109,7 +121,7 @@ gateway Deployment and Service, then checks gateway readiness.
 `runtime.gatewayNodeSelector` and run in the logical Namespace's managed control-plane runtime
 namespace. With `runtime` set, `validateHarnessAuth` refuses a dedicated Harness without that
 selector, gateway routing or node enrollment: at deployment admission, before the replacement stops
-its predecessors, and at Agent save, where it runs with `null` Secret bindings. The Pod-level selector also schedules the Gateway's private-state initializer
+its predecessors, and at Agent save, which passes `null` for `secretBindings`. The Pod-level selector also schedules the Gateway's private-state initializer
 there. At deployment admission it also refuses a Configuration draft that selects no model,
 naming `agents.defaults.model`; Agent save skips that check until a model is selected.
 Compute owns both targets through the same version lifecycle; teardown selects each resource's
@@ -136,16 +148,14 @@ workload bindings.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.retireRevision`
 
 Workload retirement runs `beforeWorkloadStop` in reverse owner order before stopping the workload
-for this version. Namespace deletion is limited to empty tenants and runs
-`beforeNamespaceDelete` before requesting Kubernetes deletion. A
-failed revocation preserves the owned resource for retry; aborted preparation receives a new
+for this version. A failed revocation preserves the owned resource for retry; aborted preparation receives a new
 cleanup signal that requests cancellation after five seconds. The original cancellation
 cannot prevent this cleanup attempt.
 
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.deleteNamespace`
 
-Docker Namespace deletion also runs `beforeNamespaceDelete` before removing owned
-containers and workspace volumes. If the network has already been removed externally,
+OCC checks deletion eligibility and runs Namespace registration cleanup before
+Docker removes owned containers and workspace volumes. If the network has already been removed externally,
 the Driver still runs these cleanup steps; network absence alone does not establish
 Namespace deletion. It verifies any existing network before teardown and removes it
 after the remaining resources. The worker settles deletion only from the resulting
@@ -153,12 +163,12 @@ after the remaining resources. The worker settles deletion only from the resulti
 
 ## Debugging and Verification
 
-- Run `node --test tests/conformance/utils.test.mjs tests/conformance/compute-lifecycle-hooks.test.mjs`
+- Run `node --test tests/conformance/utils.test.ts tests/conformance/compute-lifecycle-hooks.test.ts`
   for shared immutable copies, callback capture, preparation/teardown ordering, opaque placeholders,
   cancellation, and rollback.
 - Run `node --test --test-name-pattern='Kubernetes lifecycle owners cannot be replaced|Kubernetes lifecycle hooks never run' tests/conformance/kubernetes-compute.test.mjs`
   for concrete Kubernetes owner and lifecycle-boundary behavior.
-- Run `node --test tests/conformance/plugin-compute.test.mjs --test-name-pattern "embedded plugin preparation applies runtime egress before gateway readiness"`
+- Run `node --test --test-name-pattern "embedded plugin preparation applies runtime egress before gateway readiness" tests/conformance/plugin-compute.test.ts`
   for Kubernetes preparation ordering of embedded and dedicated runtime NetworkPolicies before Gateway readiness.
 - Errors include only the failing hook phase and owner. Investigate exact selected identities,
   operation cancellation, unsafe placeholder values, and pending revocation without printing
@@ -180,6 +190,15 @@ after the remaining resources. The worker settles deletion only from the resulti
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 18:29: Distinguish tenant Configuration checks from Installation credential storage. (authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261 - e369f91b42961fd937bd3877534e20d5dbe400d3)
+- 2026-12-05 00:58: Trace guarded Namespace verification through Compute and tenant storage. (authoring-run/0239529e-971c-4904-a8b8-c80b4c115067 - 01ed803af1f27b45d0d4a11e750e60b24bc52ae9)
+
+- 2026-11-22 21:57: Correct Namespace readiness and workload hook cleanup branches. (authoring-run/e2bf3c80-1ad0-4e71-b380-f12048c9fc37 - 51156ad89111a818a4515e3f902d7e6fbc09f065)
+
+- 2026-11-20 16:28: Trace lifecycle hook selection through the OCC Driver registry. (authoring-run/0c835bbb-ddf1-4774-98f0-abeeaad6ed97 - 890c90afd2db8ab7406fe4ea0f7483be2a44e597)
+
+- 2026-11-06 23:26: Move Namespace orchestration to OCC in the accompanying implementation. (authoring-run/cc94d782-dafd-44ca-bc46-6d902f4ae4d1 - 91b1a51eb)
 
 - 2026-10-31 05:00: Name the missing model of a draft at deployment admission. (fix-3022, finding 3022)
 

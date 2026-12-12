@@ -6,6 +6,47 @@ checks, and recovery after a failed or rejected save.
 
 ## Discover and select repositories
 
+With [Console-managed GitHub access](../../guides/repository-credentials.md#assign-repositories),
+an Installation administrator assigns the Client and GitHub account first.
+An Agent editor can then choose repositories within the Namespace assignments.
+
+New selections start with **Read/write Git** where allowed and **Read-only Git**
+otherwise. Before saving, check the access level for each repository under
+**Selected repositories**. The Console saves only the repositories in that list.
+
+**Undo** restores the removed selection. If you keep the same account and
+Client, selecting that repository again in the same picker keeps a narrower
+Read choice. **Create Agent** keeps that choice across **Refresh** while the
+draft retains the account and Client. Changing either clears your choices.
+On an existing Agent, **Refresh** reloads saved access and can discard unsaved edits.
+
+Choose the same access for all selected repositories. For Write, they must
+also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
+If a name or permission changes, refresh and review the selection before deployment.
+When an Agent already has a versioned GitHub assignment, the Console checks it
+before a repository Save or Clear. If the preflight finds a change, the Console
+offers **Reload draft** without sending an update. Otherwise it sends the saved
+assignment version. If the assignment version changes before an authorized save
+completes, the server returns `409 RESOURCE_CONFLICT`. This includes another
+editor saving the same removal or an administrator reassigning the same account.
+Select **Reload draft**, review the current assignment and approved choices, then
+decide what to save or clear.
+
+Leave repositories unselected for a model-only Agent, including when a Git
+Credential Proxy is configured. Selected repositories require approved access
+and their configured enforcement.
+
+When eligible **Per-repository access** choices are available and none is selected,
+**Create Agent** warns if it will request deployment without a repository policy.
+Select a repository to **Save Agent draft** with its access instead. Saving a
+draft does not deploy it. For TokenService Git, you can add
+**Per-repository access** to an existing Dedicated Agent whose earlier
+deployments used only standalone model credentials. Save a GitHub App Client and
+access for each approved repository, complete **Stop**, then deploy. OCC uses or
+creates the Source during deployment. Older deployments
+with unscoped Git require a new Agent. A saved deny-all list counts as a
+repository policy.
+
 Repository discovery is independent of model authentication. Small catalogs offer
 **Add**; larger ones support search and paging.
 Suggestions favor repositories you recently saved in this browser and Namespace,
@@ -14,7 +55,7 @@ then sort alphabetically.
 If there are no approved repositories or a search has no matches, ask your
 Namespace operator about missing repositories.
 
-**Default repository access** starts at **Contributor** for code pushes, PRs,
+For configured Git, **Default repository access** starts at **Contributor** for code pushes, PRs,
 and issue management. Choose **Read-only**, or customize Contributor to turn off
 issue management. Added repositories inherit the default; expand a repository card
 to choose a custom level or **Use Agent default** to restore inheritance. Custom choices stay
@@ -22,38 +63,59 @@ fixed when the default changes, even if they matched it. Invalid combinations st
 visible and must be repaired or removed before saving. Overrides never widen silently.
 
 The server resolves selections against current Namespace policy on save and
-deployment. Push and PR permissions remain bundled; see
+deployment. For configured Git, see
 [access levels](../repository-credentials/access-levels.md) for token permissions,
 merges, and the API contract. Edit saved drafts in **Open draft** >
 **Repositories**; saved versions stay unchanged. Save or cancel edits before
 navigating away; returning to the tab can refresh the session and discard them.
+While a repository save is pending, **Account → Settings** keeps the editor open
+and asks you to wait. After a successful save, Settings opens normally.
 An interrupted save may complete; inspect the saved draft before retrying.
+
+A GitHub permission can change while the account assignment stays the same.
+If the Console says repository access was not saved, it keeps your edits.
+**Cancel** discards your edits and reloads the draft. Before you save again,
+check the GitHub account and review its current repository choices.
 
 Failed rediscovery keeps unsaved repository choices for retry and
 navigation in explicitly selected Preset forms.
 **Create Agent** stays blocked until discovery succeeds and filters choices against
-current policy.
+current policy, except in the fallback states below.
 
-Only `503 REPOSITORY_OPTIONS_UNAVAILABLE`, or an Installation without repository
-settings (`meta.notConfigured`), with no selected repositories permits saving a draft; provisioning requires successful discovery.
-Remove retained selections to continue there. The **Repositories** tab then offers
-**Save** only for an edit that removes every repository, which drops stale bindings.
-Other failures, including generic `503`, throttling and connection errors, block
-both writes and offer retry. Denial and Namespace lifecycle conflict remain
-distinct. Each subsequent write rechecks authorization.
+After `503 REPOSITORY_OPTIONS_UNAVAILABLE`, or when the Installation has no
+repository settings (`meta.notConfigured`), **Create Agent** can proceed without
+repository bindings if no selections remain. When guided provisioning is available,
+it can still request immediate deployment. Remove retained selections to continue.
+The **Repositories** tab offers **Save** only for an edit that removes every
+repository, which drops stale bindings. Other failures, including generic `503`,
+throttling and connection errors, block both writes and offer retry. Denial and
+Namespace lifecycle conflict remain distinct. Each subsequent write rechecks
+authorization.
 
-After a known repository-scoped Agent rejection, **Reload repository choices** clears
-selections/search, resets pagination, reveals results, and refreshes Namespace
-policy while retaining the Configuration. Retry requires an approved repository;
-an empty catalog cannot convert the attempt to an ordinary Agent. Failed reloads
-disable creation and show the Configuration ID. Expiry returns to sign-in.
-**Start a new draft** preserves the saved Configuration.
+When **Recover from a rejected Agent save** asks you to reload before retrying,
+choose **Reload repository choices**. The Console keeps the saved Configuration,
+clears the search and returns to the first page. After reload succeeds, open
+**Repositories** to review the current Namespace choices.
+
+- With **Access profiles**, reload clears selections and resets
+  **Default repository access** to **Contributor**. Select the repositories again
+  and check each access level, especially if you previously chose **Read-only**.
+- With **Per-repository access** or a Console-managed GitHub account, reload
+  keeps your selections. Check them against the current limits. Fix or remove
+  invalid choices.
+
+Retry requires at least one approved repository. To continue without repositories,
+choose **Start a new draft**. The Configuration remains saved. If reload fails,
+creation stays disabled and the Console shows the Configuration ID.
+An expired session returns you to sign-in.
 
 ## Use repositories and Slack on the same Agent
 
 Select **Codex**, **Dedicated**, the approved repositories and an explicit access level.
-Configure Slack and select its saved token Secrets in the creation form, then
-choose a compatible model-authentication source. With supported provisioning and successful repository discovery, **Create Agent**
+Configure Slack and select its saved token Credential Sources in the creation form, then
+choose a compatible model-authentication source. **Per-repository access** saves
+the Agent and its access as a draft for review before deployment. With **Access
+profiles**, supported provisioning, and successful discovery, **Create Agent**
 follows setup and deployment. The worker creates Configuration and Agent, grants
 final Secret access, and provisions transport credentials.
 Check that the returned Agent revision belongs to this Agent and retains its repository

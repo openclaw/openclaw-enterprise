@@ -1,64 +1,77 @@
 # Local Kubernetes development
 
-Run OpenClaw Enterprise (OCE) in a disposable, loopback-only k3d cluster. The
-Kubernetes-only profile runs PostgreSQL, the OpenClaw Control Plane (OCC), and Agents.
+Run PostgreSQL, the OpenClaw Control Plane (OCC), and Agents in OpenClaw Enterprise's
+(OCE) disposable, loopback-only k3d cluster.
 
 ## Start the profile
 
-[Install Linux tools](local-kubernetes-tools.md): Node.js satisfying `engines.node` in `package.json`, repository-pinned pnpm, the Go version from `go.mod`, k3d,
-kubectl, Helm, and Docker or Podman. Kubernetes-only mode uses the engine for
-k3d and images, not OCE services.
+[Install](local-kubernetes-tools.md) Node.js, pnpm, Go, Git, k3d, kubectl, Helm,
+and Docker or Podman for k3d and images. The Linux bundle includes `yq` v4 for
+[local image upgrades](local-k3d-image-upgrade.md). Startup works without it.
 
-K3s requires the `cpuset` cgroup controller, which systemd does not delegate to
-a rootless session. On Podman, run as root or use a rootful Podman machine;
-native rootless Podman cannot start this profile even with `cpuset` delegated.
-On macOS:
+K3s needs the [cpuset controller](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
+Use rootful Podman. Rootless storage is separate and unsupported.
+For [native Linux Podman](local-kubernetes-tools.md#prepare-native-rootful-podman),
+run `sudo systemctl start podman.socket`.
+
+`./scripts/dev-up` selects its own endpoint. For `./scripts/k3d` tests and demos,
+see [the system Podman socket](local-kubernetes-podman.md).
+
+On macOS or Linux without host root, share the checkout and state with a rootful
+Podman machine. Linux needs `/dev/kvm`, `gvproxy` and `virtiofsd`. If helpers
+are outside Podman's search path, add their directory alongside the defaults in
+`[engine] helper_binaries_dir` and export `CONTAINERS_CONF_OVERRIDE` pointing
+to that file before starting the machine.
 
 ```bash
-podman machine stop
-podman machine set --rootful
+podman machine init --rootful --cpus 8 --memory 16384
 podman machine start
 ```
 
-Rootful describes the virtual machine; run `podman` as your normal host user. Rootful and rootless keep separate container storage, so the first
-start after switching rebuilds the images.
+To convert an existing default machine, stop its workloads and run
+`podman machine stop`, `podman machine set --rootful` and `podman machine start`.
 
-On Linux without root, use a rootful machine, which needs `/dev/kvm`,
-`gvproxy`, and `virtiofsd`. List a helper directory outside
-Podman's defaults, plus those defaults, in `[engine] helper_binaries_dir` of a
-`CONTAINERS_CONF_OVERRIDE` file exported for startup and cleanup:
+Choose your rootful connection from `podman system connection list`.
+Keep these settings through cleanup.
 
 ```bash
-podman machine init oce-dev --rootful --cpus 8 --memory 16384
-podman machine start oce-dev
-export CONTAINER_CONNECTION=oce-dev-root
+export CONTAINER_CONNECTION=podman-machine-default-root
+export OCC_DEVELOPMENT_STATE_DIRECTORY="$HOME/openclaw-development"
 ```
 
-The machine shares only `$HOME` by default, so set
-`OCC_DEVELOPMENT_STATE_DIRECTORY` beneath it.
+If Docker is installed too, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
+Leave `DOCKER_HOST` and `CONTAINER_HOST` unset for socket discovery.
 
-For `failed to find cpuset cgroup (v2)`, including Docker inside a
-containerized development host, follow
-[local cgroup troubleshooting](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
-
-Startup resolves the engine's host API socket. Do not export
-`DOCKER_HOST` or `CONTAINER_HOST` from the path `podman info` reports: on a
-machine-backed installation that path exists only inside the virtual machine.
-
-Build the CLI and start the Kubernetes profile:
+Build the CLI as your user:
 
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ
-export OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes
-export OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes
-export OCC_DEVELOPMENT_SANDBOX_DRIVER=none
-./scripts/dev-up
 ```
+
+For [Slack channel egress](#configure-slack-channel-egress), run
+`export OCC_DEVELOPMENT_CHANNEL_EGRESS=1` before starting a fresh stack.
+
+Start a trusted checkout with **native Linux Podman** as follows.
+
+```bash
+sudo env PATH=/usr/local/bin:/usr/bin:/bin OCC_DEVELOPMENT_CONTAINER_ENGINE=podman \
+  OCC_DEVELOPMENT_CHANNEL_EGRESS="${OCC_DEVELOPMENT_CHANNEL_EGRESS:-0}" \
+  OCC_DEVELOPMENT_STATE_DIRECTORY=/var/lib/openclaw-development ./scripts/dev-up
+```
+
+For Docker or a rootful Podman machine, run `./scripts/dev-up` as your host user.
+
+`scripts/dev-up` does not build or refresh `bin/occ`. Run `pnpm cli:build` after
+changing or pulling Go CLI source.
 
 The launcher installs PostgreSQL and OCE, without OpenShell, on pinned K3s in
 `oce-system` and writes the administrator password and service key to private state.
 It prepares [routing prerequisites](workspace-routing.md#requirements)
 and matching Helm/Installation settings before bootstrap.
+
+`occ dev up` enables both [Plugin Drivers](../../reference/drivers/plugin-bundled.md).
+Dedicated Agents use the OpenClaw catalog or the hosted Codex catalog.
+[Configure plugins](../../reference/agent-plugins.md) with required credentials and network access.
 
 Before bootstrapping, startup checks the Codex `0.164.0` sandbox with
 its exact imported runtime image. If the node's `RuntimeDefault` blocks it, the
@@ -71,9 +84,15 @@ fails startup and rolls back the owned cluster. Ubuntu 24.04: see
 [troubleshooting](../operate/troubleshooting.md#local-codex-sandbox-check-fails).
 Recreate the installation after runtime, kernel, or image changes.
 
-To enable GitHub repository credentials during a fresh start, prepare the
-[approved local repository inputs](local-repository-credentials.md#prepare-the-approved-inputs)
-before running the launcher.
+Without OpenShell, [prepare GitHub credentials](local-repository-credentials.md#prepare-the-approved-inputs)
+before startup.
+
+### Select another profile
+
+Set `OCC_DEVELOPMENT_CONTROL_PLANE=compose` for
+[Compose OCC](#run-occ-in-compose-with-kubernetes-compute), or
+`OCC_DEVELOPMENT_COMPUTE_DRIVER=docker` for the Docker Compute preview, which
+cannot deploy Agents. See the [profile table](../../reference/cli/local-development.md#select-a-profile).
 
 ### Sign in through Keycloak
 
@@ -83,8 +102,9 @@ other published ports must differ. k3d publishes ports at creation; changes
 require `dev-down` and fresh `dev-up`.
 
 The persistent realm attaches `alice` to the existing administrator through
-[OIDC](oidc-sign-in.md), makes passwords recovery-only, and disables
-[Agent native administration](../../reference/agent-native-admin.md). OpenShell
+[OIDC](oidc-sign-in.md), makes passwords recovery-only, and keeps
+[Agent native administration](../../reference/agent-native-admin.md) enabled.
+OpenShell
 is unsupported; password-only remains the default.
 
 Import `browser-ca.crt` and `gateway-ca.crt` into your browser; add the printed
@@ -95,11 +115,11 @@ with `keycloak-alice-password`. Keep the administrator password for recovery.
 repair the reported access problem and retry with the same profile and directory.
 Remove host entries and imported CAs separately. The
 [Keycloak lifecycle](../../flows/docker-compose-development/keycloak.md) covers
-Helm, recovery, installation-only drift checks and certificate copying.
+Helm, recovery, installation-only drift checks and local TLS generation.
 
 ### Run OCC in Compose with Kubernetes compute
 
-To select the hybrid profile on a fresh state directory:
+For a fresh hybrid profile:
 
 ```bash
 export OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes
@@ -109,158 +129,140 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=none
 ```
 
 Expect `Control plane: Compose` and `Compute Driver: Kubernetes`. PostgreSQL,
-OCC, and its worker run in Compose; Agents run in k3d. Keep these exports for
-cleanup. This profile includes both default Presets, the Codex Plugin Driver,
+OCC, and its worker run in Compose; Agents run in k3d. This profile includes the default Presets
 and the same Codex seccomp preparation, but not the Kubernetes-only browser
 endpoint, private workspace routing, or repository service. Dedicated Codex
 requires [hybrid private routing](local-compose-kubernetes.md), configured
-before creating Agent Namespaces; that page also covers Compose repository and
-Slack service connections.
+before creating Agent Namespaces. That page also covers Compose repository
+connections. Channel egress is unavailable in this hybrid profile because Compose
+OCC has no API Pod grant. Use the Kubernetes-only profile for
+[Slack channel egress](../integrations/slack.md#configure-managed-channel-egress).
 
 If the K3s channel lookup fails or times out, follow
 [local image-lookup troubleshooting](../operate/troubleshooting.md#local-k3s-image-lookup-fails).
 
 ### Start the OpenShell fail-closed profile
 
-For OpenShell, use the owned launcher:
+[Public GitHub reads](local-sandbox-network-policy.md#turn-off-public-git-reads)
+are on by default. [Managed access](../repository-credentials.md#register-the-app)
+requires [Kubernetes-only setup](local-setup.md). Compose lacks Gateway authentication.
 
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ
-export OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes
-export OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes
 export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
 ./scripts/dev-up
 ```
 
-The CLI creates one k3d cluster with pinned OpenShell `v0.1.6`, Agent
-Sandbox, cert-manager, and Envoy Gateway assets and digest-resolved images.
-PostgreSQL, the central OpenShell Gateway, and OCE run in `oce-system`; the
-Agent Sandbox controller stays in `agent-sandbox-system`. Tenant Workspaces,
-Sandboxes, and Agent Pods use separate OCC-owned `oce-*` Namespaces. Startup
-exposes a loopback-only proxy, waits for bootstrap Namespace/Workspace readiness,
-and writes kubeconfig and the administrator service key to private state.
+The CLI creates one k3d cluster with pinned OpenShell `v0.1.11`, Agent Sandbox,
+and Envoy Gateway assets, minting local gateway TLS in Go. PostgreSQL, the central OpenShell Gateway,
+and OCE run in `oce-system`; Agent Sandbox runs in `agent-sandbox-system`.
+Tenant Workspaces, Sandboxes, and Agent Pods use OCC-owned `oce-*` Namespaces.
+Startup exposes loopback, waits for Namespace/Workspace readiness,
+and privately writes kubeconfig and an administrator key.
 
-If Agent Sandbox rollout fails, startup tries to report controller status, image
-IDs, and Warning reasons before rollback. It includes only these diagnostic
-fields; it omits messages, environment values, and logs.
+Agent Sandbox reuses verified native content from cached children or indexes; cache
+misses pull on the host. Custom manifests retain image/pull policy.
 
-Set `OCC_DEVELOPMENT_CONTROL_PLANE=compose` to run PostgreSQL, OCC, and its
-Kubernetes worker in Compose. Startup installs private Envoy routing in k3d,
-mounts its service key and public CA only into the controller and
-`worker-kubernetes`, and records the node hostname and Envoy NodePort in the
-Installation. It enables OCC native administration, publishes loopback HTTPS
-for console and Agent hosts, and prints the browser CA path.
+Preload failures report import errors before controller creation. Rollout failures
+report controller status, image IDs and Warning reasons, excluding messages, environment and logs.
+
+For native rootful Linux Podman with Compose:
+
+```bash
+pnpm cli:build
+sudo env PATH=/usr/local/bin:/usr/bin:/bin \
+  PODMAN_COMPOSE_PROVIDER=podman-compose \
+  OCC_DEVELOPMENT_CONTAINER_ENGINE=podman \
+  OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes \
+  OCC_DEVELOPMENT_CONTROL_PLANE=compose \
+  OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell \
+  OCC_DEVELOPMENT_STATE_DIRECTORY=/var/lib/openclaw-development \
+  ./scripts/dev-up
+```
+
+Root owns the private state directory. From your normal account, copy only the public CA.
+
+```bash
+ca_dir=$(mktemp -d) &&
+  sudo cat /var/lib/openclaw-development/browser-ca.crt > "$ca_dir/browser-ca.crt"
+```
+
+Import that copy into your usual browser. Keep the directory and credential permissions
+unchanged. In a private terminal, use `sudo cat /var/lib/openclaw-development/initial-admin-password`
+for sign-in. For [CLI checks](#verify-the-local-boundary), use `sudo kubectl --kubeconfig <path> get pods -A`
+and `sudo ./bin/occ --url <url> --service-key-file <path> installation get` with the printed values.
+
+Compose configures private Envoy routing in k3d, mounts its key and CA only in the controller
+and `worker-kubernetes`, and records the node hostname and Envoy NodePort in the Installation.
+OCC enables native administration and serves Console and Agent hosts over loopback HTTPS.
 `OCC_DEVELOPMENT_BROWSER_PORT` must differ from Compose and k3d API ports.
-Skip manual hybrid routing.
+[Enable each Agent's browser origin](native-admin.md) to use its UI.
+Compose uses the disposable k3d cluster’s administrator kubeconfig. Do not use
+this profile with existing clusters or configure hybrid routing manually.
 
 Runtime changes need [explicit source verification](../../../deploy/runtime/README.md#verify-runtime-source).
 
-First startup requires [node registry access](../operate/troubleshooting.md#local-agent-sandbox-controller-image-pull-fails).
-For reviewed local charts and manifests, set
-`OCC_DEVELOPMENT_OPENSHELL_HELM_CHART`,
-`OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART`, and
-`OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST` to absolute paths.
-To test a candidate release, [select its OpenShell images by digest](local-openshell-images.md).
+Image preparation requires [host registry access](../operate/troubleshooting.md#local-agent-sandbox-controller-image-pull-fails).
+Set absolute paths in `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` and
+`OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST`. For candidates,
+[select images by digest](local-openshell-images.md).
 
-For additional binary and endpoint rules, see [startup network policy](local-sandbox-network-policy.md).
+See [startup network policy](local-sandbox-network-policy.md) for binary/endpoint rules.
 
-Set `OCC_DEVELOPMENT_CONTAINER_ENGINE=podman` or `docker` to select the host
-engine. Kubernetes-only startup rejects Compose arguments. Keep profile exports
-for cleanup; otherwise startup defaults to Compose with Docker Compute.
+Select the engine with `OCC_DEVELOPMENT_CONTAINER_ENGINE=podman` or `docker`.
+Kubernetes-only startup rejects Compose arguments.
 
 Startup prints the private [state directory](../../reference/settings/development.md#required-development-controller-environment)
-containing kubeconfig and credentials. Its default is `openclaw-development`
-under the temporary directory (macOS: `/private/var/folders/<id>/T`). Set absolute
+with kubeconfig and credentials: `openclaw-development` under the temporary
+directory (macOS: `/private/var/folders/<id>/T`). Set absolute
 `OCC_DEVELOPMENT_STATE_DIRECTORY` for startup and cleanup to override it; parent
 paths cannot contain symlinks (macOS: use `/private/tmp/...`, not `/tmp/...`).
-`OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` bounds cluster readiness and later waits.
+`OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` bounds Compose startup commands, cluster
+readiness, and later waits. Separate image builds run until completion or cancellation.
 Failures roll back owned resources; retained state includes cleanup instructions.
-Failed exclusive key writes remove partial outputs, never existing files, and
-report removal errors alongside write errors.
+Failed key writes remove partial outputs, preserve existing files, and report cleanup errors.
 
-Startup refuses existing state or clusters. For source edits,
-[rebuild services](#rebuild-after-a-source-edit); cleanup discards the Installation.
+Startup refuses existing state or clusters. [Rebuild after source edits](#rebuild-after-a-source-edit);
+cleanup discards the Installation.
 State stays mode `0700`; generated mounts are container-readable but inaccessible
-to other host users. The helper preserves the default kubeconfig and context.
+to other host users. The default kubeconfig and context stay unchanged.
 
-For separate stacks, select distinct state directories, cluster names, bridge
-subnets and published ports. Compose also needs a distinct `OCC_POSTGRES_PORT`;
-changing the API port alone leaves PostgreSQL on port 55432. Each Agent Gateway
-requests 2560 MiB with a 4 GiB limit, and each dedicated Codex Harness requests
-768 MiB with a 6 GiB limit, so a dedicated Codex Agent reserves 3.25 GiB, or
-5 GiB with initial workspace files; size the local engine VM for OCC plus the Agents you run
-([measurements](installation-profiles.md)). Keep each stack's resources under the helper's lifecycle until cleanup.
+Give each stack distinct state directories, cluster names, bridge subnets and ports,
+including Compose's `OCC_POSTGRES_PORT` (default 55432). Size the host or engine VM for
+OCC and your Agents ([measurements](installation-profiles.md)). Each Gateway requests
+2560 MiB (4 GiB limit). Each dedicated Codex Harness requests 768 MiB (6 GiB limit).
+Together they reserve 3.25 GiB, or 5 GiB with initial workspace files.
+Let the helper manage each stack through cleanup.
 
-## Require both proxies before enabling Slack
+<a id="require-both-proxies-before-enabling-slack"></a>
 
-For a Slack-enabled local installation, complete [both Slack proxy paths](../integrations/slack.md#configure-both-slack-proxies)
-before creating or deploying the Agent. The launcher neither provisions these
-proxies nor configures their URLs.
+## Configure Slack channel egress
 
-Provision the reviewed proxy on the owned k3d container network (no
-host-published listener needed) or at another private address reachable from the
-API and dedicated gateway Pods. Do not use host loopback: `127.0.0.1` inside a
-Pod is that Pod. Restrict its source access to this cluster's actual traffic,
-accounting for node source NAT.
+[Channel egress](channel-egress.md#local-development) defaults to off.
+When enabled, startup checks Envoy controller readiness. Deployment checks
+that Envoy applied the channel policy before granting access.
 
-Back up both generated files in the private state directory, then update them:
+Existing releases need [current inputs](local-k3d-image-upgrade.md#apply-installation-changes),
+the original backup and installed images. Before retrying or deploying Agents,
+reconcile Helm status, history and values, the decoded live Installation key's
+SHA-256, and API and worker rollout checksums and readiness against the intended
+revision. Fresh profiles may lack checksum annotations. Keep Secret contents private.
+Do not rerun `dev-up`, recreate bootstrap storage or delete the cluster.
 
-- `installation.yaml`: set `drivers.compute.configuration.runtime.channels.proxyUrl`
-  for gateway Slack messaging.
-- `helm-values.json`: set `api.channelDirectoryProxyUrl` for Console user and
-  channel lookup. Kubernetes-only mode runs the production API, where lookup
-  stays disabled without this setting.
+For legacy chart-managed proxies, follow
+[Envoy channel egress](one-off-upgrades.md#envoy-channel-egress). If the upgrade
+is interrupted, reconcile the original operation journal against actual cluster
+state before resuming with [Recover and verify](one-off-upgrades.md#recover-and-verify).
+Do not automatically repeat an operation with an unknown outcome. The upgrade
+deploys the recorded Agents. After it succeeds, verify
+[Console directory lookup and Gateway Socket Mode](../integrations/slack.md#configure-managed-channel-egress)
+without another deployment.
 
-Apply the edits to the existing release as shown below. Use the chart
-source matching the installed controller, retain its image references and other
-protected inputs, and plan a maintenance window if Agents are running. Confirm
-the release and namespace; the values below are launcher defaults. The checksum
-rolls the API and worker even when only the Installation document changed. After
-an [in-place image upgrade](local-k3d-image-upgrade.md#apply-installation-changes),
-`helm-values.json` still names the bring-up images: make both edits in that
-page's recovered `INSTALLATION` and `VALUES` and apply them with
-[apply other Installation changes](production-upgrade.md#apply-other-installation-changes) instead.
-
-```bash
-set -euo pipefail
-umask 077
-export OCC_SLACK_STATE='<existing private state directory>'
-export OCC_SLACK_CONTEXT='<context printed by scripts/dev-up>'
-export OCC_SLACK_NAMESPACE='oce-system'
-export OCC_SLACK_RELEASE='openclaw-enterprise'
-
-node --input-type=module <<'NODE'
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-const root = process.env.OCC_SLACK_STATE;
-const path = join(root, 'helm-values.json');
-const values = JSON.parse(readFileSync(path, 'utf8'));
-values.controlPlane ??= {};
-values.controlPlane.installationChecksum = createHash('sha256')
-  .update(readFileSync(join(root, 'installation.yaml'))).digest('hex');
-writeFileSync(path, JSON.stringify(values, null, 2) + '\n');
-const document = readFileSync(join(root, 'installation.yaml')).toString('base64');
-writeFileSync(join(root, 'installation-secret-patch.json'),
-  JSON.stringify({ data: { 'installation.yaml': document } }));
-NODE
-
-kubectl --kubeconfig "$OCC_SLACK_STATE/kubeconfig" --context "$OCC_SLACK_CONTEXT" \
-  -n "$OCC_SLACK_NAMESPACE" patch secret occ-installation-startup \
-  --type merge --patch-file "$OCC_SLACK_STATE/installation-secret-patch.json"
-rm "$OCC_SLACK_STATE/installation-secret-patch.json"
-
-helm upgrade "$OCC_SLACK_RELEASE" deploy/helm/openclaw-enterprise \
-  --kubeconfig "$OCC_SLACK_STATE/kubeconfig" --kube-context "$OCC_SLACK_CONTEXT" \
-  --namespace "$OCC_SLACK_NAMESPACE" -f "$OCC_SLACK_STATE/helm-values.json" \
-  --wait --timeout 5m
-```
-
-Do not rerun `dev-up`, recreate bootstrap storage, or delete the cluster to apply
-this configuration. After OCC recovers, deploy a new version for each affected
-running Slack Agent so its gateway receives the new proxy and network policy.
-Verify directory search and gateway Socket Mode using the
-[Slack checks](../integrations/slack.md#configure-both-slack-proxies).
+For a separate Installation change, follow
+[Installation recovery](production-installation-changes.md) if the outcome is
+uncertain. If the change leaves affected running Slack Agents on their previous
+configuration, deploy new versions to update the Gateway proxy and network policy.
+Verify Slack afterward.
 
 ## Verify the local boundary
 
@@ -289,45 +291,44 @@ to the k3d node's Pod bridge address, enabling plugin status and diagnostics and
 letting a dedicated Codex Gateway start once on a first deploy. The two-minute
 bridge-route wait also bounds each container-engine lookup.
 
-The OpenShell profile declares an `openshell` Backend for the Gateway
-endpoint and selects both the OpenShell Sandbox and the
-[OpenShell Credential Gateway](../../reference/drivers/openshell-credential-gateway.md),
-bound to the runtime image's native Codex executable. Agents in this profile
-must authenticate through a [credential source](../../reference/credential-sources.md);
-to register a key and bind it to an Agent, follow
-[Use a credential source on the local OpenShell profile](openshell-credential-sources.md).
+For Credential Design 1.0, configure the OpenShell Backend and Sandbox without
+the retired Gateway or Refresh Driver selections. Select TokenService and native
+Credential Proxy delivery, then [register and bind a Source](deploy-first-agent.md#1-select-or-register-the-model-credential).
+See [credential implementation status](../../reference/credential-sources.md#implementation-status).
 
-The profile supports [managed Codex plugins](../../reference/agent-plugins.md).
-
-The Kubernetes-only OpenShell Gateway requires TLS, mTLS and authentication.
+The bundled OpenShell Gateway uses mutual TLS. An [external Gateway](external-openshell-gateway.md) uses OIDC client credentials over TLS.
 Static-inference enforcement is separate and off by default; it is not required
 for model access or protected Git. The Compose-backed profile still permits
 unauthenticated Gateway users inside its disposable, loopback-owned cluster.
 Do not carry that setting into a shared cluster or container network.
 
-Because this cluster is disposable and single-profile, the helper binds the chart's tenant worker, configuration, and Secret ClusterRoles
-to the OCE service accounts cluster-wide. This is not a production RBAC pattern:
-production and shared clusters must use the tenant-local RoleBindings in the
-production deployment guide.
+This disposable single-profile cluster binds the chart's tenant worker, configuration, and Secret ClusterRoles
+to OCE service accounts cluster-wide. Production and shared clusters must instead use
+tenant-local RoleBindings from the production deployment guide.
 
 To verify a fresh Kubernetes-only installation without OpenShell, use the
 [real local installation test](../../testing/kubernetes.md#local-kubernetes-installation).
 
-To prove OpenShell setup and cleanup in a separate fresh cluster, stop the
-reusable environment, install the test dependencies from the trusted repository
-root, and run:
+To pause a reusable Kubernetes-only stack, verify ownership and cluster name on
+the recorded engine endpoint, then run `k3d cluster stop <name>` and later
+`k3d cluster start <name>` to
+[preserve storage across restarts](#preserve-storage-across-restarts). Local
+Go-minted private Gateway (and optional Keycloak) CA and leaf certificates expire
+after 3 months with no automatic renewal; recreate the stack with `occ dev down`
+and `occ dev up`, which destroys the cluster, local storage, and private state
+and writes a new CA to re-trust.
 
-```bash
-pnpm install --frozen-lockfile
-OCC_TEST_DEV_UP_OPENSHELL_REAL=1 \
-  node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
-```
+For [OpenShell tests](../../testing/openshell.md#test-setup-and-cleanup), use a
+separate disposable cluster from the trusted repository root with authorized
+OpenAI access, sandboxed Chromium, and certutil. The Kubernetes-only test
+inherits your environment with fresh state, cluster name, and free ports. Keep
+separate-stack isolation; pausing neither releases the bridge subnet nor stops Compose.
 
 The selected real test must pass without a skip. It verifies the Helm-installed
 OCE control plane and PostgreSQL Pods, bootstrap and new Namespace Workspace
-reconciliation, immutable image registration, and owned-cluster cleanup, but
-creates no Agent and performs no model turn; for that credentialed proof, follow
-the [Kubernetes model-turn procedure](../../testing/kubernetes.md#kubernetes-model-turns-and-secrets).
+reconciliation, immutable image registration and owned-cluster cleanup. It also
+creates an Agent and checks a real model reply using an OIDC fixture. The fixture
+does not qualify a live OIDC provider.
 
 ## Configure workspace storage on single-node k3d
 
@@ -348,10 +349,9 @@ Do not change a PVC's access mode in place.
 
 ### Preserve storage across restarts
 
-The node's `/var/lib/rancher/k3s` volume holds workspace files and K3s state.
-Restarts keep it; deleting the cluster, volume, or profile destroys it.
-Local-path storage is node-bound; cross-node workloads need a portable
-StorageClass.
+`/var/lib/rancher/k3s` holds workspace files and K3s state across restarts;
+deleting the cluster, volume, or profile destroys it. `local-path` is
+node-bound; cross-node workloads need a portable StorageClass.
 
 PostgreSQL is a StatefulSet, and a launcher NetworkPolicy allows egress by its
 Pod label and the k3d subnet, so the profile survives `k3d cluster stop`/`start`.
@@ -366,22 +366,19 @@ Controller builds record Git `HEAD`; read it with **Debug mode** in Console
 Settings. See [controller image builds](../../contributing/local-development.md#build-a-controller-image)
 for standalone builds and source metadata limits.
 
-The environment registers immutable image digests, so running containers do not
-pick up source edits. Recreate it after controller, runtime, migration, Helm, or
-OpenShell integration changes; startup rebuilds both images from the current
-checkout unless an existing controller or runtime image was selected explicitly:
+Running containers use immutable image digests. After controller, runtime, migration,
+Helm, or OpenShell integration changes, run `./scripts/dev-down` then `./scripts/dev-up`.
+Startup rebuilds both images unless you selected existing images. Recreating individual
+Compose services can change their IPs and invalidate the gateway allowlist.
 
-```bash
-./scripts/dev-down
-./scripts/dev-up
-```
+On native Linux Podman, use the same `sudo env` settings for both commands as in
+[Kubernetes-only setup](#start-the-profile) or [Compose with OpenShell](#start-the-openshell-fail-closed-profile).
 
-This discards the owned Installation; it is not an in-place upgrade. If
-repository access was enabled, check the
-[credential cleanup limitation](local-repository-credentials.md) before removing
-the cluster. For a persistent Helm-installed k3d environment, complete the
-[upgrade migration checklist](upgrade-checklist.md), then the
-[local k3d image upgrade procedure](local-k3d-image-upgrade.md).
+Teardown deletes the Installation and database; with repository access enabled,
+review [credential cleanup limits](local-repository-credentials.md) first.
+For persistent Helm-installed k3d stacks, follow the
+[upgrade checklist](upgrade-checklist.md) and
+[local k3d image upgrade](local-k3d-image-upgrade.md).
 
 ## Resolve node DNS failures
 
@@ -400,18 +397,20 @@ covers its node effect and the `k3d` value.
 
 ## Stop and clean up
 
-If repository access was enabled, first follow the
-[credential cleanup guidance](local-repository-credentials.md); the launcher
-does not verify credential disposal before removing the cluster.
-Then remove only the cluster and private state the launcher recorded:
+With repository access enabled, follow [credential cleanup](local-repository-credentials.md)
+first; the launcher does not verify disposal before cluster removal.
+Use the startup account, checkout, and state directory.
+For native Linux Podman:
 
 ```bash
-./scripts/dev-down
+sudo env PATH=/usr/local/bin:/usr/bin:/bin OCC_DEVELOPMENT_CONTAINER_ENGINE=podman \
+  OCC_DEVELOPMENT_STATE_DIRECTORY=/var/lib/openclaw-development ./scripts/dev-down
 ```
 
-Cleanup uses the recorded engine endpoint and cluster name. If deletion fails, it
-keeps the state directory so a retry never discovers or deletes an unrelated
-cluster.
+For Docker or a rootful Podman machine, run the printed cleanup command.
+
+Cleanup uses the recorded endpoint and cluster name, retaining state on failure
+so retries never delete an unrelated cluster.
 
 ## Limits
 
@@ -436,6 +435,6 @@ data-plane pools. See [production Namespace preparation](production-agents.md#pr
 for the scoped RoleBindings.
 
 - This is a development environment, not a production deployment recipe.
-- Stock OpenShell `v0.1.6` remains fail-closed for unsupported Secret and
+- The OpenShell development profile remains fail-closed for unsupported Secret and
   workload-identity projections, so Workspace readiness does not prove that an
   Agent Sandbox can start or complete a model turn.

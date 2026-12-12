@@ -5,7 +5,7 @@ private-listener boundary, see [OCC metrics](metrics.md).
 
 Use this reference to configure the OpenClaw Enterprise controller and worker,
 local Compose stack, PostgreSQL and its migrations, and Drivers. Development
-uses local admission. The default Compose profile uses PostgreSQL and the
+uses local admission. The Docker Compute preview profile uses PostgreSQL and the
 bundled Docker Compute and filesystem
 Configuration Drivers; choose the Kubernetes profile in [Local Setup](../guides/quickstart.md)
 to deploy an Agent.
@@ -13,10 +13,7 @@ Production reads Installation settings and selected Driver options from
 trusted startup YAML and requires durable state, the singleton Installation,
 and user session authentication. Both development and production
 support reviewed bundled and installed IAM, Compute, Sandbox, and Configuration
-Drivers. Production and explicit `OCC_CONFIG_PATH` Kubernetes startup
-configurations select the bundled Secret Driver for Namespace-owned Secret storage.
-Default Compose/PostgreSQL development without trusted startup YAML does not
-enable Namespace-owned Secret storage.
+Drivers.
 PostgreSQL-backed Installations may additionally select the bundled ChatGPT
 Service Account Driver.
 
@@ -43,9 +40,9 @@ node --env-file=.env apps/controller/src/server.mjs
 `OCC_CONFIG_PATH` separately selects the trusted Installation startup YAML. The
 path must be absolute and is required in production; development can omit it
 to use its existing local defaults. Both processes read the same closed-schema
-document containing `occ` and required Configuration, IAM, Compute, and Secret
-Driver selections. Development without this YAML does not select the Secret
-Driver or create Namespace-owned Secret storage. PostgreSQL-backed Installations
+document containing `occ` and the required Configuration, IAM, and Compute
+Driver selections. Include `drivers.secret` unless you select OpenShell TokenService.
+Development without this YAML selects no Secret Driver. PostgreSQL-backed Installations
 can also configure the optional
 [ChatGPT Backend and its ServiceAccount Driver](backends.md#installation-configuration);
 only the API reads its admin Secret. See
@@ -71,30 +68,24 @@ Compose or Helm. Use the [observability guide](../guides/observability.md)
 for setup and verification; the [common logging flow](../flows/common-logging.md)
 traces the lifecycle.
 
-When a production or explicit Kubernetes startup YAML is used, the required
-`drivers.secret` selection currently supports the bundled
-[Kubernetes Secret Driver](drivers/kubernetes-secret.md). It is loaded from the
-same startup YAML, stores Namespace-owned Secret values in the backing
-Kubernetes namespace, and exposes only metadata through OCC. Secret value updates
-do not restart workloads; explicitly redeploy or restart each consuming Agent to
-consume the current value. The selected Secret Driver is not a Credential Gateway, SecretBroker,
-rotation service, or credential issuer.
+OCC TokenService stores Source and Client credentials through the
+[Kubernetes Secret Driver](drivers/kubernetes-secret.md#tokenservice-private-custody).
+[OpenShell TokenService](credential-sources/openshell.md) uses its own Providers
+and Workspace Secrets. Neither choice changes the operator-provided Secrets
+for database access or the ChatGPT Backend.
 
-The optional `drivers.sandbox` selection currently supports the bundled
-[OpenShell SandboxDriver](drivers/openshell-sandbox.md) with the bundled Kubernetes
-Compute Driver. It is loaded from the same startup YAML, injected into the
-Kubernetes Compute Driver before workers reconcile versions, and fails startup
-when paired with SSH or an installed Compute Driver. OpenShell-selected Agents must use
-dedicated Codex execution; embedded OpenClaw remains unsupported for this
-SandboxDriver. The bundled OpenShell Sandbox also requires an `openshell`
-[Backend](backends.md#openshell-gateway) and a matching
-`drivers.credential_gateway` selection of the
-[OpenShell Credential Gateway](drivers/openshell-credential-gateway.md). An optional
-`drivers.credential_refresh` selection on the same Backend adds the
-[Credential Refresh Driver](drivers/credential-refresh.md) for OAuth2 sources.
+The optional `drivers.sandbox` selection requires bundled Kubernetes Compute.
+The bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md) also
+requires a matching [OpenShell Backend](backends.md#openshell-gateway) and
+dedicated Codex or supported dedicated OpenClaw. Select TokenService and the
+paired native Credential Proxy for managed Source delivery.
+[Driver selections](drivers/selection.md#supported-selections)
 
 For contributor test variables, fixtures, and commands, see the
 [testing guides](../testing/README.md).
+
+Choose [development mode](agents/deployment.md#development-mode) separately
+for each Agent deployment. The controller process environment cannot opt in.
 
 ## Deployment and startup
 
@@ -107,7 +98,7 @@ defaults, precedence, and security requirements.
 ## Configuration owners
 
 - [Development controller settings](settings/development.md) owns development inputs, optional controller environment, and fixed development security settings.
-- [Production controller settings](settings/production.md) owns production API inputs, Installation bootstrap output, and Helm log collection.
+- [Production controller settings](settings/production.md) owns production API inputs, Installation bootstrap input files, and Helm log collection.
 - [OIDC controller settings](settings/oidc.md) owns generic provider configuration, API egress and private CA trust.
 - [Worker, Compose, and PostgreSQL settings](settings/operations.md) owns worker environment, local services, storage, and migration tooling.
 - [Programmatic settings](settings/programmatic.md) owns TypeScript constructor options for controller composition, Drivers, and the durable queue.

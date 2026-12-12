@@ -5,9 +5,9 @@ import { readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import type { SessionStatus } from "../../apps/controller/src/drivers/repo/credentials/service-contracts.ts";
-import { run, temporaryDirectory } from "../fixtures/repository-credentials/process.mjs";
-import { socketDirectory } from "../helpers/socket-directory.mjs";
+import type { SessionStatus } from "../../apps/controller/src/drivers/repo/access/service-contracts.ts";
+import { run, temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
+import { socketDirectory } from "../helpers/socket-directory.ts";
 
 for (const outcome of ["lost reply", "recovered status"] as const) {
   test(`operator preserves original admission after ${outcome}`, async (t) => {
@@ -34,23 +34,18 @@ for (const outcome of ["lost reply", "recovered status"] as const) {
         auxiliaryPending: false,
       },
     };
-    const profile = "sensitive-request-marker";
-    const request = { durationSeconds: 60, profile };
     const recovered = outcome === "recovered status";
-    const body = recovered
-      ? {
-          ...request,
-          namespaceId: "namespace-test",
-          repositoryRef: "project",
-          expectedBinding: binding,
-          deadlineWallMs: status.deadlineWallMs,
-          recoverOnly: true,
-        }
-      : request;
+    const body = {
+      durationSeconds: 60,
+      profile: "git-write",
+      namespaceId: "namespace-test",
+      repositoryRef: "sensitive-request-marker",
+      expectedBinding: binding,
+      deadlineWallMs: status.deadlineWallMs,
+      ...(recovered ? { recoverOnly: true } : { preparedOnly: true }),
+    };
     const requestPath = join(directory, "request.json");
-    if (recovered) {
-      await writeFile(requestPath, JSON.stringify(body), { mode: 0o600 });
-    }
+    await writeFile(requestPath, JSON.stringify(body), { mode: 0o600 });
     const before = await readdir(directory);
     const requests: unknown[] = [];
     // This peer supplies transport outcomes, not provider or admission-owner proof.
@@ -77,7 +72,7 @@ for (const outcome of ["lost reply", "recovered status"] as const) {
     const { code, stdout, stderr } = await run(
       process.execPath,
       [
-        resolve("apps/controller/src/drivers/repo/github/credentials/client/operator.ts"),
+        resolve("apps/controller/src/drivers/repo/github/access/client/operator.ts"),
         "open",
         "--socket",
         socket,
@@ -85,9 +80,8 @@ for (const outcome of ["lost reply", "recovered status"] as const) {
         join(directory, "session"),
         "--admission-id",
         admissionId,
-        ...(recovered
-          ? ["--request-json", requestPath]
-          : ["--duration-seconds", "60", "--profile", profile]),
+        "--request-json",
+        requestPath,
       ],
       { timeout: 10_000, allowFailure: true },
     );
@@ -96,7 +90,7 @@ for (const outcome of ["lost reply", "recovered status"] as const) {
         method: "POST",
         path: "/v1/sessions",
         admissionId,
-        body: recovered ? { ...body, durableAdmission: true } : body,
+        body: { ...body, durableAdmission: true },
       },
     ]);
     assert.deepEqual(await readdir(directory), before, "no client material or staging directory");
@@ -104,7 +98,7 @@ for (const outcome of ["lost reply", "recovered status"] as const) {
     assert.match(stderr, /original owner/);
     assert.match(stderr, /status/);
     assert.doesNotMatch(stderr, /\b(?:open|replace|new admission)\b/i);
-    assert.ok(!(stdout + stderr).includes(profile), "do not disclose request data");
+    assert.ok(!(stdout + stderr).includes(body.repositoryRef), "do not disclose request data");
     if (recovered) {
       assert.equal(code, 0);
       assert.deepEqual(JSON.parse(stdout), { ...status, recovered: true });

@@ -1,19 +1,19 @@
 import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import type { Page } from "playwright";
 
 import type { AgentWire, NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
 import type { Restriction } from "../../packages/contracts/src/index.ts";
-import type { PlatformUnitOfWork } from "../../packages/occ/src/state/platform-state.ts";
 
-import { liftRestriction, restrict } from "../helpers/iam-grants.mjs";
-import { apiErrorResponse } from "../helpers/api-error.mjs";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { responseTo } from "./console-action-helpers.ts";
 import {
   AGENT_READ,
   apiRequests,
+  createSlackSourceConsoleFixture,
   detailUrl,
   expectReachableReason,
   fileBrowser,
@@ -25,8 +25,6 @@ import {
   nonAuthWriteRequests,
   pathRequests,
   waitForEnabled,
-  selectSecret,
-  waitForInputValue,
   grantMember,
   grantStaleConfigurationUpdate,
   revokeMemberGrant,
@@ -41,13 +39,15 @@ import {
   AGENT_STOP_DENIED,
   AGENT_UPDATE_DENIED,
   CONFIGURATION_SAVE_DENIED,
-  DIAGNOSTICS_DENIED,
   stopRefused,
+} from "../helpers/refusal-text.mjs";
+import {
+  DIAGNOSTICS_DENIED,
   WORKSPACE_SAVE_DENIED,
   REPOSITORY_CHOICES_AGENT_DENIED,
   SAVE_READ_REFUSED,
   WORKSPACE_SAVE_REFUSED,
-} from "../helpers/refusal-text.mjs";
+} from "../helpers/refusal-access.ts";
 
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
@@ -58,11 +58,6 @@ const browser = fileBrowser();
 // grant they need; Agent-side saves are disabled up front when the permission answer denies
 // Agent update.
 
-const AGENT_SOURCES_SERVICE_ACCOUNT_DENIED =
-  "Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, and read on the ServiceAccount it uses for Harness authentication. Your access does not include all of them. Ask an Installation administrator for that access.";
-const AGENT_CONFIGURATION_READ_DENIED =
-  "Saving these settings needs read access to this Agent's Configuration, which your access does not include. Ask an Installation administrator for Configuration read on it.";
-
 // A member who can read the Namespace's Agents and Configurations but change nothing.
 const READER = "save-refusal-reader";
 function createReader(
@@ -72,36 +67,58 @@ function createReader(
   return fixture.createNamespaceMember(READER, namespace.id, AGENT_READ);
 }
 
-async function readOnlyMember(t: TestContext, name: string) {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace(name, { ready: true });
-  const app = await fixture.createSecret(namespace.id, `${name} app token`, "xapp-refusal");
-  const bot = await fixture.createSecret(namespace.id, `${name} bot token`, "xoxb-refusal");
+async function readOnlyMember(t: TestContext, name: string, slack = false) {
+  const prepared = slack ? await createSlackSourceConsoleFixture(t, name) : undefined;
+  const fixture = prepared?.fixture ?? (await createConsoleAppFixture(t));
+  if (!prepared) {
+    await fixture.bootstrap();
+  }
+  const namespace = prepared?.namespace ?? (await fixture.createNamespace(name, { ready: true }));
+  const harness = await fixture.createStaticSource(
+    namespace.id,
+    `${name} model credential`,
+    "synthetic-model-key",
+  );
+  const app = prepared ? (await prepared.enroll(`${name} app token`, "xapp")).source : undefined;
+  const bot = prepared ? (await prepared.enroll(`${name} bot token`, "xoxb")).source : undefined;
   const agent = await fixture.createAgent(
     namespace.id,
     name,
     nativeValues("refusal", {
       harnessId: "codex",
-      channels: {
-        slack: {
-          enabled: true,
-          mode: "socket",
-          appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-          botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-          channels: {},
-        },
-      },
+      channels:
+        app && bot
+          ? {
+              slack: {
+                enabled: true,
+                mode: "socket",
+                appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
+                botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
+                channels: {},
+              },
+            }
+          : {},
     }),
     {
       executionMode: "dedicated",
-      secretBindings: {
-        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
-        SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
-      },
+      harnessAuth: { method: "credential_source", sourceId: harness.id },
+      credentialSources: [{ sourceId: harness.id }],
+      secretBindings:
+        app && bot
+          ? {
+              SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
+              SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
+            }
+          : {},
     },
   );
   const member = await createReader(fixture, namespace);
+  if (slack) {
+    grantMember(fixture, READER, [
+      ["read", "credential_source"],
+      ["operate", "credential_source"],
+    ]);
+  }
   const { page } = await newPage(t, fixture, { browser });
   await grantStaleConfigurationUpdate(page);
   const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
@@ -141,7 +158,11 @@ const configurationSaves = [
       await dialog.getByLabel("Direct-message policy").selectOption("disabled");
       await dialog.getByRole("button", { name: "Save configuration" }).click();
       return async () => {
-        await dialog.getByText(CONFIGURATION_SAVE_DENIED).waitFor();
+        await dialog
+          .getByText(
+            /^Not authorized: this needs Configuration update on Configuration cfg_.+\. Ask an Installation administrator to grant it\. Request ID: req_/,
+          )
+          .waitFor();
         assert.equal(await dialog.getByLabel("Direct-message policy").inputValue(), "disabled");
       };
     },
@@ -151,7 +172,7 @@ const configurationSaves = [
 for (const c of configurationSaves) {
   test(`a refused ${c.name} save names Configuration update and keeps the edits`, async (t) => {
     const { fixture, namespace, agent, member, page, configurationPath, refusedPatch } =
-      await readOnlyMember(t, `Refused ${c.name}`);
+      await readOnlyMember(t, `Refused ${c.name}`, c.tab === "channels");
     const before = (await fixture.request("GET", configurationPath)).data;
     await login(
       page,
@@ -234,7 +255,7 @@ const agentSaves = (repositorySave?: string) => [
   // Without a save the plugin selections show as a read-only summary with no editor or Save
   // (finding 2455).
   { tab: "plugins", absentSave: "Save plugin selections" },
-  // The Channel Secrets card below saves the Configuration, not the Agent.
+  // The Channel credentials card below saves the Configuration, not the Agent.
   {
     tab: "credentials",
     save: "Save authentication source",
@@ -287,10 +308,10 @@ test("a member without Agent update sees the Agent-side saves and fields disable
   );
 });
 
-// Each Agent update also checks operate on every source the Agent and its Configuration bind:
-// here the Slack token Secrets and the Harness authentication Secret. A member with Agent update
-// but no Secret operate was offered these saves, and each answered 403 (finding 2441).
-test("an Agent editor without operate on the bound Secrets sees the Agent-side saves disabled", async (t) => {
+// Each Agent update also checks operate on every source the Agent binds:
+// here the Harness authentication Source. A member with Agent update but no exact Source
+// operate must not be offered saves that the API will refuse (finding 2441).
+test("an Agent editor without operate on the bound Source sees the Agent-side saves disabled", async (t) => {
   const member = await readOnlyMember(t, "Agent Sources Off");
   grantMember(member.fixture, READER, [["update", "agent"]]);
   // As on Plugins, repository access reads as a summary with the note: no save could keep an
@@ -298,7 +319,7 @@ test("an Agent editor without operate on the bound Secrets sees the Agent-side s
   await assertAgentSavesDisabled(member, AGENT_SOURCES_DENIED, agentSaves());
   await member.page
     .getByText(
-      "The version draft selects no repositories. The Agent runs without repository access.",
+      "This draft selects no repositories. Network policy may still allow the Agent to clone and fetch public repositories.",
     )
     .waitFor();
   // The answer the page showed: Agent update, but not the bound sources.
@@ -312,81 +333,36 @@ test("an Agent editor without operate on the bound Secrets sees the Agent-side s
   assert.equal(answer.data.agentSourcesOperate, false);
 });
 
-// An Agent that uses a ServiceAccount for Harness authentication: each update also reads it. A
-// member with every operate grant but no read on that account was asked only for operate, which
-// an administrator could grant without effect (finding 2459). The note names both grants.
-test("an Agent editor without read on the Harness ServiceAccount is told about it", async (t) => {
-  const member = await readOnlyMember(t, "Account Read Off");
-  const { fixture, namespace, agent, page } = member;
-  // Issuance is outside this test: the account is seeded through State.
-  const account = await fixture.controller.transact((state: PlatformUnitOfWork) =>
-    state.serviceAccounts.createServiceAccount({
-      id: `sa_${randomUUID()}`,
-      namespaceId: namespace.id,
-      name: "Harness account",
-    }),
-  );
-  const switched = await fixture.request(
-    "PATCH",
-    `/namespaces/${namespace.id}/agents/${agent.id}`,
-    {
-      body: {
-        configurationId: agent.configurationId,
-        harnessAuth: {
-          method: "codex_pat",
-          source: { kind: "service_account", namespaceId: namespace.id, id: account.id },
-        },
-      },
-    },
-  );
-  assert.equal(switched.status, 200);
-  grantMember(fixture, READER, [
-    ["update", "agent"],
-    ["operate", "secret"],
-  ]);
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
-    member.member.credentials,
-  );
-  await page
-    .getByRole("status")
-    .filter({ hasText: AGENT_SOURCES_SERVICE_ACCOUNT_DENIED })
-    .waitFor();
-  assert.equal(await page.getByRole("status").filter({ hasText: AGENT_SOURCES_DENIED }).count(), 0);
-});
-
-// Each Agent update also needs Configuration read. When that read is the missing grant, the note
-// names it instead of source operate, which this member has. The permission answer is held until
-// the draft has read the Configuration, and the read is revoked meanwhile, so the real answer
-// arrives after the editors are drawn.
-test("an Agent editor whose Configuration read was revoked is told to ask for it", async (t) => {
+// Agent updates also authorize Configuration read. When that access is revoked after the
+// Credentials editor opens, the real save and Console feedback must identify that grant.
+test("saving authentication after Configuration read is revoked names the missing grant", async (t) => {
   const { fixture, namespace, agent, member, page } = await readOnlyMember(t, "Read Revoked");
   grantMember(fixture, READER, [
     ["update", "agent"],
-    ["operate", "secret"],
+    ["operate", "credential_source"],
   ]);
-  const answer = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    { once: true },
-  );
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
     member.credentials,
   );
-  await answer.requested;
   const save = page.getByRole("button", { name: "Save authentication source", exact: true });
-  await save.waitFor();
+  await waitForEnabled(save);
+  // The stale editor can still submit; the API, not the old permission answer, owns authorization.
   revokeMemberGrant(fixture, READER, ["read", "configuration"]);
-  answer.release();
-  await page.getByRole("status").filter({ hasText: AGENT_CONFIGURATION_READ_DENIED }).waitFor();
+  const path = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+  const refused = responseTo(page, "PATCH", path);
+  await save.click();
+  const response = await refused;
+  assert.equal(response.status(), 403);
+  assert.match((await response.json()).error.message, /Configuration read on Configuration/);
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Save was refused:.*Configuration read/ })
+    .waitFor();
   assert.equal(await page.getByRole("status").filter({ hasText: AGENT_SOURCES_DENIED }).count(), 0);
-  assert.equal(await save.isDisabled(), true);
+  await waitForEnabled(save);
 });
 
 test("a member without Agent update cannot edit repository access", async (t) => {
@@ -517,12 +493,12 @@ test("a granted Agent update enables the Agent-side save on the next draft refre
   grantMember(fixture, READER, [["update", "agent"]]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await note.waitFor({ state: "detached" });
-  // Each Agent update also checks operate on the Secrets the Agent and its Configuration bind,
+  // Each Agent update also checks operate on the Sources the Agent and its Configuration bind,
   // which this member lacks: the reread names that grant instead (finding 2441).
   const sourcesNote = page.getByRole("status").filter({ hasText: AGENT_SOURCES_DENIED });
   await sourcesNote.waitFor();
   assert.equal(await save.isDisabled(), true);
-  grantMember(fixture, READER, [["operate", "secret"]]);
+  grantMember(fixture, READER, [["operate", "credential_source"]]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await sourcesNote.waitFor({ state: "detached" });
   await page
@@ -540,7 +516,7 @@ test("a plugin edit kept across a revoked Agent update no longer holds Deploy", 
   grantMember(fixture, READER, [
     ["update", "agent"],
     ["deploy", "agent"],
-    ["operate", "secret"],
+    ["operate", "credential_source"],
   ]);
   await login(
     page,
@@ -621,7 +597,7 @@ for (const c of readRefusals) {
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
     const namespace = await fixture.createNamespace(`Read ${c.tab}`, { ready: true });
-    const secret = await fixture.createSecret(
+    const source = await fixture.createStaticSource(
       namespace.id,
       "Protected harness association",
       "synthetic-value",
@@ -633,7 +609,8 @@ for (const c of readRefusals) {
       nativeValues(marker),
       {
         executionMode: "dedicated",
-        harnessAuth: { method: "api_key", source: secret.ref },
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
       },
     );
     const { page } = await newPage(t, fixture, { browser });
@@ -656,8 +633,9 @@ for (const c of readRefusals) {
           ),
     );
     await c.save(page);
-    assert.equal((await response).status(), 403);
-    const requestId = (await (await response).json()).meta.requestId;
+    const refusal = await response;
+    assert.equal(refusal.status(), 403);
+    const requestId = (await refusal.json()).meta.requestId;
     await page.getByText(SAVE_READ_REFUSED, { exact: true }).waitFor();
     assert.ok(requestId);
     await page.getByText(`Request ID: ${requestId}`, { exact: true }).waitFor();
@@ -666,11 +644,11 @@ for (const c of readRefusals) {
     // A truthful receipt survives, but the denied preflight must retire all protected editors.
     const absent = async () => {
       const html = await page.content();
-      for (const value of [secret.id, secret.name, marker, "edited after a revoke"]) {
+      for (const value of [source.id, source.name, marker, "edited after a revoke"]) {
         assert.equal(html.includes(value), false, value);
       }
       assert.equal(await page.getByLabel("Configuration JSON", { exact: true }).count(), 0);
-      assert.equal(await page.getByLabel("API key Secret", { exact: true }).count(), 0);
+      assert.equal(await page.getByLabel("Model credential", { exact: true }).count(), 0);
       if (c.tab === "credentials") {
         assert.equal(html.includes(agent.name), false);
         assert.equal(await page.getByRole("button", { name: "Deploy", exact: true }).count(), 0);
@@ -715,10 +693,10 @@ for (const c of readRefusals) {
     await absent();
     assert.deepEqual(nonAuthWriteRequests(requests), []);
     liftRestriction(fixture.policy, restriction);
+    const restored = responseTo(page, "GET", refusal.url());
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    assert.equal((await restored).status(), 200);
     if (c.tab === "configuration") {
-      await page.getByRole("heading", { name: "Configuration unavailable", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Retry", exact: true }).click();
       // Restoring access reads saved values, never the draft captured before revocation.
       await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
       await openAdvancedSettings(page);
@@ -726,7 +704,7 @@ for (const c of readRefusals) {
       assert.ok(value.includes(marker));
       assert.equal(value.includes("edited after a revoke"), false);
     } else {
-      await page.getByLabel("API key Secret", { exact: true }).waitFor();
+      await page.getByLabel("Model credential", { exact: true }).waitFor();
     }
   });
 }
@@ -774,7 +752,7 @@ const OPERATE_REASON = WORKSPACE_SAVE_DENIED;
 // 521, D443). When the Agent permission answer denies operate, each Save is marked unavailable
 // up front, its description names the grant, the files stay readable but not editable, and
 // activating Save sends nothing.
-test("a member without Agent operate sees workspace Saves unavailable with the reason", async (t) => {
+test("a member without Agent operate reads workspace files without Save actions", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Workspace Reader", { ready: true });
@@ -800,13 +778,26 @@ test("a member without Agent operate sees workspace Saves unavailable with the r
       });
     },
   );
+  const permissions = await holdRequests(
+    t,
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+    { once: true, method: "GET", afterServer: true },
+  );
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "workspace").href,
     member.credentials,
   );
-  await page.getByText(OPERATE_REASON, { exact: true }).waitFor();
+  await permissions.requested;
+  const heading = page.getByRole("heading", { name: "Live Agent workspace", exact: true });
+  await heading.waitFor();
+  await page.getByText("AGENTS.md loaded.", { exact: true }).waitFor();
+  permissions.release();
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await heading.isVisible(), false);
+  assert.equal(await page.getByText(OPERATE_REASON, { exact: true }).isVisible(), false);
   for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]) {
     await page
       .getByRole("tablist", { name: "Workspace file", exact: true })
@@ -817,22 +808,8 @@ test("a member without Agent operate sees workspace Saves unavailable with the r
     assert.equal(await editor.inputValue(), `# ${name}\n`);
     assert.equal(await editor.isEditable(), false, `${name} is read-only`);
     const save = page.getByRole("button", { name: `Save ${name}`, exact: true });
-    assert.equal(await save.getAttribute("aria-disabled"), "true");
-    assert.equal(
-      await save.evaluate(
-        (node) => document.getElementById(node.getAttribute("aria-describedby") ?? "")?.textContent,
-      ),
-      OPERATE_REASON,
-    );
-    // Save stays a keyboard stop. Even with a changed file (set by script, past readOnly),
-    // activating it sends no write.
-    await editor.evaluate((node: HTMLTextAreaElement) => {
-      node.value = "changed";
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await save.focus();
-    assert.equal(await save.evaluate((node) => node === document.activeElement), true);
-    await page.keyboard.press("Enter");
+    assert.equal(await save.count(), 0);
+    await page.getByRole("button", { name: `Reload ${name}`, exact: true }).waitFor();
   }
   await nextFrames(page);
   assert.deepEqual(writes, []);
@@ -862,7 +839,11 @@ async function operateScenario(t: TestContext, name: string) {
   const namespace = await fixture.createNamespace(name, { ready: true });
   const agent = await fixture.createAgent(namespace.id, name, nativeValues("ws-operate"));
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const member = await createReader(fixture, namespace);
+  const member = await fixture.createNamespaceMember("workspace-operate-reader", namespace.id, [
+    ...AGENT_READ,
+    ["update", "agent"],
+    ["read_logs", "agent"],
+  ]);
   const { page } = await newPage(t, fixture, { browser });
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const permissionsUrl = `${fixture.origin}${agentPath}/permissions`;
@@ -1077,8 +1058,12 @@ test("a refused Request Stop again stays reachable with its reason", async (t) =
   assert.equal(await page.getByRole("dialog", { name: "Stop this Agent?" }).count(), 0);
 });
 
-for (const reply of ["an incomplete preview", "a save with different rules"] as const) {
-  test(`Agent policy does not apply after ${reply}`, async (t) => {
+for (const reply of [
+  "an incomplete preview",
+  "a mismatched application receipt",
+  "a lost application receipt",
+] as const) {
+  test(`Agent policy handles ${reply} without repeating a mutation`, async (t) => {
     const grant = {
       id: "python-docs",
       binary: "/usr/bin/python3.11",
@@ -1101,22 +1086,25 @@ for (const reply of ["an incomplete preview", "a save with different rules"] as 
     await page.getByRole("button", { name: "Remove rule", exact: true }).click();
     const refresh = page.getByRole("button", { name: "Refresh policy", exact: true });
 
-    // The operator removes the grant. Let the controller validate or commit that removal, then
-    // deliver an incomplete preview, or a well-formed save response still listing the old grant.
-    await page.route(fixture.origin + base + (preview ? "/validate" : ""), async (route) => {
-      if (route.request().method() !== (preview ? "POST" : "PUT")) {
-        return route.continue();
-      }
+    // Allow the controller to complete the request before corrupting or losing its receipt.
+    await page.route(fixture.origin + base + (preview ? "/validate" : "/apply"), async (route) => {
       const response = await route.fetch();
-      assert.equal(response.status(), 200);
+      assert.equal(response.status(), preview ? 200 : 202);
       const { data, meta } = await response.json();
-      const actual = preview ? data.data : data;
-      assert.deepEqual(actual.additions, []);
-      if (!preview) {
-        assert.equal(await refresh.isDisabled(), true, "cannot start a refresh during the save");
+      if (preview) {
+        assert.deepEqual(data.data.additions, []);
+        await route.fulfill({ response, json: { data: { success: true, data: {} }, meta } });
+        return;
       }
-      const changed = preview ? { success: true, data: {} } : { ...actual, additions: [grant] };
-      await route.fulfill({ response, json: { data: changed, meta } });
+      assert.equal(await refresh.isDisabled(), true);
+      assert.deepEqual(data.additions, []);
+      assert.equal(data.application.revisionId, revision.id);
+      if (reply === "a lost application receipt") {
+        await route.abort("failed");
+      } else {
+        const application = { ...data.application, policyVersion: 2 };
+        await route.fulfill({ response, json: { data: { ...data, application }, meta } });
+      }
     });
     const review = page.getByRole("button", { name: "Review changes", exact: true });
     await review.click();
@@ -1132,8 +1120,7 @@ for (const reply of ["an incomplete preview", "a save with different rules"] as 
       assert.equal(pathRequests(requests, "PUT", base).length, 0);
       assert.equal(await review.isEnabled(), true);
     } else {
-      // A refresh started before Save can still be delivering the previous version when Save
-      // finishes. Only the operator's subsequent refresh can resolve the uncertain outcome.
+      // A pre-mutation read arrives while the Console is reconciling the committed change.
       const policyUrl = fixture.origin + base;
       const stale = await holdRequests(t, page, policyUrl, {
         once: true,
@@ -1142,158 +1129,53 @@ for (const reply of ["an incomplete preview", "a save with different rules"] as 
       });
       await refresh.click();
       await stale.requested;
+      const lostReceipt = reply === "a lost application receipt";
+      const reconcile = await holdRequests(t, page, policyUrl, {
+        once: true,
+        method: "GET",
+        afterServer: true,
+        loseResponse: lostReceipt,
+      });
       await page.getByRole("button", { name: "Save and apply to current revision" }).click();
-      const alert = page
-        .getByRole("alert")
-        .filter({ hasText: "could not confirm the saved rules" });
-      await alert.waitFor();
-
+      await reconcile.requested;
       const delivered = page.waitForResponse(policyUrl);
       stale.release();
-      const response = await delivered;
-      assert.equal(response.status(), 200);
-      assert.equal((await response.json()).data.policy.version, 2);
+      assert.equal((await (await delivered).json()).data.policy.version, 2);
       await nextFrames(page);
-      assert.equal(await alert.isVisible(), true, "a pre-save policy read cannot resolve the save");
-      assert.equal(await review.count(), 0);
-      assert.equal(
-        await page.getByRole("button", { name: /^(Apply saved rules|Retry application)$/ }).count(),
-        0,
-      );
-      await refresh.click();
+      assert.equal(await refresh.isDisabled(), true);
+      reconcile.release();
+      if (lostReceipt) {
+        const dialog = page.getByRole("dialog");
+        // The failed reconciliation keeps the summary's retry action behind the open dialog.
+        await page.getByText("Retry policy read", { exact: true }).waitFor();
+        assert.equal(
+          await dialog.getByRole("button", { name: "Done", exact: true }).isEnabled(),
+          true,
+        );
+        assert.equal(await refresh.isEnabled(), true);
+        const reads = pathRequests(requests, "GET", base).length;
+        await refresh.click();
+        await dialog.getByText(/Policy v3 reloaded/).waitFor();
+        assert.equal(pathRequests(requests, "GET", base).length, reads + 1);
+      }
       await page.getByText(/Policy v3 reloaded/).waitFor();
-      assert.equal(pathRequests(requests, "PUT", base).length, 1);
+      await page.getByRole("dialog").getByText("Applying…", { exact: true }).waitFor();
     }
 
     const { policy } = (await fixture.request("GET", base)).data;
-    assert.equal(pathRequests(requests, "POST", base + "/apply").length, 0);
-    assert.equal(policy.application, undefined);
+    assert.equal(pathRequests(requests, "PUT", base).length, 0);
+    assert.deepEqual(
+      pathRequests(requests, "POST", base + "/apply").map(({ body }) => body),
+      preview ? [] : [{ expectedVersion: 2, revisionId: revision.id, additions: [] }],
+    );
+    assert.equal(
+      pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`)
+        .length,
+      0,
+    );
+    assert.equal(policy.application?.state, preview ? undefined : "pending");
     assert.equal(policy.version, preview ? 2 : 3);
     assert.deepEqual(policy.additions, preview ? [grant] : []);
-  });
-}
-
-// Binding persistence precedes access grants. A failed retry must retain that fact without
-// retaining any of the binding metadata or replaying the already successful PATCH.
-for (const { resource, status } of [
-  { resource: "agent", status: 403 },
-  { resource: "configuration", status: 403 },
-  { resource: "configuration", status: 503 },
-] as const) {
-  test(`saved channel bindings retain a sanitized receipt when ${resource} retry read answers ${status}`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("Saved binding retry", { ready: true });
-    const original = await fixture.createSecret(
-      namespace.id,
-      "Original retry app",
-      "synthetic-original",
-    );
-    const replacement = await fixture.createSecret(
-      namespace.id,
-      "Replacement retry app",
-      "synthetic-replacement",
-    );
-    const bot = await fixture.createSecret(namespace.id, "Retry bot", "synthetic-bot");
-    const agent = await fixture.createAgent(
-      namespace.id,
-      "Saved binding retry Agent",
-      nativeValues("retry-document", {
-        channels: {
-          slack: {
-            enabled: true,
-            mode: "socket",
-            appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-            botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-          },
-        },
-      }),
-      {
-        executionMode: "dedicated",
-        secretBindings: {
-          SLACK_APP_TOKEN: { source: original.ref, delivery: { type: "env" } },
-          SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
-        },
-      },
-    );
-    const { page } = await newPage(t, fixture, { browser });
-    const requests = apiRequests(page, fixture.origin);
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
-    );
-    await waitForInputValue(page.getByLabel("Slack app token", { exact: true }), original.name);
-    await selectSecret(page, "Slack app token", replacement);
-    const noGrant = restrict(fixture.policy, "administer", "installation");
-    await page.getByRole("button", { name: "Save channel Secrets", exact: true }).click();
-    const retry = page.getByRole("button", { name: "Retry Secret access", exact: true });
-    await waitForEnabled(retry);
-    const configPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
-    assert.equal(
-      (await fixture.request("GET", configPath)).data.secretBindings.SLACK_APP_TOKEN.source.id,
-      replacement.id,
-    );
-    assert.equal(pathRequests(requests, "PATCH", configPath).length, 1);
-    liftRestriction(fixture.policy, noGrant);
-    const deniedPath =
-      resource === "agent" ? `/namespaces/${namespace.id}/agents/${agent.id}` : configPath;
-    const denial =
-      status === 403
-        ? restrict(fixture.policy, "read", resource, {
-            namespaceId: namespace.id,
-            resourceId: resource === "agent" ? agent.id : agent.configurationId,
-          })
-        : null;
-    if (status === 503) {
-      await page.route(`${fixture.origin}${deniedPath}`, (route) =>
-        route.request().method() === "GET"
-          ? route.fulfill(
-              apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Temporarily unavailable"),
-            )
-          : route.continue(),
-      );
-    }
-    requests.length = 0;
-    const response = page.waitForResponse(
-      (r) => r.url().endsWith(deniedPath) && r.request().method() === "GET",
-    );
-    await retry.click();
-    assert.equal((await response).status(), status);
-    await page
-      .getByText(
-        new RegExp(
-          `Channel Secret bindings are saved\\. Could not read the ${resource === "agent" ? "Agent" : "Configuration"} before retrying Secret access`,
-        ),
-      )
-      .waitFor();
-    if (denial) {
-      const requestId = (await (await response).json()).meta.requestId;
-      assert.ok(requestId);
-      assert.equal((await page.locator("body").innerText()).split(requestId).length - 1, 1);
-      const html = await page.content();
-      for (const secret of [original, replacement, bot]) {
-        assert.equal(html.includes(secret.id), false);
-        assert.equal(html.includes(secret.name), false);
-      }
-      liftRestriction(fixture.policy, denial);
-      await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    } else {
-      await page.unroute(`${fixture.origin}${deniedPath}`);
-    }
-    assert.deepEqual(nonAuthWriteRequests(requests), []);
-    await waitForInputValue(page.getByLabel("Slack app token", { exact: true }), replacement.name);
-    assert.deepEqual(nonAuthWriteRequests(requests), []);
-    await page.getByRole("button", { name: "Retry Secret access", exact: true }).click();
-    await page.getByText("This Agent can use its saved Slack Secrets.", { exact: false }).waitFor();
-    assert.equal(pathRequests(requests, "PATCH", configPath).length, 0);
-    const grants = requests.filter(
-      ({ method, path }) => method === "POST" && path.endsWith("/iam/access-bindings"),
-    );
-    assert.equal(grants.length, 1);
-    const granted = grants[0]?.body;
-    assert.ok(granted && typeof granted === "object" && "resourceId" in granted);
-    assert.equal(granted.resourceId, replacement.id);
   });
 }
 

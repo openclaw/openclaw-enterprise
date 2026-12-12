@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-11-03
-last_updated_session: authoring-run/4d0e1a9c-b86a-4b59-be3e-d4306d5da9fc
+updated: "2026-12-07 11:29"
+last_updated_session: "authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502"
 ---
 
 # Installation Profile Rendering Flow
@@ -9,7 +9,7 @@ last_updated_session: authoring-run/4d0e1a9c-b86a-4b59-be3e-d4306d5da9fc
 ## Overview
 
 An operator passes a profile, JSON inputs, and output directory to
-`scripts/render-installation-profile.mjs`. It validates inputs, resolves omitted
+`scripts/render-installation-profile.ts`. The renderer validates inputs, resolves omitted
 hosted Codex destinations, and writes paired Helm values, Installation YAML, and
 preflight. This flow ends at those files. Operators still prepare the cluster
 and Secrets, apply Helm, and configure hosted/runtime tokens, optional ChatGPT
@@ -17,10 +17,9 @@ service accounts, the repository registry, and Slack consumers.
 
 ## Entry Points
 
-- Trigger: `node scripts/render-installation-profile.mjs --profile openclaw|codex --input <json> --out-dir <dir>`.
-- Source: `scripts/render-installation-profile.mjs:parseArgs`,
-  `scripts/render-installation-profile.mjs:buildRendered`, and
-  `scripts/render-installation-profile.mjs:resolveHostedDiscoveryCidrs`.
+- Trigger: `node scripts/render-installation-profile.ts --profile openclaw|codex --input <json> --out-dir <dir>`.
+- Source: `scripts/render-installation-profile.ts:runInstallationProfileCli`,
+  and `scripts/render-installation-profile.ts:buildRendered`.
 - Assumptions: The caller runs from the repository root with installed
   dependencies, a trusted profile under `deploy/profiles/`, and site inputs that
   contain no plaintext credentials.
@@ -40,13 +39,7 @@ graph TD
   E --> F["Build objects and validate consumed inputs"]
   F --> G{"Any diagnostics errors?"}
   G -->|Yes| H["Write preflight.json with ok:false"]
-  G -->|No| I{"Hosted codex-plugin without a supplied CIDR list?"}
-  I -->|Yes| M["Resolve auth.openai.com and chatgpt.com IPv4 addresses"]
-  M --> N{"Resolution succeeded?"}
-  N -->|No| H
-  N -->|Yes| O["Set API-only HTTPS CIDRs from sorted unique addresses"]
-  I -->|No| J["Render YAML"]
-  O --> J
+  G -->|No| J["Render YAML"]
   J --> K["Write values.yaml and installation.yaml"]
   K --> L["Write preflight.json with prerequisites and next steps"]
 ```
@@ -55,7 +48,10 @@ graph TD
 
 ### 1. Parse arguments and select the profile
 
-`scripts/render-installation-profile.mjs:parseArgs`
+`scripts/render-installation-profile.ts:parseArgs`
+
+Direct Node execution runs the CLI. Importing the module exposes the renderer
+and its refusal type without running the command.
 
 `parseArgs` accepts `--profile`, `--input`, and `--out-dir`; other flags fail
 before output. Profiles are `openclaw` or `codex`, with no `default`. JSON supplies
@@ -73,23 +69,23 @@ files remain untouched.
 
 ### 2. Load profile and site input
 
-`scripts/render-installation-profile.mjs:readProfile`
+`scripts/render-installation-profile.ts:readProfile`
 
 `deploy/profiles/` supplies profile identity and PluginDriver selection. JSON
 supplies site images, domains, CIDRs, Secrets, and repository registry names.
-Explicit discovery CIDRs keep rendering offline and stable; omitted hosted
-Codex CIDRs make Helm values depend on DNS.
+Rendering does not resolve hosted provider addresses.
 
 ### 3. Validate every supplied input
 
-`scripts/render-installation-profile.mjs:buildInput`
+`scripts/render-installation-profile.ts:buildInput`
 
 Closed sections reject unknown fields, including unused readiness flags;
 OpenClaw rejects Codex-only inputs.
 
-Startup consumes no discovery or runtime token values. Preflight directs
-operators to add `codex_pat` later through a same-Namespace Secret or the
-Console. Only `codex.managedServiceAccounts` enables optional managed issuance.
+The renderer does not enroll credentials. Codex preflight directs operators
+to select an account Source for hosted discovery and a static Source for
+direct model startup. Only `codex.managedServiceAccounts` enables optional
+managed issuance.
 
 Preflight enforces Helm's lowercase release-name syntax and 53-character limit
 for `controlPlane.releaseName`. `controlPlane.namespace`, optional
@@ -121,33 +117,44 @@ domains, GatewayClass, gateway API key, database CA, ChatGPT admin and sign-in
 Secrets, gateway StorageClass, repository ConfigMap, Secret and Service names,
 and paired metrics selectors. Invalid values fail preflight.
 
-`signInProvider` checks GitHub, Google and OIDC Secret names and keys; client-ID
-and client-secret keys must differ after chart defaults. `dedicatedSecrets`
-preserves chart ordering: ChatGPT admin, database CA, gateway API key, sign-in
-and repository Secrets cannot match `occ-installation-startup`, `occ-database`,
-`occ-auth`, generated Gateway Secrets (`chartGatewaySecretNames`), enabled log
-collector Secrets, or earlier listed Secrets. Only the two public CA Secrets
-may share one; collisions fail preflight.
+`scripts/render-installation-profile.ts:renderOidc` accepts flat settings or
+[one to eight named providers](../reference/settings/oidc.md#multiple-oidc-providers).
+It checks keys, labels, enrollment and callback selection. `signInCredentials`
+checks Google and OIDC Secret references. The client ID and secret must use
+different keys after defaults. Named providers require explicit Secret names.
 
-`scripts/render-installation-profile.mjs:nodeSelector` checks
+`dedicatedSecrets` refuses bootstrap, ChatGPT admin, database CA, gateway API key,
+sign-in and repository Secret collisions with `occ-installation-startup`, `occ-database`,
+`occ-auth`, generated Gateway Secrets (`chartGatewaySecretNames`), enabled
+collector Secrets, or earlier listed Secrets. Only the two public CA Secrets
+may share.
+
+`scripts/render-installation-profile.ts:nodeSelector` checks
 `controlPlane.nodeSelector`, `runtime.nodeSelector` and
-`runtime.gatewayNodeSelector` against the chart and bootstrap-volume helper's
+`runtime.gatewayNodeSelector` against the chart's
 Kubernetes label-key and label-value rules (values may be empty). Compute copies
 the runtime selectors into Pod specs, where Kubernetes applies the same rule.
 Invalid placement labels fail preflight without deployment files; legal YAML
 lookalike values remain strings. `peerSelector` applies Compute's `validatePeer`
 rule to DNS, API client and metrics scraper selectors. Both selector kinds use
 Kubernetes label keys and values, including empty values. Their qualified
-prefixes and bootstrap password claim names are DNS subdomains of at most 253
+prefixes and bootstrap credential Secret names are DNS subdomains of at most 253
 characters total, without a per-segment cap. Namespace names and unqualified
-label names/values retain their 63 limit. The chart and
-`scripts/prepare-bootstrap-volume:is_dns_subdomain` share this prefix/claim
-rule; the chart checks peers only for nonempty maps. Repository Backend IDs
-follow their rule within 200 UTF-16 code units, as in the chart.
+label names/values retain their 63 limit. The chart checks peers only for nonempty maps. Repository Backend IDs
+follow their rule within 200 UTF-16 code units, as in the chart. After composing
+all Backends, preflight also checks the startup rule that their IDs are unique.
+A repository Backend cannot use `chatgpt-primary` when managed ChatGPT accounts
+are enabled; that ID remains valid without the ChatGPT Backend. A collision
+produces failed preflight without either deployment file.
 
 ### 4. Build Helm values
 
-`scripts/render-installation-profile.mjs:buildRendered`
+`scripts/render-installation-profile.ts:buildRendered`
+
+`controlPlane.bootstrapCredentialsSecretName` selects
+`bootstrap.credentials.secretName`. The renderer writes a Secret reference, not
+credentials or storage. The operator must precreate this Secret before Helm
+installation; upgrades do not require its projection.
 
 `controlPlane.databaseCa.key` allows letters, digits, `.`, `_`, or `-`, at most
 253 characters; neither `.` nor a `..` prefix. Thus `..ca.pem` and 254-character
@@ -157,6 +164,8 @@ keys fail preflight before Helm. Omission uses `ca.pem`.
 mounts: Installation, worker runtime, bootstrap, gateway key and private gateway CA.
 Relative, dot-segment and trailing-slash aliases collide too. Repository and
 ChatGPT paths are reserved only when enabled; execution-cluster paths remain free.
+Prepared Git also reserves `/etc/openclaw/prepared-repository`, including relative,
+dot-segment and trailing-slash aliases, when repository credentials are enabled.
 Without CA configuration no restriction applies; omission keeps
 `/etc/openclaw/database-ca`. A collision adds a field-specific error and withholds
 both deployment files. Noncolliding paths retain their supplied spelling.
@@ -165,22 +174,26 @@ The Helm values select the control-plane image, Better Auth base URL,
 bootstrap administrator, database and cluster egress CIDRs, API client
 selectors, DNS peer, metrics, native admin, private gateway routing, optional
 ChatGPT Backend mounting, optional logging collector, and optional repository
-credential sidecar. Gateway routing is always enabled. Native admin is enabled
-unless `controlPlane.github`, `controlPlane.google` or `controlPlane.oidc` renders external sign-in
-with `auth.recoveryUserId`, which Helm requires with native admin off. An
-optional `controlPlane.trustedProxy` renders `api.trustedProxy`. Its CIDRs were
+credential sidecar. Gateway routing is always enabled. The renderer enables
+native admin unless Google is configured. It rejects `controlPlane.github`.
+`renderExternalSignIn` emits `auth.recoveryUserId` with Google or OIDC.
+`toYaml` quotes ambiguous provider keys so Helm preserves them when it
+[configures the API](local-password-authentication.md#3-construct-session-authentication).
+
+Optional `controlPlane.trustedProxy` renders `api.trustedProxy`. Its CIDRs were
 already checked in step 3 with the API's `parseCidr` rules
 (`apps/controller/src/auth/client-address.ts`): a prefix of 1 through 32 for an
 IPv4-mapped address, and no range that covers every IPv4 peer. Like the chart,
 preflight also refuses a zone ID, which the API accepts.
 
-When `channels.managedSlackProxy` is true, the values also enable the
-chart-managed Slack proxy Service. The chart allows that proxy public IPv4 HTTPS
-egress, excluding private and reserved ranges, and the proxy authorizes Slack
-hostnames. Repository values render only when the input explicitly sets
-`repository.enabled: true`. Repository provider CIDRs pass through unchanged,
-so operators can keep their existing GitHub ranges without DNS snapshots. The
-renderer copies `repository.serviceName` only when the input sets it, and only
+When `channels.managedEgress` is true, the renderer writes matching
+`channelEgress` Helm values and `runtime.channelEgress` Compute configuration.
+The operator supplies installation address exclusions. OCC derives its reserved
+listener from that configuration; Compute assigns each enabled Agent its own
+listener. See [channel egress](channel-egress.md).
+
+Repository values render only when the input explicitly sets
+`repository.enabled: true`. The renderer copies `repository.serviceName` only when the input sets it, and only
 when that name is a DNS-1035 Service label of at most 63 characters. The
 chart's upgrade guard still requires an explicit current broker Service name,
 and the same DNS-1035 check cannot fail after a successful preflight.
@@ -192,12 +205,12 @@ profile schema accepts only string labels.
 
 ### 5. Build Installation startup YAML
 
-`scripts/render-installation-profile.mjs:buildRendered`
+`scripts/render-installation-profile.ts:buildRendered`
 
 The Installation output selects Kubernetes Configuration, native IAM,
-Kubernetes Compute, Kubernetes Secrets, default Preset seeding, and the profile
+Kubernetes Compute, Kubernetes Secrets, Preset seeding, and the profile
 PluginDriver. Compute settings consume the runtime image, DNS peer, trusted
-proxy CIDRs, plugin-status proxy CIDRs, gateway routing identity, runtime
+proxy CIDRs, plugin-status proxy CIDRs, runtime
 storage class, node selectors, and transport Secret prefix. The Codex profile
 also consumes the reviewed `runtime.codexSeccompProfile` path. Preflight applies
 the Compute driver's localhost-profile rule and refuses an absolute path, a
@@ -212,15 +225,16 @@ for gateway-to-proxy egress; the chart grants API-to-proxy egress. Repository
 opt-in adds the GitHub Backend, Repo Driver,
 and worker peer expected by the broker sidecar.
 
-The renderer derives the Compute Gateway name the same way Helm does: it
-truncates `<releaseName>-agent-gateways` to 63 characters and removes a trailing
-hyphen. HTTPRoute parent references therefore match the Gateway the chart
-renders.
+The renderer writes the service-key Secret name to Helm
+`gatewayRouting.private.apiKeySecretName`. It omits routing from the Installation.
+[Startup](production-startup.md#3-run-helm-initialization) supplies the release
+namespace and resolved Gateway name to Compute before Driver validation.
 
-Optional `presets.files` adds operator-selected JSON paths and retains both standard
-Presets. Preflight rejects non-lists and empty/non-string entries without reading
-files; controller startup resolves paths and validates contents. Changes alter
-the Installation checksum.
+Optional `presets.includeDefaults` selects bundled Preset seeding and defaults
+to `true`. Optional `presets.files` adds operator-selected JSON paths. Preflight
+rejects a non-boolean `includeDefaults`, a non-list `files`, and empty or
+non-string entries without reading files; controller startup resolves paths and
+validates contents. Changes alter the Installation checksum.
 
 `runtime.transportSecretPrefix` must produce the same DNS-safe name that
 Kubernetes Compute startup requires: `<prefix>-<12 hex characters>`, at most
@@ -228,25 +242,9 @@ Kubernetes Compute startup requires: `<prefix>-<12 hex characters>`, at most
 Installation YAML. A trailing hyphen in the prefix remains valid; a trailing
 dot does not, because the suffix would start a new label with a hyphen.
 
-### 6. Resolve hosted discovery egress
+### 6. Write outputs and preflight
 
-`scripts/render-installation-profile.mjs:resolveHostedDiscoveryCidrs`
-
-After validation, hosted `codex-plugin` with omitted `codex.modelDiscoveryCidrs`
-queries IPv4 addresses for `auth.openai.com` and `chatgpt.com` with a resolver timeout of 1.5 seconds and one try. Sorted unique
-IPv4 `/32` answers populate the existing API-only TCP 443 Helm policy; the driver
-mutates no Kubernetes resources.
-
-Supplied lists bypass DNS unchanged; `[]` requires external HTTPS policy for
-both hosts. Other driver selections bypass resolution. DNS failure records a
-preflight error and revokes both YAML files, including after successful renders.
-This snapshot needs operator verification of API Pod DNS/NAT, authenticated
-Console discovery, and rerender/upgrade after address changes; it never
-refreshes live policy.
-
-### 7. Write outputs and preflight
-
-`scripts/render-installation-profile.mjs:writeYaml`
+`scripts/render-installation-profile.ts:renderYaml`
 
 On success, the renderer serializes a deterministic `installation.yaml`, hashes
 those exact bytes with SHA-256, and sets `controlPlane.installationChecksum` in
@@ -264,30 +262,39 @@ Input-loading failures exit without a preflight report.
 The preflight report lists warnings, external prerequisites, and the next
 operator steps. It tells the operator to update the Installation startup Secret
 before the Helm upgrade, so API and worker pod-template annotations roll when
-startup-only configuration changes. The report does not claim live readiness:
+startup-only configuration changes. The Slack proxy reads its configuration from its
+Pod template. Removing the checksum annotation from a previously annotated proxy
+triggers one rollout. Later Installation checksum changes preserve its Pod template.
+The report does not claim live readiness:
 Helm rendering, Secret creation, runtime proof, hosted discovery, Slack consumer
 activation, and repository registry creation need separate evidence.
 
 ## Debugging and Verification
 
-- Run `node --test tests/integration/profile-renderer.test.mjs` to exercise the
+- Run `node --test tests/integration/profile-renderer.test.ts` to exercise the
   CLI and inspect generated profile output.
-- `tests/integration/profile-preflight-chart-parity.test.mjs` runs trusted proxy
+- `tests/integration/profile-preflight-chart-parity.test.ts` runs trusted proxy
   CIDRs and client address headers, namespaces, node selectors, sign-in Secret
   names and keys, controller images, claim names, Backend IDs and free-text
   values through the renderer and `helm template`, plus the API parser or
-  Compute where they apply.
+  Compute where they apply. Named cases check quoted keys, literal dollar
+  signs and dedicated Secret references.
+- `tests/integration/sign-in-chart-parity.test.ts` checks rendered sign-in
+  settings at API startup up to the database check. `tests/integration/oidc-ca-trust.test.ts`
+  checks that a named credential Secret cannot supply shared CA trust.
+  An installed upgrade and browser sign-in need separate verification.
 - Inspect `<out-dir>/preflight.json` first. `ok:false` means required input is
-  missing, supplied input is invalid, or hosted discovery DNS failed; `values.yaml` and
-  `installation.yaml` are intentionally absent.
-- Run `helm template oce deploy/helm/openclaw-enterprise --namespace <namespace> --values <out-dir>/values.yaml`
-  to check chart-level validation before applying the chart.
+  missing or supplied input is invalid; `values.yaml` and `installation.yaml` are
+  intentionally absent.
+- Preview chart validation without cluster changes with
+  `helm template <release-name> deploy/helm/openclaw-enterprise --namespace <namespace> --values <out-dir>/values.yaml`.
+  Use the input JSON’s `controlPlane.releaseName` for `<release-name>` and
+  `controlPlane.namespace` for `<namespace>`.
 - Startup-only input changes should change `controlPlane.installationChecksum`
   in `values.yaml` and the API/worker deployment pod-template annotations in
   Helm output.
-- Check the release API selector and TCP 443 `/32` grants in
-  `openclaw-enterprise-api-model-discovery-egress`, then verify **Load plugins**;
-  rendering alone proves no catalog access.
+- Check that the control-plane egress policy selects the API and worker, then
+  verify **Load plugins**. Rendering alone does not prove catalog access.
 - For runtime proof, continue through the production installation and Agent
   deployment guides. Rendered files alone do not prove native admin access,
   Codex sandboxing, hosted discovery, Slack connectivity, or repository
@@ -306,11 +313,38 @@ activation, and repository registry creation need separate evidence.
 
 ## Changelog
 
+- 2026-12-07 11:29: Trace named OIDC profile validation and Helm settings in the accompanying changes. (authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502 - 37dba659b79972e34f26a18c7fb809e408b013cf)
+- 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
+- 2026-12-03 16:46: Keep routing in Helm values. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
+- 2026-11-24 10:41: Render unrestricted API and refresh Worker egress without provider CIDRs. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
+
+- 2026-11-23 12:51: Match Helm preview name. (authoring-run/07352eb0-f0e9-4aa3-bbe2-6be9c96a1476 - 7ef4d08319f4ad8dfd1dd52473db764ccad53235)
+
+- 2026-11-19 05:13: Replace the shared channel proxy setting with managed channel egress inputs. (authoring-run/64d7828e-4701-4e9c-8c92-0b3617945c7a - fc683cdfe9b73215d0503cdfaf7917f54be7f17e)
+
+- 2026-11-18: Render `presets.includeDefaults` from site input, defaulting to `true`. (accompanying change)
+
+- 2026-11-16 16:10: Reject bootstrap Secret collisions before emitting deployment files. (authoring-run/a92d5e93-e5c6-44c1-acf1-b4d08ee54a70 - 294c801cd)
+
+- 2026-11-16 09:42: Trace the bootstrap credential Secret profile input in the accompanying uncommitted renderer change. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
+
+- 2026-11-15 10:07: Align database CA mount preflight with prepared Git mounts. (authoring-run/75fd678f-12c9-4f7c-adde-d32a16f8c0cf - c1ece768d5d104dfd26b66ed2afeae0b059adaf8)
+
+- 2026-11-14 12:18: Run the installation profile command directly from its TypeScript source in the accompanying change. (authoring-run/b17203e9-337c-40cf-9a41-0139532525fe - f0bfd8b1834a7a07fc008fa822fed9035f12ffbe)
+
+- 2026-11-14 13:26: Keep the public renderer entry point and point to its strict TypeScript owner in the accompanying change. (authoring-run/b8058a93-be93-46c4-a823-6c9397935811 - cc06a6ec22b7071dc7913086a0d891da53d8f8be)
+
+- 2026-11-13: Document how Installation checksum changes affect the Slack proxy during chart upgrades. (authoring-run/6240a4c1-6718-4317-861f-b786ad5020b9, accompanying change)
+
 - 2026-11-03 15:09: Document shared provider routing and separate destination authorization. (authoring-run/4d0e1a9c-b86a-4b59-be3e-d4306d5da9fc - 47e0e95df)
 
 - 2026-10-28 20:25: Refuse input/output file collisions before cleanup in the accompanying change. (authoring-run/ebaa9b91-58b3-47dc-97d9-ad103250247d - 420d76bcbd15dcd3644e474d413484c35ce22797)
 
+- 2026-10-19 04:34: Preserve Backend ID checks and upstream CA mount alias rules in the ordinary main merge. (authoring-run/4a78d437-454c-4401-81af-914631ec80fd - 839abfa1235847cdd0b2a9a31ae9212f560fe985)
+
 - 2026-10-18 14:40: Compare database CA mount destinations with Helm. (authoring-run/01a10a81-070c-7aa3-97d0-fbce8f285d4d - bcf4fbcf0)
+
+- 2026-10-17 17:55: Refuse composed Backend ID collisions before deployment files are written. (authoring-run/e4102058-8f0c-46a5-9b80-14c6ba6d7801 - 7b3a70b371fd914540fbc05e3a8080b2bbb1dd6d)
 
 - 2026-10-13 16:26: Merge current profile validation while retaining hosted discovery DNS snapshots and explicit network policy inputs. (authoring-run/1e1d633d-329d-462f-b077-6cb27c43a6e4 - da72ecf45a0989b857fd7f05d8238a38a979eb64)
 

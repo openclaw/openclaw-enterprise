@@ -4,133 +4,109 @@ tags: [human_verified]
 last_verified: "2026-11-04"
 ---
 
-# Qualify a published release for staging
+<a id="qualify-a-published-release-for-staging"></a>
+
+# Check published images before an upgrade
 
 ## Overview
 
-Check published controller and runtime images with trusted startup tests before
-considering a staging installation. This workflow qualifies container startup on
-amd64; it does not install or promote a release. See the [release guides](README.md)
-for publication and recovery procedures.
+This workflow accepts standalone **Publish OCE images** and **Enterprise Containers** publications. Full Release OCE runs perform Full Integration and
+native image checks before publication. Release OCE image-only runs skip Full Integration. Neither Release OCE mode is eligible for staging qualification.
+
+Use **Staging Release Qualification** after publishing standalone images and before you
+attempt an upgrade. CI checks the source commit. This manual workflow pulls the
+published image digests and checks those bytes. It can also rehearse a controller
+upgrade and return while checking human sign-in.
+
+The workflow runs on a disposable GitHub runner. It does **not** deploy to your
+staging installation. Choose the check that answers your question:
+
+| Your question                                                                  | Select            | What a pass means                                                               |
+| ------------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------- |
+| Do the published controller and runtime images start?                          | Startup (default) | Both images pass the Linux amd64 startup checks.                                |
+| Can these two controller releases be used for a sign-in rehearsal?             | Controller pair   | The images and reviewed compatibility plan are ready. No controller is started. |
+| Does sign-in work when I upgrade and return between these controller releases? | Sign-in rehearsal | The installed case passes on a disposable k3d cluster.                          |
+
+A pass is evidence for that check. It is not approval to deploy and does not
+prove that your staging or production installation will work.
 
 <a id="when-it-runs"></a>
-
-## Trigger
-
-Manual dispatch from protected `main` in `openclaw/openclaw-enterprise`. Runs for
-the same configured installation share a concurrency group. The workflow is not
-a PR merge gate.
-
-## Scenarios
-
-The runner checks the published controller and runtime images using the
-`images-packaging` and `images-runtime-startup` files. It also validates the
-publication evidence and image identity before executing those startup checks.
-
-### Source and credential constraints
-
-The [workflow command](../../scripts/ci/staging-qualification.ts) checks the
-trusted checkout against the workflow SHA, protected same-repository `main`,
-local workflow ancestry in `main`, and release ancestry in the workflow commit.
-It requires the exact successful Enterprise Containers run and attempt, a
-successful image publication job for that source, and one unexpired publication
-artifact. Dispatch IDs must be positive safe decimal integers. Source IDs must
-be full lowercase Git SHAs.
-
-The named artifact download retains an archive. Before reading it, the command
-repeats producer checks and compares its size and SHA-256 with GitHub metadata.
-The archive directory must contain exactly one regular file, at most 1 MiB.
-The command passes the verified archive bytes to Python 3's standard ZIP decoder
-on the runner. It reads only `publication.json`, at most 64 KiB, without
-extracting files or passing a GitHub token. The receipt must match a successful
-same-repository `main` push returned by the CI workflow's source-SHA query.
-Only service-derived run IDs and attempts select the exact CI run and job checks.
-The script does not write Actions outputs.
-
-Only the workflow commit is checked out. Setup, dependencies, preparation,
-tests, manifests, and cleanup come from that checkout. Historical Git objects
-supply only the ordinary `deploy/runtime/Dockerfile` blob, at most 64 KiB, as
-inert data. The current 0.164.0 profile requires the current recipe. The reviewed
-0.163.0-alpha.2 profile requires source
-`54bfa7fc1b99e362450beb5f9211e164991fa7b4` and its pinned recipe hash.
-Other recipes, including the October 9 0.160.0 profile, fail before pulls.
-The receipt, recipe, and trusted packaging manifest must agree on the Node base.
-
-After checking GitHub metadata, the command removes GitHub tokens before image
-operations. Git and ZIP decoder subprocesses never receive those tokens. A private
-Docker config supplies GHCR authentication only for the two digest pulls on the
-runner's local Docker socket. The command removes that config before inspection
-or startup. A failed pull reports the reference and access guidance without
-printing subprocess output.
-
-The command verifies each pulled digest, Linux amd64 platform, and source label,
-then passes the exact local image IDs to trusted tests. It rechecks source labels
-before smoke preparation. The selected profile's Codex version controls the real
-seccomp probe and explicit runtime-suite expectations; normal CI retains 0.164.0
-assertions. The runner records the workflow SHA as its test source, while the
-pull receipt records the historical image source separately. No historical host
-code is built or executed. Historical images receive only the existing isolated
-fixture mounts, not the runner workspace, Docker socket, or Actions credentials.
-
+<a id="trigger"></a>
 <a id="run-it"></a>
 
 ## Execution
 
-Run [Staging Release Qualification](../../.github/workflows/staging-qualification.yml)
-with the trusted `main` workflow. Supply `installation`, the full `source_sha`,
-`publication_run_id`, and its exact `publication_attempt`. The publication must be
-a successful manual Enterprise Containers run for that source on `main`.
-The [Enterprise Containers publisher](containers.md#source-visibility)
-issues receipts only for public GitHub Container Registry (GHCR) packages.
-Private and internal packages are ineligible even if the package names match or
-the qualification token has read access.
-Active qualification runs are not cancelled by a later dispatch.
+1. Use a successful **Publish OCE images** or **Enterprise Containers** publication from `main`. Record
+   its full lowercase `source_sha`, `publication_run_id`, and exact
+   `publication_attempt`. The public GHCR images and the publication receipt
+   must still be available; receipts expire after 30 days.
+2. Configure the main-only `staging-qualification` environment with
+   `STAGING_INSTALLATION`, `GHCR_CONTROLLER_IMAGE`, and `GHCR_RUNTIME_IMAGE`.
+   The Installation ID is 1–63 lowercase letters, digits, or hyphens, starting
+   with a letter. Image names are full `ghcr.io/openclaw/...` repositories
+   without tags or digests.
+3. Dispatch [Staging Release Qualification](../../.github/workflows/staging-qualification.yml)
+   on `main` with `installation` equal to the configured ID and the three
+   publication inputs. Leave the optional inputs empty for startup. Runs with
+   the same Installation ID execute one at a time.
+4. Check the selected job and its result file. If the job fails, inspect its
+   retained results and correct the cause before another dispatch.
 
-Configure the `staging-qualification` environment with `STAGING_INSTALLATION`,
-`GHCR_CONTROLLER_IMAGE`, and `GHCR_RUNTIME_IMAGE`.
-The installation input must equal the configured ID. Use an ID of 1–63 lowercase
-letters, digits, or hyphens, starting with a letter. GHCR values are explicit
-`ghcr.io/openclaw/` repositories without tags or digests. Restrict this environment
-to `main`. The qualification job authenticates the two image pulls with its
-workflow token, which has `packages: read`. The job uses a disposable runner-local
-k3d fixture and needs no staging cluster configuration or provider credentials.
+<a id="scenarios"></a>
 
-For local command coverage, run:
+## Startup
 
-```sh
-node --test tests/integration/staging-qualification.test.ts
-node scripts/ci/run-tests.mjs audit
-```
+The default job pulls the published controller and runtime by digest, verifies
+their source and platform, and runs the trusted packaging and startup checks.
+Require `staging-qualification.json`. A failed or skipped case, failed
+preparation, or failed cleanup prevents that success file.
 
-The command test uses local Git history and independent GitHub and Docker
-transport fixtures. It checks digest handoff, credential isolation, hostile
-Actions output paths, archive tampering, rejection before pulls, and a real
-preparer failure before any suite. Hosted token permissions, registry pulls,
-container startup, and live installations need separate proof.
+<a id="source-and-credential-constraints"></a>
+
+The workflow accepts only supported runtime recipes and verified publication
+receipts with successful source CI. It uses read-only package access. It needs
+no credentials for your cluster, applications, or model providers. See the
+[qualification command](../../scripts/ci/staging-qualification.ts) for the exact
+source, receipt, and recipe checks.
+
+## Prepare a controller pair
+
+Add `previous_source_sha`, `previous_publication_run_id`, and
+`previous_publication_attempt` for the earlier release. Supply all three.
+Before pulling images, the workflow checks two distinct, ordered publications
+against a reviewed controller build-input profile and migration tree. Changes
+outside those inputs are allowed. If the comparison fails, review the changes
+and test expectations before approving a matching profile. The workflow keeps
+the previous runtime fixed.
+
+Require `staging-pair-images.json` and `staging-signin-plan.json`. These files
+prepare the next check; they do not prove sign-in works. Publish the earlier
+release before activating a protocol change, while it is still the selected
+`main` commit. Use a dedicated image alias unless updating `latest` is intended.
+
+## Rehearse installed sign-in
+
+Supply the previous publication inputs and set `rehearse_signin: true`.
+The job installs both controller versions in sequence on a disposable k3d cluster
+with a populated database and test identity provider. It checks sign-in during
+forward and return replacement, one-use collection, replay refusal, and expiry.
+
+Require `staging-signin-qualification.json`. The current reviewed case covers
+compatible v3 controllers, not the historical v2-to-v3 transition. It does not
+check normal ingress availability or controllers writing concurrently. Cleanup
+must succeed; ambiguous resource ownership blocks automatic cleanup.
 
 ## Results and limits
 
-The runner selects the controller and runtime startup files from
-`images-packaging` and `images-runtime-startup`. Missing, failed, or skipped cases
-fail the lane. Preparation, tests, and cleanup must succeed before the command
-writes `staging-qualification.json`. The always-run upload explicitly retains
-`staging-pulled-images.json`, `staging-images-packaging.json`,
-`staging-images-runtime-startup.json`, and `staging-qualification.json` when
-produced. An early preparation failure retains the pull receipt without a
-success receipt or invented suite results.
-
-This is **container startup qualification on amd64**, not an installation or
-rollout. The installed private Git test lane builds a separate repository-service
-image and a runtime with a test CA through
-[first-agent-smoke](../../scripts/ci/first-agent-smoke.mjs); the two-image
-publication receipt cannot supply that installation unchanged. Full Integration
-and QA Advisory retain their existing installation and provider requirements.
-This workflow does not promote to production or prove staging readiness,
-installed Agent workflows, or arm64 behavior.
+Keep the success file with your upgrade evidence. A failure can retain partial
+results without a success file. These checks do not cover arm64, installed Agent
+workflows, live staging traffic, or production readiness. Continue with the
+[production upgrade checks](../guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window)
+before an approved upgrade.
 
 ## Files
 
-- [Workflow](../../.github/workflows/staging-qualification.yml): trusted source, inputs, and artifact retention.
-- [Qualification command](../../scripts/ci/staging-qualification.ts): publication validation, image selection, and startup checks.
-- [Command tests](../../tests/integration/staging-qualification.test.ts): local Git and transport fixtures.
-- [Packaging manifest](../../scripts/ci/test-suites/images-packaging.json) and [startup manifest](../../scripts/ci/test-suites/images-runtime-startup.json): runtime test inventories.
+- [Workflow](../../.github/workflows/staging-qualification.yml)
+- [Qualification command](../../scripts/ci/staging-qualification.ts)
+- [Packaging](../../scripts/ci/test-suites/images-packaging.json) and
+  [startup](../../scripts/ci/test-suites/images-runtime-startup.json) manifests

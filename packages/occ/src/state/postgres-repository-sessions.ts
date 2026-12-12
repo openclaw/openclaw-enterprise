@@ -8,7 +8,11 @@ import type {
   RepositorySessionPhase,
   RepositorySessionRepository,
 } from "../ports/repository-sessions.ts";
-import type { PostgresQueryClient } from "./postgres-work-queue.ts";
+import {
+  asWork,
+  type WorkAuditObservation,
+  type PostgresQueryClient,
+} from "./postgres-work-queue.ts";
 
 const columns = `namespace_id, agent_id, revision_id, repository_ref, admission_id,
   duration_seconds, deadline_wall_ms, phase, session_id, created_at, updated_at,
@@ -103,9 +107,14 @@ function receiptFromRow(value: unknown): Readonly<RepositoryBrokerReceipt> {
   });
 }
 
+function decodeOptionalRow<T>(row: unknown, decode: (value: unknown) => T): T | undefined {
+  return row === undefined ? undefined : decode(row);
+}
+
 /** Uses the enclosing State transaction; database constraints own persisted invariants. */
 export function postgresRepositorySessions(
   client: PostgresQueryClient,
+  observeAudit?: (observation: WorkAuditObservation) => void,
 ): RepositorySessionRepository {
   return {
     ...postgresStandingRepositoryApprovals(client),
@@ -125,7 +134,7 @@ export function postgresRepositorySessions(
         execution.fingerprint,
       ]);
     },
-    async withdrawFinite(owner, at) {
+    async withdrawFinite(owner, at, requestId) {
       const key = repositoryRemovalWorkKey(owner.revisionId);
       // The caller holds the Agent lock. Read existing immutable ownership without
       // locking the cleanup row: its worker takes that row before the Agent lock.
@@ -135,13 +144,17 @@ export function postgresRepositorySessions(
             (v.namespace_id,v.agent_id,v.id,work.actor_id)
             AND cleanup.agent_target IS NULL AND cleanup.namespace_target IS NULL AS same_owner
          FROM occ.agent_revisions v JOIN occ.agents a
-           ON (a.namespace_id,a.id,a.active_revision_id)=(v.namespace_id,v.agent_id,v.id)
+           ON (a.namespace_id,a.id)=(v.namespace_id,v.agent_id)
          JOIN occ.controller_work work ON (work.namespace_id,work.agent_id,work.revision_id)=(v.namespace_id,v.agent_id,v.id)
            AND work.idempotency_key='agent_revision:' || v.id || ':reconcile'
            AND work.agent_target IS NULL AND work.namespace_target IS NULL
          LEFT JOIN occ.controller_work cleanup ON cleanup.idempotency_key=$4
          WHERE (v.namespace_id,v.agent_id,v.id)=($1,$2,$3)
            AND a.status='active'
+           AND (a.active_revision_id=v.id OR (
+             work.state IN ('queued','claimed')
+             AND v.admitted_spec#>>'{repository_credentials,authorization}'='credential_source'
+           ))
            AND v.admitted_spec->'repository_credentials' IS NOT NULL
            AND NOT (v.admitted_spec->'repository_credentials' ? 'standingApprovalId')`,
         [owner.namespaceId, owner.agentId, owner.revisionId, key],
@@ -152,12 +165,30 @@ export function postgresRepositorySessions(
         throw new ScopeViolationError("Finite withdrawal requires the exact active revision.");
       }
       if (!recorded.existing) {
-        await client.query(
-          `INSERT INTO occ.controller_work
+        const insert = `INSERT INTO occ.controller_work
             (idempotency_key,namespace_id,agent_id,revision_id,actor_id,state,available_at,created_at,updated_at)
-           VALUES ($4,$1,$2,$3,$5,'queued',clock_timestamp(),clock_timestamp(),clock_timestamp())`,
-          [owner.namespaceId, owner.agentId, owner.revisionId, key, recorded.actor_id],
-        );
+           VALUES ($4,$1,$2,$3,$5,'queued',clock_timestamp(),clock_timestamp(),clock_timestamp())`;
+        const parameters = [
+          owner.namespaceId,
+          owner.agentId,
+          owner.revisionId,
+          key,
+          recorded.actor_id,
+        ];
+        const inserted = await client.query(`${insert} RETURNING *`, parameters);
+        if (requestId !== undefined && inserted.rows[0] !== undefined) {
+          try {
+            observeAudit?.({
+              work: asWork(inserted.rows[0]),
+              action: "openclaw.controller_work.queued",
+              reasonCode: "WORK_QUEUED",
+              outcome: "success",
+              requestId,
+            });
+          } catch {
+            /* Audit must not roll back withdrawal. */
+          }
+        }
       }
       await client.query(
         `UPDATE occ.repository_session_attempts SET phase='closing',updated_at=greatest(updated_at,$4::timestamptz)
@@ -170,21 +201,21 @@ export function postgresRepositorySessions(
         `SELECT ${columns} FROM occ.repository_session_attempts WHERE admission_id = $1 FOR UPDATE`,
         [admissionId],
       );
-      return result.rows[0] === undefined ? undefined : attemptFromRow(result.rows[0]);
+      return decodeOptionalRow(result.rows[0], attemptFromRow);
     },
     findBrokerReceipt: async (admissionId) => {
       const result = await client.query(
         `SELECT ${receiptColumns} FROM occ.repository_broker_receipts WHERE admission_id = $1`,
         [admissionId],
       );
-      return result.rows[0] === undefined ? undefined : receiptFromRow(result.rows[0]);
+      return decodeOptionalRow(result.rows[0], receiptFromRow);
     },
     findBrokerReceiptBySession: async (sessionId) => {
       const result = await client.query(
         `SELECT ${receiptColumns} FROM occ.repository_broker_receipts WHERE session_id = $1`,
         [sessionId],
       );
-      return result.rows[0] === undefined ? undefined : receiptFromRow(result.rows[0]);
+      return decodeOptionalRow(result.rows[0], receiptFromRow);
     },
     createBrokerReceipt: async (input) => {
       const result = await client.query(
@@ -207,21 +238,21 @@ export function postgresRepositorySessions(
           input.expired ?? null,
         ],
       );
-      return result.rows[0] === undefined ? undefined : receiptFromRow(result.rows[0]);
+      return decodeOptionalRow(result.rows[0], receiptFromRow);
     },
     fenceBrokerReceipt: async (input) => {
       const result = await client.query(
         `UPDATE occ.repository_broker_receipts SET state = 'fenced' WHERE admission_id = $1 AND state = 'reserved' AND generation = $2 RETURNING ${receiptColumns}`,
         [input.admissionId, input.generation],
       );
-      return result.rows[0] === undefined ? undefined : receiptFromRow(result.rows[0]);
+      return decodeOptionalRow(result.rows[0], receiptFromRow);
     },
     findAttempt: async (admissionId) => {
       const result = await client.query(
         `SELECT ${columns} FROM occ.repository_session_attempts WHERE admission_id = $1`,
         [admissionId],
       );
-      return result.rows[0] === undefined ? undefined : attemptFromRow(result.rows[0]);
+      return decodeOptionalRow(result.rows[0], attemptFromRow);
     },
     listRevisionAttempts: async (owner) => {
       const result = await client.query(
@@ -279,7 +310,7 @@ export function postgresRepositorySessions(
           input.updatedAt,
         ],
       );
-      return result.rows[0] === undefined ? undefined : attemptFromRow(result.rows[0]);
+      return decodeOptionalRow(result.rows[0], attemptFromRow);
     },
   };
 }

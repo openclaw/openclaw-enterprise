@@ -10,13 +10,14 @@
   },
   "agentNativeAdmin": {
     "enabled": true,
-    "domain": ("agents." + $cluster + ".oce.localhost"),
-    "sharedCookieDomain": ($cluster + ".oce.localhost")
+    "domain": ("agents." + $cluster + ".oce.localhost")
   },
   "bootstrap": {
     "adminEmail": $email,
-    "password": {
-      "claimName": "occ-bootstrap-admin-password"
+    "credentials": {
+      "secretName": "occ-bootstrap-credentials",
+      "passwordKey": "admin-password",
+      "serviceKeyKey": "admin-service-key"
     }
   },
   "database": {
@@ -30,7 +31,6 @@
     "port": 5432
   },
   "api": {
-    "modelDiscoveryCidrs": [],
     "clients": [
       {
         "namespace": "oce-system",
@@ -58,14 +58,16 @@
     "gatewayClassName": "eg",
     "gatewayName": "oce-agent-gateways",
     "envoyNamespace": "envoy-gateway-system",
-    "hostname": $hostname,
     "serviceType": "ClusterIP",
-    "apiKeySecretName": "occ-private-gateway-key"
+    "private": {
+      "hostname": $hostname,
+      "apiKeySecretName": "occ-private-gateway-key"
+    }
   },
   "repositoryCredentials": {
     "enabled": false
   },
-  "slackProxy": {
+  "channelEgress": {
     "enabled": false
   },
   "metrics": {
@@ -85,11 +87,5 @@
   },
   "worker": {
     "replicaCount": 0
-  },
-  "egressAuthority": {
-    "enabled": false
-  },
-  "openshellGit": {
-    "enabled": false
   }
 }

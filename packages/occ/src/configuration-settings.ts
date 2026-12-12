@@ -2,10 +2,11 @@ import type {
   ConfigurationValidationOptions,
   OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
-import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import {
   configIncludeProblem,
+  configurationFieldMessage,
   gatewayPasswordRequirement,
   pluginEntryKeyVariantProblem,
   secretProviderDefaultsProblem,
@@ -14,6 +15,8 @@ import {
   configurationSettingMessage,
   ConfigurationHarnessError,
   GatewayPasswordValueError,
+  keyedSettingPath,
+  ScopeViolationError,
 } from "./errors.ts";
 import {
   refuseProviderKeyVariants,
@@ -128,6 +131,16 @@ export function refuseRetiredOpenClawSettings(
   }
 }
 
+function refuseConfigurationSetting(
+  problem: { readonly setting: string; readonly requirement: string } | undefined,
+): void {
+  if (problem !== undefined) {
+    throw new ConfigurationHarnessError(
+      configurationSettingMessage(problem.setting, problem.requirement),
+    );
+  }
+}
+
 /**
  * Refuses a plugins.entries key that names a plugin of `plugins` (by default codex and acpx) in
  * another spelling, such as `Codex` or ` codex` (pluginEntryKeyVariantProblem). The pinned OpenClaw
@@ -147,12 +160,7 @@ export function refusePluginEntryKeyVariants(
   values: Readonly<OpenClawConfigurationDocument>,
   plugins?: readonly string[],
 ): void {
-  const problem = pluginEntryKeyVariantProblem(values, plugins);
-  if (problem !== undefined) {
-    throw new ConfigurationHarnessError(
-      configurationSettingMessage(problem.setting, problem.requirement),
-    );
-  }
+  refuseConfigurationSetting(pluginEntryKeyVariantProblem(values, plugins));
 }
 
 /**
@@ -164,12 +172,7 @@ export function refuseUnreadablePluginPolicyLists(
   values: Readonly<OpenClawConfigurationDocument>,
   options?: ConfigurationValidationOptions,
 ): void {
-  const problem = pluginPolicyListProblem(values, options);
-  if (problem !== undefined) {
-    throw new ConfigurationHarnessError(
-      configurationSettingMessage(problem.setting, problem.requirement),
-    );
-  }
+  refuseConfigurationSetting(pluginPolicyListProblem(values, options));
 }
 
 /**
@@ -184,12 +187,7 @@ export function refuseUnreadablePluginPolicyLists(
  * checked once filled (refusePluginEntryKeyVariants).
  */
 function refuseConfigIncludes(values: Readonly<OpenClawConfigurationDocument>): void {
-  const problem = configIncludeProblem(values);
-  if (problem !== undefined) {
-    throw new ConfigurationHarnessError(
-      configurationSettingMessage(problem.setting, problem.requirement),
-    );
-  }
+  refuseConfigurationSetting(configIncludeProblem(values));
 }
 
 /**
@@ -235,6 +233,8 @@ function isCredentialReference(value: unknown): boolean {
  * - A model provider key OpenClaw applies to another key (refuseProviderKeyVariants).
  * - A plugins.allow or plugins.deny OpenClaw's config schema refuses
  *   (refuseUnreadablePluginPolicyLists).
+ * - A utilityModel shape OpenClaw's AgentModelSchema refuses
+ *   (refuseUnreadableUtilityModel).
  */
 export function validateConfigurationSettings(
   values: OpenClawConfigurationDocument,
@@ -247,7 +247,7 @@ export function validateConfigurationSettings(
       new ConfigurationHarnessError(`Configuration setting ${setting} ${requirement}.`),
     options,
   );
-  refuseLiteralGatewayPassword(values);
+  refuseLiteralGatewayPassword(values, options);
   refuseInvalidSecretProviderDefaults(values, options);
   refuseUnreadableGatewayPassword(values, options);
   validateWorkspaceBootstrapSettings(values, options);
@@ -256,6 +256,114 @@ export function validateConfigurationSettings(
   refusePluginEntryKeyVariants(values);
   refuseProviderKeyVariants(values);
   refuseUnreadablePluginPolicyLists(values, options);
+  refuseUnreadableUtilityModel(values, options);
+}
+
+/**
+ * Keys of an object utilityModel in the pinned OpenClaw's AgentModelSchema
+ * (`deploy/runtime/openclaw-source.json`). tests/integration/runtime-image-managed-files.test.ts
+ * compares this list with the runtime image's config schema; update it when that pin changes.
+ */
+export const UTILITY_MODEL_KEYS: readonly string[] = ["primary", "fallbacks"];
+
+const UTILITY_MODEL_REQUIREMENT =
+  'must be text, or an object with only a text "primary" and a "fallbacks" list of text, or the Gateway does not start: use "" to turn off utility model calls, or remove it';
+
+function utilityModelAccepted(
+  value: unknown,
+  path: readonly (string | number)[],
+  options: ConfigurationValidationOptions | undefined,
+): boolean {
+  const isText = (item: unknown, at: readonly (string | number)[]): boolean => {
+    const type = options?.unresolvedType?.(at);
+    return typeof item === "string" && type !== "number" && type !== "boolean";
+  };
+  if (typeof value === "string") {
+    return isText(value, path);
+  }
+  const selection = asRecord(value);
+  if (selection === undefined) {
+    return false;
+  }
+  const isFallbacks = (item: unknown, at: readonly (string | number)[]): boolean =>
+    Array.isArray(item) && item.every((entry, index) => isText(entry, [...at, index]));
+  for (const [key, item] of Object.entries(selection)) {
+    const itemPath = [...path, key];
+    const literals = options?.unresolved?.(itemPath, true);
+    if (literals !== undefined) {
+      const canPrimary = canSpell(literals, "primary") && isText(item, itemPath);
+      const canFallbacks = canSpell(literals, "fallbacks") && isFallbacks(item, itemPath);
+      if (!canPrimary && !canFallbacks) {
+        return false;
+      }
+      continue;
+    }
+    if (key === "primary") {
+      if (!isText(item, itemPath)) {
+        return false;
+      }
+    } else if (key === "fallbacks") {
+      if (!isFallbacks(item, itemPath)) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * A utilityModel under agents.defaults or agents.entries.<id> that the pinned OpenClaw's
+ * AgentModelSchema refuses (not a string and not a strict { primary?, fallbacks? } object):
+ * OpenClaw then exits at startup (exit 78) on every Compute. Empty strings (which disable
+ * utility routing), bare model aliases, and `{}` remain accepted. On a Preset save (`options`),
+ * a key that waits on an unfilled variable is accepted only when at least one candidate key and
+ * its value are compatible, and whole number/boolean variables are refused.
+ */
+// TODO(utility-model-stored-rule): add this rule to STORED_CONFIGURATION_RULES, with the Console
+// Deploy hold's step and its Storybook evidence, so Agent save and deploy admission refuse a
+// stored row too.
+function refuseUnreadableUtilityModel(
+  values: Readonly<OpenClawConfigurationDocument>,
+  options?: ConfigurationValidationOptions,
+): void {
+  const agents = asRecord(values.agents);
+  if (agents === undefined) {
+    return;
+  }
+  const check = (
+    scope: Readonly<Record<string, unknown>> | undefined,
+    message: () => string,
+    path: readonly string[],
+  ): void => {
+    if (scope === undefined || !Object.hasOwn(scope, "utilityModel")) {
+      return;
+    }
+    if (scope.utilityModel === undefined) {
+      return;
+    }
+    if (!utilityModelAccepted(scope.utilityModel, path, options)) {
+      throw new ConfigurationHarnessError(message());
+    }
+  };
+  check(
+    asRecord(agents.defaults),
+    () => configurationSettingMessage("agents.defaults.utilityModel", UTILITY_MODEL_REQUIREMENT),
+    ["agents", "defaults", "utilityModel"],
+  );
+  for (const [id, entry] of Object.entries(asRecord(agents.entries) ?? {})) {
+    check(
+      asRecord(entry),
+      () =>
+        configurationFieldMessage(
+          keyedSettingPath("agents.entries", id),
+          (entryPath) =>
+            `Configuration setting ${entryPath}.utilityModel ${UTILITY_MODEL_REQUIREMENT}.`,
+        ),
+      ["agents", "entries", id, "utilityModel"],
+    );
+  }
 }
 
 /**
@@ -275,7 +383,7 @@ export function refuseStoredConfigurationSettings(values: OpenClawConfigurationD
  * The rules deploy admission runs on an Agent's stored Configuration that depend only on its
  * values, in deploy's order: the model provider settings (finding 1549), then
  * refuseStoredConfigurationSettings. The upgrade helper's startup preflight
- * (scripts/upgrade-startup-preflight.mjs) runs it from the selected controller image on each
+ * (scripts/upgrade-startup-preflight.ts) runs it from the selected controller image on each
  * Agent the upgrade will deploy, before any OCC writer stops (findings 2809, 2816). Deploy's
  * other rules read live state (Drivers, Harness, credentials, plugins, repositories), so they
  * run only at deploy.
@@ -290,8 +398,22 @@ export function refuseUndeployableConfigurationValues(values: OpenClawConfigurat
  * (validateModelCredentialReferences) run it again on every write and at deployment, which
  * refuses a stored document that predates the rule.
  */
-export function refuseLiteralGatewayPassword(values: OpenClawConfigurationDocument): void {
+export function refuseLiteralGatewayPassword(
+  values: OpenClawConfigurationDocument,
+  options?: ConfigurationValidationOptions,
+): void {
   const password = asRecord(asRecord(values.gateway)?.auth)?.password;
+  const path = ["gateway", "auth", "password"] as const;
+  const literals = options?.unresolved?.(path);
+  // Only the renderer's whole string variable can become a credential reference at launch.
+  if (
+    typeof password === "string" &&
+    literals?.length === 2 &&
+    literals.every((part) => part === "") &&
+    options?.unresolvedType?.(path) === "string"
+  ) {
+    return;
+  }
   if (password !== undefined && password !== null && !isCredentialReference(password)) {
     throw new GatewayPasswordValueError("/gateway/auth/password");
   }
@@ -312,12 +434,7 @@ export function refuseInvalidSecretProviderDefaults(
   if (waitsOnVariable(defaults, ["secrets", "defaults"], options)) {
     return;
   }
-  const problem = secretProviderDefaultsProblem(values.secrets);
-  if (problem !== undefined) {
-    throw new ConfigurationHarnessError(
-      configurationSettingMessage(problem.setting, problem.requirement),
-    );
-  }
+  refuseConfigurationSetting(secretProviderDefaultsProblem(values.secrets));
 }
 
 /**
@@ -370,4 +487,11 @@ export function waitsOnVariable(
       (typeof key === "string" && unresolved([...path, key], true) !== undefined) ||
       waitsOnVariable(child, [...path, key], options),
   );
+}
+
+export function freezeConfigurationValues(value: unknown): Readonly<OpenClawConfigurationDocument> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ScopeViolationError("Configuration values must be a JSON object.");
+  }
+  return immutableCopy(value as OpenClawConfigurationDocument);
 }

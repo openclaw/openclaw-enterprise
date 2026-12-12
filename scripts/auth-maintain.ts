@@ -1,6 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { NativeIAMDriver } from "../packages/iam/src/index.ts";
 import {
   createPostgresPool,
@@ -137,6 +135,7 @@ export async function authMaintain({
 }: AuthMaintainOptions) {
   const output = (event: string, fields: object) => stdout.write(outputLine(event, fields));
   let pool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
+  let state: PostgresPlatformState | undefined;
   let options: AuthMaintainArguments | undefined;
   let logger = createOccLogger({
     component: "occ-auth-maintain",
@@ -162,7 +161,11 @@ export async function authMaintain({
     }
     // One connection: every check and change runs on the backend excluded from the writer scan.
     pool = await createPostgresPool(databaseUrl, { max: 1 });
-    const state = new PostgresPlatformState(pool);
+    state = new PostgresPlatformState(pool, {
+      auditDelivery: {
+        report: (health) => emitOccLogEvent(logger, { event: "audit.delivery_health", ...health }),
+      },
+    });
     const installation = await state.loadInstallation();
     if (installation === undefined) {
       throw new Error("The database has no Installation.");
@@ -202,30 +205,13 @@ export async function authMaintain({
     }
     onFailure(status);
   } finally {
+    await state?.auditDelivery.close(1_000);
     await pool?.end();
   }
   return status;
 }
 
-// Run the command only when this file is the entry point, not when a test imports it.
-// Node before 24.2 lacks import.meta.main; its entry URL is the realpath of argv[1].
-function startedAsEntryPoint() {
-  try {
-    const entry = process.argv[1];
-    if (entry === undefined) {
-      return false;
-    }
-    const path = realpathSync(entry);
-    return (
-      path === fileURLToPath(import.meta.url) ||
-      path === fileURLToPath(new URL("./auth-maintain.mjs", import.meta.url))
-    );
-  } catch {
-    // No argv[1], or not a file (node --eval with arguments): this module was imported.
-    return false;
-  }
-}
-if (import.meta.main || startedAsEntryPoint()) {
+if (import.meta.main) {
   await authMaintain({
     environment: process.env,
     args: process.argv.slice(2),

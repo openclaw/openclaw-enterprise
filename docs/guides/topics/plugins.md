@@ -10,10 +10,14 @@ compatible Plugin Driver before an Agent can save nonempty plugin selections.
 - **Embedded OpenClaw** supports the bundled Diffs plugin on Kubernetes. Diffs
   lets an Agent show the difference between two pieces of text. Start with
   [Configure Agent plugins](plugins-configure.md).
-- **Dedicated Codex** can use selected apps from its curated catalog when the
-  Agent uses a ChatGPT login and the runtime supports their approval
-  policy. An API-key Agent deploys with each selected app disabled and a
-  `PLUGIN_AUTH_REQUIRED` warning. See
+- **Dedicated OpenClaw** on Kubernetes supports managed CLI and hosted MCP
+  plugins, plus Namespace packages with skills or hosted MCP servers. See
+  [Get started with managed OpenClaw plugins](openclaw-plugins.md) or
+  [import a custom plugin](plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+- **Dedicated Codex** needs a Codex account Source to browse and use hosted
+  apps. Check that the runtime supports the selected approval policy.
+  With an API key, best-effort deployment disables selected apps and reports
+  `PLUGIN_AUTH_REQUIRED`. See
   [supported plugins and approval policies](../../reference/agent-plugins.md#current-support).
 - **SSH Compute** supports Agents without user-selected plugins or an Agent
   default plugin approver policy only.

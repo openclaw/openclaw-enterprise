@@ -1,6 +1,6 @@
 # Maintain external sign-in with the API stopped
 
-Use `pnpm auth:maintain` when external sign-in (GitHub, Google, or OIDC) needs a change the online API
+Use `pnpm auth:maintain` when external sign-in (Google or OIDC) needs a change the online API
 cannot make: the recovery administrator is locked out, an account was never
 enrolled, sessions must be ended at once, or the Installation must return to
 password-only sign-in. `purge-sessions` also works on a password-only
@@ -34,7 +34,8 @@ The tool never reads the controller auth secret. An ended session's console
 browser signs in again. Resetting a password revokes the account's
 [known-device cookies](../../reference/authentication.md#known-devices), and a
 disabled account's cookies exempt nothing while it stays disabled; purging
-sessions leaves them valid. They never grant a session. The command prints one JSON line and exits with:
+sessions leaves them valid. They never grant a session. The command writes one
+JSON line to stdout for exit codes `0`, `2`, and `3`. Diagnostics go to stderr.
 
 | Exit | Meaning                                                                                                                                  |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -45,6 +46,10 @@ sessions leaves them valid. They never grant a session. The command prints one J
 | `64` | Invalid arguments, rejected before configuration or database access.                                                                     |
 
 ## Stop every writer
+
+For `deactivate`, read the [deactivation prerequisites](#deactivate-external-sign-in)
+before stopping the API. Close ingress and pause anything that could restart
+the Deployments.
 
 `--writers-stopped` is checked, not trusted. Inside its transaction the command
 takes the activation lock and refuses while any other client is connected to
@@ -61,9 +66,6 @@ kubectl --kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>' \
   -l 'app.kubernetes.io/component in (api,worker)' --timeout=5m
 ```
 
-Close ingress first so users see a maintenance response rather than errors, and
-pause anything that would scale the Deployments back up.
-
 ## Close ingress and use restricted access
 
 Sign-in procedures say to close ingress and to verify through restricted access. The
@@ -79,16 +81,18 @@ or load balancer does.
   addresses, or serve the same host name on a private listener and point operator
   machines at it with a DNS override (a hosts entry, or `curl --resolve`).
 
-A `kubectl port-forward` to the API cannot verify sign-in. The API Service speaks plain
-HTTP behind your ingress, the session cookie is `Secure` with the `__Host-` prefix, the
-API compares `Origin` exactly, and an IdP returns the browser to the registered
-redirect URI on the canonical host, never to a forwarded port. Use a port-forward only
-for reads that need no session, such as `GET /api/auth/providers`.
+Do not use `kubectl port-forward` directly to the production API Pod or Service.
+The API binds the Pod IP, while port-forward connects through Pod loopback, so even
+reads that need no session, such as `GET /api/auth/providers`, cannot connect.
+Use the restricted canonical HTTPS origin above for these reads and sign-in checks.
+Session cookies require HTTPS. Starting external sign-in requires an `Origin` that
+exactly matches `OCC_AUTH_BASE_URL`; the identity provider returns the browser to
+its registered redirect URI on the canonical host.
 
 ## Run the command
 
-Run it from the installed controller image in a temporary Job. The Job controller
-owns its Pod; this matters on EKS, where NetworkPolicy enforcement can be unreliable
+Run the command from the installed controller image in a temporary Job. Use the
+Job example for the release of that image. The Job controller owns its Pod; this matters on EKS, where NetworkPolicy enforcement can be unreliable
 for standalone Pods. The Pod labels below select the installed initialization
 NetworkPolicy for the Helm release (`RELEASE`), allowing DNS and database egress.
 Keep that policy and the `openclaw-enterprise-initialization` service account in place.
@@ -100,6 +104,11 @@ migration key; the example uses the chart defaults `occ-database` and
 `migration-url`. Match `database.caKey`, `database.caMountPath`, and any
 `controlPlane.nodeSelector` to your installed values. Without a database CA,
 remove `volumes` and `volumeMounts`.
+
+For `reset-recovery-password`, mount the new password from a Secret read-only
+in the maintenance Pod. Pass the mounted path with `--password-file`. Keep the
+password out of arguments, output and audit. Keep the Secret until you verify
+sign-in with the new password.
 
 Create one Job for the selected operation. `create` refuses an existing Job;
 finish inspecting and removing the previous maintenance Job before another run.
@@ -143,7 +152,7 @@ spec:
       containers:
         - name: occ-auth-maintain
           image: "$CONTROLLER_IMAGE"
-          args: ["scripts/auth-maintain.mjs", "status"]
+          args: ["scripts/auth-maintain.ts", "status"]
           env:
             - name: NODE_ENV
               value: production
@@ -163,6 +172,11 @@ spec:
               drop: [ALL]
 EOF
 ```
+
+For a [selected-image migration](separate-database-upgrade.md#run-a-selected-image-migration),
+assign `MIGRATION_ARGS` there first. Replace the `args:` line inside this unquoted
+heredoc with the literal line `args: ${MIGRATION_ARGS:?Select migration arguments first}`.
+Use that procedure's migration verification and recovery steps instead of the sign-in steps below.
 
 Replace `"status"` with the operation's arguments, for example
 `"deactivate", "--writers-stopped"`. The Pod's own database connection is excluded
@@ -192,41 +206,98 @@ whether a change committed.
 )
 ```
 
-If cleanup fails, complete it before another operation or resuming writers. If
-the result was uncertain, run `status` in a new Job before deciding whether to
-retry a change. Confirm the intended database state before resuming writers.
+Keep ingress closed and writers stopped until cleanup is complete. After a
+change or an uncertain result, run `status` in a fresh Job and clean it up.
+Confirm the intended Installation and database state.
 
-For `reset-recovery-password`, put the new password in a Secret, mount it
-read-only in the Pod, and pass the mounted path with `--password-file`. Delete
-the Secret after verifying sign-in. The password never appears in arguments,
-output, or audit.
+- **Password reset.** Check `profile: guarded` and `designation.userId`.
+  Neither the designation nor the session count confirms the reset. If the
+  outcome is uncertain, ask an [authorized database reader](../topics/audit-log.md#access-and-limitations)
+  to check `occ.audit_events` for a successful
+  `authentication.recovery.password-reset`. Match the Installation,
+  `details.userId`, `maintenance:<database role>` and attempt time. This event
+  commits with the reset. An older match or a missing event cannot settle this
+  attempt. If you cannot establish the outcome, leave ingress
+  closed and writers stopped. Do not repeat the reset.
+- **Deactivation.** Continue with [the configuration changes below](#deactivate-external-sign-in)
+  before restarting. A configured provider can reactivate the guarded profile.
 
-After a change, run `status`, scale the worker and API back to one replica,
-verify sign-in through [restricted access](#close-ingress-and-use-restricted-access),
-and reopen ingress.
+For a confirmed change other than deactivation, restore the API and
+worker replica counts. Verify a fresh sign-in through
+[restricted access](#close-ingress-and-use-restricted-access). After a reset,
+use the new password and check the recovery account ID before deleting the
+password Secret. Reopen ingress only after verification succeeds.
 
 ## Deactivate external sign-in
+
+Before stopping the API, identify everyone who must retain access. OCE
+discards the generated password for accounts created at first OIDC sign-in.
+Deactivation ends all sessions and removes both external sign-in options.
+Keep external sign-in active unless each required user can sign in with a
+local password after the switch.
+
+Through [restricted access](#close-ingress-and-use-restricted-access), confirm
+that the recovery administrator can sign in with a password. Review disabled
+accounts. If you use `host-only-exchange`,
+password-only sign-in requires switching to
+[shared cookies](../../reference/agent-native-admin.md#shared-session-boundary).
+Every host that receives the cookie must be a trusted OCE ingress endpoint.
+Do not deactivate if you cannot meet that requirement.
 
 Deactivation returns the Installation to the legacy password profile and
 requires the API to be stopped. In one transaction it removes the recovery
 designation, enrolment, session bindings, pending external sign-in attempts, and
-every session. Linked GitHub, Google, and OIDC identities stay in the database but
+every session. Linked Google and OIDC identities stay in the database but
 are unused, so `status` still counts them under `externalMethods`.
 
 The legacy profile ignores account disablement, so `deactivate` refuses while any
-account is disabled and lists their IDs. `--purge-disabled` removes those
-accounts' passwords instead, so they still cannot sign in. Deactivation also
-removes the database fence on unbound sessions, so the older image and plain
-password sign-in work again.
+account is disabled and lists their IDs. Use `--purge-disabled` only if you are
+authorized to erase those accounts’ passwords. They cannot then sign in. Deactivation also removes the
+database fence on unbound sessions.
 
-Then, in the protected values, set `auth.github.enabled`, `auth.google.enabled`,
-and `auth.oidc.enabled` all to `false`, clear both `auth.oidc.caSecretName` and
-`auth.oidc.caSecretKey`, remove `auth.recoveryUserId`, and reset
-`auth.passwordSignIn` to `all`. Run `helm upgrade`, which also restores the
-replicas. Without Helm, remove every `OCC_AUTH_GITHUB_*`, `OCC_AUTH_GOOGLE_*`,
-and `OCC_AUTH_OIDC_*` variable (including `OCC_AUTH_GITHUB_RECOVERY_USER_ID`) and
-`OCC_AUTH_PASSWORD_SIGN_IN` from the API environment before scaling it up. If any
-provider is still configured, startup activates the profile again.
+Before you stop the writers, prepare the password-only configuration. Keep
+Gateway and database trust. Do not apply the changes yet.
+
+The new configuration must omit the OIDC CA mount and these variables.
+
+- `OCC_AUTH_GOOGLE_*` and `OCC_AUTH_OIDC_*`
+- `OCC_AUTH_RECOVERY_USER_ID` and `OCC_AUTH_PASSWORD_SIGN_IN`
+- `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE`
+
+Without Helm, remove these settings and any OIDC-only CA trust from your
+configuration. With Helm, prepare the values before deactivation. If you
+use a profile, first remove `google`, `oidc`, `recoveryUserId`, `passwordSignIn`
+and any host-only session override from `controlPlane`. Render again.
+Check `agentNativeAdmin.enabled` because the renderer enables native access
+when you remove Google.
+
+1. Edit a complete protected values file. Replace each of `auth.oidc` and
+   `auth.google` with `{enabled: false}`. Leave no `auth.oidc.providers`
+   entries, enrollment, OIDC CA settings or Google domain restrictions.
+   Set `auth.recoveryUserId` to `""`, `auth.passwordSignIn` to `all` and
+   `agentNativeAdmin.sessionMode` to `shared-cookie`. Preserve unrelated settings.
+2. Run `helm template --is-upgrade` offline with the installed chart version,
+   release name, namespace and this file alone. Keep the output private.
+   Helm merges maps, so an empty map over earlier values can retain providers.
+   **Do not deactivate** unless the chart renders and the API Deployment omits
+   the mount and variables above.
+
+If any OIDC methods must stay retired when you restore a provider,
+[identify them](oidc-operations.md#identify-an-attached-method) and follow
+the [detachment checks](oidc-sign-in.md#attach-and-detach) before deactivation.
+The account API requires external sign-in.
+
+[Stop every writer](#stop-every-writer) and
+[run the maintenance Job](#run-the-command) with `deactivate --writers-stopped`.
+Keep ingress closed and writers stopped until `status` confirms `profile: legacy`.
+Then restore the writers with the prepared configuration. For Helm, run
+`helm upgrade --reset-values` with the same chart and complete file. Do not
+reuse previous release values.
+
+Through [restricted access](#close-ingress-and-use-restricted-access), check
+`GET /api/auth/providers`. Expect `google: false`, `oidc: false`,
+`password: true` and `sessionBinding: false` in `data`. Confirm a fresh
+password sign-in to the intended administrator account before reopening ingress.
 
 Activating again later, at startup or with `activate`, enrolls every account
 that has its Principal and exactly one password, as an enabled account; earlier

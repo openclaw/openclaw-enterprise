@@ -1,14 +1,12 @@
 package occcli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/openclaw/openclaw-enterprise/internal/occdev"
@@ -16,7 +14,19 @@ import (
 )
 
 func developmentCommand() *cobra.Command {
-	command := commandGroup("dev", "Start or stop a local development stack from a source checkout")
+	command := commandGroup("dev", "Start or stop a local development stack")
+	command.AddCommand(&cobra.Command{
+		Use:   "check",
+		Short: "Check recorded Local Setup provisioning dependencies",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			repository, err := optionalDevelopmentRepository()
+			if err != nil {
+				return err
+			}
+			return occdev.Check(cmd.Context(), occdev.Options{Repository: repository, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()})
+		},
+	})
 	// Development commands do not use the remote resource client's flags, but
 	// an explicit empty --key-output must not fall back to the dev-owned path.
 	command.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error { return refuseEmptyFlags(cmd) }
@@ -28,6 +38,7 @@ func developmentCommand() *cobra.Command {
 		var sandboxNetworkPolicyFile string
 		var sandboxNetworkPolicyCeilingFile string
 		var volumes bool
+		var openBrowser bool
 		child := &cobra.Command{
 			Use:   action.name + " [-- COMPOSE_GLOBAL_OPTIONS...]",
 			Short: action.description,
@@ -38,26 +49,30 @@ func developmentCommand() *cobra.Command {
 				return nil
 			},
 			RunE: func(cmd *cobra.Command, args []string) error {
-				repository, err := developmentRepository()
+				repository, err := optionalDevelopmentRepository()
 				if err != nil {
 					return err
 				}
-				options := occdev.Options{Repository: repository, KeyOutput: keyOutput, SandboxNetworkPolicyFile: sandboxNetworkPolicyFile, SandboxNetworkPolicyCeilingFile: sandboxNetworkPolicyCeilingFile, ComposeArgs: args, Volumes: volumes, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
+				options := occdev.Options{Repository: repository, KeyOutput: keyOutput, SandboxNetworkPolicyFile: sandboxNetworkPolicyFile, SandboxNetworkPolicyCeilingFile: sandboxNetworkPolicyCeilingFile, ComposeArgs: args, Volumes: volumes, OpenBrowser: openBrowser, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
 				if action.name == "down" {
 					return occdev.Down(cmd.Context(), options)
 				}
 				if err := occdev.CheckDevelopmentProfile(); err != nil {
 					return err
 				}
-				switch os.Getenv("OCC_DEVELOPMENT_COMPUTE_DRIVER") {
+				profile := occdev.ResolveProfile(os.Getenv)
+				switch profile.ComputeDriver {
 				case "kubernetes":
 					return occdev.Up(cmd.Context(), options)
-				case "", "docker":
+				case "docker":
+					if openBrowser {
+						return fmt.Errorf("--open is supported with Kubernetes Compute")
+					}
 					if sandboxNetworkPolicyFile != "" || sandboxNetworkPolicyCeilingFile != "" {
 						return fmt.Errorf("Sandbox policy input requires Kubernetes Compute and a Sandbox Driver")
 					}
-					if err := occdev.CheckDevelopmentSignIn(os.Getenv); err != nil {
-						return err
+					if repository == "" {
+						return fmt.Errorf("Docker Compose preview (OCC_DEVELOPMENT_COMPUTE_DRIVER=docker) requires an OpenClaw Enterprise source checkout; default Kubernetes mode works standalone")
 					}
 					// Reuse the established Docker startup flow. Its Kubernetes
 					// dispatch cannot recur because this branch selects Docker.
@@ -68,31 +83,21 @@ func developmentCommand() *cobra.Command {
 					arguments = append(arguments, "--")
 					arguments = append(arguments, args...)
 					process := exec.CommandContext(cmd.Context(), "bash", arguments...)
-					process.Dir, process.Stdin = repository, cmd.InOrStdin()
-					process.Stdout, process.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
-					// On interrupt, terminate rather than kill the script so its EXIT
-					// trap removes the temporary directory with the rendered Compose
-					// configuration; kill it only if it does not stop in time.
-					process.Cancel = func() error { return process.Process.Signal(syscall.SIGTERM) }
-					process.WaitDelay = 10 * time.Second
-					err := process.Run()
-					// The script prints its own diagnostic; pass its status on
-					// (usage errors exit 2) instead of collapsing it to 1. An
-					// interrupt keeps the generic error.
-					var exited *exec.ExitError
-					if errors.As(err, &exited) && exited.ExitCode() > 0 && cmd.Context().Err() == nil {
-						return &ExitStatusError{Code: exited.ExitCode()}
-					}
-					return err
+					process.Dir = repository
+					// Name the selection the script would otherwise default, so a
+					// change to either default cannot send it back here.
+					process.Env = append(os.Environ(), "OCC_DEVELOPMENT_COMPUTE_DRIVER=docker")
+					return runStreamingProcess(cmd, process, 10*time.Second)
 				default:
-					return fmt.Errorf("OCC_DEVELOPMENT_COMPUTE_DRIVER must be docker or kubernetes")
+					return profile.CheckComputeDriver()
 				}
 			},
 		}
 		if action.name == "up" {
 			child.Flags().StringVar(&keyOutput, "key-output", "", "Absent absolute path in a private directory for the bootstrap service key")
+			child.Flags().BoolVar(&openBrowser, "open", false, "Open the local Console in the default browser after startup completes")
 			child.Flags().StringVar(&sandboxNetworkPolicyCeilingFile, "sandbox-network-policy-ceiling-file", "", "YAML file bounding per-Agent network policy additions; grants no access")
-			child.Flags().StringVar(&sandboxNetworkPolicyFile, "sandbox-network-policy-file", "", "YAML file of additional OpenShell binary and endpoint network policies")
+			child.Flags().StringVar(&sandboxNetworkPolicyFile, "sandbox-network-policy-file", "", "YAML file selecting Sandbox network policy defaults, additional OpenShell rules, or both")
 		} else {
 			child.Flags().BoolVar(&volumes, "volumes", false, "Also delete Docker Compose volumes (Kubernetes cleanup always deletes its volumes)")
 		}
@@ -106,6 +111,51 @@ func developmentCommand() *cobra.Command {
 			return occdev.CheckDevelopmentProfile()
 		},
 	})
+	command.AddCommand(&cobra.Command{
+		Use:    "prepare-browser",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			repository, err := developmentRepository()
+			if err != nil {
+				return err
+			}
+			environment, err := occdev.DockerBrowserEnvironment(repository, true)
+			if err != nil {
+				return err
+			}
+			for _, key := range []string{"OCC_DEVELOPMENT_BROWSER_ORIGIN", "OCC_DEVELOPMENT_AGENT_NATIVE_ADMIN_DOMAIN", "OCC_DEVELOPMENT_BROWSER_PORT", "OCC_DEVELOPMENT_BROWSER_TLS_CERT", "OCC_DEVELOPMENT_BROWSER_TLS_KEY"} {
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(), environment[key]); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
+	var bootstrapDirectory string
+	var prepareBrowserTLS bool
+	prepareBootstrap := &cobra.Command{
+		Use:    "prepare-bootstrap-mounts --directory PATH [--browser-tls] [-- COMPOSE_GLOBAL_OPTIONS...]",
+		Hidden: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			repository, err := developmentRepository()
+			if err != nil {
+				return err
+			}
+			opts := occdev.Options{Repository: repository, ComposeArgs: args, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
+			if err := occdev.PrepareBootstrapMounts(cmd.Context(), opts, bootstrapDirectory); err != nil {
+				return err
+			}
+			if prepareBrowserTLS {
+				return occdev.PrepareBrowserTLSMounts(cmd.Context(), opts, bootstrapDirectory)
+			}
+			return nil
+		},
+	}
+	prepareBootstrap.Flags().StringVar(&bootstrapDirectory, "directory", "", "Private credential directory")
+	prepareBootstrap.Flags().BoolVar(&prepareBrowserTLS, "browser-tls", false, "Also prepare private browser-proxy TLS mount copies")
+	_ = prepareBootstrap.MarkFlagRequired("directory")
+	command.AddCommand(prepareBootstrap)
 	var profile string
 	analyze := &cobra.Command{
 		Use:    "analyze-compose",
@@ -126,53 +176,21 @@ func developmentCommand() *cobra.Command {
 	}
 	analyze.Flags().StringVar(&profile, "profile", "docker", "Development Compute Driver")
 	command.AddCommand(analyze)
+	command.AddCommand(&cobra.Command{
+		Use:    "yaml-to-json",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return occdev.YAMLToJSON(cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	})
 	return command
 }
 
-// ExitStatusError asks the caller to exit with Code without printing anything
-// more: the child process that failed has already reported why.
-type ExitStatusError struct{ Code int }
-
-func (err *ExitStatusError) Error() string { return fmt.Sprintf("exit status %d", err.Code) }
-
 func developmentRepository() (string, error) {
-	directory, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	const declaration = "module github.com/openclaw/openclaw-enterprise"
-	for {
-		modulePath := filepath.Join(directory, "go.mod")
-		module, err := os.ReadFile(modulePath)
-		content := string(module)
-		line, _, hasNewline := strings.Cut(content, "\n")
-		if err == nil && hasNewline && strings.TrimSuffix(line, "\r") == declaration {
-			composePath := filepath.Join(directory, "compose.yaml")
-			info, err := os.Lstat(composePath)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("inspect %q: %w", composePath, err)
-			}
-			if err == nil {
-				if info.Mode()&os.ModeSymlink != 0 {
-					info, err = os.Stat(composePath)
-					if err != nil {
-						return "", fmt.Errorf("inspect %q: %w", composePath, err)
-					}
-				}
-				if !info.Mode().IsRegular() {
-					return "", fmt.Errorf("%q must be a regular file", composePath)
-				}
-				if !strings.Contains(content, "\r\n") {
-					return directory, nil
-				}
-				return "", fmt.Errorf("%q uses CRLF line endings; convert it to LF before running occ dev", modulePath)
-			}
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			break
-		}
-		directory = parent
-	}
-	return "", fmt.Errorf("run occ dev from an OpenClaw Enterprise source checkout")
+	return checkoutRepository("occ dev", "compose.yaml")
+}
+
+func optionalDevelopmentRepository() (string, error) {
+	return optionalCheckoutRepository("occ dev", "compose.yaml")
 }

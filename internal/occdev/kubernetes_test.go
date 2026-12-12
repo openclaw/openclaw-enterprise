@@ -1,8 +1,11 @@
 package occdev
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,10 +37,15 @@ func TestImportRuntimePassesTheCheckoutSourceIdentity(t *testing.T) {
 	fakeEngine(t, "docker", `
 build*) printf '%s\n' "$@" > build-args; exit 17 ;;
 `)
-	r := newRunner(Options{Repository: repository})
+	var out bytes.Buffer
+	r := newRunner(Options{Repository: repository, Out: &out})
 	r.engine = "docker"
 	if _, err := r.importRuntime(context.Background(), &developmentState{}); err == nil {
 		t.Fatal("the failed build was reported as success")
+	}
+	// No runtime tag yet: say that a first build without cache can take several minutes.
+	if !strings.Contains(out.String(), runtimeFirstBuildNote) {
+		t.Fatalf("first build printed %q, want %q", out.String(), runtimeFirstBuildNote)
 	}
 	arguments, err := os.ReadFile(filepath.Join(repository, "build-args"))
 	if err != nil {
@@ -83,6 +91,94 @@ build*) printf '%s\n' "$@" > build-args; exit 17 ;;
 		t.Fatal("the engine ran with an invalid build CA")
 	}
 
+}
+
+func TestImportRuntimeSkipsTheFirstBuildNoteWhenTheTagExists(t *testing.T) {
+	t.Setenv("OCC_DEVELOPMENT_BUILD_CA_FILE", "")
+	t.Setenv("OCC_KUBERNETES_RUNTIME_IMAGE", "")
+	repository := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repository, "deploy/runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := `{"commit":"` + strings.Repeat("a", 40) + `","sourceArchiveSha256":"` + strings.Repeat("b", 64) + `","buildTimestamp":"2026-01-02T03:04:05Z"}`
+	if err := os.WriteFile(filepath.Join(repository, "deploy/runtime/openclaw-source.json"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeEngine(t, "docker", `
+"image inspect --format {{.Id}} openclaw-enterprise-runtime:kubernetes-quickstart") echo sha256:`+strings.Repeat("c", 64)+` ;;
+build*) touch build-attempted; exit 17 ;;
+`)
+	var out bytes.Buffer
+	r := newRunner(Options{Repository: repository, Out: &out})
+	r.engine = "docker"
+	if _, err := r.importRuntime(context.Background(), &developmentState{}); err == nil {
+		t.Fatal("the failed build was reported as success")
+	}
+	if _, err := os.Stat(filepath.Join(repository, "build-attempted")); err != nil {
+		t.Fatalf("the rebuild did not run: %v", err)
+	}
+	// An earlier build left the tag, so its build cache is likely already warm.
+	if strings.Contains(out.String(), runtimeFirstBuildNote) {
+		t.Fatalf("rebuild printed the first-build note: %q", out.String())
+	}
+}
+
+func TestBuildRuntimeFromSource(t *testing.T) {
+	const lostLayer = "Error: checking if cached image exists from a previous build: getting top layer info: layer not known"
+	for _, tc := range []struct {
+		name, engine, diagnostic, status string
+		attempts                         int
+		recover, cancel                  bool
+	}{
+		{"cache recovers", "podman", lostLayer, "125", 2, true, false},
+		{"cache stays broken", "podman", lostLayer, "125", 2, false, false},
+		{"unrelated failure", "podman", "Error: creating build container: image not known", "125", 1, false, false},
+		{"different status", "podman", lostLayer, "1", 1, false, false},
+		{"embedded text", "podman", "step: " + lostLayer, "125", 1, false, false},
+		{"later failure", "podman", lostLayer + "\nError: no space left on device", "125", 1, false, false},
+		{"docker", "docker", lostLayer, "125", 1, false, false},
+		{"cancelled", "podman", lostLayer, "125", 1, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeEngine(t, tc.engine, `
+build*)
+	printf '%s\n' "$*" >> attempts
+	if [ -f failed ] && [ "$RECOVER" = yes ]; then exit 0; fi
+	: > failed
+	printf 'private progress\n%s\n' "$DIAGNOSTIC" >&2
+	exit "$BUILD_STATUS" ;;
+`)
+			var out, stderr bytes.Buffer
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r := newRunner(Options{Repository: t.TempDir(), Out: &out, Err: &stderr})
+			r.engine = tc.engine
+			r.env["DIAGNOSTIC"], r.env["BUILD_STATUS"] = tc.diagnostic, tc.status
+			r.env["RECOVER"] = "no"
+			if tc.recover {
+				r.env["RECOVER"] = "yes"
+			}
+			if tc.cancel {
+				// The first stdout write is the timing record after the child exits.
+				r.opts.Out = io.MultiWriter(&out, &cancelManifestRetryLog{cancel: cancel})
+			}
+			args := []string{"build", "-f", "deploy/runtime/Dockerfile", "--secret", "id=build-ca,src=private-path", "."}
+			err := r.buildRuntimeFromSource(ctx, args)
+			if (err == nil) != tc.recover || errors.Is(err, context.Canceled) != tc.cancel {
+				t.Fatalf("unexpected build result: %v", err)
+			}
+			if (err != nil && strings.Contains(err.Error(), "private")) || strings.Contains(out.String(), "private") {
+				t.Fatalf("build details leaked: %v %q", err, out.String())
+			}
+			got, err := os.ReadFile(filepath.Join(r.opts.Repository, "attempts"))
+			if err != nil || string(got) != strings.Repeat(strings.Join(args, " ")+"\n", tc.attempts) {
+				t.Fatalf("build attempts = %q, %v", got, err)
+			}
+			if strings.Count(out.String(), "[occ-dev-timing] stage=runtime-build ") != tc.attempts || !strings.Contains(stderr.String(), tc.diagnostic) {
+				t.Fatalf("unexpected build logs: %q, %q", out.String(), stderr.String())
+			}
+		})
+	}
 }
 
 func TestImportRuntimeRejectsInvalidSourceIdentityBeforeTheBuild(t *testing.T) {

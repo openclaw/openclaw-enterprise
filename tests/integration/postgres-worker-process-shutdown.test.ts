@@ -7,13 +7,16 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { reservePort, reservedPortArgs } from "../helpers/available-port.mjs";
+import { reservePort, reservedPortArgs } from "../helpers/available-port.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
-import { compileCacheEnvironment } from "../helpers/compile-cache.mjs";
-import { jsonLines } from "../helpers/json-lines.mjs";
+import { composePostgresDevelopment } from "../../apps/controller/src/composition/development-postgres.ts";
+import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
+import { createDevelopmentComputeDriver } from "../helpers/development.ts";
+import { compileCacheEnvironment } from "../helpers/compile-cache.ts";
+import { jsonLines } from "../helpers/json-lines.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { waitFor, within } from "../helpers/wait-for.mjs";
+import { waitFor, within } from "../helpers/wait-for.ts";
 
 const databaseUrl = process.env.OCC_TEST_DATABASE_URL;
 const repository = fileURLToPath(new URL("../..", import.meta.url));
@@ -46,11 +49,11 @@ async function exists(path: string): Promise<boolean> {
 
 // The development worker's Docker Compute Driver preflight requires its runtime images to
 // exist in the local Docker Engine. This case deploys no Agent, so it names the image of the
-// PostgreSQL server the lane already runs (compose.postgres.yaml), which is always present.
+// PostgreSQL server the lane already runs (compose.postgres.service.yaml), which is always present.
 async function localRuntimeImage(): Promise<string> {
-  const compose = await readFile(join(repository, "compose.postgres.yaml"), "utf8");
+  const compose = await readFile(join(repository, "compose.postgres.service.yaml"), "utf8");
   const image = /^\s+image:\s*(\S+)\s*$/m.exec(compose)?.[1];
-  assert.ok(image, "compose.postgres.yaml must name the PostgreSQL image");
+  assert.ok(image, "compose.postgres.service.yaml must name the PostgreSQL image");
   return image;
 }
 
@@ -127,6 +130,28 @@ test(
       installationName: "Worker process shutdown",
       inProcess: true,
     });
+    // Use the supported API owner path before launching the separate worker. Only
+    // startup initialization is needed here; no API listener or Agent is created.
+    const initializedApi = await composePostgresDevelopment(
+      {
+        mode: "development",
+        host: "127.0.0.1",
+        databaseUrl,
+        authSecret: "openclaw-worker-shutdown-auth-secret-minimum-32-bytes",
+        authBaseURL: "https://console.oce.localhost",
+        logging: { level: "warn" },
+        nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
+      },
+      {
+        computeDriver: createDevelopmentComputeDriver(),
+        configurationDriver: createTestConfigurationDriver(),
+      },
+    );
+    try {
+      await initializedApi.ready();
+    } finally {
+      await initializedApi.close();
+    }
     const directory = await temporaryDirectory(t, "occ-worker-process-shutdown-");
     const readinessPath = join(directory, "ready");
     const metrics = await reservePort();

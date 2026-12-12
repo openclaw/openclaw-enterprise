@@ -2,6 +2,7 @@ import { WORKSPACE_DEFAULTS_ID, WORKSPACE_DEFAULTS_VERSION } from "@openclaw-ent
 import { keyedSettingPath } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import type { OpenClawConfigurationDocument, WorkspaceSetup } from "@openclaw-enterprise/contracts";
+import { OPENCLAW_WORKSPACE_SEED_ARGUMENTS } from "./runtime-startup.ts";
 
 /**
  * The roster entry that consumes the four setup documents: the sole `agents.entries` key, which
@@ -96,8 +97,11 @@ export const WORKSPACE_SETUP_REFUSED_EXIT_STATUS = 2;
 export const WORKSPACE_SETUP_NATIVE_FAILED_EXIT_STATUS = 3;
 export const WORKSPACE_SETUP_NATIVE_TIMEOUT_EXIT_STATUS = 4;
 
-/** Shared, non-executing setup entrypoint. Drivers own private delivery and exclusive startup. */
-export const WORKSPACE_SETUP_RUNTIME = String.raw`
+function workspaceSetupRuntime(allowVerifyExisting: boolean): string {
+  const verifyExistingGuard = allowVerifyExisting
+    ? '\n    if (process.argv[1] === "verify-existing") throw new Error("WORKSPACE_SETUP_RETRY");'
+    : "";
+  return String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -186,7 +190,7 @@ function main() {
     try { saved = JSON.parse(marker); } catch { fail(); }
     if (JSON.stringify(saved) !== JSON.stringify(identity)) fail();
   } else {
-    if (setup.completed) fail();
+    if (setup.completed) fail();${verifyExistingGuard}
     const executable = fs.realpathSync(process.env.OPENCLAW_EXECUTABLE ?? "/app/openclaw.mjs");
     let packageRoot = path.dirname(executable);
     let manifest;
@@ -212,22 +216,24 @@ function main() {
     }
     fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "oce-workspace-setup-"));
+    let completed = false;
     try {
-      const configPath = path.join(temporary, "openclaw.json");
-      fs.writeFileSync(configPath, JSON.stringify({
-        agents: { defaults: { workspace }, entries: { main: {} } },
-        gateway: { mode: "local" },
-      }), { mode: 0o600 });
       const nativeSetup = () => {
-        const result = spawnSync(process.execPath, [executable, "setup", "--baseline", "--workspace", workspace], {
-          env: { ...process.env, OPENCLAW_CONFIG_PATH: configPath },
+        const state = fs.mkdtempSync(path.join(temporary, "workspace-seed-"));
+        const config = path.join(state, "openclaw.json");
+        fs.writeFileSync(config, JSON.stringify({
+          agents: { defaults: { workspace }, entries: { main: { workspace } } },
+          gateway: { mode: "local" },
+        }), { mode: 0o600 });
+        const result = spawnSync(process.execPath, [executable, ...${JSON.stringify(OPENCLAW_WORKSPACE_SEED_ARGUMENTS)}, workspace], {
+          env: { ...process.env, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config },
           stdio: ["ignore", "pipe", "pipe"], timeout: 120000, maxBuffer: 1048576,
         });
         if (result.error || result.status !== 0) {
           failureExitStatus = result.error?.code === "ETIMEDOUT"
             ? ${WORKSPACE_SETUP_NATIVE_TIMEOUT_EXIT_STATUS}
             : ${WORKSPACE_SETUP_NATIVE_FAILED_EXIT_STATUS};
-          throw new Error("WORKSPACE_SETUP_FAILED");
+          throw result.error ?? new Error("WORKSPACE_SETUP_FAILED");
         }
       };
       nativeSetup();
@@ -244,7 +250,12 @@ function main() {
         if (readRegular(path.join(workspace, name)) !== value) fail();
       }
       atomicWrite(markerPath, JSON.stringify(identity));
-    } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+      completed = true;
+    } finally {
+      try { fs.rmSync(temporary, { recursive: true, force: true }); }
+      // Cleanup must not replace the original setup failure.
+      catch (error) { if (completed) throw error; }
+    }
   }
   // A completed metadata file may be the permanent restart guard; retain it.
   if (delivery !== undefined && !setup.completed) {
@@ -255,10 +266,20 @@ function main() {
 }
 try { main(); }
 catch (error) {
-  process.stderr.write("WORKSPACE_SETUP_FAILED\n");
+  // Native messages, paths and output can contain private setup data. Keep only known codes.
+  const code = ["EACCES", "EPERM", "EROFS", "ENOENT", "ENOTDIR", "ENOSPC", "EDQUOT",
+    "EMFILE", "ENFILE", "EIO", "ERR_ACCESS_DENIED", "ETIMEDOUT"].includes(error?.code)
+    ? " (" + error.code + ")" : "";
+  process.stderr.write("WORKSPACE_SETUP_FAILED" + code + "\n");
   process.exitCode = error instanceof Refusal ? ${WORKSPACE_SETUP_REFUSED_EXIT_STATUS} : failureExitStatus;
 }
 `;
+}
+
+// Admitted Compute revisions embed the original program bytes in their immutable commands.
+export const WORKSPACE_SETUP_RUNTIME = workspaceSetupRuntime(false);
+// Only the private OpenShell exec needs to defer fresh setup after a long lock wait.
+export const WORKSPACE_SETUP_RUNTIME_WITH_VERIFY_EXISTING = workspaceSetupRuntime(true);
 
 /** Metadata-only guard for Harness processes that share the initialized workspace. */
 export function workspaceSetupVerifier(

@@ -1,63 +1,159 @@
 # Credential Proxy architecture
 
-A user asks an Agent, “Implement a feature and push a branch.” OpenClaw Enterprise (OCE) runs the Agent in a sandbox. The Agent runs ordinary Git commands. OCE keeps the GitHub App signing key and the installation token outside that sandbox.
+For requests through Credential Proxy, OpenClaw Control Plane (OCC) decides
+which requests an Agent can send and which can carry each credential. The selected
+Drivers must enforce both decisions. A request can have network permission
+and still have no permission to use a credential.
 
-## From the user to GitHub
+See [how Agent credentials work](credential-proxy.md) for other delivery paths,
+including [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw).
 
-![A user asks the Agent to implement a feature and push a branch. The Agent runs git push. The Credential Proxy asks the OCE control plane whether the Agent may push and forwards the request to GitHub only on allow.](../assets/credential-proxy/platform-roles.png)
+<a id="how-does-the-token-get-there"></a>
 
-The task tells the Agent what to do. An operator’s grant determines whether it may do it. The Credential Proxy checks the request against that grant through the control plane. If OCE denies the push, the proxy stops it. If OCE allows it, the proxy adds the credential and GitHub applies its own repository rules.
+## Deploy an Agent with credentials
 
+1. **Select the request.** For API key inference, Compute resolves the
+   [provider defaults and overrides](../reference/drivers/kubernetes-compute/model-provider.md)
+   for the revision. The Harness integration configures the client
+   and its login. The resulting request must fit the Source's provider preset
+   or approved Connection Template, even when the operator overrides a default.
+   Plugin and Repository integrations supply their own request requirements.
+2. **Admit the policy.** OCC checks the deployer's and Agent's permissions,
+   the requests allowed for each Source and the applicable Installation limits.
+   It saves a [deployment policy](../../packages/contracts/src/deployment-policy.ts)
+   in the Agent revision. Each binding names a Source, its consumer and where
+   to supply a placeholder. The revision has one network policy and a separate
+   injection policy for each binding.
+3. **Prepare the target.** Compute prepares the Sandbox. The Worker checks
+   authority to deliver each Source through Credential Proxy. The Drivers
+   compile the saved rules for the runtime and must reject rules they cannot
+   enforce. Recreating permissions from defaults or reachable hosts could
+   expose a credential. Startup requires policy and delivery checks for this
+   target and a fresh authorization check.
+4. **Send a request.** The Harness uses placeholders. TokenService keeps
+   custody. Sandbox enforces network access. Credential Proxy configures
+   substitution only for requests that match the binding's rule, including
+   caller, destination, operation and header. See the
+   [current enforcement limits](../reference/drivers/credential-proxy.md#limits),
+   including accepted OpenShell exceptions.
+
+See the [Driver contract](../reference/drivers/credential-proxy.md) and
+[current support](../reference/credential-sources.md#implementation-status).
+To change delivery, [trace a binding from admission to the launcher](../contributing/credential-proxy-driver.md).
+
+## Which limits belong to the runtime?
+
+The [managed stock Strands Box preview](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+requires a static OpenAI model Source and one Responses route. Check the
+[model-only startup path](../../apps/controller/src/drivers/credential-proxy/README.md#strands-box)
+as well as deployments with other bindings. They pass different inputs to
+the launcher. The shared policy can describe other routes. For example,
+[OpenShell supports custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints)
+subject to Source approval and transport limits.
+
+Box applies request rules to every process in the Agent. If a grant names one
+executable, another process could use the same placeholder on the same route.
+Box must reject that grant even if the host and operation match. Allowing the
+whole Agent requires separate, explicit authority.
+
+The [proposed Strands model changes](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+would support custom Responses endpoints and renewable Codex device login.
+The proposal requires an explicit grant for device login. An executable grant
+would still be insufficient.
+
+<a id="from-the-user-to-github"></a>
 <a id="how-does-openshell-authorize-a-git-request"></a>
+<a id="how-does-the-credential-proxy-authorize-a-git-request"></a>
 
-## How does the Credential Proxy authorize a Git request?
+## Authorize a native OpenShell Git request
 
-![The Agent runs git push. The Credential Proxy asks the Git transport adapter about the push. The adapter calls the Repository Git authority to check the grant and returns allow or deny. Only on allow does the proxy add the installed token and send.](../assets/credential-proxy/current-git.png)
-
-In the OpenShell implementation shown here, the supervisor acts as the Credential Proxy. Its `EvaluateHttpRequest` hook sends the attempted request to the OCE worker. The worker checks who called, which credential version the proxy loaded, and whether the grant covers this operation.
-
-For selected repositories, the grant names repositories on one GitHub App installation. GitHub enforces the token's permissions and branch rules. An exact-ref write grant and the opt-in installation-wide preview have different scopes. The hook's allow reply authorizes the observed request. To find out whether a push succeeded, read back the ref from GitHub. See [OpenShell repository access](../reference/repository-credentials/protected-openshell-git.md).
-
-## How does the token get there?
-
-![The worker prepares a GitHub installation token, updates the provider for the bound sandbox and verifies which generation the recipient loaded.](../assets/credential-proxy/current-git-setup.png)
-
-One OpenShell Backend supplies both `SandboxDriver` and `CredentialProxyDriver`. The worker binds its `ProtectedRepositoryGitAuthority` through `bindRepositoryGit`. See the [Driver contract](../reference/drivers/credential-proxy.md).
-
-GitHub issues the installation token after the worker signs an App JWT. The worker's preparation owner commits the token to the store. The transport adapter reads that committed material through the Repository Git authority; this read cannot issue a token. Preparation and refresh run separately from Git requests. On the selected-repository path, OCE checks the held launcher's request against an authenticated middleware denial before issuing credentials. Credential installation and signed release precede Agent startup. See [OpenShell enrollment](../guides/repository-credentials/openshell-enrollment.md) and [token renewal](../guides/repository-credentials/openshell-git-renewal.md).
-
-## Who controls a generic API request and its reply?
-
-![The sender captures the request, calls the OCC exchange through the Driver listener, sends an authorized request and holds the reply for filtering.](../assets/credential-proxy/generic-exchange.png)
-
-The generic `CredentialProxyExchange` also governs what comes back. A qualified sender can ask OCC to resolve a credential, recheck permission just before sending, and protect the complete response before releasing it to the caller. The OpenShell Git hook above authorizes a different protocol. Its allow reply establishes neither exact dispatch nor response filtering. [Walk through a GitHub metadata request](credential-proxy.md#read-one-repositorys-identity).
-
-<a id="proposed-change-pull-the-git-credential-at-the-supervisor"></a>
-
-## Proposed Git credential pull
-
-![On a cache miss OCE checks the operation before releasing a token to the verified proxy. Every allowed destination still needs a fresh request decision before sending.](../assets/credential-proxy/credential-pull-proposal.png)
-
-Today the worker installs the credential through the OpenShell management API. In this proposal the proxy first checks a local allowlist. An unlisted destination stops there. For a listed destination, a cache miss triggers a request for the credential bound to this execution. A hit skips that transfer. Both paths still require a fresh operation decision before the proxy sends.
-
-### What changes for Git?
+For Source-backed Git, the operator chooses repositories and Read or Read/write
+access. OCC saves those grants with the Agent revision. Agents in the Namespace
+can share a GitHub installation token while keeping their own grants. Sandbox
+compiles the saved grants into OpenShell Git network rules. Credential Proxy
+prepares the token's delivery Provider. Sandbox binds it to the matching rules.
 
 ```mermaid
-flowchart LR
-    W["OCE worker<br/>prepare installation token"]
-    G["Remove from token delivery<br/>Gateway provider update"]
-    R["Add on cache miss<br/>OCE checks operation and recipient"]
-    S["Credential Proxy"]
-    A["OCE worker<br/>authorize this request"]
-    W --> G --> S
-    W -.-> R -.->|"Release scoped token"| S
-    S -->|"Both paths"| A
-    classDef removed fill:#fce8e6,stroke:#b42318,color:#651813
-    classDef added fill:#dcf5e5,stroke:#147d44,color:#104728
-    class G removed
-    class R added
+---
+config:
+  htmlLabels: true
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 24
+    subGraphTitleMargin:
+      top: 8
+      bottom: 10
+---
+flowchart TB
+  subgraph Deployment["At deployment"]
+    OCC["<b>OCC</b><br/>Saves repository grants"] --> Sandbox["<b>Sandbox</b><br/>Installs Git network rules"]
+    TS["<b>TokenService</b><br/>Supplies installation token"] --> Proxy
+    Proxy["<b>Credential Proxy</b><br/>Prepares token Provider"] -->|Provider| Sandbox
+  end
+  subgraph Request["On each Git request"]
+    Agent["<b>Agent</b><br/>Sends a Git request"] --> Match{"<b>OpenShell</b><br/>Git rule matches?"}
+    Match -->|Yes| Inject["<b>Inject token</b>"] --> GitHub["<b>GitHub</b><br/>Applies repository rules"]
+    Match -->|No| Deny["<b>Deny request</b>"]
+  end
+  Sandbox -->|Installed policy| Match
+
+  classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
+  classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
+  classDef external fill:#F1EDF5,stroke:#A392B1,color:#352847,stroke-width:1px
+  classDef condition fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
+  class OCC state
+  class TS,Proxy,Sandbox,Agent,Inject operation
+  class GitHub external
+  class Match,Deny condition
 ```
 
-Red marks the provider update that pull would replace for Git. Green and dashed arrows mark the proposed release check. Sandbox provisioning and other Gateway uses have their own lifecycle.
+OpenShell decides locally from the installed policy. New Git grants cover
+every process in the Sandbox. Earlier revisions keep their saved executable
+rules. OpenShell checks the destination, HTTP method, repository path and Git
+service query where applicable. A push needs the write rules for
+`git-receive-pack`. OpenShell injects the installation token only on a match.
+GitHub applies the token's permissions. See the
+[native Git flow](../flows/agent-repository-credentials.md#tokenservice-git).
+Access to [private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+has additional requirements.
 
-The open contract question is the first request. Today's `authorize` takes the version already installed at the recipient. Checking the operation **before releasing any token bytes** needs an earlier decision, followed by evidence that the same recipient installed that version. The proposal grants the proxy no general Secret lookup. See the [repository Git authority](../../packages/contracts/src/protected-repository-git.ts).
+## Renew or withdraw delivery
+
+The Proxy chooses how to deliver each Source according to its type and lifetime.
+TokenService renews eligible tokens. For example, stock Box can refresh a GitHub
+installation token in a running Agent, but the operator must retire the
+execution before replacing its static model key. Renewal preserves the
+revision's request limits.
+
+With OCC custody, a committed update can still be pending delivery. Retry with
+the committed value. With OpenShell custody, the Proxy attaches the Source's
+Provider and TokenService updates it there. Withdrawal requires confirmation
+that access ended. OpenShell can remove a binding while keeping independent
+grants. Stock Box requires retirement to remove retained copies.
+See [renewal](../reference/credential-sources.md#request-renewal) and
+[withdrawal](../reference/credential-sources/withdrawal.md).
+
+<a id="who-controls-a-generic-api-request-and-its-reply"></a>
+
+## Credential-free requests and retired exchanges
+
+OpenShell can grant [public repository metadata access](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+without injecting a credential. If the Installation ceiling permits
+`/usr/bin/curl` to reach `api.github.com:443`, OpenShell adds a rule for each
+admitted repository. For example, the rule for `acme/widgets` allows
+`GET /repos/acme/widgets`. GitHub decides what the caller can read.
+Withdrawing the Git Source leaves this separate network rule in place.
+
+The retired legacy credential-egress Driver filtered metadata responses,
+authorized each protected send through OCC, and enforced its Git ref and pull
+request rules. Branch protection is outside Credential Design 1.0. The independent
+[prepared Git broker](../reference/repository-credentials/prepared-native-git.md)
+supports exact-ref writes and draft pull requests outside Credential Design 1.0.
+
+<a id="proposed-change-pull-the-git-credential-at-the-supervisor"></a>
+<a id="proposed-git-credential-pull"></a>
+<a id="what-changes-for-git"></a>
+
+See [Credential Design 1.0](../../specs/rfcs/20261124-credential-design-1-0/index.md)
+for the design decisions, including the deferred
+[request-time credential pull](../../specs/rfcs/0023-egress-proxy-credential-lifecycle/git-credential-pull.md).

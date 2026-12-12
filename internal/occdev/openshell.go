@@ -9,44 +9,42 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 )
 
 const (
-	openShellRuntimeClass           = "openshell-sandbox"
-	openShellGatewayService         = "openshell-gateway"
-	openShellGatewayNamespace       = "openshell-system"
-	openShellOperatorNamespaceLabel = "openshell.ai/openclaw-workspace"
-	openShellOperatorNamespaceValue = "true"
-	openShellManagedByLabel         = "openshell.ai/managed-by"
-	openShellManagedByValue         = "openshell"
-	openShellBoundaryRoleLabel      = "openshell.ai/boundary-role"
-	openShellSupervisorRole         = "supervisor"
-	openShellNodePort               = 30051
-	openShellK3sImage               = "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657"
-	openShellGatewayImage           = "ghcr.io/nvidia/openshell/gateway:0.1.6@sha256:f0b36dba21d282c52e498c25289658cfd6cd4f343b0069fde5609e25b002cdea"
-	openShellSandboxImage           = "ghcr.io/nvidia/openshell/sandbox:0.1.6@sha256:1038eb5c1f191fa3c34684fd7041b891c78ec570979d487f36e06e08f91bfb63"
-	openShellSupervisorImage        = "ghcr.io/nvidia/openshell/supervisor:0.1.6@sha256:ce859a7d77ee515d3fe0b3c7dc61286516f402eb1d25c761d806d9ae5ed96c0b"
-	openShellAdmissionContainerPath = "/etc/openclaw-development/openshell-pod-security-admission.yaml"
+	openShellGatewayService        = "openshell-gateway"
+	openShellGatewayNamespace      = "openshell-system"
+	openShellWorkspaceStorageClass = "occ-openshell-workspace"
+	openShellManagedByLabel        = "openshell.ai/managed-by"
+	openShellManagedByValue        = "openshell"
+	openShellBoundaryRoleLabel     = "openshell.ai/boundary-role"
+	openShellSupervisorRole        = "supervisor"
+	openShellNodePort              = 30051
+	openShellK3sImage              = "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657"
+	openShellGatewayImage          = "quay.io/ai-openshell/gateway:0.1.11@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e"
+	openShellSandboxImage          = "quay.io/ai-openshell/sandbox:0.1.11@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae"
+	openShellSupervisorImage       = "quay.io/ai-openshell/supervisor:0.1.11@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820"
 	// Keep in step with OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST in the OpenShell Sandbox Driver;
 	// TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP compares them.
 	openShellAllowedPodLabelsValue = `--set-json=gatewayConfig.openshell\.drivers\.kubernetes.allowed_pod_labels=["openclaw.dev/*","app.kubernetes.io/name","app.kubernetes.io/managed-by"]`
+	// OCC is one Gateway caller for every Namespace and a redeploy holds about three durable
+	// admissions for 24 hours, so OpenShell's default of 1000 is reached in ordinary use. Keep in
+	// step with docs/snippets/openshell-quickstart/kubernetes/openshell-values.jq. OpenShell 0.1.8
+	// rejects this key.
+	openShellMutationAdmissionLimitValue = `--set=gatewayConfig.openshell\.gateway.mutation_admission_limit_per_caller=5000`
 )
 
 type openShellDevelopmentAssets struct {
-	gatewayChart       string
-	workspaceResources []any
-	gatewayImage       string
-	sandboxImage       string
-	supervisorImage    string
+	gatewayChart    string
+	gatewayImage    string
+	sandboxImage    string
+	supervisorImage string
 }
 
 type openShellImageSelection struct {
@@ -115,43 +113,11 @@ func (r *runner) validateOpenShellImageRevisions(ctx context.Context, images ope
 	return nil
 }
 
-func openShellAdmissionConfiguration() []byte {
-	return []byte(strings.Join([]string{
-		"apiVersion: apiserver.config.k8s.io/v1",
-		"kind: AdmissionConfiguration",
-		"plugins:",
-		"  - name: PodSecurity",
-		"    configuration:",
-		"      apiVersion: pod-security.admission.config.k8s.io/v1",
-		"      kind: PodSecurityConfiguration",
-		"      defaults:",
-		"        enforce: privileged",
-		"        enforce-version: latest",
-		"        audit: privileged",
-		"        audit-version: latest",
-		"        warn: privileged",
-		"        warn-version: latest",
-		"      exemptions:",
-		"        usernames: []",
-		"        runtimeClasses:",
-		"          - " + openShellRuntimeClass,
-		"        namespaces: []",
-		"",
-	}, "\n"))
-}
-
-func prepareOpenShellAdmission(directory string) (string, error) {
-	path := filepath.Join(directory, "openshell-pod-security-admission.yaml")
-	if err := exclusiveWrite(path, openShellAdmissionConfiguration(), 0600); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
 func (r *runner) prepareOpenShell(ctx context.Context, state *developmentState, timeout time.Duration) (_ *openShellDevelopmentAssets, resultErr error) {
 	started := time.Now()
 	operationStarted := started
 	stage := "openshell-image-selection"
+	var manifestOutcome manifestFailure
 	advance := func(next string) {
 		stage, operationStarted = next, time.Now()
 	}
@@ -161,7 +127,11 @@ func (r *runner) prepareOpenShell(ctx context.Context, state *developmentState, 
 		if resultErr == nil {
 			stage, operationStarted = "openshell-prepare", started
 		}
-		fmt.Fprintf(r.opts.Out, "\n[occ-dev-timing] stage=%s elapsed_ms=%d failed=%t\n", stage, time.Since(operationStarted).Milliseconds(), resultErr != nil)
+		outcome := ""
+		if stage == "openshell-agent-sandbox-manifest" && resultErr != nil && manifestOutcome != "" {
+			outcome = "\n[occ-dev-outcome] stage=openshell-agent-sandbox-manifest outcome=" + string(manifestOutcome)
+		}
+		fmt.Fprintf(r.opts.Out, "\n[occ-dev-timing] stage=%s elapsed_ms=%d failed=%t%s\n", stage, time.Since(operationStarted).Milliseconds(), resultErr != nil, outcome)
 	}()
 	images, err := r.selectOpenShellImages(state.SandboxDriver)
 	if err != nil {
@@ -177,28 +147,19 @@ func (r *runner) prepareOpenShell(ctx context.Context, state *developmentState, 
 		return nil, err
 	}
 	advance("openshell-charts")
-	gatewayChart, workspaceChart, err := r.openShellCharts(ctx, root)
+	gatewayChart, err := r.openShellChart(ctx, root)
 	if err != nil {
 		return nil, err
 	}
 	advance("openshell-agent-sandbox-manifest")
-	manifest, err := r.agentSandboxManifest(ctx, root)
+	manifest, failure, err := r.agentSandboxManifest(ctx, root)
+	manifestOutcome = failure
 	if err != nil {
 		return nil, err
 	}
-	advance("openshell-runtime-class")
-	runtimeClass := filepath.Join(root, "runtime-class.yaml")
-	if err := exclusiveWrite(runtimeClass, []byte(strings.Join([]string{
-		"apiVersion: node.k8s.io/v1",
-		"kind: RuntimeClass",
-		"metadata:",
-		"  name: " + openShellRuntimeClass,
-		"handler: runc",
-		"",
-	}, "\n")), 0600); err != nil {
-		return nil, err
-	}
-	if err := r.run(ctx, "kubectl", "apply", "-f", runtimeClass); err != nil {
+	advance("openshell-agent-sandbox-image")
+	manifest, err = r.preloadAgentSandboxController(ctx, state, root, manifest)
+	if err != nil {
 		return nil, err
 	}
 	advance("openshell-agent-sandbox-apply")
@@ -206,20 +167,11 @@ func (r *runner) prepareOpenShell(ctx context.Context, state *developmentState, 
 		return nil, err
 	}
 	advance("openshell-agent-sandbox-rollout")
-	if err := r.run(ctx, "kubectl", "rollout", "status", "deployment/agent-sandbox-controller", "--namespace", "agent-sandbox-system", "--timeout", timeout.String()); err != nil {
-		r.captureAgentSandboxRollout(state)
+	if err := r.run(ctx, "kubectl", "rollout", "status", "deployment/"+agentSandboxName, "--namespace", agentSandboxNamespace, "--timeout", timeout.String()); err != nil {
+		r.captureAgentSandboxRollout(context.Background(), state)
 		return nil, err
 	}
 	assets := &openShellDevelopmentAssets{gatewayChart: gatewayChart}
-	gatewayNamespace := openShellGatewayNamespace
-	if state.PlatformNamespace != "" {
-		gatewayNamespace = state.PlatformNamespace
-	}
-	advance("openshell-workspace-render")
-	assets.workspaceResources, err = r.renderOpenShellWorkspaceResources(ctx, workspaceChart, gatewayNamespace)
-	if err != nil {
-		return nil, err
-	}
 	for _, selected := range []struct {
 		component string
 		source    string
@@ -230,7 +182,13 @@ func (r *runner) prepareOpenShell(ctx context.Context, state *developmentState, 
 		{"supervisor", images.supervisor, &assets.supervisorImage},
 	} {
 		advance("openshell-" + selected.component + "-import")
-		imported, err := r.importOpenShellImage(ctx, state, root, selected.component, selected.source, images.revision != "")
+		// An external gateway brings its own deployment and image. The supervisor and
+		// static sandbox launcher still run in this cluster — the gateway's driver
+		// creates their Pods here — so only the gateway component is skipped.
+		if state.openShellExternal != nil && selected.component == "gateway" {
+			continue
+		}
+		imported, err := r.importOpenShellImage(ctx, state, root, selected.component, selected.source, images.revision != "", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -239,94 +197,56 @@ func (r *runner) prepareOpenShell(ctx context.Context, state *developmentState, 
 	return assets, nil
 }
 
-func (r *runner) renderOpenShellWorkspaceResources(ctx context.Context, chart, gatewayNamespace string) ([]any, error) {
-	output, err := r.output(
-		ctx,
-		"helm", "template", "openshell-workspace", chart,
-		"--namespace", "openclaw-workspace-template",
-		"--set-string=fullnameOverride=openshell-workspace",
-		"--set-string=gateway.serviceAccount.name="+openShellGatewayService,
-		"--set-string=gateway.serviceAccount.namespace="+gatewayNamespace,
-		"--set-string=gateway.networkPolicy.podSelector.app\\.kubernetes\\.io/instance="+openShellGatewayService,
-		"--set=gateway.allowDriverConfig=true",
-		"--set-string=sandboxServiceAccount.name=openshell-sandbox",
-	)
-	if err != nil {
-		return nil, err
-	}
-	allowed := map[string]string{
-		"ServiceAccount": "v1",
-		"Role":           "rbac.authorization.k8s.io/v1",
-		"RoleBinding":    "rbac.authorization.k8s.io/v1",
-		"NetworkPolicy":  "networking.k8s.io/v1",
-	}
-	decoder := yaml.NewDecoder(strings.NewReader(string(output)))
-	resources := make([]any, 0, len(allowed))
-	for {
-		var resource map[string]any
-		if err := decoder.Decode(&resource); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return nil, fmt.Errorf("decode OpenShell workspace chart: %w", err)
-		}
-		if len(resource) == 0 {
-			continue
-		}
-		kind, kindOK := resource["kind"].(string)
-		apiVersion, versionOK := resource["apiVersion"].(string)
-		expectedVersion, allowedKind := allowed[kind]
-		metadata, metadataOK := resource["metadata"].(map[string]any)
-		name, nameOK := metadata["name"].(string)
-		if !kindOK || !versionOK || !allowedKind || apiVersion != expectedVersion || !metadataOK || !nameOK || strings.TrimSpace(name) == "" {
-			return nil, fmt.Errorf("OpenShell workspace chart rendered an unsupported resource")
-		}
-		delete(metadata, "namespace")
-		resources = append(resources, resource)
-	}
-	if len(resources) == 0 {
-		return nil, fmt.Errorf("OpenShell workspace chart rendered no resources")
-	}
-	return resources, nil
-}
-
-func (r *runner) importOpenShellImage(ctx context.Context, state *developmentState, root, component, source string, localOnly bool) (result string, resultErr error) {
-	if _, err := r.output(ctx, r.engine, "image", "inspect", source); err != nil {
-		if localOnly {
-			return "", fmt.Errorf("OpenShell candidate image must still exist locally at import: %s", source)
-		}
-		if err := r.run(ctx, r.engine, "pull", source); err != nil {
+func (r *runner) importOpenShellImage(ctx context.Context, state *developmentState, root, component, source string, localOnly bool, selected *nativeImageSelection) (result string, resultErr error) {
+	acquisition := source
+	platform := ""
+	id := ""
+	childStaged := false
+	if selected != nil {
+		var err error
+		acquisition, id, err = r.selectNativeImage(ctx, source, selected, localOnly)
+		if err != nil {
 			return "", err
 		}
+		platform = selected.platform
+	} else {
+		if _, err := r.output(ctx, r.engine, "image", "inspect", source); err != nil {
+			if localOnly {
+				return "", fmt.Errorf("OpenShell candidate image must still exist locally at import: %s", source)
+			}
+			if err := r.run(ctx, r.engine, "pull", source); err != nil {
+				return "", err
+			}
+		}
+		data, err := r.output(ctx, r.engine, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", source)
+		if err != nil {
+			return "", err
+		}
+		platform = string(data)
+		if !strings.HasPrefix(platform, "linux/") {
+			return "", fmt.Errorf("OpenShell %s image must contain a Linux platform", component)
+		}
+		acquisition, err = r.resolveDevelopmentPlatformChild(ctx, source, platform)
+		if err != nil {
+			return "", err
+		}
+		childStaged = acquisition != source
+		held, err := r.inspectLocalImage(ctx, acquisition, "")
+		if err != nil {
+			return "", err
+		}
+		if held == nil {
+			return "", fmt.Errorf("OpenShell image disappeared before staging")
+		}
+		id = held.ID
 	}
 	stagingTag := "openclaw-development/openshell-" + component + ":" + state.Cluster
-	if _, err := r.output(ctx, r.engine, "image", "inspect", stagingTag); err == nil {
-		return "", fmt.Errorf("OpenShell development staging image already exists: %s", stagingTag)
-	}
-	if err := r.run(ctx, r.engine, "tag", source, stagingTag); err != nil {
+	// Intent precedes tag mutation, including commands whose outcome is unknown.
+	defer r.finishOpenShellImage(ctx, state, &resultErr)
+	if err := r.stageOpenShellImage(ctx, state, acquisition, stagingTag, id); err != nil {
 		return "", err
 	}
-	defer func() {
-		if _, err := r.output(context.WithoutCancel(ctx), r.engine, "image", "rm", stagingTag); err != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove OpenShell %s staging image: %w", component, err))
-		}
-	}()
-	// Use the name the engine recorded for the staging tag. Podman qualifies it
-	// with the `localhost` registry, and containerd stores whatever reference
-	// was imported, so the verification below has to look for that name.
 	recorded, err := r.engineImageReference(ctx, stagingTag)
-	if err != nil {
-		return "", err
-	}
-	platformData, err := r.output(ctx, r.engine, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", source)
-	if err != nil {
-		return "", err
-	}
-	platform := string(platformData)
-	if !strings.HasPrefix(platform, "linux/") {
-		return "", fmt.Errorf("OpenShell %s image must contain a Linux platform", component)
-	}
-	childStaged, err := r.stageDevelopmentPlatformChild(ctx, source, platform, stagingTag)
 	if err != nil {
 		return "", err
 	}
@@ -388,8 +308,73 @@ func (r *runner) importOpenShellImage(ctx context.Context, state *developmentSta
 	if err := r.run(ctx, r.engine, "exec", server, "ctr", "-n", "k8s.io", "images", "tag", imported, runtimeReference); err != nil {
 		return "", fmt.Errorf("register imported OpenShell %s image digest: %w", component, err)
 	}
+	if selected != nil {
+		if err := r.verifyNativeImportedImage(ctx, server, runtimeReference, selected.configDigest); err != nil {
+			return "", err
+		}
+	}
 	fmt.Fprintf(r.opts.Out, "OpenShell %s image: source=%s containerd=%s\n", component, source, runtimeReference)
 	return runtimeReference, nil
+}
+
+// Use a separate provisioner so workspace volumes keep the sticky bit without
+// changing the default StorageClass. K3s restores its stock config on restart.
+func (r *runner) installOpenShellWorkspaceStorage(ctx context.Context, state *developmentState, timeout time.Duration) error {
+	const namespace = "kube-system"
+	const provisioner = "openclaw.dev/workspace-local-path"
+	const account = "local-path-provisioner-service-account"
+	name := openShellWorkspaceStorageClass
+	image, err := r.output(ctx, "kubectl", "-n", namespace, "get", "deployment/local-path-provisioner", "-o", `jsonpath={.spec.template.spec.containers[?(@.name=="local-path-provisioner")].image}`)
+	if err != nil {
+		return err
+	}
+	helper, err := r.output(ctx, "kubectl", "-n", namespace, "get", "configmap/local-path-config", "-o", `jsonpath={.data.helperPod\.yaml}`)
+	if err != nil {
+		return err
+	}
+	if len(image) == 0 || len(helper) == 0 {
+		return fmt.Errorf("the pinned k3s local-path provisioner image and helper Pod are required")
+	}
+	labels := map[string]string{"app": name}
+	items := []any{
+		map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap", "metadata": kubernetesMetadata(name, namespace, labels),
+			"data": map[string]string{
+				"config.json":    `{"nodePathMap":[{"node":"DEFAULT_PATH_FOR_NON_LISTED_NODES","paths":["/var/lib/rancher/k3s/occ-openshell-workspace"]}]}`,
+				"helperPod.yaml": string(helper),
+				"setup":          "#!/bin/sh\nset -eu\nmkdir -p -m 1770 \"${VOL_DIR}\"\nchmod 700 \"${VOL_DIR}/..\"\n",
+				"teardown":       "#!/bin/sh\nset -eu\nrm -rf \"${VOL_DIR}\"\n",
+			},
+		},
+		map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": kubernetesMetadata(name, namespace, labels),
+			"spec": map[string]any{
+				"replicas": 1,
+				"strategy": map[string]string{"type": "Recreate"},
+				"selector": map[string]any{"matchLabels": labels},
+				"template": map[string]any{
+					"metadata": map[string]any{"labels": labels},
+					"spec": map[string]any{
+						"serviceAccountName": account,
+						"containers": []any{map[string]any{
+							"name": "provisioner", "image": string(image),
+							"command":        []string{"local-path-provisioner", "start", "--namespace", namespace, "--service-account-name", account, "--provisioner-name", provisioner, "--configmap-name", name},
+							"readinessProbe": map[string]any{"httpGet": map[string]any{"path": "/ready", "port": 8080}},
+						}},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+			"metadata":    map[string]any{"name": name, "annotations": map[string]string{"defaultVolumeType": "local"}},
+			"provisioner": provisioner, "reclaimPolicy": "Delete", "volumeBindingMode": "WaitForFirstConsumer",
+		},
+	}
+	if err := r.writeAndApply(ctx, state, "openshell-workspace-storage", map[string]any{"apiVersion": "v1", "kind": "List", "items": items}); err != nil {
+		return err
+	}
+	return r.run(ctx, "kubectl", "-n", namespace, "rollout", "status", "deployment/"+name, "--timeout", timeout.String())
 }
 
 // Kubernetes-only installations always authenticate the Gateway.
@@ -417,6 +402,9 @@ func (r *runner) installOpenShellGateway(ctx context.Context, state *development
 			return err
 		}
 	}
+	if err := r.installOpenShellWorkspaceStorage(ctx, state, timeout); err != nil {
+		return fmt.Errorf("prepare managed OpenShell workspace storage: %w", err)
+	}
 	args := []string{"upgrade", "--install", openShellGatewayService, assets.gatewayChart, "--namespace", namespace, "--kubeconfig", filepath.Join(state.directory, "kubeconfig"), "--kube-context", "k3d-" + state.Cluster, "--timeout", timeout.String()}
 	args = append(args, "--wait")
 	args = append(args, openShellGatewayValues(state, assets, gatewayValues)...)
@@ -441,15 +429,19 @@ func openShellGatewayValues(state *developmentState, assets *openShellDevelopmen
 		"--set-string=serviceAccount.name=" + openShellGatewayService,
 		"--set-string=sandboxServiceAccount.name=openshell-sandbox",
 		"--set=workspaceResources.enabled=false",
-		"--set=server.drivers.kubernetes.allowDriverConfig=true",
+		"--set=server.drivers.kubernetes.allowDriverConfig=false",
 		// The gateway rejects every Sandbox template label it does not allow.
 		// Harness Pods carry OCE selector labels for NetworkPolicies and Services.
 		openShellAllowedPodLabelsValue,
+		openShellMutationAdmissionLimitValue,
+		// OCC and the Agent Gateway reach Harness HTTP and WebSocket services through the Gateway listener.
+		`--set=gatewayConfig.openshell\.gateway.enable_gateway_service_routing=true`,
 		"--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-		"--set-string=server.drivers.kubernetes.workspaceMode=operator",
-		"--set-string=server.drivers.kubernetes.operatorNamespaceLabel=" + openShellOperatorNamespaceLabel + "=" + openShellOperatorNamespaceValue,
+		"--set-string=server.drivers.kubernetes.workspaceMode=managed",
+		"--set-string=server.workspaceStorageClass=" + openShellWorkspaceStorageClass,
+		"--set-string=server.sandboxJwt.gatewayId=" + openShellGatewayService,
+		`--set-json=server.extraEnv=[{"name":"OPENSHELL_ENABLE_SANDBOX_UPDATES","value":"true"}]`,
 		"--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
-		"--set-string=server.defaultRuntimeClassName=" + openShellRuntimeClass,
 		"--set=gateway.image.pullPolicy=Never",
 		"--set=sandboxRuntime.image.pullPolicy=Never",
 		"--set=supervisor.image.pullPolicy=Never",
@@ -472,6 +464,70 @@ func openShellGatewayValues(state *developmentState, assets *openShellDevelopmen
 		values = append(values, openShellImageValues(selected.prefix, selected.image)...)
 	}
 	return values
+}
+
+// A supervisor can reach its OpenShell management service and the private Envoy
+// node route. Compose uses a dedicated Gateway for its owned k3d cluster, while
+// the Kubernetes-only launcher provisions access for the initial tenant only.
+// gatewayID is the gateway's Kubernetes driver identity, which names and labels
+// its managed workspace namespaces; localGatewayPods is false for an external
+// gateway, whose management Pods do not run in this cluster.
+func developmentManagedSupervisorPolicies(openShellNamespace, routingNamespace, tenant, gatewayID string, localGatewayPods bool, composeCIDRs []string) []any {
+	namespaceLabels := map[string]string{
+		"openshell.ai/gateway-id": gatewayID,
+		openShellManagedByLabel:   openShellManagedByValue,
+	}
+	selector := map[string]any{"matchLabels": namespaceLabels}
+	if tenant == "" {
+		selector["matchExpressions"] = []any{map[string]string{"key": "openshell.ai/sandbox-workspace", "operator": "Exists"}}
+	} else {
+		namespaceLabels["kubernetes.io/metadata.name"] = "openshell-" + gatewayID + "-" + tenant
+		namespaceLabels["openshell.ai/sandbox-workspace"] = tenant
+	}
+	supervisor := map[string]any{
+		"namespaceSelector": selector,
+		"podSelector": map[string]any{"matchLabels": map[string]string{
+			openShellManagedByLabel:    openShellManagedByValue,
+			openShellBoundaryRoleLabel: openShellSupervisorRole,
+		}},
+	}
+	managementPeers := []any{supervisor}
+	if len(composeCIDRs) != 0 {
+		// Compose reaches the NodePort from its engine network; Agent Gateways use the relay.
+		for _, cidr := range composeCIDRs {
+			managementPeers = append(managementPeers, map[string]any{"ipBlock": map[string]string{"cidr": cidr}})
+		}
+		managementPeers = append(managementPeers, map[string]any{
+			"namespaceSelector": map[string]any{"matchExpressions": []any{map[string]string{"key": "openclaw.dev/gateway-namespace", "operator": "Exists"}}},
+			"podSelector": map[string]any{"matchLabels": map[string]string{
+				"app.kubernetes.io/managed-by": "openclaw-enterprise", "openclaw.dev/workload-role": "gateway",
+			}},
+		})
+	}
+	policy := func(namespace string, labels map[string]string, port int, peers []any) map[string]any {
+		return map[string]any{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+			"metadata": kubernetesMetadata("occ-development-managed-openshell-supervisor", namespace, map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}),
+			"spec": map[string]any{
+				"podSelector": map[string]any{"matchLabels": labels},
+				"policyTypes": []string{"Ingress"},
+				"ingress":     []any{map[string]any{"from": peers, "ports": []any{map[string]any{"protocol": "TCP", "port": port}}}},
+			},
+		}
+	}
+	policies := []any{
+		policy(developmentEnvoyNamespace, map[string]string{
+			"app.kubernetes.io/component": "proxy", "app.kubernetes.io/managed-by": "envoy-gateway", "app.kubernetes.io/name": "envoy",
+			"gateway.envoyproxy.io/owning-gateway-namespace": routingNamespace,
+			"gateway.envoyproxy.io/owning-gateway-name":      developmentGatewayName,
+		}, 10443, []any{supervisor}),
+	}
+	// An external gateway has no management Pods in this cluster, so its local
+	// management-service policy would select nothing.
+	if localGatewayPods {
+		policies = append(policies, policy(openShellNamespace, map[string]string{"app.kubernetes.io/name": "openshell", "app.kubernetes.io/instance": openShellGatewayService}, 8080, managementPeers))
+	}
+	return policies
 }
 
 func (r *runner) openShellGatewayAddress(ctx context.Context, namespace string) (string, error) {

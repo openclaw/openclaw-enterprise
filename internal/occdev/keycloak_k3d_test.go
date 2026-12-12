@@ -13,11 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openclaw/openclaw-enterprise/internal/devtls"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -40,6 +41,15 @@ func TestDevelopmentSignInAcceptsKeycloakOnlyInTheRoutingProfile(t *testing.T) {
 	if value, err := developmentSignIn(map[string]string{}); err != nil || value != "" {
 		t.Fatalf("unset: developmentSignIn = %q, %v", value, err)
 	}
+	// Unset profile selectors resolve to the Kubernetes-only profile, so
+	// Keycloak sign-in needs no other selection.
+	for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE"} {
+		env := keycloakProfileEnv()
+		env[key] = ""
+		if value, err := developmentSignIn(env); err != nil || value != "keycloak" {
+			t.Fatalf("unset %s: developmentSignIn = %q, %v", key, value, err)
+		}
+	}
 }
 
 func TestDevelopmentSignInRefusesEveryOtherProfile(t *testing.T) {
@@ -47,9 +57,7 @@ func TestDevelopmentSignInRefusesEveryOtherProfile(t *testing.T) {
 		key, value, want string
 	}{
 		"docker compute":   {"OCC_DEVELOPMENT_COMPUTE_DRIVER", "docker", "OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes"},
-		"unset compute":    {"OCC_DEVELOPMENT_COMPUTE_DRIVER", "", "OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes"},
 		"compose plane":    {"OCC_DEVELOPMENT_CONTROL_PLANE", "compose", "Kubernetes-only profile"},
-		"unset plane":      {"OCC_DEVELOPMENT_CONTROL_PLANE", "", "Kubernetes-only profile"},
 		"openshell":        {"OCC_DEVELOPMENT_SANDBOX_DRIVER", "openshell", "OCC_DEVELOPMENT_SANDBOX_DRIVER=none"},
 		"unknown provider": {"OCC_DEVELOPMENT_SIGN_IN", "github", "must be keycloak or unset"},
 	}
@@ -63,13 +71,36 @@ func TestDevelopmentSignInRefusesEveryOtherProfile(t *testing.T) {
 	}
 }
 
-func TestDockerComputeStartupRefusesKeycloakSignIn(t *testing.T) {
-	env := map[string]string{"OCC_DEVELOPMENT_SIGN_IN": "keycloak"}
-	if err := CheckDevelopmentSignIn(func(key string) string { return env[key] }); err == nil {
-		t.Fatal("the Docker Compute profile accepted OCC_DEVELOPMENT_SIGN_IN=keycloak")
+// scripts/dev-up runs occ dev check-profile (CheckDevelopmentProfile) before it
+// starts the Docker stack, so the check itself must refuse Keycloak sign-in
+// for the Docker Compute profile, whose startup does not read it.
+func TestCheckDevelopmentProfileRefusesKeycloakSignInForDockerCompute(t *testing.T) {
+	for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER", "OCC_DEVELOPMENT_PROTECTED_EGRESS"} {
+		t.Setenv(key, "")
 	}
-	if err := CheckDevelopmentSignIn(func(string) string { return "" }); err != nil {
+	// A present OCC_DEVELOPMENT_DATABASE_NAME counts as selected even when empty.
+	t.Setenv("OCC_DEVELOPMENT_DATABASE_NAME", "")
+	os.Unsetenv("OCC_DEVELOPMENT_DATABASE_NAME")
+	t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "docker")
+	t.Setenv("OCC_DEVELOPMENT_SIGN_IN", "keycloak")
+	err := CheckDevelopmentProfile()
+	if err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_SIGN_IN=keycloak requires OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes") {
+		t.Fatalf("the Docker Compute profile accepted OCC_DEVELOPMENT_SIGN_IN=keycloak: %v", err)
+	}
+	t.Setenv("OCC_DEVELOPMENT_SIGN_IN", "github")
+	if err := CheckDevelopmentProfile(); err == nil || !strings.Contains(err.Error(), "must be keycloak or unset") {
+		t.Fatalf("an unknown sign-in provider was accepted: %v", err)
+	}
+	t.Setenv("OCC_DEVELOPMENT_SIGN_IN", "")
+	if err := CheckDevelopmentProfile(); err != nil {
 		t.Fatalf("unset sign-in was refused: %v", err)
+	}
+	// The Kubernetes-only profile is the one that accepts it.
+	t.Setenv("OCC_DEVELOPMENT_SIGN_IN", "keycloak")
+	t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+	t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "kubernetes")
+	if err := CheckDevelopmentProfile(); err != nil {
+		t.Fatalf("the Kubernetes-only profile refused Keycloak sign-in: %v", err)
 	}
 }
 
@@ -160,15 +191,6 @@ func TestKeycloakHostPortCheckFailsWhenSomethingListens(t *testing.T) {
 	listener.Close()
 	if err := checkDevelopmentKeycloakHostPort(address); err != nil {
 		t.Fatalf("a free port was refused: %v", err)
-	}
-}
-
-func TestRoutingCANamesMatchTheChartDerivation(t *testing.T) {
-	// The dogfood install (release Namespace oce-system) issued its Keycloak
-	// certificate from Issuer occ-gateway-acce0c8a7f22-ca.
-	issuer, root := developmentRoutingCA("oce-system")
-	if issuer != "occ-gateway-acce0c8a7f22-ca" || root != "occ-gateway-acce0c8a7f22-root" {
-		t.Fatalf("routing CA = %s, %s", issuer, root)
 	}
 }
 
@@ -276,7 +298,7 @@ func field(t *testing.T, value any, path ...any) any {
 func TestKeycloakManifests(t *testing.T) {
 	realm := []byte(`{"realm":"oce"}`)
 	items := developmentKeycloakManifests(developmentKeycloakInput{
-		Cluster: "occ-dev-test", PlatformNamespace: "oce-system", Image: "quay.io/keycloak/keycloak:26@sha256:" + strings.Repeat("a", 64),
+		Cluster: "occ-dev-test", Image: "quay.io/keycloak/keycloak:26@sha256:" + strings.Repeat("a", 64),
 		Realm: realm, RedirectURI: developmentKeycloakRedirectURI("occ-dev-test", 8443),
 		Environment: map[string]string{"KC_BOOTSTRAP_ADMIN_PASSWORD": "admin", "OCE_KEYCLOAK_CLIENT_SECRET": "client", "OCE_KEYCLOAK_ALICE_PASSWORD": "alice", "OCE_KEYCLOAK_CAROL_PASSWORD": "carol"},
 	})
@@ -347,15 +369,12 @@ func TestKeycloakManifests(t *testing.T) {
 		t.Error("the Keycloak Gateway must not live in the release Namespace")
 	}
 
-	certificate := manifestByKind(t, items, "Certificate", "occ-development-keycloak-tls")
-	if field(t, certificate, "metadata", "namespace") != "oce-system" || field(t, certificate, "spec", "issuerRef", "name") != "occ-gateway-acce0c8a7f22-ca" || field(t, certificate, "spec", "dnsNames", 0) != host {
-		t.Errorf("certificate = %v", certificate)
+	rawItems, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	policy := manifestByKind(t, items, "NetworkPolicy", "openclaw-development-api-keycloak-egress")
-	egress := field(t, policy, "spec", "egress", 0)
-	if field(t, egress, "ports", 0, "port") != float64(10443) || field(t, egress, "to", 0, "podSelector", "matchLabels", "gateway.envoyproxy.io/owning-gateway-namespace") != "occ-development-keycloak" || field(t, policy, "spec", "podSelector", "matchLabels", "app.kubernetes.io/component") != "api" {
-		t.Errorf("egress policy = %v", policy)
+	if bytes.Contains(rawItems, []byte("cert-manager.io/v1")) || bytes.Contains(rawItems, []byte(`"Certificate"`)) {
+		t.Fatalf("Keycloak manifests must not render cert-manager resources: %s", rawItems)
 	}
 
 	dns := manifestByKind(t, items, "ConfigMap", "coredns-custom")
@@ -364,36 +383,36 @@ func TestKeycloakManifests(t *testing.T) {
 	}
 }
 
-func TestKeycloakTLSMirrorCopiesOnlyTheListenerPair(t *testing.T) {
-	directory := t.TempDir()
-	if err := writeDevelopmentTLS(directory, "kc", "test CA", []string{"keycloak.occ-dev-test.oce.test"}); err != nil {
-		t.Fatal(err)
-	}
-	read := func(name string) []byte {
-		data, err := os.ReadFile(filepath.Join(directory, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	source, err := json.Marshal(map[string]any{"data": map[string][]byte{"tls.crt": read("kc-tls.crt"), "tls.key": read("kc-tls.key"), "ca.crt": read("kc-ca.crt")}})
+func TestKeycloakTLSSecretManifestValidatesAgainstSharedGatewayCA(t *testing.T) {
+	host := "keycloak.occ-dev-test.oce.test"
+	files, err := devtls.GenerateBundle("gateway", "OCC development gateway CA", []devtls.Leaf{
+		{Prefix: "gateway", Hostnames: []string{"occ-gateway-acce0c8a7f22.envoy-gateway-system.svc"}},
+		{Prefix: "keycloak", Hostnames: []string{host}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mirror, ca, err := developmentKeycloakTLSMirror(source)
+	secret, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["keycloak-tls.key"], files["gateway-ca.crt"], host)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(ca) != string(read("kc-ca.crt")) {
-		t.Error("exported CA differs from the issued ca.crt")
+	data := secret["data"].(map[string][]byte)
+	if len(data) != 2 || secret["type"] != "kubernetes.io/tls" || field(t, map[string]any{"m": secret["metadata"]}, "m", "namespace") != "occ-development-keycloak" {
+		t.Errorf("secret = %v", secret)
 	}
-	data := mirror["data"].(map[string][]byte)
-	if len(data) != 2 || mirror["type"] != "kubernetes.io/tls" || field(t, map[string]any{"m": mirror["metadata"]}, "m", "namespace") != "occ-development-keycloak" {
-		t.Errorf("mirror = %v", mirror)
+	if _, err := developmentKeycloakTLSSecretManifest(files["gateway-tls.crt"], files["gateway-tls.key"], files["gateway-ca.crt"], host); err == nil {
+		t.Error("gateway leaf was accepted for Keycloak host")
 	}
-	broken, _ := json.Marshal(map[string]any{"data": map[string][]byte{"tls.crt": read("kc-tls.crt"), "tls.key": read("kc-tls.key")}})
-	if _, _, err := developmentKeycloakTLSMirror(broken); err == nil {
-		t.Error("a Secret without ca.crt was mirrored")
+	if _, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["gateway-tls.key"], files["gateway-ca.crt"], host); err == nil {
+		t.Error("mismatched key pair was accepted")
+	} else if strings.Contains(err.Error(), "PRIVATE KEY") {
+		t.Fatalf("error leaked private key marker: %v", err)
+	}
+	if _, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["keycloak-tls.key"], files["keycloak-tls.key"], host); err == nil {
+		t.Error("private key was accepted as gateway CA")
+	}
+	if _, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["keycloak-tls.key"], nil, host); err == nil {
+		t.Error("empty CA was accepted")
 	}
 }
 
@@ -461,8 +480,8 @@ func firstPassValues(t *testing.T) []byte {
 	data, err := json.Marshal(map[string]any{
 		"images":                map[string]string{"controller": "controller:dev"},
 		"auth":                  map[string]string{"baseUrl": "https://console.occ-dev-test.oce.localhost:8443"},
-		"agentNativeAdmin":      map[string]any{"enabled": true, "domain": "agents.occ-dev-test.oce.localhost", "sharedCookieDomain": "occ-dev-test.oce.localhost"},
-		"gatewayRouting":        map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"},
+		"agentNativeAdmin":      map[string]any{"enabled": true, "domain": "agents.occ-dev-test.oce.localhost"},
+		"gatewayRouting":        map[string]any{"enabled": true, "gatewayClassName": "eg", "private": map[string]any{"apiKeySecretName": "occ-private-gateway-key"}},
 		"repositoryCredentials": map[string]any{"enabled": true},
 	})
 	if err != nil {
@@ -495,16 +514,14 @@ func TestKeycloakSignInValuesEnableOIDCForTheRecoveryAdministrator(t *testing.T)
 			"clientIdKey":      "client-id",
 			"clientSecretKey":  "client-secret",
 			"displayName":      "Keycloak",
-			"egressCidrs":      []string{"10.43.0.42/32"},
 		},
 	}
 	if got := mustJSON(t, values["auth"]); string(got) != string(mustJSON(t, want)) {
 		t.Fatalf("auth = %s\nwant %s", got, mustJSON(t, want))
 	}
-	// The chart refuses OIDC beside native administration; a leftover shared
-	// cookie domain would not render either.
-	if got, _ := json.Marshal(values["agentNativeAdmin"]); string(got) != `{"enabled":false}` {
-		t.Fatalf("agentNativeAdmin = %s", got)
+	// OIDC preserves the existing native browser routing and shared session hosts.
+	if got := values["agentNativeAdmin"]; !reflect.DeepEqual(got, map[string]any{"domain": "agents.occ-dev-test.oce.localhost", "enabled": true}) {
+		t.Fatalf("agentNativeAdmin = %#v", got)
 	}
 	for _, key := range []string{"images", "gatewayRouting", "repositoryCredentials"} {
 		if values[key] == nil {
@@ -675,12 +692,13 @@ func TestKeycloakSignInRunsTheSecondPassAndAttachesAlice(t *testing.T) {
 `)
 	fakeEngine(t, "helm", `"upgrade --install openclaw-enterprise "*) while [ $# -gt 0 ]; do [ "$1" = -f ] && cp "$2" "`+record+`/helm-values.json"; shift; done; touch "`+record+`/upgraded" ;;
 `)
-	_, realm, err := readDevelopmentKeycloakFixtures(repositoryRoot(t))
+	repository := repositoryRoot(t)
+	_, realm, err := readDevelopmentKeycloakFixtures(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := &developmentState{Cluster: "occ-dev-test", PlatformNamespace: "oce-system", BrowserPort: port, directory: directory}
-	r := newRunner(Options{})
+	r := newRunner(Options{Repository: repository})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := r.signInDevelopmentKeycloak(ctx, state, developmentKeycloakSecrets{ClientSecret: "client-secret-value"}, realm, 20*time.Second); err != nil {
@@ -823,128 +841,101 @@ func TestKeycloakSignInRejectsUnownedOrInvalidService(t *testing.T) {
 			}
 			spec := service["spec"].(map[string]any)
 			spec["clusterIP"], spec["clusterIPs"] = address, []string{address}
-			if _, err := developmentKeycloakEgressCIDRs(mustJSON(t, service)); err == nil {
+			if err := validateDevelopmentKeycloakService(mustJSON(t, service)); err == nil {
 				t.Fatal("unsafe address accepted")
 			}
 		})
 	}
 }
 
-func TestKeycloakSecondPassRenderedPoliciesRestrictHTTPS(t *testing.T) {
+func TestKeycloakSecondPassUsesControlPlaneEgress(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
-		t.Skip("Helm is required to verify the complete rendered policy set")
+		t.Skip("Helm is required to verify the rendered policy set")
 	}
 	first := map[string]any{}
 	if err := json.Unmarshal(firstPassValues(t), &first); err != nil {
 		t.Fatal(err)
 	}
-	// The local profile does not enable repository credentials by default.
 	delete(first, "repositoryCredentials")
-	first["bootstrap"] = map[string]any{"adminEmail": developmentAdministratorEmail, "password": map[string]string{"claimName": "bootstrap-password"}}
+	first["bootstrap"] = map[string]any{"adminEmail": developmentAdministratorEmail, "credentials": map[string]string{"secretName": "bootstrap-credentials"}}
 	first["api"] = map[string]any{"clients": []any{map[string]any{"namespace": "oce-system", "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}}
 	first["images"] = map[string]string{"controller": "controller@" + profileTestDigest}
 	first["database"] = map[string]any{"cidrs": []string{"10.42.0.20/32"}}
+	first["channelEgress"] = map[string]any{"enabled": false}
 	first["cluster"] = map[string]any{"cidrs": []string{"172.30.42.3/32"}, "port": 6443}
 	second, err := developmentKeycloakSignInValues(mustJSON(t, first), "occ-dev-test", "user1", keycloakServiceJSON(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, broad := range []bool{false, true} {
-		var values map[string]any
-		if err := json.Unmarshal(second, &values); err != nil {
-			t.Fatal(err)
+	path := filepath.Join(t.TempDir(), "values.json")
+	if err := os.WriteFile(path, second, 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(helm, "template", "openclaw-enterprise", "deploy/helm/openclaw-enterprise", "--namespace", "oce-system", "-f", path)
+	command.Dir = repositoryRoot(t)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Helm render: %v\n%s", err, output)
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(output))
+	for {
+		var item map[string]any
+		err := decoder.Decode(&item)
+		if err == io.EOF {
+			t.Fatal("missing control-plane egress policy")
 		}
-		if broad {
-			delete(values["auth"].(map[string]any)["oidc"].(map[string]any), "egressCidrs")
-		}
-		path := filepath.Join(t.TempDir(), "values.json")
-		if err := os.WriteFile(path, mustJSON(t, values), 0600); err != nil {
-			t.Fatal(err)
-		}
-		command := exec.Command(helm, "template", "openclaw-enterprise", "deploy/helm/openclaw-enterprise", "--namespace", "oce-system", "-f", path)
-		command.Dir = repositoryRoot(t)
-		output, err := command.CombinedOutput()
 		if err != nil {
-			t.Fatalf("Helm render: %v\n%s", err, output)
+			t.Fatal(err)
 		}
-		decoder := yaml.NewDecoder(bytes.NewReader(output))
-		var policies []map[string]any
-		for {
-			var item map[string]any
-			err := decoder.Decode(&item)
-			if err == io.EOF {
-				break
+		if item["kind"] == "NetworkPolicy" && field(t, item, "metadata", "name") == "openclaw-enterprise-control-plane-egress" {
+			rules := field(t, item, "spec", "egress").([]any)
+			if len(rules) != 1 || len(rules[0].(map[string]any)) != 0 {
+				t.Fatalf("control-plane egress = %v", rules)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if item["kind"] == "NetworkPolicy" {
-				policies = append(policies, item)
-			}
-		}
-		// Include launcher policies too: a narrow additional policy cannot cancel
-		// a broad permission in another policy selected by the same API Pod.
-		for _, item := range developmentKeycloakManifests(developmentKeycloakInput{Cluster: "occ-dev-test", PlatformNamespace: "oce-system"}) {
-			var normalized map[string]any
-			if err := json.Unmarshal(mustJSON(t, item), &normalized); err != nil {
-				t.Fatal(err)
-			}
-			if normalized["kind"] == "NetworkPolicy" {
-				policies = append(policies, normalized)
-			}
-		}
-		cidrs := []string{}
-		postDNAT := false
-		for _, policy := range policies {
-			spec := policy["spec"].(map[string]any)
-			selector := spec["podSelector"].(map[string]any)
-			labels, _ := selector["matchLabels"].(map[string]any)
-			if component, ok := labels["app.kubernetes.io/component"]; ok && component != "api" {
-				continue
-			}
-			// Other component expressions in this profile include the API.
-			egress, _ := spec["egress"].([]any)
-			for _, raw := range egress {
-				rule := raw.(map[string]any)
-				ports, _ := rule["ports"].([]any)
-				if len(ports) == 0 {
-					t.Fatalf("unrestricted egress ports in %v", policy["metadata"])
-				}
-				for _, rawPort := range ports {
-					port := rawPort.(map[string]any)
-					number := fmt.Sprint(port["port"])
-					if number == "10443" && field(t, policy, "metadata", "name") == "openclaw-development-api-keycloak-egress" {
-						peers := rule["to"].([]any)
-						if len(peers) != 1 || field(t, peers[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "envoy-gateway-system" || field(t, peers[0], "podSelector", "matchLabels", "gateway.envoyproxy.io/owning-gateway-name") != "keycloak" || field(t, peers[0], "podSelector", "matchLabels", "gateway.envoyproxy.io/owning-gateway-namespace") != "occ-development-keycloak" {
-							t.Fatal("post-DNAT permission is not scoped to Keycloak")
-						}
-						postDNAT = true
-					}
-					if number != "443" {
-						continue
-					}
-					for _, rawPeer := range rule["to"].([]any) {
-						peer := rawPeer.(map[string]any)
-						block, ok := peer["ipBlock"].(map[string]any)
-						if !ok {
-							t.Fatalf("unscoped HTTPS peer in %v", policy["metadata"])
-						}
-						cidrs = append(cidrs, block["cidr"].(string))
-					}
-				}
-			}
-		}
-		if !postDNAT {
-			t.Fatal("missing selector-scoped post-DNAT policy")
-		}
-		slices.Sort(cidrs)
-		want := []string{"10.43.0.42/32"}
-		if broad {
-			want = []string{"0.0.0.0/0"}
-		}
-		if !slices.Equal(cidrs, want) {
-			t.Fatalf("complete rendered HTTPS destinations = %v; want %v (old broad rule=%t)", cidrs, want, broad)
+			return
 		}
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestVerifyDevelopmentKeycloakClientReportsEmptyAccessTokenClearly(t *testing.T) {
+	secrets := developmentKeycloakSecrets{AdminPassword: "admin", ClientSecret: "secret"}
+	t.Run("empty access token does not format nil", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})}
+		err := verifyDevelopmentKeycloakClient(context.Background(), client, "occ-dev-test", secrets, "https://console.example/cb")
+		if err == nil {
+			t.Fatal("expected error for empty access_token")
+		}
+		if strings.Contains(err.Error(), "<nil>") {
+			t.Fatalf("error formatted <nil>: %v", err)
+		}
+		if !strings.Contains(err.Error(), "empty access token") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	t.Run("HTTP failure is wrapped", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Body:       io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})}
+		err := verifyDevelopmentKeycloakClient(context.Background(), client, "occ-dev-test", secrets, "https://console.example/cb")
+		if err == nil || !strings.Contains(err.Error(), "Keycloak administrator sign-in failed:") || !strings.Contains(err.Error(), "HTTP 401") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 }

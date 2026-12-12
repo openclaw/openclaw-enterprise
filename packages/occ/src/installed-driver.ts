@@ -1,19 +1,18 @@
+import type { NamespaceLifecycleHooks } from "@openclaw-enterprise/contracts";
 import { createHash } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type {
   ComputeLifecycleHooks,
-  CredentialProxyDriver,
   Driver,
   DriverByCapability,
   DriverCapability,
   DriverRegistration,
   DriverRegistrationRef,
-  ProxyPlan,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
 import {
   capability,
+  validNamespaceLifecycleHooks,
   driverHasCapabilityContract,
   driverHasValidLifecycleHooks,
 } from "./driver-contract.ts";
@@ -24,6 +23,7 @@ export class InstalledDriver {
   readonly ref: DriverRegistrationRef;
   readonly capabilities: readonly DriverCapability[];
   readonly lifecycleDriver: Driver | undefined;
+  readonly namespaceLifecycleHooks: NamespaceLifecycleHooks | undefined;
   readonly #views = new Map<DriverCapability, { id: string; driver: Driver }>();
   readonly #close: (() => void | Promise<void>) | undefined;
   #closing: Promise<void> | undefined;
@@ -56,6 +56,7 @@ export class InstalledDriver {
         driver.id !== (capabilityIds[key] ?? id) ||
         driver.implementation !== implementation ||
         driver.computeLifecycleHooks !== undefined ||
+        driver.namespaceLifecycleHooks !== undefined ||
         !driverHasCapabilityContract(driver)
       ) {
         throw new DriverSelectionError(
@@ -77,6 +78,15 @@ export class InstalledDriver {
       }
       this.lifecycleDriver = Object.freeze(lifecycle);
     }
+    if (
+      registration.namespaceLifecycleHooks !== undefined &&
+      !validNamespaceLifecycleHooks(registration.namespaceLifecycleHooks)
+    ) {
+      throw new DriverSelectionError(
+        "A Driver registration has invalid Namespace lifecycle hooks.",
+      );
+    }
+    this.namespaceLifecycleHooks = registration.namespaceLifecycleHooks;
     this.#close = registration.close?.bind(registration);
     Object.freeze(this);
   }
@@ -96,27 +106,6 @@ export class InstalledDriver {
       );
     }
     return view.driver as DriverByCapability[K];
-  }
-
-  /** Admission needs both operational views; release still requires the observed recipient. */
-  requireRepositoryGitTransport(): NonNullable<CredentialProxyDriver["bindRepositoryGit"]> {
-    const sandbox = this.require("sandbox");
-    const proxy = this.require("credential_proxy");
-    if (!sandbox.repositoryAccess || typeof proxy.bindRepositoryGit !== "function") {
-      throw new DriverSelectionError(
-        "Protected repository Git requires the selected Driver's Sandbox access and Credential Proxy transport.",
-      );
-    }
-    return proxy.bindRepositoryGit.bind(proxy);
-  }
-
-  /** Match the exact registered owner and configured capability identities. */
-  ownsProxyPlan(plan: ProxyPlan): boolean {
-    return (
-      this.require("sandbox").id === plan.sandboxDriverId &&
-      this.require("credential_proxy").id === plan.egressDriverId &&
-      isDeepStrictEqual(plan.driver, this.ref)
-    );
   }
 
   close(): Promise<void> {

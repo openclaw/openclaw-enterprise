@@ -8,6 +8,7 @@ import type {
   AgentRevision,
   ConfigurationValidationOptions,
   HarnessAuthSnapshot,
+  PlannedModelAuth,
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
   RevisionHarnessDescriptor,
@@ -587,7 +588,6 @@ export class SshComputeDriver implements ComputeDriver {
     try {
       await this.execute(this.host(namespace), { operation: "ensure-namespace", namespace });
       this.bindNamespace(namespace);
-      await this.lifecycle.afterNamespacePrepared(namespace);
       return { ...result, namespaceReady: true };
     } catch (error) {
       return { ...result, failure: failure(error) };
@@ -599,7 +599,6 @@ export class SshComputeDriver implements ComputeDriver {
     const result = { namespaceId: namespace.id, namespaceDeleted: false };
     try {
       const host = this.host(namespace);
-      await this.lifecycle.beforeNamespaceDelete(namespace);
       await this.execute(host, { operation: "delete-namespace", namespace });
       this.namespaces.delete(namespace.id);
       for (const [id, binding] of this.agents) {
@@ -664,7 +663,7 @@ export class SshComputeDriver implements ComputeDriver {
 
   validateHarnessAuth(
     harness: RevisionHarnessDescriptor,
-    auth: HarnessAuthSnapshot,
+    auth: HarnessAuthSnapshot | PlannedModelAuth,
     _configuration?: OpenClawConfigurationDocument,
     secretBindings?: SecretBindings | null,
   ): void {
@@ -679,7 +678,10 @@ export class SshComputeDriver implements ComputeDriver {
       throw new ConfigurationFailure("SSH Compute requires operator-managed runtime credentials.");
     }
     // An Agent setting the caller owns: Agent save and deployment answer 400.
-    requireHarnessAuthMethod(SSH_HARNESS_AUTH_METHODS, auth.method);
+    requireHarnessAuthMethod(
+      SSH_HARNESS_AUTH_METHODS,
+      auth.method === "planned" ? "credential_source" : auth.method,
+    );
     if (Object.keys(auth).length !== 1) {
       throw new ConfigurationFailure("SSH Compute requires operator-managed runtime credentials.");
     }
@@ -790,7 +792,7 @@ export class SshComputeDriver implements ComputeDriver {
     }
     sshGatewayConfigurationDocument(revision.configuration);
     if (
-      (context?.secretEnvironment.length ?? 0) > 0 ||
+      context?.gatewayStartupCredentials !== undefined ||
       Object.keys(revision.secretBindings ?? {}).length > 0
     ) {
       throw new ConfigurationFailure(
