@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
 
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
-import type { AgentRevision, ComputeRevisionContext } from "../../packages/contracts/src/index.ts";
+import type { AgentRevision } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   admitRevisionHarness,
-  authContext,
+  authContext as computeAuthContext,
+  embeddedAuth,
   digest,
   labelSelectorLabels,
   options,
@@ -47,25 +49,21 @@ type ObservedResource = {
   type?: string;
 };
 
-function computeAuthContext(revision: AgentRevision): ComputeRevisionContext {
-  return { ...authContext(revision), secretEnvironment: [] };
-}
-
 export async function checkGatewayRolloutReadiness() {
   const driver = new KubernetesComputeDriver(options());
   const namespace = { name: kubernetesNamespaceName(tenant.id), plane: "execution" } as const;
   const ownership = { namespaceId: tenant.id, agentId: "agent-rollout" };
   const name = `gateway-${digest(ownership.agentId)}`;
-  const deployment = driver["deployment"](
+  const deployment = driver["deployment"]({
     name,
     ownership,
     namespace,
-    options().images.gateway,
-    name,
-    "gateway",
-    {},
-    "info",
-  );
+    images: { runtime: options().images.gateway, workspaceSetup: options().images.gateway },
+    serviceAccountName: name,
+    role: "gateway",
+    environment: {},
+    loggingLevel: "info",
+  });
   deployment.metadata.generation = 2;
   const status = {
     observedGeneration: 2,
@@ -101,7 +99,7 @@ export async function checkGatewayRolloutReadiness() {
   assert.equal(await driver["gatewayReady"](ownership, name, namespace), true);
 }
 
-export async function checkCandidateGatewayReplacement() {
+export async function checkCandidateGatewayReplacement(t: TestContext) {
   let setupCalls = 0;
   let connected = false;
   const driver = new KubernetesComputeDriver(
@@ -187,16 +185,6 @@ export async function checkCandidateGatewayReplacement() {
       "app-server-token": Buffer.from("test-transport").toString("base64"),
     },
   });
-  save({
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "occ-model-key",
-      namespace: gatewayNamespace,
-      uid: "model-secret-uid",
-    },
-    data: { value: Buffer.from("fixture-model-key").toString("base64") },
-  });
   for (const target of [
     { name: namespace, plane: "execution" },
     { name: kubernetesNamespaceName(tenant.id), plane: "control" },
@@ -205,20 +193,20 @@ export async function checkCandidateGatewayReplacement() {
       save(policy);
     }
   }
-  const predecessor = driver["deployment"](
-    gatewayName,
-    gatewayOwnership,
-    { name: gatewayNamespace, plane: "control" },
-    options().images.gateway,
-    gatewayName,
-    "gateway",
-    {},
-    "info",
-    driver["gatewayConfiguration"](oldRevision, "previous-node", {
+  const predecessor = driver["deployment"]({
+    name: gatewayName,
+    ownership: gatewayOwnership,
+    namespace: { name: gatewayNamespace, plane: "control" },
+    images: { runtime: options().images.gateway, workspaceSetup: options().images.gateway },
+    serviceAccountName: gatewayName,
+    role: "gateway",
+    environment: {},
+    loggingLevel: "info",
+    configuration: driver["gatewayConfiguration"](oldRevision, "previous-node", {
       name: namespace,
       plane: "execution",
     }),
-  );
+  });
   assert.ok(predecessor.metadata.annotations);
   predecessor.metadata.annotations["openclaw.dev/agent-revision"] = String(oldRevision.revision);
   predecessor.metadata.annotations["openclaw.dev/agent-revision-id"] = oldRevision.id;
@@ -336,12 +324,24 @@ export async function checkCandidateGatewayReplacement() {
           assert.ok(kind);
           return read(kind, metadata.name, metadata.namespace);
         },
+        async create(object: Parameters<ObjectApi["create"]>[0]) {
+          return this.patch(object);
+        },
+        async delete({ kind, metadata }: Parameters<ObjectApi["delete"]>[0]) {
+          assert.ok(kind && metadata?.name);
+          objects.delete(key(kind, metadata.name, metadata.namespace));
+        },
         async patch(object: Parameters<ObjectApi["patch"]>[0]) {
           assert.ok(object.kind && object.metadata?.name);
           save({
             ...object,
             kind: object.kind,
-            metadata: { ...object.metadata, name: object.metadata.name },
+            metadata: {
+              ...object.metadata,
+              name: object.metadata.name,
+              uid: `${object.kind}-${object.metadata.name}-uid`,
+              resourceVersion: "1",
+            },
           });
           return object;
         },
@@ -369,6 +369,13 @@ export async function checkCandidateGatewayReplacement() {
   });
 
   const prepare = () => driver.prepareRevision(replacement, computeAuthContext(replacement));
+  const readGateway = () => read("Deployment", gatewayName, gatewayNamespace);
+  const gatewayPod = (gateway: ObservedResource) => {
+    const pod = asRecord(asRecord(asRecord(gateway.spec)?.template)?.spec);
+    assert.ok(pod && Array.isArray(pod.volumes));
+    const volumes: unknown[] = pod.volumes;
+    return { pod, volumes };
+  };
   const markReady = (name: string) => {
     const target = name === gatewayName ? gatewayNamespace : namespace;
     const object = read("Deployment", name, target);
@@ -381,6 +388,47 @@ export async function checkCandidateGatewayReplacement() {
     save(object);
   };
 
+  await t.test("scaled predecessor waits and an unconfigured predecessor is refused", async () => {
+    const original = readGateway();
+    const scaled = readGateway();
+    scaled.spec = { ...scaled.spec, replicas: 2 };
+    save(scaled);
+    try {
+      const { volumes } = gatewayPod(scaled);
+      const configurationVolumeIndex = volumes.findIndex(
+        (volume) => asRecord(volume)?.name === "openclaw-configuration",
+      );
+      assert.ok(configurationVolumeIndex >= 0);
+      const configMap = asRecord(asRecord(volumes[configurationVolumeIndex])?.configMap);
+      assert.ok(configMap && typeof configMap.name === "string");
+
+      // An external scale must defer candidate workloads for an owned, ConfigMap-backed Gateway.
+      assert.equal((await prepare()).ready, false);
+      assert.equal(objects.has(key("Deployment", agentName)), false);
+      assert.equal(candidateGatewayStarted, false);
+      assert.deepEqual(readGateway(), scaled);
+
+      // Keep the mount valid while giving the predecessor a source the Driver must refuse.
+      volumes[configurationVolumeIndex] = { name: "openclaw-configuration", emptyDir: {} };
+      save(scaled);
+      await assert.rejects(prepare, (error: unknown) => {
+        assert.deepEqual(driver.describePrepareRevisionFailure(error), {
+          code: "KUBERNETES_OWNERSHIP_CONFLICT",
+          stage: "prepare_revision",
+          errorClass: "OwnershipFailure",
+          message: `Refusing unconfigured Agent gateway ${gatewayName}.`,
+        });
+        return true;
+      });
+      assert.equal(objects.has(key("Deployment", agentName)), false);
+      assert.equal(candidateGatewayStarted, false);
+      assert.deepEqual(readGateway(), scaled);
+    } finally {
+      save(original);
+    }
+  });
+
+  // Restoring one replica allows the original candidate preparation to proceed.
   assert.equal((await prepare()).ready, false);
   assert.equal(candidateGatewayStarted, false);
   assert.equal(setupCalls, 1);
@@ -424,6 +472,31 @@ export async function checkCandidateGatewayReplacement() {
   connected = true;
   assert.equal((await prepare()).ready, true);
   assert.equal(setupCalls, 1);
+
+  await t.test("current revision refuses a different configuration mount", async () => {
+    const original = readGateway();
+    const changed = readGateway();
+    const { volumes } = gatewayPod(changed);
+    const volume = volumes.find((entry) => asRecord(entry)?.name === "openclaw-configuration");
+    const configMap = asRecord(asRecord(volume)?.configMap);
+    assert.ok(configMap && typeof configMap.name === "string");
+    configMap.name = `${configMap.name}-other`;
+    save(changed);
+    try {
+      await assert.rejects(prepare, (error: unknown) => {
+        assert.deepEqual(driver.describePrepareRevisionFailure(error), {
+          code: "KUBERNETES_CONFIGURATION_INVALID",
+          stage: "prepare_revision",
+          errorClass: "ConfigurationFailure",
+          message: "Immutable AgentRevision gateway configuration cannot change.",
+        });
+        return true;
+      });
+      assert.deepEqual(readGateway(), changed);
+    } finally {
+      save(original);
+    }
+  });
 }
 
 export async function checkDedicatedHarnessServiceCutover() {
@@ -610,6 +683,7 @@ export async function checkSurvivingDedicatedPredecessor(
   const successor: AgentRevision = {
     ...revision,
     id: "embedded-mode-successor",
+    harnessAuth: embeddedAuth,
     revision: revision.revision + 1,
     harness: {
       id: "openclaw",
@@ -653,7 +727,7 @@ export async function checkSurvivingDedicatedPredecessor(
     };
   }
   const projectionKey = (selected: AgentRevision) =>
-    `Secret:${namespace}:harness-secrets-${suffix}-${digest(selected.id)}`;
+    `Secret:${namespace}:${selected.harness.mode === "embedded" ? "gateway" : "harness"}-secrets-${suffix}-${digest(selected.id)}`;
   const predecessorProjection = structuredClone(objects.get(projectionKey(revision)));
   assert.ok(predecessorProjection);
   await driver.prepareRevision(successor, computeAuthContext(successor));
@@ -685,9 +759,6 @@ export async function checkOtherModeRuntimeRetirement(
 ) {
   const { driver, revision, namespace, objects } = workspaceSetupFixture(embedded);
   const successorId = "successor-revision";
-  const control = kubernetesNamespaceName(revision.namespaceId);
-  const oldTarget = embedded ? namespace : control;
-  const nextTarget = embedded ? control : namespace;
   const suffix = digest(revision.agentId);
   const gatewayName = `gateway-${suffix}`;
   const agentName = `agent-${suffix}`;
@@ -699,8 +770,15 @@ export async function checkOtherModeRuntimeRetirement(
     revisionId?: string,
     principal = false,
   ) => {
+    const versions = {
+      Deployment: "apps/v1",
+      HTTPRoute: "gateway.networking.k8s.io/v1",
+      Service: "v1",
+      ServiceAccount: "v1",
+      NetworkPolicy: "networking.k8s.io/v1",
+    };
     const resource = driver["manifest"](
-      kind === "Deployment" ? "apps/v1" : "v1",
+      versions[kind],
       kind,
       name,
       {
@@ -719,10 +797,10 @@ export async function checkOtherModeRuntimeRetirement(
     objects.set(`${kind}:${target}:${name}`, resource);
     return resource;
   };
-  save("Deployment", gatewayName, oldTarget, revision.id);
-  save("Service", gatewayName, oldTarget);
-  save("ServiceAccount", gatewayName, oldTarget);
-  save(surviving, gatewayName, nextTarget, successorId);
+  save("Deployment", gatewayName, namespace, revision.id);
+  save("Service", gatewayName, namespace);
+  save("ServiceAccount", gatewayName, namespace);
+  save(surviving, gatewayName, namespace, successorId);
   save("Service", agentName, namespace, undefined, true);
   save("ServiceAccount", agentName, namespace, undefined, true);
   for (const name of [
@@ -738,37 +816,16 @@ export async function checkOtherModeRuntimeRetirement(
     "allow-gateway-channels",
     "allow-plugin-status-gateway",
   ]) {
-    save("NetworkPolicy", `${name}-${suffix}`, oldTarget);
+    save("NetworkPolicy", `${name}-${suffix}`, namespace);
   }
-  const preserved = new Map(
-    [...objects]
-      .filter(
-        ([key]) =>
-          key === `${surviving}:${nextTarget}:${gatewayName}` ||
-          key === `Service:${namespace}:${agentName}` ||
-          key === `ServiceAccount:${namespace}:${agentName}` ||
-          key.startsWith(`NetworkPolicy:${namespace}:allow-agent-`) ||
-          key === `NetworkPolicy:${namespace}:allow-plugin-status-proxy-${suffix}` ||
-          key === `NetworkPolicy:${namespace}:allow-plugin-status-agent-${suffix}`,
-      )
-      .map(([key, value]) => [key, structuredClone(value)]),
-  );
+  // Both modes share this namespace. Even when only a newer route survives
+  // cutover, it still needs the shared Service, identity and ingress policies.
+  // Retire the old Deployment if it remains, without touching its successor.
+  const expected = structuredClone(objects);
+  if (surviving === "HTTPRoute") {
+    expected.delete(`Deployment:${namespace}:${gatewayName}`);
+  }
   await driver.retireRevision(revision);
   await driver.retireRevision(revision);
-  for (const [key, value] of preserved) {
-    assert.deepEqual(objects.get(key), value, key);
-  }
-  for (const kind of ["Deployment", "Service", "ServiceAccount"]) {
-    assert.equal(objects.has(`${kind}:${oldTarget}:${gatewayName}`), surviving === "Deployment");
-  }
-  for (const name of [
-    "allow-gateway-agent",
-    "allow-gateway-channels",
-    "allow-plugin-status-gateway",
-  ]) {
-    assert.equal(
-      objects.has(`NetworkPolicy:${oldTarget}:${name}-${suffix}`),
-      surviving === "Deployment",
-    );
-  }
+  assert.deepEqual(objects, expected);
 }

@@ -249,8 +249,17 @@ export function renderInstallationConfigurations(context: ConfigurationContext) 
                 element(
                   "span",
                   { className: "driver-configuration-id" },
-                  `${descriptor.driverId} · ${descriptor.key}`,
+                  `${descriptor.configuredDriverId ?? descriptor.driverId} · ${descriptor.key}`,
                 ),
+                ...(descriptor.configuredDriverId === undefined
+                  ? []
+                  : [
+                      element(
+                        "span",
+                        { className: "driver-configuration-id" },
+                        `Revision Driver ID: ${descriptor.driverId}`,
+                      ),
+                    ]),
                 element(
                   "span",
                   { className: "driver-configuration-id" },

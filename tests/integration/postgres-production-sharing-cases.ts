@@ -8,11 +8,24 @@ import type { ProductionConfig } from "../../apps/controller/src/composition/pro
 import type { Permission } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
-import { composeProduction } from "../helpers/password-hasher.mjs";
-import { waitForLockWaiter } from "../helpers/postgres-lock-waits.mjs";
-import { waitFor } from "../helpers/wait-for.mjs";
-import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { importedPluginPackage } from "../helpers/imported-plugin-package.ts";
+import { composeProduction } from "../helpers/password-hasher.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { waitFor } from "../helpers/wait-for.ts";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
+
+async function sharingAudit(state: PostgresPlatformState, id: string | undefined) {
+  assert.ok(id);
+  return waitFor("sharing decision for this request", async () => {
+    const events = (await state.transact((unit) => unit.audit.list())).filter(
+      (event) => event.requestId === id,
+    );
+    return events.some(({ kind }) => kind === "mutation" || kind === "authorization_denial")
+      ? events
+      : undefined;
+  });
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -75,7 +88,7 @@ type SharingFixture = {
     password: string;
   }) => Promise<Session>;
   productionDrivers: () => Promise<ProductionConfig["drivers"]>;
-  apiLog: { logger: ProductionConfig["logger"] };
+  apiLog: { logger: NonNullable<ProductionConfig["logger"]> };
   databaseUrl: string;
   authSecret: string;
   authBaseURL: string;
@@ -344,9 +357,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         [namespaceId, recipient.principalId, agentId],
       );
       assert.equal(persisted.rowCount, 0, "a denied assigning session must leave no grant");
-      const events = (
-        await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-      ).filter((event) => event.requestId === requestId);
+      const events = await sharingAudit(new PostgresPlatformState(pool), requestId);
       assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
       assert.equal(
         events.some(({ kind }) => kind === "mutation"),
@@ -393,7 +404,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         );
         await blocker.query("SELECT id FROM occ.namespaces WHERE id=$1 FOR UPDATE", [namespaceId]);
         pendingGrant = request("POST", `${policyPath}/access-bindings`, grant, assigning);
-        const protectedPid: unknown = await waitForLockWaiter(
+        const protectedPid = await waitForLockWaiter(
           pool,
           pid,
           "the protected sharing write waiting for the Namespace",
@@ -420,9 +431,10 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
           [recordId(committed.data)],
         );
         assert.equal(committedRows.rowCount, 1);
-        const committedEvents = (
-          await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-        ).filter((event) => event.requestId === policyRequestId);
+        const committedEvents = await sharingAudit(
+          new PostgresPlatformState(pool),
+          policyRequestId,
+        );
         assert.ok(committedEvents.some(({ kind }) => kind === "mutation"));
         t.diagnostic(
           JSON.stringify({
@@ -517,8 +529,13 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         });
         // Arm only after the IAM unit holds the session and waits for its
         // Namespace, so authentication's earlier transactions are unaffected.
-        await waitForLockWaiter(pool, pid, "the policy transaction waiting for its Namespace");
-        proxy.arm({ pauseCommit: true });
+        const backendPid = await waitForLockWaiter(
+          pool,
+          pid,
+          "the policy transaction waiting for its Namespace",
+        );
+        // Background observations can also commit through this proxy.
+        proxy.arm({ pauseCommit: true, backendPid });
         await blocker.query("COMMIT");
         released = true;
         await waitFor("COMMIT paused after the client's expiry checks", () =>
@@ -551,9 +568,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         );
         assert.equal(persisted.rowCount, 0, "server commit rejection must roll back the grant");
         assert.ok(requestId);
-        const events = (
-          await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-        ).filter((event) => event.requestId === requestId);
+        const events = await sharingAudit(new PostgresPlatformState(pool), requestId);
         assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
         assert.equal(
           events.some(({ kind }) => kind === "mutation"),
@@ -625,9 +640,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         [namespaceId, recipient.principalId, agentId],
       );
       assert.equal(persisted.rowCount, 0, "expiry must roll back the grant, not just its response");
-      const events = (
-        await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-      ).filter((event) => event.requestId === policyRequestId);
+      const events = await sharingAudit(new PostgresPlatformState(pool), policyRequestId);
       assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
       assert.equal(
         events.some(({ kind }) => kind === "mutation"),
@@ -684,7 +697,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
     ];
     // Use the same configuration application that production startup calls, on
     // another controller and transaction. Its Group binding stays unchanged;
-    // only the configured Role's supported read permissions change.
+    // only the configured Role's permissions change.
     const configurationController = (permissions: readonly Permission[]) => {
       const configurationState = new PostgresPlatformState(pool);
       const iam = new NativeIAMDriver(configurationState, { id: `configuration-${randomUUID()}` });
@@ -782,6 +795,62 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         configuredBindings.rows,
       );
     };
+    await t.test(
+      "plugin publication holds its configured Namespace grant through COMMIT",
+      async (t) => {
+        await configurationController([
+          ...granted,
+          { action: "publish_plugins", resourceKind: "namespace" },
+        ]).controller.applyIAMConfiguration();
+        const path = `/namespaces/${namespaceId}/plugin-releases`;
+        const archiveBase64 = await importedPluginPackage(t, "configured-publisher");
+        const preview = await request("POST", `${path}/preview`, { archiveBase64 }, assigning);
+        assert.equal(preview.status, 200);
+        const { digest, archiveSha256 } = record(preview.data);
+        const publication = { archiveBase64, digest, archiveSha256 };
+
+        // Pause publication at the Namespace row. Its authorized transaction must
+        // hold the configuration writer until the release and its audit commit.
+        const blocker = await pool.connect();
+        let publishing: ReturnType<Request> | undefined;
+        let withdrawing: Promise<void> | undefined;
+        try {
+          await blocker.query("BEGIN");
+          const locked = await blocker.query<Record<string, unknown>>(
+            "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id=$1 FOR UPDATE",
+            [namespaceId],
+          );
+          publishing = request("POST", path, publication, assigning);
+          const publisherPid = integer(
+            await waitForLockWaiter(
+              pool,
+              integer(row(locked).pid),
+              "publication waiting for its Namespace",
+            ),
+          );
+          withdrawing = grantConfiguration.controller.applyIAMConfiguration();
+          await Promise.race([
+            waitForLockWaiter(pool, publisherPid, "configuration waiting for publication", {
+              queryLike: "SELECT pg_advisory_xact_lock(%",
+            }),
+            withdrawing.then(() =>
+              assert.fail("configuration changed while publication held authority"),
+            ),
+          ]);
+        } finally {
+          await blocker.query("ROLLBACK");
+          blocker.release();
+          await Promise.allSettled([publishing, withdrawing]);
+        }
+        assert.ok(publishing);
+        const published = await publishing;
+        assert.equal(published.status, 200);
+        assert.equal(record(published.data).digest, digest);
+        await withdrawing;
+        assert.equal((await request("POST", path, publication, assigning)).status, 403);
+      },
+    );
+
     type MutationKind =
       "create Role" | "delete Role" | "create AccessBinding" | "delete AccessBinding";
     const prepareMutation = async (kind: MutationKind) => {
@@ -908,9 +977,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
                 before,
                 "revocation-first denial leaves policy unchanged",
               );
-              const events = (await state.transact((unit) => unit.audit.list())).filter(
-                (event) => event.requestId === requestId,
-              );
+              const events = await sharingAudit(state, requestId);
               assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
               assert.equal(
                 events.some(({ kind }) => kind === "mutation"),
@@ -953,9 +1020,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
               assert.equal(committed.status, mutation.expectedStatus);
               await pendingConfiguration;
               assert.equal((await mutation.observe()).rowCount, mutation.expectedRows);
-              const events = (await state.transact((unit) => unit.audit.list())).filter(
-                (event) => event.requestId === requestId,
-              );
+              const events = await sharingAudit(state, requestId);
               assert.equal(events.filter(({ kind }) => kind === "mutation").length, 1);
               assert.equal(
                 events.some(({ kind }) => kind === "authorization_denial"),

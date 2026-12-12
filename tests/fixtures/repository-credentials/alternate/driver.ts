@@ -32,7 +32,7 @@ export type AlternateDriverEvent =
     }
   | { kind: "retire" | "finalize" | "authentication"; sessionId: string };
 
-type AlternateDriverObservation =
+export type AlternateDriverObservation =
   | { kind: "capture" | "settlement-started" | "settlement-completed"; attemptId: string }
   | { kind: "plan"; method: string };
 
@@ -46,6 +46,7 @@ export type AlternateDriverOptions = {
   lifetimeMs: number;
   operationMs: number;
   controls: {
+    replacement?: RepositoryBackend["replacement"];
     beforeSend?: () => void | Promise<void>;
     lateCapture?: Promise<void>;
     waitForAcquisitionAbort?: boolean;
@@ -94,7 +95,7 @@ export function createAlternateDriver({
   }
   const driver: RepositoryBackend = {
     binding,
-    replacement: "drain-before",
+    replacement: controls.replacement ?? "drain-before",
     cleanup: "revocable",
     async acquire(attempt, previous, minimumValidityMs) {
       custody.assertAttempt(attempt, "acquire");
@@ -127,7 +128,7 @@ export function createAlternateDriver({
           previous: previous !== undefined,
         });
         const capture = () => {
-          if (current) {
+          if (current && controls.replacement !== "overlap") {
             accepted.delete(handles.get(current)!.digest);
           }
           const bytes = randomBytes(24).toString("hex");

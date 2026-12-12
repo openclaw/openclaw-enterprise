@@ -1,36 +1,35 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.mjs";
-import { waitFor } from "./wait-for.mjs";
+import { waitFor } from "./wait-for.ts";
 
 const databaseUrl = process.env.OCC_TEST_DATABASE_URL;
 const requiresPostgres = {
   skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to run real PostgreSQL integration tests.",
 };
 
-async function setup(context) {
+async function setup(context, { sandboxDriver } = {}) {
   const [
     { Pool },
     { createControllerWorker },
     { createDevelopmentComputeDriver },
     { createAuthPrincipalSeed, NativeIAMDriver },
     { PRODUCTION_HARNESS_DESCRIPTOR },
-    { PostgresPlatformState },
+    { PostgresPlatformState, OpenClawController },
     { createTestConfigurationDriver },
     { createInstallationDriverConfiguration },
     { createTestSecretDriver },
-    { createDevelopmentIAMState },
+    { authorizedPrincipal, createDevelopmentIAMState },
   ] = await Promise.all([
     import("pg"),
     import("../../apps/controller/src/worker.ts"),
-    import("../helpers/development.mjs"),
+    import("../helpers/development.ts"),
     import("../../packages/iam/src/index.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
-    import("../../packages/occ/src/state/postgres-state.ts"),
+    import("../../packages/occ/src/index.ts"),
     import("../helpers/configuration-driver.ts"),
-    import("../helpers/installation-driver-configuration.mjs"),
-    import("../helpers/secret-driver.mjs"),
-    import("../helpers/development-iam-state.mjs"),
+    import("../helpers/installation-driver-configuration.ts"),
+    import("../helpers/secret-driver.ts"),
+    import("../helpers/development-iam-state.ts"),
   ]);
 
   const observerPool = new Pool({ connectionString: databaseUrl, max: 8 });
@@ -68,36 +67,19 @@ async function setup(context) {
     await state.transact((unit) => unit.installations.createInstallation(installation));
   }
 
-  const iam = await state.loadNativeIAMState();
-  const deployRoles = new Set(
-    iam.roles
-      .filter(({ permissions }) =>
-        [
-          ["deploy", "agent"],
-          ["read", "configuration"],
-          ["operate", "secret"],
-        ].every(([action, resourceKind]) =>
-          permissions.some(
-            (permission) =>
-              permission.action === action && permission.resourceKind === resourceKind,
-          ),
-        ),
-      )
-      .map(({ id }) => id),
-  );
-  const actor = iam.identities.find(
-    ({ id, kind }) =>
-      kind === "principal" &&
-      iam.bindings.some(
-        (binding) =>
-          binding.subjectKind === "identity" &&
-          binding.subjectId === id &&
-          binding.namespaceId === undefined &&
-          binding.resourceKind === undefined &&
-          deployRoles.has(binding.roleId),
-      ),
-  );
+  const actor = authorizedPrincipal(await state.loadNativeIAMState(), [
+    ["deploy", "agent"],
+    ["read", "configuration"],
+  ]);
   assert.ok(actor, "persisted IAM must contain an unrestricted Agent-deploy Principal");
+  // This fixture performs trusted initialization before a worker, which never seeds itself.
+  if (
+    (await state.read((view) => view.installations.getSandboxNetworkPolicyCeiling())) === undefined
+  ) {
+    await new OpenClawController(installation, { state }).initializeSandboxNetworkPolicyCeiling(
+      actor.id,
+    );
+  }
 
   const namespace = {
     id: `ns_${randomUUID()}`,
@@ -108,30 +90,15 @@ async function setup(context) {
   await state.transact((unit) => unit.namespaces.createNamespace(namespace));
   const compute = createDevelopmentComputeDriver();
   const configuration = createInstallationDriverConfiguration();
+  if (sandboxDriver) {
+    configuration.drivers.sandbox = { id: sandboxDriver.id };
+  }
   const secretDriver = createTestSecretDriver({ id: configuration.drivers.secret.id });
 
   async function agent() {
     const id = `agt_${randomUUID()}`;
     const configurationId = `cfg_${randomUUID()}`;
-    const secret = {
-      id: `sec_${randomUUID()}`,
-      namespaceId: namespace.id,
-      name: `model-key-${randomUUID()}`,
-    };
-    // Worker lifecycle proof uses a real persisted source and independent Agent
-    // grant; the passive Secret backend owns only synthetic fixture values.
-    const backendRef = await secretDriver.create(secret, "singleton-worker-fixture-key");
-    const harnessAuth = {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: secret.id },
-    };
-    const owner = await state.transact(async (unit) => {
-      await unit.secrets.createSecret({
-        ...secret,
-        driverId: secretDriver.id,
-        backendRef,
-        createdAt: new Date().toISOString(),
-      });
+    return state.transact(async (unit) => {
       await unit.configurations.createConfiguration({
         id: configurationId,
         namespaceId: namespace.id,
@@ -145,14 +112,12 @@ async function setup(context) {
         name: `singleton-runtime-${randomUUID()}`,
         configurationId,
         backendId: null,
-        harnessAuth,
+        harnessAuth: { method: "runtime" },
         executionMode: "dedicated",
         servicePrincipalId: `service-agent-${id}`,
         createdAt: new Date().toISOString(),
       });
     });
-    await grantAgentSecretOperate(observerPool, owner, secret.id);
-    return owner;
   }
 
   async function revision(owner, number) {
@@ -160,6 +125,7 @@ async function setup(context) {
       id: `rev_${randomUUID()}`,
       namespaceId: namespace.id,
       agentId: owner.id,
+      development: true,
       revision: number,
       gatewayManagedMode: owner.gatewayManagedMode,
       configuration: { revision: String(number) },
@@ -174,8 +140,9 @@ async function setup(context) {
         configuration: {},
       },
       compute: { id: compute.id, implementation: compute.implementation },
+      ...(sandboxDriver && { sandboxDriverId: sandboxDriver.id }),
       executionAdmission: { version: 2, mode: "unprotected" },
-      harnessAuth: { ...owner.harnessAuth, secretDriverId: secretDriver.id },
+      harnessAuth: owner.harnessAuth,
       servicePrincipalId: owner.servicePrincipalId,
       createdAt: new Date().toISOString(),
     };
@@ -235,6 +202,7 @@ async function setup(context) {
       drivers: {
         installation: configuration,
         computeDriver,
+        ...(sandboxDriver && { sandboxDriver }),
         configurationDriver: createTestConfigurationDriver({
           id: configuration.drivers.configuration.id,
         }),

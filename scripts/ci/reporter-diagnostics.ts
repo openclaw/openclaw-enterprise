@@ -1,4 +1,108 @@
+import { types } from "node:util";
+
+import type { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
 import { skipperOperationDiagnostic } from "./skipper-release.ts";
+import { isRecord } from "./records.ts";
+
+// Error stacks can be lazy accessors, and direct callers can supply proxies.
+export function ownFailureData(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== "object" || types.isProxy(value)) {
+    return undefined;
+  }
+  return Object.getOwnPropertyDescriptor(value, key)?.value;
+}
+
+function isCoordinate(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 1_000_000;
+}
+
+export function projectCauseLocation(value: unknown) {
+  const line = ownFailureData(value, "line");
+  const column = ownFailureData(value, "column");
+  return isCoordinate(line) && isCoordinate(column) ? { line, column } : undefined;
+}
+
+const depthLimit = 8;
+const nodeLimit = 32;
+type Step = "cause" | number;
+type NestedLocation = { path: Step[]; line?: number; column?: number };
+
+function arrayLength(value: unknown) {
+  if (types.isProxy(value) || !Array.isArray(value)) {
+    return 0;
+  }
+  return value.length;
+}
+
+// A cause edge is named. A numeric edge identifies a zero-based aggregate member.
+// Spend the same budget on missing slots and repeated references as on real errors.
+export function nestedLocations(
+  root: unknown,
+  locate: (error: unknown) => ReturnType<typeof projectCauseLocation>,
+) {
+  const rows: NestedLocation[] = [];
+  let remaining = nodeLimit;
+  const ancestors = new Set<unknown>([root]);
+  function visit(value: unknown, path: Step[]) {
+    if (path.length >= depthLimit || !remaining) {
+      return;
+    }
+    function child(error: unknown, step: Step) {
+      remaining--;
+      if (error === undefined || ancestors.has(error)) {
+        return;
+      }
+      const next = [...path, step];
+      // Keep the existing direct cause field for older readers.
+      if (path.length || step !== "cause") {
+        rows.push({ path: next, ...locate(error) });
+      }
+      ancestors.add(error);
+      visit(error, next);
+      ancestors.delete(error);
+    }
+    const cause = ownFailureData(value, "cause");
+    if (cause !== undefined) {
+      child(cause, "cause");
+    }
+    const members = ownFailureData(value, "errors");
+    const length = arrayLength(members);
+    for (let i = 0; i < length && remaining; i++) {
+      child(ownFailureData(members, String(i)), i);
+    }
+  }
+  visit(root, []);
+  return rows.length ? rows : undefined;
+}
+
+// Rebuild the allowlisted shape after the private JSON pipe.
+export function projectNestedLocations(value: unknown) {
+  const rows: NestedLocation[] = [];
+  const length = Math.min(arrayLength(value), nodeLimit);
+  for (let i = 0; i < length; i++) {
+    const row = ownFailureData(value, String(i));
+    const raw = ownFailureData(row, "path");
+    const size = arrayLength(raw);
+    if (!size || size > depthLimit) {
+      continue;
+    }
+    const path: Step[] = [];
+    for (let j = 0; j < size; j++) {
+      const step = ownFailureData(raw, String(j));
+      if (
+        step !== "cause" &&
+        !(typeof step === "number" && Number.isInteger(step) && step >= 0 && step < nodeLimit)
+      ) {
+        break;
+      }
+      path.push(step);
+    }
+    if (path.length === size) {
+      rows.push({ path, ...projectCauseLocation(row) });
+    }
+  }
+  return rows.length ? rows : undefined;
+}
 
 const safeOccErrorCodes = new Set([
   "INVALID_REQUEST",
@@ -65,17 +169,6 @@ const safeRuntimeImageStockBrokerStages = new Set([
   "direct-private-host",
 ]);
 
-type NativeProofProjection = (
-  failureStage: unknown,
-  worker: unknown,
-) =>
-  | {
-      kind: "native-first-agent-proof";
-      failureStage: string;
-      worker?: Record<string, string | number | boolean>;
-    }
-  | undefined;
-
 const probeBooleanFields = [
   "running",
   "readyObserved",
@@ -97,10 +190,6 @@ type ProbeDiagnosticFields = {
   probeStage?: string;
 } & Partial<Record<(typeof probeBooleanFields)[number], boolean>> &
   Partial<Record<(typeof probeDurationFields)[number], number | null | undefined>>;
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
 
 function optionalProperty(value: unknown, key: string): unknown {
   if (value == null) {
@@ -358,11 +447,31 @@ function relayNodeDiagnostic(value: unknown) {
 
 export function projectFailureDiagnostic(
   error: unknown,
-  projectNativeFirstAgentProof: NativeProofProjection,
+  projectNativeFirstAgentProof: typeof nativeFirstAgentProofDiagnostic,
+  nativeFailure?: "topology-native-child",
 ) {
   const diagnostic = optionalProperty(error, "openclawCiDiagnostic");
   if (!isRecord(diagnostic)) {
     return undefined;
+  }
+  if (diagnostic.kind === "owner-first-agent") {
+    const invocation = ownFailureData(diagnostic, "invocation");
+    if (invocation !== "initial" && invocation !== "repeat") {
+      return undefined;
+    }
+    // execFile appends stderr to its error message. Only trust that copy after a
+    // normal exit. A killed or overflowing child can leave a convincing prefix.
+    const stderr = ownFailureData(error, "stderr");
+    const message = ownFailureData(error, "message");
+    const complete =
+      ownFailureData(error, "code") === 1 &&
+      ownFailureData(error, "signal") === null &&
+      ownFailureData(error, "killed") === false &&
+      typeof stderr === "string" &&
+      typeof message === "string" &&
+      message.indexOf("\n") >= 0 &&
+      message.slice(message.indexOf("\n") + 1) === stderr;
+    return { kind: "owner-first-agent", invocation, complete };
   }
   if (diagnostic.kind === "skipper-operation") {
     return skipperOperationDiagnostic(diagnostic);
@@ -420,8 +529,31 @@ export function projectFailureDiagnostic(
     }
     return undefined;
   }
+  if (diagnostic.kind === "topology-native-child") {
+    const { kind, stage } = diagnostic;
+    const stages = [
+      "connect",
+      "initialize",
+      "parent-read",
+      "child-read",
+      "child-completion",
+      "complete",
+    ] as const;
+    const keys = Reflect.ownKeys(diagnostic);
+    return kind === nativeFailure &&
+      keys.length === 2 &&
+      keys.includes("kind") &&
+      keys.includes("stage") &&
+      includes(stages, stage)
+      ? { kind, stage }
+      : undefined;
+  }
   if (diagnostic.kind === "native-first-agent-proof") {
-    return projectNativeFirstAgentProof(diagnostic.failureStage, diagnostic.worker);
+    return projectNativeFirstAgentProof(
+      diagnostic.failureStage,
+      diagnostic.worker,
+      diagnostic.modelPhase,
+    );
   }
   if (diagnostic.kind === "runtime-model-probe") {
     if (
@@ -580,6 +712,30 @@ export function projectFailureDiagnostic(
           : undefined,
       lastHttpStatus: safeStatus(diagnostic.lastHttpStatus),
     };
+  }
+  if (diagnostic.kind === "observability-installation-probe") {
+    const { phase, reason, status } = diagnostic;
+    if (phase === "fetch") {
+      return {
+        kind: "observability-installation-probe",
+        phase,
+        reason: includes(
+          ["timeout", "ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND", "ECONNRESET"],
+          reason,
+        )
+          ? reason
+          : undefined,
+      };
+    }
+    if (phase === "body") {
+      return {
+        kind: "observability-installation-probe",
+        phase,
+        reason: includes(["timeout", "invalid-json"], reason) ? reason : undefined,
+        status: safeStatus(status),
+      };
+    }
+    return undefined;
   }
   if (diagnostic.kind === "observability-installation-status") {
     const status = safeStatus(diagnostic.status);

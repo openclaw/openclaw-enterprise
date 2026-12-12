@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { X509Certificate } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, X509Certificate } from "node:crypto";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { RequestListener } from "node:http";
 import { createServer } from "node:https";
 import { join } from "node:path";
@@ -9,13 +9,15 @@ import Type from "typebox";
 import { Check } from "typebox/value";
 import { oidcNonce } from "../../apps/controller/src/auth/oidc.ts";
 import { readHarnessNodeCa } from "../../apps/controller/src/composition/installation-config.ts";
+import { generateApiCaScripts } from "../../deploy/helm/src/generate-api-ca.ts";
+import { chartArchiveContent } from "../../scripts/ci/chart-release.ts";
 import {
   callbackState,
   createIdTokenSigner,
   loginSecret,
 } from "../helpers/human-login-transport.ts";
 import { listen } from "../helpers/listen.ts";
-import { renderProductionChart } from "../helpers/production-chart.mjs";
+import { renderProductionChart } from "../helpers/production-chart.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   assembler,
@@ -38,6 +40,40 @@ import {
 } from "./oidc-ca-chart-fixture.ts";
 import { verifyDatabaseStartupTrust } from "./oidc-ca-postgres-case.ts";
 
+test(
+  "packaged OIDC CA programs match their TypeScript sources and chart commands",
+  tooling,
+  async (t) => {
+    const chart = "deploy/helm/openclaw-enterprise";
+    const directory = await temporaryDirectory(t, "occ-oidc-ca-chart-");
+    const helm = process.env.OCC_HELM_BIN ?? "helm";
+    await execute(helm, ["package", chart, "--destination", directory]);
+    const [archiveName] = await readdir(directory);
+    assert.ok(archiveName && archiveName.endsWith(".tgz"), "Expected a Helm chart archive");
+    const archive = join(directory, archiveName);
+    const files = new Map(await chartArchiveContent(archive));
+    for (const { filename, contents } of await generateApiCaScripts()) {
+      const member = `files/${filename}`;
+      assert.equal(
+        await readFile(join(chart, member), "utf8"),
+        contents,
+        `Regenerate ${member} with node deploy/helm/src/generate-api-ca.ts`,
+      );
+      assert.equal(
+        files.get(`openclaw-enterprise/${member}`),
+        createHash("sha256").update(contents).digest("hex"),
+      );
+    }
+    // Render with the private CA settings enabled so comparison includes both embedded programs.
+    const values = { ...oidcValues, ...caValues, ...gatewayValues };
+    const source = await renderProductionChart(values);
+    const packaged = await renderProductionChart(values, { chartDirectory: archive });
+    assert.ok(source.stdout.length > 0, "Expected Helm to render the source chart");
+    assert.ok(packaged.stdout.length > 0, "Expected Helm to render the packaged chart");
+    assert.equal(packaged.stdout, source.stdout);
+  },
+);
+
 const callbackObservation = Type.Object({
   accepted: Type.Boolean(),
   publicRoots: Type.Number(),
@@ -46,10 +82,30 @@ const callbackObservation = Type.Object({
 test(
   "OIDC CA chart wiring adds trust only to the API and preserves Gateway selection",
   tooling,
-  async () => {
-    for (const gateway of [{}, gatewayValues, externalGateway, externalGatewayCa]) {
-      const original = await render({ ...oidcValues, ...gateway, ...databaseCaValues });
-      const configured = await render({ ...oidcValues, ...gateway, ...caValues });
+  async (t) => {
+    const multiOidcValues = {
+      "auth.recoveryUserId": "existing-administrator",
+      "auth.oidc.enabled": "true",
+      "auth.oidc.providers.corp.issuer": "https://corp.sso.example.test",
+      "auth.oidc.providers.corp.authorizationUrl": "https://corp.sso.example.test/authorize",
+      "auth.oidc.providers.corp.tokenUrl": "https://corp.sso.example.test/token",
+      "auth.oidc.providers.corp.jwksUrl": "https://corp.sso.example.test/jwks",
+      "auth.oidc.providers.corp.secretName": "occ-oidc-corp",
+      "auth.oidc.providers.partner.issuer": "https://partner.sso.example.test",
+      "auth.oidc.providers.partner.authorizationUrl": "https://partner.sso.example.test/authorize",
+      "auth.oidc.providers.partner.tokenUrl": "https://partner.sso.example.test/token",
+      "auth.oidc.providers.partner.jwksUrl": "https://partner.sso.example.test/jwks",
+      "auth.oidc.providers.partner.secretName": "occ-oidc-partner",
+    };
+    for (const [providers, gateway] of [
+      [oidcValues, {}],
+      [oidcValues, gatewayValues],
+      [oidcValues, externalGateway],
+      [oidcValues, externalGatewayCa],
+      [multiOidcValues, {}],
+    ] as const) {
+      const original = await render({ ...providers, ...gateway, ...databaseCaValues });
+      const configured = await render({ ...providers, ...gateway, ...caValues });
       const api = pod(configured, "api");
       const init = assembler(api);
       const container = firstContainer(api);
@@ -99,7 +155,7 @@ test(
             ...(hasGatewayCa && {
               "/etc/openclaw/gateway-ca/ca.crt":
                 gateway === externalGatewayCa
-                  ? 'gatewayRouting.caSecretName Secret "gateway-ca" key "gateway.pem"'
+                  ? 'gatewayRouting.private.caSecretName Secret "gateway-ca" key "gateway.pem"'
                   : `chart-managed Gateway root Secret "${
                       secretVolume(api, "gateway-ca").secretName
                     }" key "tls.crt"`,
@@ -124,13 +180,44 @@ test(
         ...(hasGatewayCa ? ["/etc/openclaw/gateway-ca/ca.crt"] : []),
       ]);
       // The new public CA must not reach workers, Jobs, or other rendered workloads.
-      assert.deepEqual(pod(configured, "worker"), pod(original, "worker"));
+      const worker = pod(configured, "worker");
+      assert.deepEqual(worker, pod(original, "worker"));
+      if (providers === multiOidcValues) {
+        assert.deepEqual(
+          container.env.filter(({ name }) => name === "OCC_AUTH_OIDC_PROVIDERS"),
+          [{ name: "OCC_AUTH_OIDC_PROVIDERS", value: "corp,partner" }],
+        );
+        assert.equal(worker.initContainers, undefined);
+        assert.equal(
+          firstContainer(worker).env.some(({ name }) => name.startsWith("OCC_AUTH_OIDC_")),
+          false,
+        );
+      }
       assert.deepEqual(
         configured.filter((object) => object.metadata?.name !== "openclaw-enterprise-api"),
         original.filter((object) => object.metadata?.name !== "openclaw-enterprise-api"),
       );
       assert.equal(pod(original, "api").initContainers, undefined);
     }
+
+    await t.test("the shared CA cannot use a named provider's credential Secret", async () => {
+      await assert.rejects(
+        renderProductionChart({
+          ...multiOidcValues,
+          ...caValues,
+          "auth.oidc.caSecretName": "occ-oidc-corp",
+        }),
+        (failure: unknown) => {
+          const error = execFailure(failure);
+          assert.equal(error.code, 1);
+          assert.match(
+            error.stderr,
+            /auth\.oidc\.caSecretName must name a dedicated Secret; occ-oidc-corp is also auth\.oidc\.providers\.corp\.secretName/,
+          );
+          return true;
+        },
+      );
+    });
   },
 );
 
@@ -212,7 +299,7 @@ test("OIDC CA reserves the assembled API CA mount from database.caMountPath", to
 });
 
 test("OIDC CA may share a public trust bundle Secret with the Gateway CA", tooling, async () => {
-  const shared = { ...externalGatewayCa, "gatewayRouting.caSecretName": "site-ca" };
+  const shared = { ...externalGatewayCa, "gatewayRouting.private.caSecretName": "site-ca" };
   const api = pod(
     await render({ ...oidcValues, ...shared, ...caValues, "auth.oidc.caSecretName": "site-ca" }),
     "api",
@@ -377,7 +464,7 @@ test(
       const { stdout, stderr } = await execute(
         process.execPath,
         [
-          "tests/fixtures/oidc-ca-consumer.mjs",
+          "tests/fixtures/oidc-ca-consumer.ts",
           JSON.stringify({ environment, ports: { ...ports, "sso.example.test": ssoPort } }),
         ],
         { env: { NODE_EXTRA_CA_CERTS: wiring.output }, timeout: 15000 },
@@ -469,7 +556,7 @@ test(
     await writeFile(wiring.oidcInput, idp["ca.pem"]);
     await writeFile(wiring.gatewayInput, "broken gateway root");
     await refusedWith(
-      /^assemble-api-ca: gatewayRouting\.caSecretName Secret "gateway-ca" key "gateway\.pem": the value is not PEM/,
+      /^assemble-api-ca: gatewayRouting\.private\.caSecretName Secret "gateway-ca" key "gateway\.pem": the value is not PEM/,
     );
   },
 );

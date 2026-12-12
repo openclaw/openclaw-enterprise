@@ -5,12 +5,12 @@ import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { availablePort } from "../available-port.mjs";
-import { caAndLeaf } from "../certificates.mjs";
+import { availablePort } from "../available-port.ts";
+import { caAndLeaf } from "../certificates.ts";
 import { ownPortForward } from "../port-forward-cleanup.ts";
-import { fixtureFetch } from "./custody-probes.mjs";
+import { fixtureFetch } from "./custody-probes.ts";
 
-const modules = ["oidc-provider-server.mjs", "oidc-provider.mjs", "id-token.mjs"];
+const modules = ["oidc-provider-server.ts", "oidc-provider.ts", "id-token.ts"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const providerName = "signin-rehearsal-oidc";
 const host = "idp.signin-rehearsal.test";
@@ -187,7 +187,7 @@ export async function prepareMaterialization({
           name: "provider",
           image: images.node,
           imagePullPolicy: "Never",
-          command: ["node", "/fixture/oidc-provider-server.mjs", "/fixture"],
+          command: ["node", "/fixture/oidc-provider-server.ts", "/fixture"],
           env: [
             { name: "OIDC_LISTEN_HOST", value: "0.0.0.0" },
             { name: "OIDC_LISTEN_PORT", value: "8443" },
@@ -450,7 +450,6 @@ export async function prepareMaterialization({
           clientSecretKey: "client-secret",
           caSecretName: "signin-rehearsal-oidc-ca",
           caSecretKey: "ca.pem",
-          egressCidrs: [initial.status.podIP + "/32"],
         },
       };
       values.agentNativeAdmin = { enabled: false };

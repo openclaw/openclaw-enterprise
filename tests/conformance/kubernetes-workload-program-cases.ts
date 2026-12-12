@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { inflateRawSync } from "node:zlib";
+import { brotliDecompressSync, inflateRawSync } from "node:zlib";
 import {
   AGENT_READINESS_ENTRYPOINT,
   AGENT_WITH_NODE_ENTRYPOINT as SANDBOX_AGENT_WITH_NODE_ENTRYPOINT,
@@ -140,6 +140,7 @@ export function checkRuntimeProgramComments() {
     const sent = withoutLineComments(program);
     assert.doesNotMatch(sent, /^[ \t]*\/\//m, name);
     assert.equal(code(sent), code(program), name);
+    assert.equal(code(withoutLineComments(program, true)), code(program), name);
     const [, ...pieces] = nodeProgramArguments(program);
     assert.equal(inflateRawSync(Buffer.from(pieces.join(""), "base64")).toString("utf8"), sent);
   }
@@ -169,6 +170,7 @@ export function checkRuntimeProgramComments() {
     "/*\n// kept */\nrun();\n",
   ]) {
     assert.equal(withoutLineComments(program), program);
+    assert.equal(withoutLineComments(program, true), program);
   }
   const sourceWithComments = "// gone\n  // gone\nrun(); // kept\n";
   const stripped = "run(); // kept\n";
@@ -195,7 +197,7 @@ export async function checkEmbeddedGatewayRecoveryKey() {
         },
       ]);
     }
-    await driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+    await driver.prepareRevision(revision, context);
     const deployments = [...objects.values()].filter(({ kind }) => kind === "Deployment");
     assert.ok(deployments.length > 0);
     for (const deployment of deployments) {
@@ -240,7 +242,7 @@ export async function checkEmbeddedGatewayRecoveryKey() {
 }
 
 export async function checkProductionExampleWorkloadResources() {
-  // The example carries the profile renderer's values (profile-renderer.test.mjs keeps them equal).
+  // The example carries the profile renderer's values (profile-renderer.test.ts keeps them equal).
   const { loadYaml }: Pick<KubernetesSdk, "loadYaml"> = createRequire(
     new URL("../../apps/controller/package.json", import.meta.url),
   )("@kubernetes/client-node");
@@ -254,7 +256,7 @@ export async function checkProductionExampleWorkloadResources() {
   const { driver, revision, objects, context } = workspaceSetupFixture(false, true, undefined, {
     resources,
   });
-  await driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+  await driver.prepareRevision(revision, context);
   const container = (prefix: string) => {
     const deployment = [...objects.values()].find(
       ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith(prefix),
@@ -278,7 +280,7 @@ export async function checkProductionExampleWorkloadResources() {
 export async function checkRenderedExecStringBudget() {
   for (const embedded of [true, false]) {
     const { driver, revision, objects, state, context } = workspaceSetupFixture(embedded);
-    const revisionContext = { ...context, secretEnvironment: [] };
+    const revisionContext = context;
     await driver.prepareRevision(revision, revisionContext);
     // Readiness admits the dedicated workspace node, whose supervisor embeds Codex.
     state.ready = true;
@@ -305,7 +307,7 @@ export async function checkRenderedExecStringBudget() {
       const program = containerProgram(firstContainer(deploymentPod(workload)));
       assert.ok(
         [
-          gatewayRuntimeEntrypoint(revision.gatewayManagedMode),
+          gatewayRuntimeEntrypoint(revision.gatewayManagedMode, embedded ? "embedded" : undefined),
           AGENT_RUNTIME_ENTRYPOINT,
           AGENT_WITH_NODE_ENTRYPOINT,
         ].some((entrypoint) => program.endsWith(withoutLineComments(entrypoint))),
@@ -317,11 +319,11 @@ export async function checkRenderedExecStringBudget() {
   const nestedArgumentsSource = AGENT_WITH_NODE_ENTRYPOINT.match(/args: (\["-e"[^\n]+\]),/u)?.[1];
   assert.ok(nestedArgumentsSource, "expected the embedded Codex command");
   const nestedArguments = strings(JSON.parse(nestedArgumentsSource));
-  assert.equal(nestedArguments[1], nodeProgramArguments("")[0]);
+  assert.equal(nestedArguments[1], compactNodeChildArguments("")[0]);
   for (const argument of nestedArguments) {
     assert.ok(Buffer.byteLength(argument) <= EXEC_STRING_BUDGET);
   }
-  const child = inflateRawSync(Buffer.from(nestedArguments.slice(2).join(""), "base64"));
+  const child = brotliDecompressSync(Buffer.from(nestedArguments.slice(2).join(""), "base64"));
   const syntax = spawnSync(process.execPath, ["--check", "-"], { input: child });
   assert.equal(syntax.status, 0, syntax.stderr.toString());
 }
@@ -363,8 +365,12 @@ export async function checkRuntimeImageProvenance() {
   const driver = new KubernetesComputeDriver(options());
   const revision = routedRevision(driver);
   const commit = "a".repeat(40);
-  let generation = 1;
-  let mode: "ready" | "restart" | "missing" | "timeout" = "ready";
+  const openclawCommit = "b".repeat(40);
+  let podGeneration = 1;
+  let containerGeneration = 1;
+  let mode: "ready" | "restart" | "missing" | "timeout" | "container-restart" = "ready";
+  let buildMetadata: { commit?: string; openclawCommit?: string } = { commit, openclawCommit };
+  const restartedRoles = new Set<string>();
   const clients = {
     core: {
       async listNamespace() {
@@ -378,10 +384,10 @@ export async function checkRuntimeImageProvenance() {
         const labels = labelSelectorLabels(labelSelector);
         const role = labels["openclaw.dev/workload-role"];
         assert.ok(role);
-        return {
+        const result = {
           items: [
             {
-              metadata: { name: `${role}-pod`, namespace, labels, uid: `${role}-${generation}` },
+              metadata: { name: `${role}-pod`, namespace, labels, uid: `${role}-${podGeneration}` },
               spec: {
                 containers: [
                   { name: role, image: "runtime:mutable" },
@@ -393,7 +399,11 @@ export async function checkRuntimeImageProvenance() {
                 phase: "Running",
                 podIP: "10.42.0.13",
                 containerStatuses: [
-                  { name: role, imageID: "sha256:runtime", containerID: `${role}-${generation}` },
+                  {
+                    name: role,
+                    imageID: "sha256:runtime",
+                    containerID: `${role}-${containerGeneration}`,
+                  },
                   { name: "sidecar", imageID: "sha256:sidecar", containerID: "sidecar" },
                 ],
                 initContainerStatuses: [{ name: "initialize", imageID: "sha256:runtime" }],
@@ -401,10 +411,17 @@ export async function checkRuntimeImageProvenance() {
             },
           ],
         };
+        // Both private status lists see the new container after the outer list's snapshot.
+        if (mode === "container-restart" && !restartedRoles.has(role)) {
+          restartedRoles.add(role);
+          containerGeneration += 1;
+        }
+        return result;
       },
       async connectGetNamespacedPodProxyWithPath() {
         if (mode === "restart") {
-          generation += 1;
+          podGeneration += 1;
+          containerGeneration += 1;
         }
         if (mode === "missing") {
           throw Object.assign(new Error("not found"), { statusCode: 404 });
@@ -427,7 +444,7 @@ export async function checkRuntimeImageProvenance() {
             );
           });
         }
-        return { commit, openclawCommit: "b".repeat(40), private: "must not escape" };
+        return { ...buildMetadata, private: "must not escape" };
       },
     },
   };
@@ -442,14 +459,15 @@ export async function checkRuntimeImageProvenance() {
     ]),
   );
   assert.equal(images.filter((image) => image.commit === commit).length, 4);
-  assert.equal(images.filter((image) => image.openclawCommit === "b".repeat(40)).length, 4);
+  assert.equal(images.filter((image) => image.openclawCommit === openclawCommit).length, 4);
   assert.ok(
     images
       .filter((image) => image.container === "sidecar")
       .every((image) => image.commit === null && image.openclawCommit === null),
   );
   assert.doesNotMatch(JSON.stringify(images), /must not escape/);
-  for (mode of ["restart", "missing", "timeout"] as const) {
+  // Image identity survives source metadata failures and a restart in the same Pod.
+  for (mode of ["restart", "missing", "timeout", "container-restart"] as const) {
     const observed = await driver.getRuntimeImages(revision);
     assert.equal(observed.length, 6);
     assert.ok(
@@ -458,6 +476,29 @@ export async function checkRuntimeImageProvenance() {
       ),
       mode,
     );
+    assert.deepEqual(
+      observed.map((image) => image.imageId),
+      images.map((image) => image.imageId),
+      mode,
+    );
+  }
+
+  // Missing or malformed metadata for one source leaves the other source usable.
+  mode = "ready";
+  for (const scenario of [
+    { metadata: { commit, openclawCommit: "B".repeat(40) }, expected: [commit, null] },
+    { metadata: { openclawCommit }, expected: [null, openclawCommit] },
+  ]) {
+    buildMetadata = scenario.metadata;
+    const observed = await driver.getRuntimeImages(revision);
+    assert.equal(observed.length, 6);
+    for (const image of observed) {
+      assert.deepEqual(
+        [image.commit, image.openclawCommit],
+        image.container === "sidecar" ? [null, null] : scenario.expected,
+        [image.workload, image.container].join("/"),
+      );
+    }
   }
 }
 
@@ -476,10 +517,7 @@ export async function checkEmbeddedMainRosterWorkspace() {
       },
     },
   };
-  assert.equal(
-    (await driver.prepareRevision(configured, { ...context, secretEnvironment: [] })).ready,
-    false,
-  );
+  assert.equal((await driver.prepareRevision(configured, context)).ready, false);
   const gateway = [...objects.values()].find(
     ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("gateway-"),
   );

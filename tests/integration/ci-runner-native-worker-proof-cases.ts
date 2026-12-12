@@ -5,14 +5,14 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isRecord } from "../../scripts/ci/reporter-diagnostics.ts";
-import { nativeFirstAgentProofDiagnostic } from "../../scripts/ci/reporter.mjs";
+import { isRecord } from "../../scripts/ci/records.ts";
+import { nativeFirstAgentProofDiagnostic } from "../../scripts/ci/reporter.ts";
+import { nativePlacementReadRetryable } from "../helpers/local-first-agent-native-placement.ts";
+import { collectNativeWorkerFailure } from "../helpers/local-first-agent-native.mjs";
 import {
-  collectNativeWorkerFailure,
-  nativePlacementReadRetryable,
   nativeWorkerHistoryEvidence,
   nativeWorkerProofProgram,
-} from "../helpers/local-first-agent-native.mjs";
+} from "../helpers/native-worker-history-proof.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 function modelHistoryDiagnostic(
@@ -28,8 +28,7 @@ export function registerNativeWorkerProofCases(): void {
     const directory = await temporaryDirectory(t, "native-proof-diagnostic-");
     const toolPrefix = "FIRST_AGENT_NATIVE_TOOL ";
     const privateName = "private-native-proof-file";
-    const workspaceFile = { path: join(directory, privateName) };
-    await writeFile(workspaceFile.path, "private-workspace-content");
+    await writeFile(join(directory, privateName), "private-workspace-content");
     for (const [name, createSessionFile, operation, errorCode] of [
       ["duplicate", true, "write-session-file", "EEXIST"],
       ["missing-session", false, "read-session-file", "ENOENT"],
@@ -37,31 +36,38 @@ export function registerNativeWorkerProofCases(): void {
       ["success", true, undefined, undefined],
       ["reuse", false, undefined, undefined],
     ] as const) {
-      const sessionFile = { path: join(directory, name) };
+      const sessionPath = join(directory, name);
       if (name === "duplicate") {
-        await writeFile(sessionFile.path, "keep-existing-session");
+        await writeFile(sessionPath, "keep-existing-session");
       } else if (name === "reuse") {
-        await writeFile(sessionFile.path, "private-session-content");
+        await writeFile(sessionPath, "private-session-content");
       }
-      // Run the same generated program as the native model prompt against actual
-      // files. Only the recorded Code Mode envelope is supplied to the decoder.
-      const result = spawnSync(
+      const program = nativeWorkerProofProgram({
+        sessionFile: { path: name },
+        sessionFileContent: "private-session-content",
+        toolPrefix,
+        createSessionFile,
+        workspaceFile: {
+          path: name === "missing-workspace" ? privateName + "-absent" : privateName,
+        },
+      });
+      // Code Mode can copy the command into a JavaScript template literal before
+      // the shell passes the program to node -e. Exercise that extra parse.
+      const copied = spawnSync(
         process.execPath,
-        [
-          "-e",
-          nativeWorkerProofProgram({
-            sessionFile,
-            sessionFileContent: "private-session-content",
-            toolPrefix,
-            createSessionFile,
-            workspaceFile:
-              name === "missing-workspace"
-                ? { path: workspaceFile.path + "-absent" }
-                : workspaceFile,
-          }),
-        ],
-        { encoding: "utf8", timeout: 10_000 },
+        ["-e", "process.stdout.write(`" + program + "`)"],
+        {
+          encoding: "utf8",
+          timeout: 10_000,
+        },
       );
+      assert.equal(copied.status, 0, name);
+      assert.equal(copied.stdout, program, name);
+      const result = spawnSync(process.execPath, ["-e", copied.stdout], {
+        cwd: directory,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
       assert.equal(result.status, operation ? 1 : 0, name);
       const evidence = nativeWorkerHistoryEvidence({
         runId: "selected",
@@ -123,8 +129,54 @@ export function registerNativeWorkerProofCases(): void {
       content: marker,
       __openclaw: { runId: history.runId },
     };
+    // chat.history can project the worker's progress as a separate assistant
+    // message with the same run ID and no tool call or stop reason.
+    const progress = {
+      role: "assistant",
+      content: [{ type: "text", text: marker }],
+      openclawStreamFallback: { source: "segment", itemId: "progress", replacementText: marker },
+      __openclaw: final.__openclaw,
+    };
+    const progressCall = {
+      ...final,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", name: "exec", arguments: { command: "private-command" } }],
+    };
+    const different = { ...final, content: "Different answer" };
     for (const [name, messages, toolPresent, finalPresent, flag, counters] of [
       ["valid", [tool, final], true, true, "false"],
+      [
+        "progress contradicts the final reply",
+        [progress, progressCall, tool, different],
+        true,
+        false,
+        "false",
+        [["historyFinalMarkerCount", 1]],
+      ],
+      ["reply before proof", [final, tool], true, false, "false"],
+      ["later answer overrides marker", [tool, final, different], true, false, "false"],
+      ["progress after proof", [tool, progress], true, false, "false"],
+      ["aborted reply", [tool, { ...final, stopReason: "aborted" }], true, false, "false"],
+      [
+        "cancelled partial reply",
+        [tool, { ...final, openclawAbort: { aborted: true } }],
+        true,
+        false,
+        "false",
+      ],
+      [
+        "last reply in this run",
+        [
+          progress,
+          progressCall,
+          tool,
+          { ...final, stopReason: "length" },
+          { ...different, __openclaw: { runId: "other" } },
+        ],
+        true,
+        true,
+        "false",
+      ],
       [
         "wrapped",
         [{ ...tool, content: JSON.stringify({ value: { aggregated: output } }) }, final],
@@ -192,6 +244,7 @@ export function registerNativeWorkerProofCases(): void {
       const evidence = nativeWorkerHistoryEvidence({ ...history, messages });
       assert.equal(Boolean(evidence.tool), toolPresent, name);
       assert.equal(Boolean(evidence.final), finalPresent, name);
+      assert.equal(evidence.observation.historyFinalProofPresent, finalPresent, name);
       assert.equal(evidence.observation.historyExecErrorFlag, flag, name);
       for (const [counter, expected] of counters ?? []) {
         assert.equal(evidence.observation[counter], expected, `${name}: ${counter}`);
@@ -201,8 +254,40 @@ export function registerNativeWorkerProofCases(): void {
         /private-host|private-value|FIRST_AGENT_NATIVE/,
       );
     }
-    // Code Mode can succeed without producing the requested shell proof. Source
-    // mentions and nested exit codes remain observations, never proof predicates.
+    const completed = { status: "completed", aggregated: output, exitCode: 0 };
+    for (const [name, envelope, expected] of [
+      ["completed shell", { status: "completed", value: completed }, true],
+      [
+        "interrupted after output",
+        { status: "completed", value: { ...completed, status: "failed", exitCode: null } },
+        false,
+      ],
+      ["outer failure", { status: "failed", value: completed }, false],
+      ["still running", { status: "waiting", value: completed }, false],
+      ["missing outer status", { value: completed }, false],
+      [
+        "missing shell status",
+        { status: "completed", value: { aggregated: output, exitCode: 0 } },
+        false,
+      ],
+      [
+        "missing shell exit",
+        { status: "completed", value: { status: "completed", aggregated: output } },
+        false,
+      ],
+      ["nonzero shell exit", { status: "completed", value: { ...completed, exitCode: 1 } }, false],
+      ["legacy zero exit", { value: { aggregated: output, exitCode: 0 } }, true],
+      ["legacy failed exit", { value: { aggregated: output, exitCode: 1 } }, false],
+      ["legacy interrupted exit", { value: { aggregated: output, exitCode: null } }, false],
+    ] as const) {
+      const evidence = nativeWorkerHistoryEvidence({
+        ...history,
+        messages: [{ ...tool, content: JSON.stringify(envelope) }, final],
+      });
+      assert.equal(Boolean(evidence.tool), expected, name);
+      assert.equal(Boolean(evidence.final), true, name);
+    }
+    // Source mentions and an exit code alone cannot supply the requested output.
     for (const [exitCode, aggregated] of [
       ...[0, 2, undefined, null, "0", 0.5].map((code) => [code, "private-output"] as const),
       [0, undefined],

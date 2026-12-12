@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { ComputeCleanupFailedError } from "../../apps/controller/src/drivers/compute/cleanup-failure.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -13,19 +12,31 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { ActivationFailedError, TransientDependencyError } from "../../packages/occ/src/index.ts";
 import { supervisorPeerLabels } from "../fixtures/kubernetes-provider-readiness.mjs";
-import { assertCleanupFailure } from "../helpers/compute-cleanup-failure.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { assertCleanupFailure } from "../helpers/compute-cleanup-failure.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   openShellPolicyOptions,
   openShellPolicySandbox,
 } from "../helpers/kubernetes-openshell-network-policy.ts";
+import {
+  firstPeerSelector,
+  matchLabels,
+  observedResource,
+  podSelector,
+  policyRules,
+  renderedPolicies,
+  resourceRecord,
+  resourceRecords,
+  selectorMatches,
+  serviceSelector,
+  templateLabels,
+} from "../helpers/kubernetes-rendered-resources.ts";
 import {
   authContext,
   digest,
   options,
   routedOptions,
   routedRevision,
-  selectorMatches,
   tenant,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
@@ -35,17 +46,7 @@ import {
   ORDINARY_PROFILE,
   ORDINARY_PROFILE_LABEL,
   computeDriver,
-  firstPeerSelector,
-  matchLabels,
-  observedResource,
-  podSelector,
-  policyRules,
   prepareUntilReady,
-  renderedPolicies,
-  resourceRecord,
-  resourceRecords,
-  serviceSelector,
-  templateLabels,
 } from "./kubernetes-network-profile-cases.ts";
 
 function openShellNetworkSandbox(
@@ -76,7 +77,11 @@ export async function checkOpenShellSupervisorGatewayIsolation() {
           "openshell.ai/boundary-role": "supervisor",
         }
       : undefined;
-  const installation = () => options(openShellPolicyOptions(options().network));
+  const installation = () => {
+    const configured = options();
+    const additions = openShellPolicyOptions();
+    return options({ ...additions, network: { ...configured.network, ...additions.network } });
+  };
   const driver = new KubernetesComputeDriver(installation(), {
     sandboxDriver: openShellNetworkSandbox({
       async workspaceNodePeerLabels(context) {
@@ -209,15 +214,7 @@ export async function checkOpenShellSupervisorGatewayIsolation() {
 }
 
 export async function checkOpenShellPolicyRetirement() {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(false);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(false);
   const target = { name: namespace, plane: "execution" } as const;
   const suffix = digest(revision.agentId);
   const policyKey = (name: string) => `NetworkPolicy:${namespace}:${name}`;
@@ -323,15 +320,7 @@ export async function checkOpenShellPolicyRetirement() {
 }
 
 export async function checkDedicatedPredecessorPolicyRetirement() {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(true);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(true);
   const target = { name: namespace, plane: "execution" } as const;
   const suffix = digest(revision.agentId);
   const policyKey = (name: string) => `NetworkPolicy:${namespace}:${name}`;
@@ -378,15 +367,11 @@ export async function checkDedicatedPredecessorPolicyRetirement() {
 }
 
 export async function checkServingPredecessorGrants(embedded: boolean) {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(embedded, true, { pluginStatusProxySourceCidrs: ["192.0.2.20/32"] });
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(
+    embedded,
+    true,
+    { pluginStatusProxySourceCidrs: ["192.0.2.20/32"] },
+  );
   const suffix = digest(revision.agentId);
   const gatewayNamespace = embedded ? namespace : kubernetesNamespaceName(tenant.id);
   const policy = (target: string, name: string) =>
@@ -438,13 +423,7 @@ export async function checkLifecycleCleanupFailurePrecedence() {
   let cleanups = 0;
   // Embedded: its preparation starts the lifecycle before any write, and activating a successor
   // moves the Agent's Gateway to it, which starts the lifecycle again.
-  const {
-    driver,
-    revision,
-    state,
-    clients,
-    context: fixtureContext,
-  } = workspaceSetupFixture(
+  const { driver, revision, state, clients, context } = workspaceSetupFixture(
     true,
     true,
     undefined,
@@ -468,7 +447,6 @@ export async function checkLifecycleCleanupFailurePrecedence() {
       ],
     },
   );
-  const context = { ...fixtureContext, secretEnvironment: [] };
   const fullContext = { ...context, ...authContext(revision) };
   // Fail the API write after the lifecycle starts so the real reconciliation and cleanup run.
   const patchDeployment = clients.apps.patchNamespacedDeployment;
@@ -488,7 +466,6 @@ export async function checkLifecycleCleanupFailurePrecedence() {
   outage = Object.assign(new Error("Service Unavailable"), { code: 503 });
   const prepared = await failure(driver.prepareRevision(revision, fullContext));
   assertCleanupFailure(prepared, /HTTP 503/, [/lifecycle hook beforeWorkloadStop failed/]);
-  assert.ok(prepared instanceof ComputeCleanupFailedError);
   assert.ok(prepared.primary instanceof TransientDependencyError);
   assert.equal(prepared.primary.dependency, "kubernetes_api");
   assert.equal(prepared.primary.cause, outage);
@@ -511,22 +488,13 @@ export async function checkLifecycleCleanupFailurePrecedence() {
   outage = Object.assign(new Error("Service Unavailable"), { code: 503 });
   const unavailable = await failure(driver.activateRevision(successor, successorContext));
   assertCleanupFailure(unavailable, /HTTP 503/, [/lifecycle hook beforeWorkloadStop failed/]);
-  assert.ok(unavailable instanceof ComputeCleanupFailedError);
   assert.ok(unavailable.primary instanceof TransientDependencyError);
   assert.equal(unavailable.primary.cause, outage);
   assert.equal(cleanups, 3);
 }
 
 export async function checkNeverServedGatewayRepair() {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(true);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(true);
   const gatewayName = `gateway-${digest(revision.agentId)}`;
   const gatewayKey = `Deployment:${namespace}:${gatewayName}`;
   const serviceKey = `Service:${namespace}:${gatewayName}`;
@@ -540,7 +508,7 @@ export async function checkNeverServedGatewayRepair() {
     `${gatewayName}-inactive`,
   );
   const revisionArtifacts = (target: AgentRevision) => [
-    `Secret:${namespace}:harness-secrets-${digest(target.agentId)}-${digest(target.id)}`,
+    `Secret:${namespace}:gateway-secrets-${digest(target.agentId)}-${digest(target.id)}`,
     `ConfigMap:${namespace}:${gatewayName}-rev-${digest(target.id)}`,
   ];
   for (const artifact of revisionArtifacts(revision)) {
@@ -578,7 +546,7 @@ export async function checkNeverServedGatewayRepair() {
 
 export function checkGatewayToolPolicyAdmission() {
   const driver = new KubernetesComputeDriver(options());
-  const { harnessAuth } = routedRevision(driver);
+  const harnessAuth = { method: "planned" } as const;
   const rejectedPolicies: readonly (readonly [OpenClawConfigurationValue, RegExp])[] = [
     [{ allow: ["plugins"] }, /must not grant Gateway administrative tools/],
     [{ allow: ["gateway_exec"] }, /must not grant Gateway administrative tools/],
@@ -588,6 +556,7 @@ export function checkGatewayToolPolicyAdmission() {
     // The pinned OpenClaw fails every turn's tool assembly for an action-bearing tool
     // allowed without actions (finding 2679), so save refuses it.
     [{ allow: ["dashboard"] }, /actions.dashboard must list/],
+    [{ allow: ["session_project"] }, /actions.session_project must list/],
     [null, /must be an object/],
   ];
   const acceptedPolicies: readonly (OpenClawConfigurationValue | undefined)[] = [
@@ -595,6 +564,9 @@ export function checkGatewayToolPolicyAdmission() {
     { allow: [] },
     { allow: ["sessions", "diffs"], actions: { sessions: ["patch"] } },
     { allow: ["dashboard"], actions: { dashboard: ["read"] } },
+    // Saved before upstream replaced the `wait` action of `subagents`: the retired
+    // action narrows the grant instead of failing the saved Configuration.
+    { allow: ["subagents"], actions: { subagents: ["list", "wait", "cancel"] } },
   ];
   // The embedded Gateway applies the policy natively too, so it gets the same checks (finding
   // 2688), and Configuration save, which knows no topology, refuses the same policies with the
@@ -642,13 +614,7 @@ export async function checkWorkspaceNodePolicyMaintenance() {
   // workspace node. A revision admitted before that rule must keep its maintenance and recovery
   // passes (preparation and activation of the active revision) until a redeploy, which admission
   // refuses.
-  const {
-    driver,
-    revision: admitted,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(false);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision: admitted, state, context } = workspaceSetupFixture(false);
   const revision = {
     ...admitted,
     configuration: {
@@ -679,13 +645,7 @@ export async function checkStoredGatewayToolPolicyMaintenance() {
   // and recovery passes (every 30 s with repository credentials). A revision admitted before
   // Agent admission checked the embedded policy must keep those passes until a redeploy, which
   // admission refuses with the Configuration save text.
-  const {
-    driver,
-    revision: admitted,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(true);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision: admitted, state, context } = workspaceSetupFixture(true);
   const revision = {
     ...admitted,
     configuration: {

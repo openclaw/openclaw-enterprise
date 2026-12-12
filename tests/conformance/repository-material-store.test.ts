@@ -11,8 +11,8 @@ import type {
   AgentRevision,
   RepositoryCredentialRuntimeBinding,
 } from "../../packages/contracts/src/index.ts";
-import { repositoryClientData } from "../fixtures/repository-credentials/builders.mjs";
-import { writeSafeKubeconfig } from "../helpers/unsafe-kubeconfigs.mjs";
+import { repositoryClientData } from "../fixtures/repository-credentials/builders.ts";
+import { writeSafeKubeconfig } from "../helpers/unsafe-kubeconfigs.ts";
 
 type Core = ConstructorParameters<typeof RepositoryMaterialStore>[1];
 type SecretOperations = Pick<
@@ -31,6 +31,7 @@ const revision = (refs: readonly string[], deadline: number): AgentRevision => (
   id: "rev-material-expiry",
   namespaceId: "namespace-material-expiry",
   agentId: "agent-material-expiry",
+  development: true,
   revision: 1,
   backendId: null,
   configurationId: "configuration-material",
@@ -95,9 +96,7 @@ function binding(repositoryRef: string, sessionId: string, deadlineWallMs: numbe
   };
 }
 async function fakeCore(t: TestContext) {
-  const { kubeconfigPath, context }: { kubeconfigPath: string; context: unknown } =
-    await writeSafeKubeconfig(t);
-  assert.ok(typeof context === "string");
+  const { kubeconfigPath, context } = await writeSafeKubeconfig(t);
   const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
     { mode: "kubeconfig", kubeconfigPath, context },
     (message) => new Error(message),

@@ -1,7 +1,11 @@
 import type {
   ChannelCredentialReader,
+  ChannelDirectoryLookupInput,
   ChannelDirectoryResult,
   ChannelDriver,
+  ErrorDetail,
+  JSONSchema,
+  NetworkDestinationRule,
 } from "@openclaw-enterprise/contracts";
 import {
   ChannelCredentialError,
@@ -10,7 +14,7 @@ import {
   slackAccountTargets,
   wholeEnvironmentReferenceName,
 } from "@openclaw-enterprise/occ";
-import { asRecord, readCappedBody } from "@openclaw-enterprise/utils";
+import { asRecord, deepFreeze, readCappedBody } from "@openclaw-enterprise/utils";
 import { isIP } from "node:net";
 import { fetch as undiciFetch, ProxyAgent, type Response as UndiciResponse } from "undici";
 
@@ -19,6 +23,8 @@ const PAGE_SIZE = 100;
 const SEARCH_PAGES = 3;
 const REQUEST_TIMEOUT_MS = 8_000;
 const INFO_BATCH_SIZE = 5;
+const SLACK_APP_TOKEN = /^xapp-/;
+const SLACK_BOT_TOKEN = /^xoxb-/;
 const PROXY_ENDPOINT =
   /^https?:\/\/((?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}):([1-9][0-9]{0,4})$/;
 const MANAGED_SERVICE_PROXY_ENDPOINT =
@@ -26,18 +32,17 @@ const MANAGED_SERVICE_PROXY_ENDPOINT =
 
 type SlackRecord = Record<string, unknown>;
 
-/**
- * Finding 2521: the production API's egress is default-deny unless sign-in settings open it. With
- * no Slack proxy configured, a token check that gets no answer from Slack usually means the
- * Installation has no Slack route, but an open route can also time out (finding 2531). The fixed
- * text names the setting and keeps the retry for that case. It is raised only after the binding
- * and token-prefix checks, and it names no token. The error contract caps messages at 256
- * characters.
- */
+const SLACK_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
+  type: "object",
+  additionalProperties: false,
+  properties: {},
+});
+
+/** Provider calls require the separate managed OCC channel-egress listener. */
 export class SlackRouteNotConfiguredError extends ResourceStateConflictError {
   constructor() {
     super(
-      "The API could not reach Slack and has no Slack proxy. If the API has another approved route to Slack, try again. Otherwise ask an Installation administrator to give the API a route to Slack; the Slack integration guide lists the Helm settings.",
+      "Managed channel egress is not configured for OCC provider requests. Ask an Installation administrator to enable the channel egress fleet.",
     );
     this.name = "SlackRouteNotConfiguredError";
   }
@@ -118,11 +123,26 @@ export class SlackChannelDriver implements ChannelDriver {
   readonly capability = "channel" as const;
   readonly id = "slack-channel";
   readonly implementation = "occ/slack-channel";
+
+  /** `drivers.channel[].configuration` for `slack-channel` has no settings. */
+  static readonly configurationSchema: JSONSchema = deepFreeze({
+    type: "object",
+    additionalProperties: false,
+    properties: {},
+  });
+
+  static validateConfiguration(): readonly ErrorDetail[] {
+    return [];
+  }
+
+  /** Slack lookups need only the bot token, so `context` accepts no fields. */
+  directoryContextSchema(): JSONSchema {
+    return SLACK_DIRECTORY_CONTEXT_SCHEMA;
+  }
+
   private readonly request: typeof fetch;
   private readonly proxy?: ProxyAgent;
-  // Production sets expectProxy unless Helm reports open HTTPS egress: its default-deny API
-  // egress reaches Slack through a configured proxy. Without one, an unanswered check names that
-  // setting; a route an operator approved instead still works.
+  // Production never falls back to direct provider access.
   private readonly proxyMissing: boolean;
 
   constructor(
@@ -153,7 +173,7 @@ export class SlackChannelDriver implements ChannelDriver {
           "Slack directory proxy must be an HTTP(S) literal IPv4 endpoint or the exact managed Kubernetes Service endpoint with an explicit port.",
         );
       }
-      // Like Compute's channel proxy rule: the unspecified address names no proxy.
+      // The unspecified address cannot identify a managed listener.
       if (address === "0.0.0.0") {
         throw new Error(
           "Slack directory proxy must not use host 0.0.0.0, which names no proxy address.",
@@ -163,6 +183,13 @@ export class SlackChannelDriver implements ChannelDriver {
     }
   }
 
+  enableRouting(): readonly NetworkDestinationRule[] {
+    return ["slack.com", "slack-edge.com", "slack-msgs.com"].flatMap((name) => [
+      { destination: { kind: "dns" as const, name, match: "exact" as const }, ports: [443] },
+      { destination: { kind: "dns" as const, name, match: "subdomains" as const }, ports: [443] },
+    ]);
+  }
+
   async validateCredentials(
     values: Readonly<Record<string, unknown>>,
     withSecret: ChannelCredentialReader,
@@ -170,6 +197,9 @@ export class SlackChannelDriver implements ChannelDriver {
     const slack = asRecord(asRecord(values.channels)?.slack);
     if (slack === undefined || slack.enabled === false) {
       return;
+    }
+    if (this.proxyMissing) {
+      throw new SlackRouteNotConfiguredError();
     }
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     // OpenClaw still starts an implicit "default" account from the top-level bot and app
@@ -204,9 +234,8 @@ export class SlackChannelDriver implements ChannelDriver {
         ) {
           throw new ChannelCredentialError("binding_required", field);
         }
-        let unanswered = false;
         await withSecret(ref.id, field, async (value) => {
-          if (!(role === "appToken" ? /^xapp-/ : /^xoxb-/).test(value)) {
+          if (!(role === "appToken" ? SLACK_APP_TOKEN : SLACK_BOT_TOKEN).test(value)) {
             throw new ChannelCredentialError("role_mismatch", field);
           }
           // There is no app-token auth.test equivalent. Do not open a Socket Mode consumer.
@@ -230,11 +259,6 @@ export class SlackChannelDriver implements ChannelDriver {
             if (error instanceof ChannelCredentialError) {
               throw error;
             }
-            if (error instanceof SlackUnansweredError && this.proxyMissing) {
-              // Refused below: OCC wraps any other error from this callback as unavailable.
-              unanswered = true;
-              return;
-            }
             throw new ChannelCredentialError(
               error instanceof ChannelDirectoryError &&
                 ["credentials_rejected", "missing_scope"].includes(error.reason)
@@ -244,9 +268,6 @@ export class SlackChannelDriver implements ChannelDriver {
             );
           }
         });
-        if (unanswered) {
-          throw new SlackRouteNotConfiguredError();
-        }
       }
     }
   }
@@ -257,6 +278,9 @@ export class SlackChannelDriver implements ChannelDriver {
     parameters: URLSearchParams,
     signal?: AbortSignal,
   ): Promise<SlackRecord> {
+    if (this.proxyMissing) {
+      throw new SlackRouteNotConfiguredError();
+    }
     const url = new URL(method, SLACK_API);
     if (method !== "auth.test") {
       url.search = parameters.toString();
@@ -338,15 +362,12 @@ export class SlackChannelDriver implements ChannelDriver {
   }
 
   async lookupDirectory(
-    input: {
-      readonly token: string;
-      readonly kind: "users" | "channels";
-      readonly query?: string;
-      readonly cursor?: string;
-      readonly ids?: readonly string[];
-    },
+    input: ChannelDirectoryLookupInput,
     signal?: AbortSignal,
   ): Promise<ChannelDirectoryResult> {
+    if (!SLACK_BOT_TOKEN.test(input.token)) {
+      throw new ChannelDirectoryError("credentials_rejected");
+    }
     const auth = await this.call("auth.test", input.token, new URLSearchParams(), signal);
     if (!/^B[A-Z0-9]+$/.test(boundedString(auth.bot_id, 32) ?? "")) {
       throw new ChannelDirectoryError("credentials_rejected");

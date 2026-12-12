@@ -7,7 +7,7 @@ import {
   assertInvalidHarnessAuthStaysUnready,
   assertDedicatedAgentsInstructionsInFreshSession,
   assertDedicatedNativeChildRelay,
-  assertLegacyModelSecretBindingDenied,
+  assertReservedModelBindingDenied,
   assertDedicatedToEmbeddedCutover,
   assertDedicatedWorkspaceResources,
   assertDedicatedWorkspaceRuntime,
@@ -15,15 +15,15 @@ import {
   assertDeniedConnection,
   assertEmbeddedCreatesNoHarnessWorkspaceClaim,
   assertGatewayPodContinuity,
+  assertInterruptedGatewayTurnResumes,
   assertGatewayPrivateResources,
   assertNativeReferenceNegativeControl,
   assertPrivateStateInitContainer,
-  assertSameNamespaceSecretSharing,
+  assertSameNamespaceSourceSharing,
   assertSecretApiNegativeRows,
-  assertSecretApiRotationAndRedeploy,
+  assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
   assertUnauthorizedCodexSocket,
-  assertUnboundSecretDeletion,
   hash,
   inspectProjectedIdentity,
   inspectWorkloadEnvironment,
@@ -34,7 +34,7 @@ import {
   resources,
   secretRotationProbe,
 } from "../helpers/harness-topology-k3d-real.mjs";
-import { boundedTeardown } from "../helpers/kubernetes-real.mjs";
+import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 
 // The runner hands the capability to this file, not to other cases or descendants.
 const case2ReceiptBinding = process.env.OCC_TEST_K3D_CASE2_PHASE_FILE;
@@ -54,7 +54,7 @@ test(
     // create Agents only in default, so this case must be the one that creates the Installation.
     // The Installation configuration declares the Default users Roles, Group, and bindings. The
     // caller is an ordinary account the administrator created, which joined the default-user
-    // Group as it was created. It creates the model Secret, Configuration, and Agent in default
+    // Group as it was created. It creates the model Source, Configuration, and Agent in default
     // and deploys with no other grant; arrangeProductionTopology asserts its Owner bindings and
     // the deploy-written grant.
     const topology = await arrangeProductionTopology(context, "embedded", undefined, {
@@ -66,7 +66,7 @@ test(
       topology.gatewayPlacement,
       topology.gatewayPod.metadata.name,
     );
-    // The deploy-written grant is what lets the worker project the owner's model Secret.
+    // The deploy-written grant is what lets the worker project the owner's model Source.
     assert.equal(environment.OPENAI_API_KEY, true);
     // Parent checks: the owner reads its own deployment's status through its Agent binding.
     const deployment = await topology.request(
@@ -195,6 +195,8 @@ test(
     const { context } = topologyTeardown(testContext);
     const topology = await arrangeProductionTopology(context, "dedicated", undefined, {
       gatewayPassword: true,
+      nativeAdmin: { enabled: true },
+      embeddedCutover: true,
     });
     assert.ok(topology.harnessPod, "dedicated production must start a real separate Codex Pod");
     assert.notEqual(topology.gatewayPod.metadata.uid, topology.harnessPod.metadata.uid);
@@ -236,7 +238,10 @@ test(
     assert.equal(modelProjection.valueFrom.secretKeyRef.optional ?? false, false);
     assert.equal(modelProjection.valueFrom.secretKeyRef.name.startsWith(`${modelPrefix}-`), false);
     assert.deepEqual(topology.revision.harnessAuth, topology.agent.harnessAuth);
-    assert.equal(topology.agent.harnessAuth.method, "api_key");
+    assert.deepEqual(topology.agent.harnessAuth, {
+      method: "credential_source",
+      sourceId: topology.secretApi.model.ref.id,
+    });
     assert.equal(gatewayIdentity, null, "the dedicated gateway must never receive Agent identity");
     assert.equal(
       harnessIdentity.subject,
@@ -283,6 +288,8 @@ test(
     );
     process.stderr.write("k3d dedicated: topology ready; running a real model turn.\n");
     await assertActualModelTurn(topology);
+    process.stderr.write("k3d dedicated: testing automatic interrupted-turn recovery.\n");
+    await assertInterruptedGatewayTurnResumes(context, topology);
     process.stderr.write("k3d dedicated: model turn passed; testing normal workspace flows.\n");
     await assertDedicatedAgentsInstructionsInFreshSession(topology);
     await context.test("native child returns its own exact answer", async () => {
@@ -295,14 +302,14 @@ test(
     process.stderr.write(
       "k3d dedicated: credential recovery passed; testing legacy binding rejection.\n",
     );
-    await assertLegacyModelSecretBindingDenied(topology);
+    await assertReservedModelBindingDenied(topology);
     process.stderr.write("k3d dedicated: retained state and Pod replacement passed.\n");
     await assertDedicatedToEmbeddedCutover(context, topology);
   },
 );
 
 test(
-  "production Secret binding powers embedded OpenClaw and preserves conversations across Pod replacement",
+  "production static Source powers embedded OpenClaw and preserves conversations across Pod replacement",
   { ...requiresProductionCluster, timeout: 900_000 },
   async (testContext) => {
     const { context } = topologyTeardown(testContext);
@@ -312,7 +319,7 @@ test(
     assert.equal(topology.harnessPod, undefined, "embedded execution must not create a Codex Pod");
     assert.equal(topology.gatewayPod.spec.serviceAccountName, topology.agentServiceName);
     assert.equal((await resources("deployments", topology.placement)).length, 1);
-    // This Agent binds no Secret into its environment, so the gateway records its owner key.
+    // Only the fixed model variable is bound, so the Gateway still records its owner key.
     assertPrivateStateInitContainer(topology.gatewayPod, { embeddedGatewayOwner: true });
     await assertEmbeddedCreatesNoHarnessWorkspaceClaim(topology);
     const privateClaim = await assertGatewayPrivateResources(topology);
@@ -334,7 +341,10 @@ test(
     assert.equal(modelProjection.valueFrom.secretKeyRef.optional ?? false, false);
     assert.equal(modelProjection.valueFrom.secretKeyRef.name.startsWith(`${modelPrefix}-`), false);
     assert.deepEqual(topology.revision.harnessAuth, topology.agent.harnessAuth);
-    assert.equal(topology.agent.harnessAuth.method, "api_key");
+    assert.deepEqual(topology.agent.harnessAuth, {
+      method: "credential_source",
+      sourceId: topology.secretApi.model.ref.id,
+    });
     assert.equal(
       identity.subject,
       `system:serviceaccount:${topology.placement}:${topology.agentServiceName}`,
@@ -361,7 +371,7 @@ test(
 );
 
 test(
-  "production Secret API powers embedded OpenClaw through exact Namespace-owned native bindings",
+  "production embedded OpenClaw uses a model Source alongside exact Namespace credential bindings",
   { ...requiresProductionCluster, timeout: 480_000 },
   async (testContext) => {
     const { context } = topologyTeardown(testContext);
@@ -411,10 +421,9 @@ test(
       target.status.podIP,
     );
     await assertActualModelTurn(topology);
-    await assertSameNamespaceSecretSharing(context, topology);
+    await assertSameNamespaceSourceSharing(context, topology);
     await assertSecretApiNegativeRows(context, topology);
-    await assertUnboundSecretDeletion(context, topology);
-    await assertSecretApiRotationAndRedeploy(context, topology);
+    await assertSourceRotationAndRedeploy(context, topology);
     await assertNativeReferenceNegativeControl(context, topology);
   },
 );

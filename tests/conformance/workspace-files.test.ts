@@ -1,5 +1,9 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
+import { createServer } from "node:https";
+import { createRequire } from "node:module";
 import test, { type TestContext } from "node:test";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import type { Permission } from "../../packages/contracts/src/index.ts";
 import { validateNativeIAMState } from "../../packages/iam/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
@@ -9,22 +13,24 @@ import {
   type ControllerWorkspaceFileWriteRequest,
   type ControllerWorkspaceFilesAccess,
 } from "../../apps/controller/src/gateway/contracts.ts";
+import { createNativeWorkspaceFilesAccess } from "../../apps/controller/src/gateway/workspace-files-client.ts";
 import { createFastifyApp, type ControllerApp } from "../../apps/controller/src/index.ts";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { selfSigned } from "../helpers/certificates.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
-import { createDevelopmentComputeDriver } from "../helpers/development.mjs";
+import { listen } from "../helpers/listen.ts";
+import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import {
   createTenantReaderFixture,
   tenantRequest as request,
   type TenantReaderApp,
   type TenantRequestOptions,
 } from "../helpers/tenant-reader-app.ts";
-import { bindRole } from "../helpers/iam-grants.mjs";
 import {
   workspaceVersionStarting,
   workspaceWithoutRunningVersion,
 } from "../helpers/refusal-text.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const installationId = "ins_4033697e-6397-4cc6-9b04-8ec17af78cf1";
 const publicOrigin = "https://console.oce.localhost";
@@ -36,8 +42,6 @@ const administratorPermissions: Permission[] = [
   { action: "read", resourceKind: "namespace" },
   { action: "create", resourceKind: "configuration" },
   { action: "read", resourceKind: "configuration" },
-  { action: "create", resourceKind: "secret" },
-  { action: "operate", resourceKind: "secret" },
   { action: "create", resourceKind: "agent" },
   { action: "read", resourceKind: "agent" },
   { action: "update", resourceKind: "agent" },
@@ -111,7 +115,6 @@ async function createFixture({
       id: "compute-workspace-files",
       implementation: "deterministic-test",
     },
-    secretDriver: createTestSecretDriver(),
     appOptions: (overrides) => ({
       // An app built with `workspaceFilesUnconfigured` has no workspace file access at all.
       ...(overrides.workspaceFilesUnconfigured === true
@@ -215,49 +218,22 @@ async function createAgent(
     body: { kind: "agent", values: {} },
   });
   assert.equal(configuration.response.status, 201);
-  const secret = await fixture.controller.createSecret(fixture.administrator.id, {
-    namespaceId: namespace.id,
-    name: `key-${name}`,
-    value: "synthetic-workspace-model-key",
-  });
   const created = await request(fixture.app, `/namespaces/${namespace.id}/agents`, {
     body: {
       name,
       configurationId: resourceOf(configuration).id,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
     },
   });
   assert.equal(created.response.status, 201);
   const createdAgent = resourceOf(created);
-  // Workspace routes require an admitted Agent, with its own exact credential grant.
-  const agent = await fixture.controller.getAgent(
-    fixture.administrator.id,
-    namespace.id,
-    createdAgent.id,
-  );
-  fixture.state.identities.push({
-    kind: "service_principal",
-    id: agent.servicePrincipalId,
-    namespaceId: namespace.id,
-    agentId: agent.id,
-  });
-  fixture.state.roles.push({
-    id: `model-${agent.id}`,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  bindRole(fixture.state, agent.servicePrincipalId, {
-    id: `model-${agent.id}`,
-    roleId: `model-${agent.id}`,
-    namespaceId: namespace.id,
-    resource: { kind: "secret", id: secret.id },
-  });
   if (stage === "draft") {
     return { agent: createdAgent };
   }
   const deployed = await request(
     fixture.app,
     `/namespaces/${namespace.id}/agents/${createdAgent.id}/deploy`,
-    { method: "POST" },
+    { method: "POST", body: { development: true } },
   );
   assert.equal(deployed.response.status, 202);
   const revision = resourceOf(deployed);
@@ -731,6 +707,131 @@ test("Agent workspace file routes map provider file states without leaking conte
   );
 });
 
+interface WorkspaceGatewayPeer {
+  on(event: "message", handler: (data: Buffer) => void): void;
+  send(data: string, callback?: (error?: Error) => void): void;
+  terminate(): void;
+}
+
+test("Agent workspace file reads reject missing Gateway replies naming the wrong file", async (context) => {
+  const directory = await temporaryDirectory(context, "openclaw-workspace-gateway-");
+  const { key, cert } = await selfSigned(directory);
+  const previous = getCACertificates("default");
+  setDefaultCACertificates([...previous, cert]);
+  context.after(() => setDefaultCACertificates(previous));
+
+  const server = createServer({ key, cert });
+  const controllerRequire = createRequire(
+    new URL("../../apps/controller/package.json", import.meta.url),
+  );
+  const { WebSocketServer } = createRequire(controllerRequire.resolve("@openclaw/gateway-client"))(
+    "ws",
+  ) as {
+    WebSocketServer: new (options: { server: typeof server }) => {
+      clients: Set<WorkspaceGatewayPeer>;
+      on(event: "connection", handler: (peer: WorkspaceGatewayPeer) => void): void;
+      close(callback: (error?: Error) => void): void;
+    };
+  };
+  const peers = new WebSocketServer({ server });
+  context.after(async () => {
+    for (const peer of peers.clients) {
+      peer.terminate();
+    }
+    await new Promise<void>((resolve, reject) => {
+      peers.close((error) => (error ? reject(error) : resolve()));
+    });
+  });
+
+  let fileReply: object;
+  const repliedTo: unknown[] = [];
+  peers.on("connection", (peer) => {
+    peer.on("message", (data) => {
+      const frame = record(JSON.parse(data.toString()));
+      assert.equal(frame.type, "req");
+      assert.equal(typeof frame.id, "string");
+      if (frame.method === "connect") {
+        peer.send(
+          JSON.stringify({
+            type: "res",
+            id: frame.id,
+            ok: true,
+            payload: {
+              type: "hello-ok",
+              protocol: 4,
+              server: { version: "test", connId: "workspace-files" },
+              features: { methods: ["agents.files.get"], events: [] },
+              snapshot: {},
+              auth: { role: "operator", scopes: ["operator.read"] },
+              policy: { maxPayload: 1048576, maxBufferedBytes: 1048576, tickIntervalMs: 30000 },
+            },
+          }),
+        );
+        return;
+      }
+      assert.equal(frame.method, "agents.files.get");
+      peer.send(
+        JSON.stringify({ type: "res", id: frame.id, ok: true, payload: fileReply }),
+        (error) => {
+          assert.ifError(error);
+          repliedTo.push(frame.params);
+        },
+      );
+    });
+    peer.send(
+      JSON.stringify({
+        type: "event",
+        event: "connect.challenge",
+        payload: { nonce: "workspace-file-fixture", ts: Date.now() },
+      }),
+    );
+  });
+
+  const port = await listen(context, server);
+  const fixture = await createFixture({
+    workspaceFilesAccess: createNativeWorkspaceFilesAccess(() => ({
+      url: `wss://127.0.0.1:${port}`,
+      nativeAgentId: "main",
+      apiKey: "workspace-file-test-key",
+    })),
+  });
+  const namespace = await createNamespace(fixture, "Native workspace file tenant");
+  const { agent } = await createAgent(fixture, namespace, "Native workspace file Agent");
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`;
+
+  const cases = [
+    ["legacy envelope missing", { missing: true }, 404],
+    ["legacy nested missing", { file: { missing: true } }, 404],
+    ["named envelope missing", { name: "USER.md", missing: true }, 404],
+    ["named nested missing", { file: { name: "USER.md", missing: true } }, 404],
+    ["mismatched envelope name", { name: "SOUL.md", missing: true }, 503],
+    ["mismatched nested name", { file: { name: "SOUL.md", missing: true } }, 503],
+    [
+      "outer missing with a mismatched nested name",
+      { missing: true, file: { name: "SOUL.md" } },
+      503,
+    ],
+    ["mismatched nonmissing name", { file: { name: "SOUL.md", content: "" } }, 503],
+    ["empty file", { file: { name: "USER.md", content: "", size: 0, missing: false } }, 200],
+  ] as const;
+  for (const [label, payload, status] of cases) {
+    await context.test(label, async () => {
+      fileReply = payload;
+      const firstReply = repliedTo.length;
+      const result = await request(fixture.app, path);
+      // A transport error can also yield 503. Require the peer to send a successful
+      // response to exactly the requested file RPC in each case.
+      assert.deepEqual(repliedTo.slice(firstReply), [{ agentId: "main", name: "USER.md" }]);
+      assert.equal(result.response.status, status);
+      if (status === 200) {
+        assert.deepEqual(result.payload.data, { name: "USER.md", content: "" });
+      } else {
+        assert.equal(errorOf(result).code, status === 404 ? "NOT_FOUND" : "DEPENDENCY_UNAVAILABLE");
+      }
+    });
+  }
+});
+
 test("Agent workspace file reads refuse provider content OCC would not accept in a write", async () => {
   let content: string;
   const fixture = await createFixture({
@@ -758,7 +859,7 @@ test("Agent workspace file reads refuse provider content OCC would not accept in
   assert.equal(record(accepted.payload.data).content, content);
 });
 
-test("Agent workspace file writes report an unknown outcome when the success audit fails", async (context) => {
+test("Agent workspace file writes report confirmed success during an audit outage", async (context) => {
   const writes: ControllerWorkspaceFileWriteRequest[] = [];
   const workspaceFilesAccess: ControllerWorkspaceFilesAccess = {
     async read() {
@@ -773,7 +874,7 @@ test("Agent workspace file writes report an unknown outcome when the success aud
   const namespace = await createNamespace(fixture, "Unaudited write tenant");
   const { agent } = await createAgent(fixture, namespace, "Unaudited write Agent");
   const append = fixture.auditSink.append.bind(fixture.auditSink);
-  replaceForCase(context, fixture.auditSink, "append", async (event) => {
+  const restore = replaceForCase(context, fixture.auditSink, "append", async (event) => {
     if (event.action === "openclaw.agents.workspace.files.write") {
       throw new Error("audit store unavailable");
     }
@@ -785,12 +886,13 @@ test("Agent workspace file writes report an unknown outcome when the success aud
     `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`,
     { content: "written once\n" },
   );
-  // The provider wrote the file, but without its audit record OCC cannot report success.
-  assert.equal(result.response.status, 503);
-  assert.equal(errorOf(result).code, "UNKNOWN_OUTCOME");
-  assert.equal(
-    errorOf(result).message,
-    "The workspace file was written, but its final audit outcome could not be persisted.",
+  assert.equal(result.response.status, 200);
+  assert.deepEqual(result.payload.data, { name: "USER.md", size: 13 });
+  restore();
+  await waitUntil("the confirmed write after audit recovery", () =>
+    fileAudits(fixture).some(
+      (event) => event.resource.id === agent.id && event.outcome === "success",
+    ),
   );
   assert.equal(writes.length, 1);
 });
@@ -815,10 +917,12 @@ test("Agent workspace file unknown outcomes stay bounded when audit persistence 
   const namespace = await createNamespace(fixture, "Unknown write tenant");
   const { agent } = await createAgent(fixture, namespace, "Unknown write Agent");
   const append = fixture.auditSink.append.bind(fixture.auditSink);
+  const release = Promise.withResolvers<void>();
+  context.after(() => release.resolve());
   replaceForCase(context, fixture.auditSink, "append", async (event) => {
     // Stall before storing the event, so the API must bound its audit attempt too.
     if (event.action === "openclaw.agents.workspace.files.write") {
-      await new Promise(() => {});
+      await release.promise;
     }
     await append(event);
   });
@@ -838,6 +942,12 @@ test("Agent workspace file unknown outcomes stay bounded when audit persistence 
   assert.ok(
     elapsedMs < 2_000,
     `expected stalled audit to be deadline-bounded, took ${elapsedMs}ms`,
+  );
+  release.resolve();
+  await waitUntil("the stalled write observation", () =>
+    fileAudits(fixture).some(
+      (event) => event.resource.id === agent.id && event.reasonCode === "UNKNOWN_OUTCOME",
+    ),
   );
   // OCC must not replay a mutation that may already have succeeded.
   assert.equal(writes.length, 1);
@@ -920,6 +1030,10 @@ test("Agent workspace file requests are bounded before and during provider acces
   assert.ok(writeElapsedMs < 2_000, `expected provider deadline, took ${writeElapsedMs}ms`);
   assert.equal(writes.length, 1);
   assert.equal(writes[0]?.signal.aborted, true);
+  await waitUntil(
+    "the uncertain file write observation",
+    () => fileAudits(providerAccess).length > 0,
+  );
   assert.deepEqual(
     fileAudits(providerAccess).map(({ outcome, reasonCode, details }) => [
       outcome,

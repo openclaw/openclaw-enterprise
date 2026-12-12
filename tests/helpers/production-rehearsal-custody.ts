@@ -11,6 +11,7 @@ type CommandOptions = {
   protectedInput?: boolean;
   timeout?: number;
   allowFailure?: boolean;
+  maxStdoutBytes?: number;
 };
 
 export type FixtureRun = (
@@ -26,6 +27,7 @@ type FixtureCommandOutcome = {
   interrupted: boolean;
   spawned: boolean;
   terminationFailed: boolean;
+  timeoutCleanupConfirmed?: true;
 };
 
 export class FixtureCommandError extends Error {
@@ -126,8 +128,9 @@ export function runFixtureCommand(
     timeout = 120_000,
     allowFailure = false,
     protectedInput = false,
+    maxStdoutBytes,
   }: CommandOptions = {},
-  redact = String,
+  redact: (value: unknown) => string = String,
   bounded = false,
 ): Promise<string> {
   assert.ok(!protectedInput || !allowFailure);
@@ -160,22 +163,26 @@ export function runFixtureCommand(
       detached: processGroup,
     });
     let stdout = "";
+    const stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
     let stderr = "";
     let timedOut = false;
     let interrupted = false;
     let interruptionKilled = false;
     let closed = false;
     let killed = false;
+    let groupGoneOnKill = false;
     let cleanupFailed = false;
     let exitCode: number | null = null;
     let exitSignal: NodeJS.Signals | null = null;
-    const outcome = (): FixtureCommandOutcome => ({
+    const outcome = (timeoutCleanupConfirmed = false): FixtureCommandOutcome => ({
       exitCode,
       signal: exitSignal,
       timedOut,
       interrupted,
       spawned: child.pid !== undefined,
       terminationFailed: cleanupFailed,
+      ...(timeoutCleanupConfirmed ? { timeoutCleanupConfirmed: true } : {}),
     });
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     const timeoutError = () =>
@@ -183,20 +190,31 @@ export function runFixtureCommand(
         cleanupFailed
           ? `${command} could not terminate a timed-out fixture operation`
           : `${command} timed out${protectedInput ? " during a protected fixture operation" : ""}`,
-        outcome(),
+        outcome(
+          !interrupted &&
+            !cleanupFailed &&
+            (exitCode !== null || exitSignal !== null) &&
+            (groupGoneOnKill || signal(0)),
+        ),
       );
-    const signal = (name: NodeJS.Signals) => {
+    const signal = (name: NodeJS.Signals | 0): boolean => {
+      const group = processGroup ? child.pid : undefined;
       try {
-        if (processGroup && child.pid) {
-          process.kill(-child.pid, name);
-        } else {
+        if (group !== undefined) {
+          process.kill(-group, name);
+        } else if (name !== 0) {
           child.kill(name);
         }
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+          return group !== undefined;
+        }
+        if (name !== 0) {
           cleanupFailed = true;
         }
       }
+      // Delivering a signal can succeed while the group still exists.
+      return false;
     };
     const closePipes = () => {
       child.stdin.destroy();
@@ -239,11 +257,11 @@ export function runFixtureCommand(
     const timer = setTimeout(() => {
       timedOut = true;
       signal("SIGTERM");
-      // A shell can exit before its subprocesses. Always finish terminating the
-      // owned process group before allowing the rehearsal to continue.
+      // A shell can exit before its subprocesses. Attempt to stop the owned
+      // group even if its leader already exited during the grace period.
       cleanupTimer = setTimeout(() => {
         killed = true;
-        signal("SIGKILL");
+        groupGoneOnKill = signal("SIGKILL");
         if (closed) {
           releaseCommand();
           reject(timeoutError());
@@ -256,8 +274,22 @@ export function runFixtureCommand(
         }, 1_000);
       }, 1_000);
     }, timeout);
-    child.stdout.on("data", (data) => {
-      stdout += data;
+    if (maxStdoutBytes !== undefined) {
+      // Check the stream outcome on close, after the normal command cleanup.
+      child.stdout.on("error", () => {});
+    }
+    child.stdout.on("data", (data: Buffer) => {
+      if (maxStdoutBytes === undefined) {
+        stdout += data;
+      } else {
+        stdoutBytes += data.length;
+        if (stdoutBytes <= maxStdoutBytes) {
+          stdoutChunks.push(data);
+        } else {
+          // Keep draining. A prefix cannot stand in for a complete response.
+          stdoutChunks.length = 0;
+        }
+      }
     });
     child.stderr.on("data", (data) => {
       if (!protectedInput) {
@@ -300,7 +332,15 @@ export function runFixtureCommand(
       }
       releaseCommand();
       if (code === 0 || (allowFailure && code === 1)) {
-        resolve(stdout);
+        if (maxStdoutBytes === undefined) {
+          resolve(stdout);
+        } else if (child.stdout.errored || !child.stdout.readableEnded) {
+          reject(new FixtureCommandError(`${command} stdout was incomplete`, outcome()));
+        } else if (stdoutBytes > maxStdoutBytes) {
+          reject(new FixtureCommandError(`${command} exceeded its stdout byte limit`, outcome()));
+        } else {
+          resolve(Buffer.concat(stdoutChunks).toString("utf8"));
+        }
       } else {
         const output = protectedInput
           ? " during a protected fixture operation"

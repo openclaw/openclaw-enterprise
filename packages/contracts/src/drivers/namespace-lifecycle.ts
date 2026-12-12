@@ -14,6 +14,8 @@ export interface NamespaceDeleteResult extends Scope {
   readonly namespaceId: string;
   readonly namespaceDeleted: boolean;
   readonly failure?: NamespaceLifecycleFailure;
+  /** Sanitized operator explanation, at most 256 printable characters, scoped to this Namespace. */
+  readonly reason?: string;
 }
 
 export interface NamespaceLifecycleContext {
@@ -22,6 +24,10 @@ export interface NamespaceLifecycleContext {
 }
 
 export interface NamespaceLifecycleHooks {
+  /** Stable, nonsecret store and placement identity. Read it without creating resources. */
+  cleanupIdentity?(
+    context: NamespaceLifecycleContext,
+  ): Promise<string | { readonly failure: "permanent"; readonly reason: string }>;
   ensureNamespace(context: NamespaceLifecycleContext): Promise<NamespaceEnsureResult>;
   deleteNamespace?(context: NamespaceLifecycleContext): Promise<NamespaceDeleteResult>;
 }

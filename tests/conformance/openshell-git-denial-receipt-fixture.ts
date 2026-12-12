@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import type {
   OpenShellSandboxLogLine,
   OpenShellSandboxLogsRequest,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   createOpenShellGitDenial,
   openShellGitDenialFailureStage,
-} from "../helpers/openshell-git-denial.mjs";
+  type GitDenialFailureStage,
+} from "../helpers/openshell-git-denial.ts";
 
 // The numeric destination case exercises the receipt reader's validation.
 type FixtureLogLine = Omit<OpenShellSandboxLogLine, "fields"> & {
@@ -14,7 +15,7 @@ type FixtureLogLine = Omit<OpenShellSandboxLogLine, "fields"> & {
 };
 
 // The installed test may retain only this owner-assigned stage, never raw errors.
-export function refusalAt(stage: string, message: RegExp) {
+export function refusalAt(stage: GitDenialFailureStage, message: RegExp) {
   return (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.match(error.message, message);

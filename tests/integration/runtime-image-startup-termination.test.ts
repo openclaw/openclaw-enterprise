@@ -1,21 +1,25 @@
 // Runtime wrapper SIGTERM in every startup phase, split from
-// runtime-image-startup-probe.test.mjs so CI runs it beside the startup model
+// runtime-image-startup-probe.test.ts so CI runs it beside the startup model
 // probes. Both files start the wrapper through the same scenario helper. The
 // Gateway restart after an unclean stop is in
 // runtime-image-gateway-unclean-restart.test.ts.
 import assert from "node:assert/strict";
 import { describe, test, type TestContext } from "node:test";
 import type { ProbeSnapshot } from "../helpers/runtime-image-model-probe.ts";
-import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.mjs";
-import { imageTestOptions, runDocker, failureTail } from "../helpers/runtime-image-startup.mjs";
+import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
+import { runDocker, failureTail } from "../helpers/runtime-image-docker.ts";
+import { imageTestOptions } from "../helpers/runtime-image-startup.ts";
 import {
   runStartupProbeScenario,
+  withStartupProbeEvidence,
+} from "../helpers/runtime-image-startup-probe.ts";
+import {
   observedValue,
   isModelTurn,
   heldFailure,
   phaseAt,
-  withStartupProbeEvidence,
-} from "../helpers/runtime-image-startup-probe.mjs";
+  type StartupProbePhase,
+} from "../helpers/runtime-image-startup-probe-observation.ts";
 
 // Runtime wrapper termination. A Pod stop sends SIGTERM to the container's
 // PID 1, waits terminationGracePeriodSeconds (the Gateway's is 330 seconds),
@@ -28,7 +32,7 @@ import {
 const promptTerminationMs = 15_000;
 
 type TerminationSnapshot = Pick<ProbeSnapshot, "events" | "output" | "running" | "exitCode"> & {
-  phases: readonly Record<string, unknown>[];
+  phases: readonly StartupProbePhase[];
 };
 type TerminationScenario = {
   containerName: string;
@@ -124,7 +128,7 @@ async function assertWrapperTermination(
   });
   await withStartupProbeEvidence(probing, async () => {
     const { events, phases } = probing.snapshot;
-    const modelProbePhase: unknown = phaseAt(phases, "model-probe");
+    const modelProbePhase = phaseAt(phases, "model-probe");
     assert.equal(modelProbePhase, undefined, "a terminated probe has no outcome");
     assert.equal(events.filter(isModelTurn).length, 1, "termination starts no further attempt");
     assert.equal(events.some(observedValue("ready", true)), false);

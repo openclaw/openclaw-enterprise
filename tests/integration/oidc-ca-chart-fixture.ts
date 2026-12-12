@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import Type, { type Static } from "typebox";
 import { Check } from "typebox/value";
-import { caAndLeaf } from "../helpers/certificates.mjs";
+import { caAndLeaf } from "../helpers/certificates.ts";
 import {
   chartTooling,
   parseProductionChart,
   renderProductionChart,
-} from "../helpers/production-chart.mjs";
+} from "../helpers/production-chart.ts";
 import { findResource } from "../helpers/production-chart-resource.ts";
 
 export const execute = promisify(execFile);
@@ -33,16 +33,16 @@ export const caValues = {
 export const gatewayValues = {
   "gatewayRouting.enabled": "true",
   "gatewayRouting.gatewayClassName": "private-envoy-gateway",
-  "gatewayRouting.apiKeySecretName": "occ-gateway-api-key",
+  "gatewayRouting.private.apiKeySecretName": "occ-gateway-api-key",
 };
 export const externalGateway = {
   ...gatewayValues,
-  "gatewayRouting.issuerRef.name": "external-issuer",
+  "gatewayRouting.private.issuerRef.name": "external-issuer",
 };
 export const externalGatewayCa = {
   ...externalGateway,
-  "gatewayRouting.caSecretName": "gateway-ca",
-  "gatewayRouting.caSecretKey": "gateway.pem",
+  "gatewayRouting.private.caSecretName": "gateway-ca",
+  "gatewayRouting.private.caSecretKey": "gateway.pem",
 };
 
 const containerShape = Type.Object({

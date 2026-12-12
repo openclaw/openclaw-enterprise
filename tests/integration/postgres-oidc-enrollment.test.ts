@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
@@ -12,14 +13,19 @@ import {
   clientAddresses,
   consoleOrigin as origin,
   currentSession,
+  defaultInstallSettings,
   fakeOidc,
   oidcSignIn,
   oidcUpgradeSettings,
   signedInHeaders,
 } from "../helpers/production-sign-in.mjs";
-import { cookieHeaderFromSetCookie } from "../helpers/auth-session.mjs";
+import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.mjs";
+import {
+  preparePostgresSignInInstallation,
+  type SignInApp,
+} from "../helpers/postgres-sign-in-installation.ts";
+import type { SignInSettings } from "../helpers/sign-in-chart.ts";
 
 // Only upstream HTTP and passive Compute are fixtures. The callback, account
 // transaction, native IAM, audit, session and Agent operations are production code.
@@ -27,9 +33,7 @@ test(
   "OIDC enrollment creates scoped accounts and preserves explicit identity links",
   requiresPostgres,
   async (t) => {
-    let app: Awaited<
-      ReturnType<Awaited<ReturnType<typeof preparePostgresSignInInstallation>>["composeApp"]>
-    >;
+    let app: SignInApp;
     const clientId = "enrollment-client";
     const clientSecret = "enrollment-client-secret";
     const { pool, state, onboard, composeApp } = await preparePostgresSignInInstallation(
@@ -48,13 +52,10 @@ test(
     );
     const idp = fakeOidc(t, { clientId, clientSecret });
     const address = clientAddresses("198.19");
-    const { admin, roles, accounts } = (await onboard({
+    const { admin, roles, accounts } = await onboard({
       accounts: { existing: { email: "existing-enrollment@example.test" } },
       remoteAddress: address(),
-    })) as Awaited<ReturnType<typeof onboard>> & {
-      admin: { id: string; email: string; password: string };
-      accounts: { existing: { id: string; email: string } };
-    };
+    });
     const settings = oidcUpgradeSettings(admin.id);
     app = await composeApp(settings);
     let adminHeaders = await signedInHeaders(app, origin, admin, address());
@@ -149,12 +150,20 @@ test(
         });
         assert.equal(denied.statusCode, 403, denied.body);
         const events = await state.transact((unit) => unit.audit.list());
+        const enrolEvent = events.find(
+          (event) =>
+            event.action === "authentication.account.enrol" &&
+            event.details?.userId === memberId &&
+            event.details?.policyId,
+        );
+        assert.ok(enrolEvent);
+        assert.equal(typeof enrolEvent.details?.providerId, "string");
         assert.ok(
           events.some(
             (event) =>
-              event.action === "authentication.account.enrol" &&
+              event.action === "authentication.method.attach" &&
               event.details?.userId === memberId &&
-              event.details?.policyId,
+              event.details?.providerId === enrolEvent.details?.providerId,
           ),
         );
       },
@@ -168,8 +177,19 @@ test(
           [principalId, roles.admin.id],
         );
         const priorGrants = await grants(principalId);
-        await assertConsoleSignIn(app, (await login("new-member")).callback, memberId);
-        assert.equal((await authRowCounts(pool)).users, before.users);
+        // Once attached, the subject owns identity even if profile claims disappear,
+        // change, or name an email already used by another account.
+        for (const claims of [
+          {},
+          { email: "renamed-enrollment@example.test", email_verified: true },
+          { email: accounts.existing.email, email_verified: true },
+        ]) {
+          await assertConsoleSignIn(app, (await login("new-member", claims)).callback, memberId);
+          assert.equal(await accountPrincipalId(pool, memberId), principalId);
+        }
+        const after = await authRowCounts(pool);
+        assert.equal(after.users, before.users);
+        assert.equal(after.methods, before.methods);
         assert.deepEqual(await grants(principalId), priorGrants);
         assert.equal(
           (
@@ -182,6 +202,32 @@ test(
         );
       },
     );
+    await t.test("case-distinct subjects enroll and sign in as separate people", async () => {
+      const before = await authRowCounts(pool);
+      const people = [];
+      for (const [subject, email] of [
+        ["Case-sensitive-member", "case-upper@example.test"],
+        ["case-sensitive-member", "case-lower@example.test"],
+      ] as const) {
+        const { callback } = await login(subject, { email, email_verified: true });
+        assert.equal(callback.headers.location, "/console/", callback.body);
+        const session = await currentSession(
+          app,
+          cookieHeaderFromSetCookie(callback.headers["set-cookie"]),
+        );
+        const userId = session.user.id;
+        people.push({ subject, userId, principalId: await accountPrincipalId(pool, userId) });
+      }
+      assert.equal(new Set(people.map((person) => person.userId)).size, 2);
+      assert.equal(new Set(people.map((person) => person.principalId)).size, 2);
+      assert.equal((await authRowCounts(pool)).users, before.users + 2);
+      // Repeat without profile claims so each persisted identity must resolve by
+      // its exact subject; enrollment email cannot conceal a case-folded lookup.
+      for (const person of people) {
+        await assertConsoleSignIn(app, (await login(person.subject)).callback, person.userId);
+        assert.equal(await accountPrincipalId(pool, person.userId), person.principalId);
+      }
+    });
     await t.test(
       "explicit attachment preserves the existing account and refuses missing admission",
       async () => {
@@ -267,37 +313,56 @@ test(
       }
       adminHeaders = await signedInHeaders(app, origin, admin, address());
     });
-    await t.test("email policy changes invalidate pending login attempts", async () => {
-      const start = await app.inject({
-        method: "POST",
-        url: "/api/auth/providers/oidc/start",
-        headers: { origin },
-        remoteAddress: address(),
-      });
-      assert.equal(start.statusCode, 200);
-      const url = start.json().data.url;
-      const code = idp.authorize(url, {
-        subject: "email-policy-stale",
-        claims: { groups: "members", email: "stale-policy@example.test", email_verified: true },
-      });
-      const before = await authRowCounts(pool);
-      await app.close();
-      app = await composeApp({
-        ...settings,
-        OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify({
-          ...policy,
-          createAccount: { ...policy.createAccount, requireVerifiedEmail: false },
-        }),
-      });
-      const callback = await app.inject({
-        url: `/api/auth/providers/oidc/callback?state=${new URL(url).searchParams.get("state")}&code=${code}`,
-        headers: { cookie: cookieHeaderFromSetCookie(start.headers["set-cookie"]) },
-        remoteAddress: address(),
-      });
-      assert.match(callback.headers.location ?? "", /authError=oidc/);
-      assert.deepEqual(await authRowCounts(pool), before);
-      await app.close();
-      app = await composeApp({ ...settings, OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(policy) });
+    await t.test("email policy and scope changes invalidate pending login attempts", async () => {
+      const changes: { name: string; environment: Record<string, string> }[] = [
+        {
+          name: "email-policy",
+          environment: {
+            OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify({
+              ...policy,
+              createAccount: { ...policy.createAccount, requireVerifiedEmail: false },
+            }),
+          },
+        },
+        {
+          name: "scope-setting",
+          environment: {
+            OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(policy),
+            OCC_AUTH_OIDC_SCOPES: "openid email",
+          },
+        },
+      ];
+      // A changed policy or scope setting cannot reinterpret a code issued for prior configuration.
+      for (const change of changes) {
+        const start = await app.inject({
+          method: "POST",
+          url: "/api/auth/providers/oidc/start",
+          headers: { origin },
+          remoteAddress: address(),
+        });
+        assert.equal(start.statusCode, 200);
+        const url = start.json().data.url;
+        const code = idp.authorize(url, {
+          subject: `${change.name}-stale`,
+          claims: {
+            groups: "members",
+            email: `stale-${change.name}@example.test`,
+            email_verified: true,
+          },
+        });
+        const before = await authRowCounts(pool);
+        await app.close();
+        app = await composeApp({ ...settings, ...change.environment });
+        const callback = await app.inject({
+          url: `/api/auth/providers/oidc/callback?state=${new URL(url).searchParams.get("state")}&code=${code}`,
+          headers: { cookie: cookieHeaderFromSetCookie(start.headers["set-cookie"]) },
+          remoteAddress: address(),
+        });
+        assert.match(callback.headers.location ?? "", /authError=oidc/, change.name);
+        assert.deepEqual(await authRowCounts(pool), before, change.name);
+        await app.close();
+        app = await composeApp({ ...settings, OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(policy) });
+      }
       adminHeaders = await signedInHeaders(app, origin, admin, address());
     });
     await t.test("disabled linked accounts remain disabled", async () => {
@@ -321,43 +386,61 @@ test(
       assert.equal((await grants(await accountPrincipalId(pool, rows[0].id))).length, 1);
     });
     await t.test(
-      "a database audit failure rolls back the account, initial grant and membership",
+      "enrollment keeps the account, initial grant and membership during an audit failure",
       async (auditTest) => {
         const before = await authRowCounts(pool);
         const beforeBindings = (
           await pool.query("SELECT count(*)::int AS n FROM occ.iam_access_bindings")
         ).rows[0].n;
         const query = pg.Client.prototype.query;
-        let corrupted = false;
+        let corruptedActor: string | undefined;
         auditTest.mock.method(
           pg.Client.prototype,
           "query",
           function (this: pg.Client, sql: unknown, ...args: unknown[]) {
             // Cause the real audit constraint to reject the final enrollment write.
             if (
-              !corrupted &&
+              corruptedActor === undefined &&
               typeof sql === "string" &&
               sql.includes("INSERT INTO occ.audit_events") &&
               Array.isArray(args[0]) &&
-              args[0][4] === "authentication.group.enrol"
+              args[0][4] === "authentication.group.enrol" &&
+              String(args[0][9]).includes("audit-outage-member")
             ) {
-              corrupted = true;
+              corruptedActor = String(args[0][3]);
               args[0] = ["invalid-audit-id", ...args[0].slice(1)];
             }
             return Reflect.apply(query, this, [sql, ...args]);
           },
         );
-        const { callback } = await login("rollback-member", {
-          email: "rollback@example.test",
+        const { callback } = await login("audit-outage-member", {
+          email: "outage@example.test",
           email_verified: true,
         });
-        assert.equal(corrupted, true);
-        assert.match(callback.headers.location ?? "", /authReason=unavailable/);
-        assert.deepEqual(await authRowCounts(pool), before);
+        assert.equal(callback.headers.location, "/console/");
+        const cookie = cookieHeaderFromSetCookie(callback.headers["set-cookie"]);
+        const session = await currentSession(app, cookie);
+        const principal = await accountPrincipalId(pool, session.user.id);
+        await waitUntil("rejected enrollment write", () => corruptedActor !== undefined);
+        assert.equal(corruptedActor, principal);
+        assert.equal((await authRowCounts(pool)).users, before.users + 1);
         assert.equal(
           (await pool.query("SELECT count(*)::int AS n FROM occ.iam_access_bindings")).rows[0].n,
-          beforeBindings,
+          beforeBindings + 1,
         );
+        assert.deepEqual(await grants(principal), [
+          {
+            role_id: roles.admin.id,
+            namespace_id: namespaceId,
+            resource_kind: null,
+            resource_id: null,
+          },
+        ]);
+        const memberships = await pool.query(
+          "SELECT group_id FROM occ.iam_group_memberships WHERE principal_id = $1",
+          [principal],
+        );
+        assert.deepEqual(memberships.rows, [{ group_id: groupId }]);
       },
     );
     await t.test("an account change after the login start invalidates that attempt", async () => {
@@ -546,10 +629,14 @@ test(
       assert.equal(namespaceRole.json().data.namespaceId, namespaceId);
       await app.close();
 
-      for (const id of ["missing-role", namespaceRole.json().data.id]) {
-        const invalid = { ...policy, createAccount: { enabled: true, role: { id, scope: "all" } } };
+      const enrollment = (id: string) =>
+        JSON.stringify({ ...policy, createAccount: { enabled: true, role: { id, scope: "all" } } });
+      const partnerSecret = "partner-enrollment-secret";
+      async function assertInvalidRole(config: SignInSettings, roleId: string, setting: RegExp) {
         await assert.rejects(
-          composeApp({ ...settings, OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(invalid) }),
+          async () => {
+            app = await composeApp(config);
+          },
           (error: unknown) => {
             let output = "";
             const logger = createOccLogger({
@@ -565,15 +652,50 @@ test(
             const event = JSON.parse(output);
             assert.equal(event.event, "startup-error");
             assert.equal(event.code, "OIDC_ENROLLMENT_ROLE_INVALID");
-            assert.equal(
-              event.reason,
-              "Set auth.oidc.enrollment.createAccount.role.id to an Installation-scoped Role from the Installation iam configuration.",
-            );
-            assert.ok(!output.includes(id));
+            assert.match(event.reason, /Installation-scoped Role/);
+            assert.match(event.reason, setting);
+            assert.ok(!output.includes(roleId));
+            assert.ok(!output.includes(clientSecret));
+            assert.ok(!output.includes(partnerSecret));
             return true;
           },
         );
       }
+
+      for (const id of ["missing-role", namespaceRole.json().data.id]) {
+        await assertInvalidRole(
+          { ...settings, OCC_AUTH_OIDC_ENROLLMENT: enrollment(id) },
+          id,
+          /auth\.oidc\.enrollment\.createAccount\.role\.id/,
+        );
+      }
+
+      // Both providers must start before we change only the second Role ID.
+      const provider = (prefix: string, client: string, secret: string): SignInSettings => ({
+        [`${prefix}_ISSUER`]: settings.OCC_AUTH_OIDC_ISSUER,
+        [`${prefix}_AUTHORIZATION_URL`]: settings.OCC_AUTH_OIDC_AUTHORIZATION_URL,
+        [`${prefix}_TOKEN_URL`]: settings.OCC_AUTH_OIDC_TOKEN_URL,
+        [`${prefix}_JWKS_URL`]: settings.OCC_AUTH_OIDC_JWKS_URL,
+        [`${prefix}_CLIENT_ID`]: client,
+        [`${prefix}_CLIENT_SECRET`]: secret,
+        [`${prefix}_ENROLLMENT`]: enrollment(roles.admin.id),
+      });
+      const named = {
+        ...defaultInstallSettings,
+        OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+        OCC_AUTH_RECOVERY_USER_ID: admin.id,
+        OCC_AUTH_OIDC_PROVIDERS: "staff,partner-sso",
+        ...provider("OCC_AUTH_OIDC_STAFF", clientId, clientSecret),
+        ...provider("OCC_AUTH_OIDC_PARTNER_SSO", "partner-client", partnerSecret),
+      };
+      app = await composeApp(named);
+      await app.close();
+      const missingRole = "missing-partner-role";
+      await assertInvalidRole(
+        { ...named, OCC_AUTH_OIDC_PARTNER_SSO_ENROLLMENT: enrollment(missingRole) },
+        missingRole,
+        /createAccount\.role\.id in OCC_AUTH_OIDC_KEY_ENROLLMENT/,
+      );
 
       for (const invalid of [
         { ...policy, groupIds: ["missing-group"] },

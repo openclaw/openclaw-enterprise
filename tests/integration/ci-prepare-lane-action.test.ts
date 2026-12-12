@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { fixture } from "../helpers/ci-prepare-fixture.ts";
+import { readLaneAction, workflowCondition } from "./full-integration-workflow-fixture.ts";
+
+const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+function runShell(command: string, env: NodeJS.ProcessEnv) {
+  return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", command], {
+    cwd: repositoryRoot,
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+  });
+}
+
+test("pnpm setup rejects affected declared and resolved managers", async (t) => {
+  const root = await fixture(t);
+  const manifest = join(root, "package.json");
+  const output = join(root, "outputs");
+  const calls = join(root, "corepack-calls");
+  await writeFile(manifest, JSON.stringify({ packageManager: "pnpm@12.9.0" }));
+  const steps = await readLaneAction("setup-pnpm-store-cache");
+  const setup = steps.find((step) => step.name === "Setup pnpm from packageManager");
+  const record = steps.find((step) => step.id === "pnpm-version");
+  assert.ok(typeof setup?.run === "string");
+  assert.ok(typeof record?.run === "string");
+  const env = {
+    GITHUB_ACTION_PATH: join(repositoryRoot, ".github/actions/setup-pnpm-store-cache"),
+    PACKAGE_MANAGER_FILE: manifest,
+    PROJECT_DIR: root,
+    GITHUB_OUTPUT: output,
+    GITHUB_ENV: join(root, "env"),
+    GITHUB_PATH: join(root, "path"),
+    COREPACK_CALLS: calls,
+  };
+  const declared = runShell(`corepack() { echo called >> "$COREPACK_CALLS"; }\n${setup.run}`, env);
+  assert.equal(declared.status, 1, declared.stderr);
+  assert.match(declared.stderr, /CVE-2026-145650/);
+  await assert.rejects(stat(calls), { code: "ENOENT" });
+  for (const [version, status] of [
+    ["12.9.0", 1],
+    ["11.15.1", 0],
+  ] as const) {
+    await writeFile(output, "");
+    const resolved = runShell(`pnpm() { printf '%s\\n' '${version}'; }\n${record.run}`, env);
+    assert.equal(resolved.status, status, resolved.stderr);
+    assert.equal(await readFile(output, "utf8"), status === 0 ? `pnpm-version=${version}\n` : "");
+  }
+});
+
+test("focused CI selection fails before tool setup or lane preparation", async () => {
+  const steps = await readLaneAction();
+  const setupNode = steps.findIndex((step) => step.id === "setup-node");
+  const index = steps.findIndex((step) => step.id === "validate-selection");
+  assert.ok(setupNode >= 0 && setupNode < index, "Use the selected Node before validating");
+  const validation = steps[index];
+  assert.ok(validation);
+  assert.equal(validation.if, "inputs.test-file != ''");
+  assert.notEqual(validation["continue-on-error"], true);
+  assert.ok(typeof validation.run === "string");
+  assert.ok(index < steps.findIndex((step) => step.id === "image-mode"));
+  for (const name of [
+    "Set up CI tools",
+    "Build Go CLI for development installation proof",
+    "Prepare lane",
+  ]) {
+    assert.ok(
+      index < steps.findIndex((step) => step.name === name),
+      `Validate selection before ${name}`,
+    );
+  }
+  // Use a manifest member, a file owned by another lane, and a noncanonical path.
+  for (const [file, status] of [
+    ["tests/integration/local-first-agent-openshell-real.test.mjs", 0],
+    ["tests/integration/ci-runner-process-ownership.test.ts", 1],
+    ["tests/integration/../integration/local-first-agent-openshell-real.test.mjs", 1],
+  ] as const) {
+    const result = runShell(validation.run, {
+      CI_SELECTED_LANE: "openshell",
+      CI_SELECTED_TEST_FILE: file,
+      OCC_CI_SUITE_VIEW: "default",
+    });
+    assert.equal(result.status, status, result.stderr);
+    if (status !== 0) {
+      assert.match(result.stderr, /invalid-file-selection/);
+    }
+  }
+});
+
+test("installer cache selection covers whole lanes and preserves focused image selection", async (t) => {
+  const steps = await readLaneAction();
+  const index = steps.findIndex((step) => step.id === "image-mode");
+  const select = steps[index];
+  assert.ok(typeof select?.run === "string");
+  assert.ok(index < steps.findIndex((step) => step.id === "pnpm-store"));
+  const root = await fixture(t);
+  const compose = "tests/integration/local-first-agent-openshell-real.test.mjs";
+  const withdrawal = "tests/integration/openshell-withdrawal-real.test.ts";
+  const cases = [
+    ["dev-up-k3d", "", "true", "false"],
+    ["qa-matrix", "", "true", "false"],
+    ["openshell", "", "true", "false"],
+    ["qa-matrix", "tests/integration/qa-matrix-real.test.mjs", "true", "false"],
+    ["dev-up-k3d", "tests/integration/dev-up-k3d-keycloak-real.test.ts", "true", "false"],
+    ["openshell", "tests/integration/dev-up-openshell-k3d-real.test.mjs", "true", "false"],
+    ["openshell", compose, "false", "true"],
+    ["openshell", withdrawal, "false", "false"],
+    ["openshell-policy", "", "true", "false", "full-integration"],
+    ["openshell-installers", "", "true", "false", "full-integration"],
+    ["openshell-policy", withdrawal, "false", "false", "full-integration"],
+  ] as const;
+
+  for (const [index, [lane, file, sourceBuild, firstAgent, view = "default"]] of cases.entries()) {
+    const output = join(root, `image mode ${index}`);
+    // Confusing these paths can leave an installer source build without a primed builder.
+    const result = runShell(select.run, {
+      CI_SELECTED_LANE: lane,
+      CI_SELECTED_TEST_FILE: file,
+      OCC_CI_SUITE_VIEW: view,
+      GITHUB_OUTPUT: output,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const skipBrowser = lane === "openshell-policy" || file === compose || file === withdrawal;
+    assert.equal(
+      await readFile(output, "utf8"),
+      `source-build=${sourceBuild}\nfirst-agent=${firstAgent}\nskip-browser=${skipBrowser}\n`,
+    );
+    const context = {
+      inputs: { lane, "test-file": file, "suite-view": view },
+      steps: { "image-mode": { outputs: { "skip-browser": String(skipBrowser) } } },
+      startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+    };
+    for (const id of ["install-browser", "install-browser-certificates"]) {
+      const condition = steps.find((step) => step.id === id)?.if;
+      assert.equal(workflowCondition(condition, context), !skipBrowser, id);
+    }
+  }
+
+  // Refuse unknown lanes and lanes outside the requested view before publishing outputs.
+  for (const [lane, view, error, file = ""] of [
+    ["__proto__", "default", /does not belong to the action suite view/],
+    ["dev-up-k3d", "full-integration", /does not belong to the action suite view/],
+    ["openshell", "invalid", /Unknown CI test suite view/],
+    ["openshell-policy", "full-integration", /exactly match/, compose],
+  ] as const) {
+    const output = join(root, "invalid selection output");
+    const result = runShell(select.run, {
+      CI_SELECTED_LANE: lane,
+      CI_SELECTED_TEST_FILE: file,
+      OCC_CI_SUITE_VIEW: view,
+      GITHUB_OUTPUT: output,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+    await assert.rejects(stat(output), { code: "ENOENT" });
+  }
+});

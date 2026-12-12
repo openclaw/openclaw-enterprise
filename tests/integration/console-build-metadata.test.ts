@@ -13,9 +13,9 @@ import { loadConsoleTheme } from "../../apps/controller/src/composition/console-
 import { readConsoleAsset } from "../../apps/controller/src/console-assets.ts";
 import { renderConsoleThemeShell } from "../../apps/controller/src/console-theme.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
-import { caAndLeaf } from "../helpers/certificates.mjs";
-import { captureChild } from "../helpers/child-processes.mjs";
-import { listen } from "../helpers/listen.mjs";
+import { caAndLeaf } from "../helpers/certificates.ts";
+import { captureChild, type CaptureChildTextOptions } from "../helpers/child-processes.ts";
+import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const execute = promisify(execFile);
@@ -111,7 +111,7 @@ async function serveRelease(t: TestContext, release: Release) {
   ) => {
     override = options.response ?? {};
     requests.length = 0;
-    const childOptions = {
+    const childOptions: CaptureChildTextOptions = {
       encoding: "utf8",
       cwd: options.cwd,
       env: {

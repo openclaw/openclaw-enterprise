@@ -6,11 +6,13 @@
     "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS"
   ],
   "env": {
-    "OCC_TEST_KUBERNETES_CONFIGURATION": "1"
+    "OCC_TEST_KUBERNETES_CONFIGURATION": "1",
+    "OCC_TEST_KUBERNETES_STOCK_TENANT": "1",
+    "OPENCLAW_CI_K3S_IMAGE": "docker.io/rancher/k3s:v1.36.7-k3s1@sha256:554a006738a9a290295ac4bcd3c14ec850e75da3bec7b112da4131d5f9ab202f"
   },
   "prepare": {
-    "postgres": true,
     "k3d": true,
+    "kubernetesMinor": "1.36",
     "requiresPreparedStateForFile": true
   },
   "fileConcurrency": 2,
@@ -20,6 +22,12 @@
     "tests/integration/harness-workspace-released-k3d.test.ts"
   ],
   "files": [
+    {
+      "path": "tests/integration/kubernetes-stock-tenant-namespace-real.test.ts",
+      "expectedTests": [
+        "Kubernetes preserves the operator's policy on exactly the commissioned namespace"
+      ]
+    },
     {
       "path": "tests/integration/kubelet-volume-refresh-k3d.test.ts",
       "expectedTests": [

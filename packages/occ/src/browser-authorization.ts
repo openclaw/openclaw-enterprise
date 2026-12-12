@@ -6,7 +6,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 import { BrowserAuthorizationError } from "./errors.ts";
-import { requestOAuthTokens } from "./oauth-token-endpoint.ts";
+import { appendOAuthResources, requestOAuthTokens } from "./oauth-token-endpoint.ts";
 
 interface BrowserAuthorizationRequest extends OAuthConnectionRegistration {
   readonly authorizationUrl: string;
@@ -36,9 +36,7 @@ export function startBrowserAuthorization(request: BrowserAuthorizationRequest) 
   if (request.scopes.length) {
     url.searchParams.set("scope", request.scopes.join(" "));
   }
-  if (request.resource !== undefined) {
-    url.searchParams.set("resource", request.resource);
-  }
+  appendOAuthResources(url.searchParams, request);
   url.searchParams.set("state", state);
   url.searchParams.set(
     "code_challenge",
@@ -58,6 +56,7 @@ export async function exchangeAuthorizationCode(
   code: string,
   clientSecret: string | undefined,
   signal: AbortSignal,
+  fetchToken?: (init: RequestInit) => Promise<Response>,
 ): Promise<OAuthConnectionGrant> {
   if (!isNonEmptyString(code)) {
     throw new BrowserAuthorizationError("missing_code", "retry");
@@ -74,6 +73,7 @@ export async function exchangeAuthorizationCode(
     request,
     clientSecret,
     signal,
+    fetchToken,
   );
   if (!tokens.refreshToken) {
     throw new BrowserAuthorizationError("no_refresh_token", "fix_configuration");

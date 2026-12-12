@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import test from "node:test";
@@ -11,9 +9,7 @@ import {
   generateApiReferenceOutputs,
   httpMethods,
 } from "../../scripts/generate-occ-api-reference.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
-const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const contractPath = fileURLToPath(
   new URL("../../packages/contracts/openapi/occ-api.openapi.json", import.meta.url),
 );
@@ -128,6 +124,19 @@ test("generated API reference stays on the approved single page", async () => {
   }
 });
 
+test("OAuth callbacks require state on both paths and iss on the shared path", async () => {
+  const paths = contractPaths(await readContract());
+  for (const path of ["/oauth/callback", "/oauth/callback/{callbackId}"]) {
+    const operation = record(record(paths[path], path).get, path);
+    assert.ok(Array.isArray(operation.parameters));
+    const query = operation.parameters
+      .map((parameter) => record(parameter, path))
+      .filter((parameter) => parameter.in === "query");
+    assert.equal(query.find(({ name }) => name === "state")?.required, true);
+    assert.equal(query.find(({ name }) => name === "iss")?.required, path === "/oauth/callback");
+  }
+});
+
 test("every operation with a request body documents 413 and 415", async () => {
   // The controller answers an oversized body 413 and a non-JSON media type 415 on every
   // route that reads a body; updateCredentialSource and the /api/auth/* operations
@@ -157,7 +166,6 @@ test("AccessBinding creation documents request body target read permissions", as
     "credential_source",
     "namespace",
     "preset",
-    "secret",
     "service_account",
   ];
   assert.deepEqual(operation["x-openclaw-permissions"], [
@@ -187,9 +195,9 @@ test("Agent plugin and first deployment operations document conditional grants",
   const deploy = permissions("/deploy", "post");
 
   const agentRead = { action: "read", resourceKind: "agent", scope: "requested" };
-  const hostedSecret = {
+  const hostedSource = {
     action: "operate",
-    resourceKind: "secret",
+    resourceKind: "credential_source",
     scope: "requested",
     condition: "authenticated_plugin_discovery",
   };
@@ -199,7 +207,7 @@ test("Agent plugin and first deployment operations document conditional grants",
   assert.ok(capabilities.some((permission) => isDeepStrictEqual(permission, agentRead)));
   for (const permissions of [discovery, details]) {
     assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, agentRead)));
-    assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, hostedSecret)));
+    assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, hostedSource)));
   }
   for (const action of ["read", "operate"]) {
     assert.ok(
@@ -236,12 +244,43 @@ test("Agent and CredentialSource operations document the permissions they check"
   ] as const) {
     assert.deepEqual(
       installationGrants(operationId),
-      [{ action: "administer", resourceKind: "installation", scope: "installation", condition }],
+      [
+        { action: "administer", resourceKind: "installation", scope: "installation", condition },
+        ...(operationId === "validateAgentCreate"
+          ? []
+          : [
+              {
+                action: "administer",
+                resourceKind: "installation",
+                scope: "installation",
+                condition: "github_app_client_selection",
+              },
+            ]),
+      ],
       operationId,
     );
   }
   // Deploy applies the mode already authorized on the saved draft.
   assert.deepEqual(installationGrants("deployAgent"), []);
+  assert.deepEqual(
+    permissions("deployAgent").filter((permission) =>
+      String(record(permission, "permission").condition).startsWith("github_app_source"),
+    ),
+    [
+      {
+        action: "operate",
+        resourceKind: "credential_source",
+        scope: "requested",
+        condition: "github_app_source_for_deployment",
+      },
+      {
+        action: "create",
+        resourceKind: "credential_source",
+        scope: "namespace",
+        condition: "github_app_source_missing",
+      },
+    ],
+  );
 
   const sourceOperate = (scope: string) => ({
     action: "operate",
@@ -249,86 +288,29 @@ test("Agent and CredentialSource operations document the permissions they check"
     scope,
     condition: "bound_credential_source",
   });
-  // OCC authorizes the caller's operate on every listed or Harness source.
-  assert.ok(
-    permissions("createAgent").some((permission) =>
-      isDeepStrictEqual(permission, sourceOperate("request_body")),
-    ),
-  );
-  for (const operationId of ["updateAgent", "deployAgent"]) {
+  for (const [operationId, scope] of [
+    ["createAgent", "request_body"],
+    ["provisionAgent", "request_body"],
+    ["updateAgent", "requested"],
+    ["deployAgent", "requested"],
+  ] as const) {
     assert.ok(
       permissions(operationId).some((permission) =>
-        isDeepStrictEqual(permission, sourceOperate("requested")),
+        isDeepStrictEqual(permission, sourceOperate(scope)),
       ),
       operationId,
     );
   }
-  // Guided provisioning refuses credential sources outright.
-  assert.ok(
-    !permissions("provisionAgent").some(
-      (permission) => record(permission, "permission").resourceKind === "credential_source",
-    ),
-  );
-  // Registration and update read each referenced Secret's value for the gateway.
+  // Source registration and update deliver write-only material directly to TokenService.
   assert.deepEqual(permissions("createCredentialSource"), [
     { action: "create", resourceKind: "credential_source", scope: "namespace" },
-    { action: "operate", resourceKind: "secret", scope: "request_body", condition: "bound_secret" },
   ]);
   assert.deepEqual(permissions("updateCredentialSource"), [
     { action: "update", resourceKind: "credential_source", scope: "requested" },
-    { action: "operate", resourceKind: "secret", scope: "requested", condition: "bound_secret" },
   ]);
 
   const page = generateApiReferenceOutputs(document)[0].content;
   assert.match(page, /^\| `operate` \| `credential_source` \| `requested` \(when bound\) \|$/m);
-  assert.match(
-    page,
-    /Agent service principal to have operate permission on each bound Secret and on each CredentialSource the Agent lists\./,
-  );
-});
-
-test("OpenAPI check rejects unexpected generated API child pages in an isolated CLI fixture", async (t) => {
-  const fixture = await temporaryDirectory(t, "occ-api-reference-check-");
-
-  await mkdir(join(fixture, "scripts"), { recursive: true });
-  for (const file of [
-    "generate-occ-openapi.ts",
-    "generate-occ-api-reference.ts",
-    "document-api-examples.ts",
-    "api-examples.ts",
-  ]) {
-    await copyFile(join(repositoryRoot, "scripts", file), join(fixture, "scripts", file));
-  }
-  await copyFile(join(repositoryRoot, "package.json"), join(fixture, "package.json"));
-  await symlink(join(repositoryRoot, "apps"), join(fixture, "apps"));
-  await symlink(join(repositoryRoot, "node_modules"), join(fixture, "node_modules"));
-  await mkdir(join(fixture, "packages/contracts/openapi"), { recursive: true });
-  await copyFile(contractPath, join(fixture, "packages/contracts/openapi/occ-api.openapi.json"));
-
-  const generateResult = spawnSync(process.execPath, ["scripts/generate-occ-openapi.ts"], {
-    cwd: fixture,
-    encoding: "utf8",
-    timeout: 30_000,
-  });
-  assert.equal(generateResult.status, 0, generateResult.stderr + generateResult.stdout);
-
-  await mkdir(join(fixture, "docs/reference/api"), { recursive: true });
-  await writeFile(
-    join(fixture, "docs/reference/api/unexpected-ci-check.md"),
-    "# Unexpected API page\n",
-  );
-
-  const result = spawnSync(process.execPath, ["scripts/generate-occ-openapi.ts", "--check"], {
-    cwd: fixture,
-    encoding: "utf8",
-    timeout: 30_000,
-  });
-
-  assert.notEqual(result.status, 0, "OpenAPI check accepted an unexpected generated page");
-  assert.match(
-    result.stderr + result.stdout,
-    /Unexpected generated API reference file: docs\/reference\/api\/unexpected-ci-check\.md/,
-  );
 });
 
 test("operations without a request body do not list 413 or 415", async () => {

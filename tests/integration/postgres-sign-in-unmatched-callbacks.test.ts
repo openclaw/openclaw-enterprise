@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
@@ -5,7 +6,6 @@ import type { ExternalProviderName } from "../../apps/controller/src/auth/human-
 import type { ProviderDenial } from "../../apps/controller/src/auth/provider-transport.ts";
 import { createOccMetrics } from "../../apps/controller/src/metrics/index.ts";
 import type { AuditEvent } from "../../packages/contracts/src/index.ts";
-import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import {
   bootstrapProductionInstallation,
   composeProductionSignIn,
@@ -13,12 +13,12 @@ import {
   googleUpgradeSettings,
   oidcUpgradeSettings,
 } from "../helpers/production-sign-in.mjs";
-import { cookieHeaderFromSetCookie } from "../helpers/auth-session.mjs";
+import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
+import { postgresSignInState } from "../helpers/postgres-sign-in-installation.ts";
 import {
   injectLocalhost,
   parseAuthResponse,
-  postgresState,
   recordData,
   text,
   type App,
@@ -56,8 +56,7 @@ test(
   requiresPostgres,
   async (t) => {
     const apps: { app?: App } = {};
-    const { pool } = postgresState(t, () => [apps.app]);
-    const state = new PostgresPlatformState(pool);
+    const { pool, state } = postgresSignInState(t, () => [apps.app]);
     await bootstrapProductionInstallation(t, { databaseUrl, email: adminEmail, authSecret });
     const { rows } = await pool.query<{ id: string }>(
       'SELECT id FROM occ."user" WHERE email = $1',
@@ -124,6 +123,11 @@ test(
     };
     const cookieName = "__Host-occ_login_attempt";
 
+    await app.ready();
+    await waitUntil("provider activation record", async () =>
+      (await auditEvents()).some((event) => event.action === "authentication.recovery.activate"),
+    );
+    const baseline = (await auditEvents()).length;
     const junkPerProvider = 20;
     for (const provider of providers) {
       const auditsBefore = (await auditEvents()).length;
@@ -162,6 +166,9 @@ test(
           provider,
           consoleReason,
         );
+        await waitUntil("matched callback denial", async () =>
+          (await auditEvents()).some((event) => event.details?.attemptId === attempt.attemptId),
+        );
         const added = (await auditEvents()).slice(auditsBefore);
         const details = { provider, attemptId: attempt.attemptId };
         assert.deepEqual(
@@ -179,5 +186,8 @@ test(
         assert.equal(await unmatched(provider), countedBefore + 1, `${provider} replay`);
       }
     }
+    await app.close();
+    delete apps.app;
+    assert.equal((await auditEvents()).length, baseline + providers.length * refusals.length);
   },
 );

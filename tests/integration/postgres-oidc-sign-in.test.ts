@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
@@ -10,16 +11,15 @@ import {
   clientAddresses,
   consoleOrigin as origin,
   currentSession,
-  fakeGoogle,
   fakeOidc,
   fixtureOidcIssuer,
-  googleSignIn as googleSignInFixture,
   googleUpgradeSettings,
   loginDenialCount,
   memoryLogger,
   oidcSignIn as oidcSignInFixture,
   oidcUpgradeSettings,
 } from "../helpers/production-sign-in.mjs";
+import { fakeGoogle, googleSignIn as googleSignInFixture } from "../helpers/google-sign-in.ts";
 import {
   accountPrincipalId,
   authOperation,
@@ -28,7 +28,6 @@ import {
   first,
   injectLocalhost,
   integer,
-  onboarded,
   parseAuthResponse,
   passwordSignIn,
   readAccount,
@@ -41,9 +40,9 @@ import {
   type SessionHeaders,
   type SignInApp,
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
-import { providerInstanceId } from "../helpers/human-login-transport.mjs";
+import { providerInstanceId } from "../helpers/human-login-transport.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.mjs";
+import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 
 const authSecret = "oidc-sign-in-auth-test-secret-at-least-32-bytes";
 const clientId = "fixture-oidc-client";
@@ -154,25 +153,25 @@ test(
         secrets,
       },
     );
+    t.mock.method(globalThis, "fetch", () => {
+      throw new Error("Unexpected network request outside the sign-in fixtures");
+    });
     const idp = fakeOidc(t, { clientId, clientSecret });
     const address = clientAddresses("198.20");
     // Password onboarding on the default install, before OIDC is configured.
     const {
       admin,
       accounts: { member, disabled, both, stranded },
-    } = onboarded(
-      await authOperation("onboard accounts", () =>
-        onboard({
-          remoteAddress: address(),
-          accounts: {
-            member: { email: "oidc-member@example.test" },
-            disabled: { email: "oidc-disabled@example.test" },
-            both: { email: "oidc-both@example.test" },
-            stranded: { email: "oidc-stranded@example.test" },
-          },
-        }),
-      ),
-      ["member", "disabled", "both", "stranded"],
+    } = await authOperation("onboard accounts", () =>
+      onboard({
+        remoteAddress: address(),
+        accounts: {
+          member: { email: "oidc-member@example.test" },
+          disabled: { email: "oidc-disabled@example.test" },
+          both: { email: "oidc-both@example.test" },
+          stranded: { email: "oidc-stranded@example.test" },
+        },
+      }),
     );
     let adminHeaders: SessionHeaders | undefined;
     const adminSession = () => {
@@ -217,6 +216,8 @@ test(
       });
     const session = async (cookie: string): Promise<unknown> =>
       authOperation("read the session", () => currentSession(activeApp(), cookie));
+    const sessionUserId = async (cookie: string) =>
+      text(record(record(await session(cookie)).user).id);
     async function assertSignIn(
       subject: string,
       userId: string,
@@ -225,7 +226,7 @@ test(
       const signInAttempt = await signIn({ subject, ...options });
       assert.equal(signInAttempt.callback.headers.location, "/console/");
       const cookie = sessionCookie(signInAttempt.callback);
-      assert.equal(text(record(record(await session(cookie)).user).id), userId);
+      assert.equal(await sessionUserId(cookie), userId);
       return { ...signInAttempt, cookie };
     }
     const assertReceiptExchange = async (exchange: InjectedResponse, cookie: string) => {
@@ -351,6 +352,14 @@ test(
       await assertReceiptExchange(exchanged, signIn.cookie);
 
       const principalId = await accountPrincipalId(pool, member.id);
+      await waitUntil("attached identity login", async () =>
+        (await state.transact((unit) => unit.audit.list())).some(
+          (event) =>
+            event.action === "authentication.login" &&
+            event.actorId === principalId &&
+            event.details?.attemptId === signIn.attemptId,
+        ),
+      );
       const audits = (await state.transact((unit) => unit.audit.list())).filter(
         ({ action, outcome, details }) =>
           outcome !== "denied" &&
@@ -404,20 +413,27 @@ test(
       await assertSignIn(memberSubject, member.id);
     });
 
-    await t.test("a rotated signing key verifies on the next callback", async () => {
-      // An authorization issued under the old key fails once that key is withdrawn.
+    async function beginMemberSignIn() {
       const start = await startSignIn();
       assert.equal(start.statusCode, 200);
       const url = text(responseData("OIDC start", start).url);
       const state = new URL(url).searchParams.get("state");
       assert.ok(isBindingValue(state), "OIDC sends a valid authorization state");
       const code = text(idp.authorize(url, { subject: memberSubject }));
+      const cookie = cookieHeaderFromSetCookie(start.headers["set-cookie"]);
+      return () =>
+        activeApp().inject({
+          url: `/api/auth/providers/oidc/callback?state=${state}&code=${code}`,
+          remoteAddress: address(),
+          headers: { cookie },
+        });
+    }
+
+    await t.test("a rotated signing key verifies on the next callback", async () => {
+      // An authorization issued under the old key fails once that key is withdrawn.
+      const finish = await beginMemberSignIn();
       idp.rotate();
-      const stale = await activeApp().inject({
-        url: `/api/auth/providers/oidc/callback?state=${state}&code=${code}`,
-        remoteAddress: address(),
-        headers: { cookie: cookieHeaderFromSetCookie(start.headers["set-cookie"]) },
-      });
+      const stale = await finish();
       assert.equal(stale.headers.location, "/console/?authError=oidc");
       // The JWKS is read for every callback, so the new key works without a restart.
       await assertSignIn(memberSubject, member.id);
@@ -467,16 +483,27 @@ test(
       });
     });
 
-    await t.test("the coverage report drops accounts once their identity is attached", async () => {
+    await t.test("moving token and JWKS hosts preserves sessions and pending sign-in", async () => {
+      const { cookie } = await assertSignIn(memberSubject, member.id);
+      const finish = await beginMemberSignIn();
       await activeApp().close();
       app = undefined;
+      idp.issuer = {
+        ...fixtureOidcIssuer,
+        tokenUrl: "https://token.idp.example.test/token",
+        jwksUrl: "https://keys.idp.example.test/certs",
+      };
       const log = memoryLogger();
-      app = await composeApp(recoveryOnly(oidcUpgradeSettings(admin.id)), {
+      app = await composeApp(recoveryOnly(oidcUpgradeSettings(admin.id, idp.issuer)), {
         logger: log.logger,
       });
       const warning = first(coverageWarnings(log));
       assert.deepEqual(warningUserIds(warning).sort(), [both.id, stranded.id].sort());
       adminHeaders = await signInAdmin(app);
+      assert.equal(await sessionUserId(cookie), member.id);
+      const callback = response(await finish());
+      assert.equal(callback.headers.location, "/console/");
+      assert.equal(await sessionUserId(sessionCookie(callback)), member.id);
     });
 
     await t.test("an issuer change ends old sessions and needs a new attach", async () => {
@@ -514,6 +541,23 @@ test(
       assert.equal(detached.statusCode, 200);
       assert.equal(await session(after), null, "detach ends sessions");
       await assertSignIn(memberSubject, member.id);
+
+      // The moved issuer still owns this subject for member. The original issuer
+      // can attach that same opaque subject to a different person independently.
+      await app.close();
+      app = undefined;
+      idp.issuer = fixtureOidcIssuer;
+      idp.tokenAuth = "client_secret_post";
+      app = await composeApp(oidcUpgradeSettings(admin.id));
+      adminHeaders = await signedInHeaders(app, origin, admin, address());
+      await assertRefused({ subject: memberSubject }, "detached original issuer subject");
+      assert.equal((await attach(stranded.id, memberSubject)).statusCode, 200);
+      await assertSignIn(memberSubject, stranded.id);
+      assert.notEqual(
+        await accountPrincipalId(pool, stranded.id),
+        await accountPrincipalId(pool, member.id),
+        "the same subject under different provider instances resolves distinct Principals",
+      );
     });
 
     await t.test("Google and OIDC sign in side by side with distinct instances", async () => {
