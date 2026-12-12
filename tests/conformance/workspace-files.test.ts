@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
@@ -18,7 +19,6 @@ import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { listen } from "../helpers/listen.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import {
   createTenantReaderFixture,
@@ -26,7 +26,6 @@ import {
   type TenantReaderApp,
   type TenantRequestOptions,
 } from "../helpers/tenant-reader-app.ts";
-import { bindRole } from "../helpers/iam-grants.ts";
 import {
   workspaceVersionStarting,
   workspaceWithoutRunningVersion,
@@ -43,8 +42,6 @@ const administratorPermissions: Permission[] = [
   { action: "read", resourceKind: "namespace" },
   { action: "create", resourceKind: "configuration" },
   { action: "read", resourceKind: "configuration" },
-  { action: "create", resourceKind: "secret" },
-  { action: "operate", resourceKind: "secret" },
   { action: "create", resourceKind: "agent" },
   { action: "read", resourceKind: "agent" },
   { action: "update", resourceKind: "agent" },
@@ -118,7 +115,6 @@ async function createFixture({
       id: "compute-workspace-files",
       implementation: "deterministic-test",
     },
-    secretDriver: createTestSecretDriver(),
     appOptions: (overrides) => ({
       // An app built with `workspaceFilesUnconfigured` has no workspace file access at all.
       ...(overrides.workspaceFilesUnconfigured === true
@@ -222,49 +218,22 @@ async function createAgent(
     body: { kind: "agent", values: {} },
   });
   assert.equal(configuration.response.status, 201);
-  const secret = await fixture.controller.createSecret(fixture.administrator.id, {
-    namespaceId: namespace.id,
-    name: `key-${name}`,
-    value: "synthetic-workspace-model-key",
-  });
   const created = await request(fixture.app, `/namespaces/${namespace.id}/agents`, {
     body: {
       name,
       configurationId: resourceOf(configuration).id,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
     },
   });
   assert.equal(created.response.status, 201);
   const createdAgent = resourceOf(created);
-  // Workspace routes require an admitted Agent, with its own exact credential grant.
-  const agent = await fixture.controller.getAgent(
-    fixture.administrator.id,
-    namespace.id,
-    createdAgent.id,
-  );
-  fixture.state.identities.push({
-    kind: "service_principal",
-    id: agent.servicePrincipalId,
-    namespaceId: namespace.id,
-    agentId: agent.id,
-  });
-  fixture.state.roles.push({
-    id: `model-${agent.id}`,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  bindRole(fixture.state, agent.servicePrincipalId, {
-    id: `model-${agent.id}`,
-    roleId: `model-${agent.id}`,
-    namespaceId: namespace.id,
-    resource: { kind: "secret", id: secret.id },
-  });
   if (stage === "draft") {
     return { agent: createdAgent };
   }
   const deployed = await request(
     fixture.app,
     `/namespaces/${namespace.id}/agents/${createdAgent.id}/deploy`,
-    { method: "POST" },
+    { method: "POST", body: { development: true } },
   );
   assert.equal(deployed.response.status, 202);
   const revision = resourceOf(deployed);
@@ -890,7 +859,7 @@ test("Agent workspace file reads refuse provider content OCC would not accept in
   assert.equal(record(accepted.payload.data).content, content);
 });
 
-test("Agent workspace file writes report an unknown outcome when the success audit fails", async (context) => {
+test("Agent workspace file writes report confirmed success during an audit outage", async (context) => {
   const writes: ControllerWorkspaceFileWriteRequest[] = [];
   const workspaceFilesAccess: ControllerWorkspaceFilesAccess = {
     async read() {
@@ -905,7 +874,7 @@ test("Agent workspace file writes report an unknown outcome when the success aud
   const namespace = await createNamespace(fixture, "Unaudited write tenant");
   const { agent } = await createAgent(fixture, namespace, "Unaudited write Agent");
   const append = fixture.auditSink.append.bind(fixture.auditSink);
-  replaceForCase(context, fixture.auditSink, "append", async (event) => {
+  const restore = replaceForCase(context, fixture.auditSink, "append", async (event) => {
     if (event.action === "openclaw.agents.workspace.files.write") {
       throw new Error("audit store unavailable");
     }
@@ -917,12 +886,13 @@ test("Agent workspace file writes report an unknown outcome when the success aud
     `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`,
     { content: "written once\n" },
   );
-  // The provider wrote the file, but without its audit record OCC cannot report success.
-  assert.equal(result.response.status, 503);
-  assert.equal(errorOf(result).code, "UNKNOWN_OUTCOME");
-  assert.equal(
-    errorOf(result).message,
-    "The workspace file was written, but its final audit outcome could not be persisted.",
+  assert.equal(result.response.status, 200);
+  assert.deepEqual(result.payload.data, { name: "USER.md", size: 13 });
+  restore();
+  await waitUntil("the confirmed write after audit recovery", () =>
+    fileAudits(fixture).some(
+      (event) => event.resource.id === agent.id && event.outcome === "success",
+    ),
   );
   assert.equal(writes.length, 1);
 });
@@ -947,10 +917,12 @@ test("Agent workspace file unknown outcomes stay bounded when audit persistence 
   const namespace = await createNamespace(fixture, "Unknown write tenant");
   const { agent } = await createAgent(fixture, namespace, "Unknown write Agent");
   const append = fixture.auditSink.append.bind(fixture.auditSink);
+  const release = Promise.withResolvers<void>();
+  context.after(() => release.resolve());
   replaceForCase(context, fixture.auditSink, "append", async (event) => {
     // Stall before storing the event, so the API must bound its audit attempt too.
     if (event.action === "openclaw.agents.workspace.files.write") {
-      await new Promise(() => {});
+      await release.promise;
     }
     await append(event);
   });
@@ -970,6 +942,12 @@ test("Agent workspace file unknown outcomes stay bounded when audit persistence 
   assert.ok(
     elapsedMs < 2_000,
     `expected stalled audit to be deadline-bounded, took ${elapsedMs}ms`,
+  );
+  release.resolve();
+  await waitUntil("the stalled write observation", () =>
+    fileAudits(fixture).some(
+      (event) => event.resource.id === agent.id && event.reasonCode === "UNKNOWN_OUTCOME",
+    ),
   );
   // OCC must not replay a mutation that may already have succeeded.
   assert.equal(writes.length, 1);
@@ -1052,6 +1030,10 @@ test("Agent workspace file requests are bounded before and during provider acces
   assert.ok(writeElapsedMs < 2_000, `expected provider deadline, took ${writeElapsedMs}ms`);
   assert.equal(writes.length, 1);
   assert.equal(writes[0]?.signal.aborted, true);
+  await waitUntil(
+    "the uncertain file write observation",
+    () => fileAudits(providerAccess).length > 0,
+  );
   assert.deepEqual(
     fileAudits(providerAccess).map(({ outcome, reasonCode, details }) => [
       outcome,

@@ -181,7 +181,7 @@ the result, including any remaining inline unresolved SecretRefs, into
 and `configurationGeneration` fields pin the selected Configuration metadata.
 The Agent revision also pins the selected OpenClaw or Codex Harness descriptor,
 execution mode, Compute identity, optional Sandbox identity, Agent service
-principal and normalized Source bindings. Direct Harness Secrets also pin the Secret Driver.
+principal and normalized Source bindings. Model bindings identify the selected TokenService.
 Backend locators and value bytes are not stored in the Agent revision. Subsequent nested
 Configuration edits increment its generation but affect only later explicit
 deployments; historical Agent revisions and their admitted snapshots remain unchanged.

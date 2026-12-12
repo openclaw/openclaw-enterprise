@@ -14,6 +14,7 @@ import type { AgentWire, NamespaceWire } from "../../packages/contracts/src/api/
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { directModelOptions } from "./console-agents-test-support.ts";
 import {
   detailUrl,
   fileBrowser,
@@ -322,6 +323,7 @@ test("an unknown Configuration save outcome stays an error when the editor is re
 test("Create Agent: number-range model edits preserve drafts; syntax, shape, reset and model mismatch feedback", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Create JSON feedback", {
     defaultPresets: [defaultCodexPreset],
+    ...directModelOptions,
   });
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);

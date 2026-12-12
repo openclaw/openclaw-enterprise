@@ -12,6 +12,7 @@
     "tests/integration/postgres-password-sign-in-limit.test.ts",
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
+    "tests/integration/postgres-agent-provisioning-ownership.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
     "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
@@ -28,13 +29,16 @@
     "tests/integration/postgres-agent-deletion-audit.test.ts",
     "tests/integration/postgres-api-request-audit.test.ts",
     "tests/integration/postgres-agent-audit-read.test.ts",
+    "tests/integration/postgres-http-chat-final-check.test.ts",
     "tests/integration/postgres-agent-gateway-managed-mode.test.ts",
     "tests/integration/postgres-default-users.test.ts",
     "tests/integration/postgres-agent-runtime-logs.test.ts",
     "tests/integration/postgres-repository-broker-receipts.test.ts",
     "tests/integration/postgres-worker-stale-claim.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
+    "tests/integration/postgres-audit-otlp.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
+    "tests/integration/postgres-namespace-locking.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
@@ -105,7 +109,8 @@
         "concurrent development bootstraps reject the loser and reload the committed winner",
         "production bootstrap preserves committed credentials when COMMIT acknowledgement is lost",
         "invalid bootstrap credential inputs create no authentication or Installation state",
-        "known bootstrap failures preserve created artifacts and report safe diagnostics",
+        "a rejected Installation insert rolls back the grant and preserves credentials",
+        "a rejected bootstrap receipt insert rolls back the grant and preserves credentials",
         "production and development bootstrap refuse an Installation name outside the Name rule before creating anything",
         "API and worker startup refuse a stored Installation name outside the Name rule",
         "development bootstrap preserves credentials when COMMIT acknowledgement is lost"
@@ -121,14 +126,14 @@
     {
       "path": "tests/integration/postgres-codex-pat-source.test.ts",
       "expectedTests": [
-        "a new TokenService PAT Source admits a Dedicated Codex Agent through the normal API"
+        "Dedicated Codex admits selected hosted plugin requests on the PAT or device login model binding"
       ]
     },
     {
       "path": "tests/integration/postgres-plugin-discovery.test.ts",
       "expectedTests": [
         "saved Agent catalog discovery releases the database connection while reading Configuration",
-        "a dedicated Agent saves Google and Slack OAuth selections and admits them with its required model"
+        "a dedicated Agent saves CLI, HTTP skill and MCP OAuth selections and admits them with its required model"
       ]
     },
     {
@@ -222,13 +227,23 @@
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
         "Strands Box admitted credentials preserve exact Agent and Source authority",
-        "only the approved saved Agent can deploy a whole-Agent Responses Source"
+        "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",
+        "the ARM64 receiver delivers the selected model only with development enabled",
+        "the stock interceptor receives the selected model with development off",
+        "two Agents share a protected Source and retain independent deployment and withdrawal"
       ]
     },
     {
       "path": "tests/integration/postgres-staged-github-source-admission.test.ts",
       "expectedTests": [
-        "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants"
+        "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants",
+        "GitHub Actions deployment grants: OpenShell admission and saved-policy recovery",
+        "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery",
+        "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions",
+        "GitHub Actions deployment grants: Strands Box admission opt-out",
+        "GitHub Actions deployment grants: Strands Box pinned endpoints",
+        "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade",
+        "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade"
       ]
     },
     {
@@ -242,7 +257,7 @@
       "expectedTests": [
         "GitHub discovery publishes only reviewed accounts and enforces shared limits across Clients",
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
-        "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
+        "an administrator creates a Google OAuth template from the bundled example and preserves saved destination versions",
         "manual callbacks identify the exact issuer and endpoints across immutable versions",
         "OAuth consent publishes a reserved Source with owner access and audit unless retirement has started",
         "an administrator registers independent OAuth clients and Namespace consent discovers compatible choices",
@@ -264,6 +279,16 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-namespace-locking.test.ts",
+      "expectedTests": [
+        "occ schema functions lock occ.namespaces with FOR NO KEY UPDATE and never FOR UPDATE",
+        "Namespace FOR NO KEY UPDATE avoids FK enqueue stalls and deletion lock upgrades while preserving mutual exclusion and FOR SHARE conflict",
+        "PostgresWorkQueue.recoverStale with stagedRetirementDriver uses FOR NO KEY UPDATE on occ.namespaces without stalling FK writes",
+        "repository session attempt insert under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert",
+        "Agent deletion finalization neither waits for nor blocks a concurrent Namespace child insert"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-namespace-iam-policy.test.ts",
       "expectedTests": [
         "selected native IAM sees original-unit grants and revocations before rollback",
@@ -271,7 +296,7 @@
         "PostgreSQL native IAM binds Agent ServicePrincipals only while their Agent owns them",
         "PostgreSQL native IAM serializes AccessBinding creation before target deletion",
         "PostgreSQL native IAM serializes target deletion before AccessBinding creation",
-        "PostgreSQL native IAM rolls back policy mutations when transaction audit fails",
+        "PostgreSQL native IAM commits policy changes and rejects a mismatched audit scope",
         "PostgreSQL native IAM grants and revokes existing human access to exact Namespace and Agent targets",
         "PostgreSQL native IAM confines Console share grants to the shared Agent and Namespace discovery",
         "PostgreSQL native IAM limits Namespace Roles to read and plugin publication",
@@ -301,11 +326,10 @@
     {
       "path": "tests/integration/postgres-secret-state.test.ts",
       "expectedTests": [
-        "in-memory state persists Secret metadata and binding references without values",
-        "PostgreSQL PAT Secret bindings enforce exact ownership and reject retired auth methods",
+        "in-memory state enforces Namespace ownership of Configuration Sources",
         "PostgreSQL provisioning plans retain their Gateway Source until cancellation",
         "PostgreSQL Source deletion waits for a published replacement to retire its predecessor",
-        "PostgreSQL state persists Secret metadata and enforces binding dependencies"
+        "PostgreSQL enforces Namespace ownership of Configuration Sources and their grants"
       ]
     },
     {
@@ -321,13 +345,19 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-agent-provisioning-ownership.test.ts",
+      "expectedTests": [
+        "guided provisioning grants the requester ownership of the Agent and Configuration"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
         "provisioning worker creates the Configuration and Agent, then hands off one revision",
-        "api_key provisioning grants existing Secret access and hands off one revision",
-        "codex_pat provisioning grants existing Secret access and hands off one revision",
+        "api_key provisioning grants existing Source access and hands off one revision",
+        "codex_pat provisioning grants existing Source access and hands off one revision",
         "initial provisioning settles when a stop interrupts its first deployment",
         "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
         "a provisioning failure takes the Namespace lock before its claimed work row",
@@ -361,20 +391,37 @@
     {
       "path": "tests/integration/postgres-agent-deletion-audit.test.ts",
       "expectedTests": [
-        "Agent delete audit lists every AccessBinding and Restriction the deletion finalizer removes"
+        "Agent deletion request does not predict finalizer removals or wait for audit enrichment"
       ]
     },
     {
       "path": "tests/integration/postgres-api-request-audit.test.ts",
       "expectedTests": [
-        "PostgreSQL records API admission and results and blocks work when admission cannot be saved",
-        "PostgreSQL retains the mutation and result audit when an admitted client disconnects"
+        "PostgreSQL asynchronously records scoped API observations across the route inventory",
+        "PostgreSQL retains the mutation and result audit when an admitted client disconnects",
+        "Milestone 4 permits authorized work while the PostgreSQL audit writer is unavailable",
+        "an audit outage permits exact-grant evidence reads and denies a signed-in caller without that grant",
+        "a lost checked-out audit connection leaves the API serving permitted requests",
+        "PostgreSQL audit shutdown expires a blocked writer without waiting for the ledger lock",
+        "protected writes reserve capacity once across lost replies, competing writers and concurrent expiry",
+        "policy changes after a lost COMMIT reply preserve the original disabled descriptor"
       ]
     },
     {
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
-        "Agent audit pages require an exact current grant and a committed disclosure"
+        "Agent audit reads require exact grants and honor the Installation disclosure policy",
+        "A deploy request identifies its admitted revision after a lost COMMIT reply",
+        "Metadata retention requires authority, a current version and a committed receipt",
+        "A restarted controller resumes expiry and warns before the OpenShell writer reaches its tier",
+        "Only a committed retention change can use the reserved audit budget"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-http-chat-final-check.test.ts",
+      "expectedTests": [
+        "PostgreSQL HTTP chat final check enforces real AccessBinding revocation on non-streamed and streamed replies",
+        "PostgreSQL HTTP chat final check times out cleanly after 5 seconds under database pool saturation"
       ]
     },
     {
@@ -396,7 +443,7 @@
     {
       "path": "tests/integration/postgres-agent-runtime-logs.test.ts",
       "expectedTests": [
-        "runtime log views and downloads persist audit rows before the read and fail closed without them"
+        "permitted runtime log reads and downloads survive writer failure without repeating the read"
       ]
     },
     {
@@ -413,8 +460,30 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-audit-otlp.test.ts",
+      "expectedTests": [
+        "Agent audit export transmits only approved allowlisted metadata in the OTLP JSON envelope",
+        "Collector retries, warnings, partial rejections, interrupted sends, and certificate pin mismatch settle accurately",
+        "Audit writes and queued exports survive concurrent approval rollback and revocation",
+        "Slow IAM cannot discard an unsent audit event",
+        "Collector Retry-After covers new audit work across replicas and restart",
+        "Mixed audit retries and removals lock slots in revocation order",
+        "Exhausted audit retries report the gap and preserve the ledger",
+        "Audit expiry, IAM revocation, disabled human accounts, and accepted purge cancel pending export",
+        "Concurrent retention shortening serializes with OTLP export prepare without deadlock",
+        "Expiry leaves an unsent export retryable when approval revocation rolls back during release",
+        "Pre-write shutdown and peer TLS disconnect preserve the final retry attempt",
+        "Bearer token file hot-reloads on rotation without restarting the worker",
+        "Concurrent slot reservations and outbox overload preserve the ledger without backfill"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-worker-audit.test.ts",
-      "expectedTests": ["PostgreSQL commits a worker claim and its audit record before Compute"]
+      "expectedTests": [
+        "Milestone 4 runs authorized worker effects once per business attempt while the audit writer fails",
+        "a healthy worker eventually records unique claims and links each retry to its settlement",
+        "Agent provisioning hands off once despite a rejecting audit writer"
+      ]
     },
     {
       "path": "tests/integration/compute-singleton-worker-postgres.test.ts",
@@ -537,7 +606,8 @@
         "scoped deployment admission observes IAM revocation after the writer lock",
         "Agent policy HTTP admission persists bounded grants without changing an admitted revision",
         "live apply saves edits and enqueues their exact snapshot atomically",
-        "interrupted terminal policy recovery rolls back queue failure and a restarted worker finalizes it"
+        "interrupted terminal policy recovery rolls back queue failure and a restarted worker finalizes it",
+        "worker rechecks saved ceiling after admission and fails closed on lost state"
       ]
     },
     {
@@ -555,7 +625,8 @@
     {
       "path": "tests/integration/postgres-standing-execution.test.ts",
       "expectedTests": [
-        "standing execution survives a State restart but stop cannot be undone by run intent"
+        "standing execution survives a State restart but stop cannot be undone by run intent",
+        "standing execution record under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert"
       ]
     },
     {
@@ -641,6 +712,12 @@
       "path": "tests/integration/postgres-timeout-caps.test.ts",
       "expectedTests": [
         "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
+      ]
+    },
+    {
+      "path": "tests/integration/installation-network-policy-ceiling.test.ts",
+      "expectedTests": [
+        "Installation ceiling owner API preserves empty state and rejects stale saves"
       ]
     }
   ]

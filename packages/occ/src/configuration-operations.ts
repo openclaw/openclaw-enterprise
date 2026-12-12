@@ -1,11 +1,9 @@
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
-  isSecretHarnessAuth,
   normalizeSecretBindings,
   type Configuration,
   type ConfigurationDriver,
   type ConfigurationValidationOptions,
-  type HarnessAuthBinding,
   type OpenClawConfigurationDocument,
   type ResourceRef,
   type SecretBindings,
@@ -63,15 +61,11 @@ const MAX_CONFIGURATION_LEFTOVER_LEAD = 100;
 export function rejectCrossNamespaceSecretSources(
   namespaceId: string,
   secretBindings: SecretBindings | undefined,
-  harnessAuth: HarnessAuthBinding | null | undefined,
 ): void {
   if (
     Object.values(secretBindings ?? {}).some(({ source }) => source.namespaceId !== namespaceId)
   ) {
     throw new SecretBindingValidationError("Credential Source references cannot cross Namespaces.");
-  }
-  if (isSecretHarnessAuth(harnessAuth) && harnessAuth.source.namespaceId !== namespaceId) {
-    throw new SecretBindingValidationError("Secret references cannot cross Namespaces.");
   }
 }
 
@@ -161,7 +155,7 @@ function requestSecretBindings(
   input: SecretBindings | undefined,
 ): SecretBindings {
   const bindings = normalizeRequestSecretBindings(input);
-  rejectCrossNamespaceSecretSources(namespaceId, bindings, undefined);
+  rejectCrossNamespaceSecretSources(namespaceId, bindings);
   return bindings;
 }
 

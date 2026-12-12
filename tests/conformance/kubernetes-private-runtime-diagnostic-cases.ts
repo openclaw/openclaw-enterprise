@@ -1064,7 +1064,13 @@ export function checkDiagnosticsIngressWithoutPlugins() {
     );
     const revision = routedRevision(driver, {
       harness: { id: mode === "embedded" ? "openclaw" : "codex", version: "1.0.0", mode },
-      plugins: { plugins: {} },
+      plugins: {
+        driver:
+          mode === "embedded"
+            ? { id: "occ-plugin", implementation: "occ/openclaw-plugin" }
+            : { id: "codex-plugin", implementation: "occ/codex-plugin" },
+        plugins: {},
+      },
     });
     const policies = driver["pluginStatusNetworkPolicies"](revision, {
       name: tenantNamespace,
@@ -1323,9 +1329,11 @@ export async function checkPrivateSecretWriteApiAnswers(embedded: boolean) {
   const targets = [
     {
       name: /^(harness|gateway)-secrets-/u,
-      message: "Runtime credential delivery is unavailable.",
-      stage: "harness_auth",
-      writes: ["create", "replace"] as const,
+      message: embedded
+        ? "Gateway credential delivery is unavailable."
+        : "Runtime credential delivery is unavailable.",
+      stage: embedded ? "gateway_secret_environment" : "harness_auth",
+      writes: ["create"] as const,
       run: prepareWorkspace,
     },
     {
@@ -1444,7 +1452,10 @@ export async function checkPrivateSecretWriteTransportFailures(
   embedded: boolean,
 ) {
   const targets = [
-    { name: /^(harness|gateway)-secrets-/u, stage: "harness_auth" },
+    {
+      name: /^(harness|gateway)-secrets-/u,
+      stage: embedded ? "gateway_secret_environment" : "harness_auth",
+    },
     { name: /^workspace-setup-/u, stage: "workspace_setup" },
   ];
   for (const target of targets) {

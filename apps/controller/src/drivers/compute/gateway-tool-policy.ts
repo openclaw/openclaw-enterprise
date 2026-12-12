@@ -51,7 +51,7 @@ const GATEWAY_TOOL_BASELINE = {
       "group_rename",
       "group_delete",
     ],
-    subagents: ["list", "wait", "cancel"],
+    subagents: ["list", "cancel"],
     automations: [
       "status",
       "list",
@@ -119,6 +119,18 @@ const GATEWAY_TOOL_BASELINE = {
   },
 };
 
+// Actions the pinned OpenClaw no longer offers on a baseline tool. Upstream replaced the
+// `wait` action of `subagents` with the `agents_wait` tool (openclaw/openclaw#215501),
+// keeping the run ownership checks. Admitting `agents_wait` stays a separate security
+// decision, so a Configuration saved before that replacement keeps its remaining reviewed
+// grants: the retired action names a capability the pinned runtime no longer has, and
+// refusing the whole saved policy would stop an existing Agent from preparing or starting.
+// Nothing is granted. The wait capability stays unavailable until its replacement is
+// separately reviewed and admitted.
+const RETIRED_TOOL_ACTIONS: Readonly<Record<string, readonly string[]>> = {
+  subagents: ["wait"],
+};
+
 // Tools outside the baseline that the pinned OpenClaw core (src/agents/tools)
 // declares with a top-level action field. OpenClaw refuses to assemble any
 // allowed tool like this without tools.gatewayPolicy.actions.<tool>, so every
@@ -162,7 +174,7 @@ const GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS = [
 
 // Reviewed core, automation and Codex adapter enforcement. Update together
 // with the runtime source pin and archive provenance.
-export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "67f29364a94a82f93ca37e28f7e2d980ae05205a";
+export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "779f305ee1e9edfaad4152e807ba914631960df9";
 
 type SettingError = (setting: string, requirement: string) => Error;
 
@@ -227,7 +239,9 @@ export function managedGatewayConfiguration(
     const actions: Record<string, string[]> = {};
     for (const [key, value] of Object.entries(object(policy.actions, `${path}.actions`))) {
       const id = toolName(key, `${path}.actions`);
-      const requested = names(value, `${path}.actions.${id}`);
+      const requested = names(value, `${path}.actions.${id}`).filter(
+        (action) => RETIRED_TOOL_ACTIONS[id]?.includes(action) !== true,
+      );
       actions[id] = actions[id]?.filter((action) => requested.includes(action)) ?? requested;
     }
     const automations = object(policy.automations, `${path}.automations`);
@@ -399,6 +413,7 @@ export function validateGatewayToolPolicy(
 // stack; accepting this schema alone would not establish adapter enforcement.
 export const GATEWAY_TOOL_POLICY_RUNTIME = String.raw`
 const GATEWAY_TOOL_BASELINE = ${JSON.stringify(GATEWAY_TOOL_BASELINE)};
+const RETIRED_TOOL_ACTIONS = ${JSON.stringify(RETIRED_TOOL_ACTIONS)};
 const GATEWAY_ACTION_TOOLS = ${JSON.stringify(GATEWAY_ACTION_TOOLS)};
 const GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS = ${JSON.stringify(GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS)};
 const managedGatewayConfiguration = ${managedGatewayConfiguration.toString()};

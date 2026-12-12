@@ -10,7 +10,6 @@ import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/t
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { AuditEvent, CredentialSourceReference } from "../../packages/contracts/src/index.ts";
 import {
-  AuditAppendUnavailableError,
   AuthorizationDeniedError,
   CredentialSourceConfigError,
   ResourceStateConflictError,
@@ -22,6 +21,7 @@ import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
@@ -75,6 +75,8 @@ test(
     const { controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
       label: "staged-token-service",
       transportDatabaseUrl: commitProxy.url,
+      // Only business transactions can consume the lost-COMMIT fault.
+      stateOptions: { auditPool: testPool(t, { connectionString: databaseUrl, max: 1 }) },
       authSecret: "staged-token-service-session-secret",
       requestAudit: false,
       controllerOptions: {
@@ -216,18 +218,32 @@ test(
     assert.equal(core.calls.createNamespacedSecret, createsBefore);
     assert.deepEqual(await custodyRows(), [{ sources: 0, bindings: 0 }]);
 
-    // Refusing intent prevents the concrete owner from taking custody or leaving a creator binding.
-    await withRejectedAuditRows(
-      migrator,
-      "openclaw.credential_sources.create.started",
-      async () => {
-        await assert.rejects(
-          createSource("Intent refused", randomUUID()),
-          AuditAppendUnavailableError,
+    const waitForAudit = () =>
+      waitUntil(
+        "TokenService audit writes to settle",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
+    async function duringOutage<T>(action: string, operation: () => Promise<T>) {
+      await waitForAudit();
+      const before = state.auditDelivery.health();
+      const result = await withRejectedAuditRows(migrator, action, async () => {
+        const result = await operation();
+        await waitUntil(
+          "PostgreSQL rejects " + action,
+          () => state.auditDelivery.health().failedDeliveries > before.failedDeliveries,
         );
-      },
+        return result;
+      });
+      await waitForAudit();
+      assert.equal(state.auditDelivery.health().lostEvents, before.lostEvents);
+      return result;
+    }
+    const registered = await duringOutage("openclaw.credential_sources.create.started", () =>
+      createSource("Delayed intent", randomUUID()),
     );
-    assert.equal(core.calls.createNamespacedSecret, createsBefore);
+    assert.equal(core.calls.createNamespacedSecret, createsBefore + 1);
+    assert.deepEqual(await custodyRows(), [{ sources: 1, bindings: 1 }]);
+    await duringOutage("openclaw.credential_sources.delete.started", () => retire(registered.id));
     assert.deepEqual(await custodyRows(), [{ sources: 0, bindings: 0 }]);
 
     // The private store can accept a write and lose its acknowledgment. The request fails,
@@ -240,6 +256,7 @@ test(
       secret: unknownKey,
     });
     assert.equal(unknown.statusCode, 503, unknown.body);
+    await waitForAudit();
     assert.equal(unknown.json().error.code, "DEPENDENCY_UNAVAILABLE");
     assert.deepEqual(await custodyRows(), [{ sources: 0, bindings: 0 }]);
     assert.equal(
@@ -258,8 +275,7 @@ test(
       { actor_id: principal.id, resource_id: namespaceId, phase: "registration_started" },
     );
 
-    // TokenService commits the Source and credential before OCC grants creator IAM and appends
-    // completion audit. A failure in OCC leaves a real dangling Source; the prior intent remains.
+    // A rejected completion record must preserve both custody and the creator binding.
     const createIntentCount = async () =>
       (
         await pool.query(
@@ -267,40 +283,31 @@ test(
           [namespaceId, principal.id],
         )
       ).rows[0].count as number;
-    const createIntentsBeforeDangling = await createIntentCount();
-    const danglingKey = randomUUID();
-    await withRejectedAuditRows(migrator, "openclaw.credential_sources.create", async () => {
-      await assert.rejects(
-        createSource("Dangling after audit failure", danglingKey),
-        AuditAppendUnavailableError,
-      );
-    });
-    const dangling = (
-      await pool.query(
-        `SELECT id,state FROM occ.credential_sources WHERE namespace_id=$1 AND name=$2`,
-        [namespaceId, "Dangling after audit failure"],
-      )
-    ).rows[0];
-    assert.equal(dangling.state, "ready");
-    assert.deepEqual(await custodyRows(), [{ sources: 1, bindings: 0 }]);
+    const createIntentsBefore = await createIntentCount();
+    const createdKey = randomUUID();
+    const createdDuringOutage = await duringOutage("openclaw.credential_sources.create", () =>
+      createSource("Delayed registration evidence", createdKey),
+    );
+    assert.deepEqual(await custodyRows(), [{ sources: 1, bindings: 1 }]);
     assert.equal(
       (
         await owner.resolveCredential(
           {
-            sourceRef: { kind: "credential_source", namespaceId, id: dangling.id },
+            sourceRef: { kind: "credential_source", namespaceId, id: createdDuringOutage.id },
             tokenServiceInstanceId: instanceId,
           },
           AbortSignal.timeout(5_000),
         )
       ).credential,
-      danglingKey,
+      createdKey,
     );
-    assert.equal(await createIntentCount(), createIntentsBeforeDangling + 1);
-    await retire(dangling.id);
+    assert.equal(await createIntentCount(), createIntentsBefore + 1);
+    await retire(createdDuringOutage.id);
     assert.deepEqual(await custodyRows(), [{ sources: 0, bindings: 0 }]);
 
     // Static custody accepts no settings. Successful registration proves OCC did not forward the approval.
     const approved = await createSource("Approved provider", randomUUID(), "openai");
+    await waitForAudit();
     assert.equal(approved.type, "static");
     assert.deepEqual(approved.config, { provider_preset: "openai" });
     assert.deepEqual(
@@ -339,14 +346,6 @@ test(
     assert.ok(persisted?.ownerCapability === "token_service");
     assert.equal(persisted.tokenServiceInstanceId, instanceId);
     assert.equal(persisted.type, "static");
-    assert.equal(
-      (
-        await pool.query("SELECT count(*)::int AS count FROM occ.secrets WHERE namespace_id=$1", [
-          namespaceId,
-        ])
-      ).rows[0].count,
-      0,
-    );
     const resolve = async () =>
       (
         await owner.resolveCredential(
@@ -395,15 +394,10 @@ test(
     });
     const replacementsBeforePreset = core.calls.replaceNamespacedSecret;
     const readsBeforePreset = core.reads;
-    // Metadata and its attributable audit must commit together; custody is untouched.
-    await withRejectedAuditRows(migrator, "openclaw.credential_sources.update", async () => {
-      await assert.rejects(
-        updateSource(principal.id, { providerPreset: "openai" }),
-        AuditAppendUnavailableError,
-      );
-    });
-    assert.deepEqual(await sourceConfig(), {});
-    const presetUpdate = await updateSource(principal.id, { providerPreset: "openai" });
+    // A delayed metadata record does not require a second update or a custody change.
+    const presetUpdate = await duringOutage("openclaw.credential_sources.update", () =>
+      updateSource(principal.id, { providerPreset: "openai" }),
+    );
     assert.equal(presetUpdate.type, "static");
     assert.deepEqual(presetUpdate.config, { provider_preset: "openai" });
     assert.deepEqual(await sourceConfig(), { provider_preset: "openai" });
@@ -438,18 +432,12 @@ test(
     assert.equal(await resolve(), replacementKey);
     assert.deepEqual(await sourceConfig(), { provider_preset: "openai" });
 
-    // Refusing the separately committed intent must stop the owner before private custody changes.
-    await withRejectedAuditRows(
-      migrator,
-      "openclaw.credential_sources.update.started",
-      async () => {
-        await assert.rejects(update(principal.id, randomUUID()), AuditAppendUnavailableError);
-      },
+    const nextKey = randomUUID();
+    await duringOutage("openclaw.credential_sources.update.started", () =>
+      update(principal.id, nextKey),
     );
-    assert.equal(await resolve(), replacementKey);
+    assert.equal(await resolve(), nextKey);
 
-    // Even if both completion and rollback audit writes fail after custody changes, the
-    // authorized source-targeted intent remains attributable in the ledger.
     const committedKey = randomUUID();
     const intentCount = async () =>
       (
@@ -459,9 +447,9 @@ test(
         )
       ).rows[0].count as number;
     const beforeIntent = await intentCount();
-    await withRejectedAuditRows(migrator, "openclaw.credential_sources.update", async () => {
-      await assert.rejects(update(principal.id, committedKey), AuditAppendUnavailableError);
-    });
+    await duringOutage("openclaw.credential_sources.update", () =>
+      update(principal.id, committedKey),
+    );
     assert.equal(await resolve(), committedKey);
     assert.equal(await intentCount(), beforeIntent + 1);
 
@@ -501,6 +489,7 @@ test(
     assert.equal(grant.statusCode, 201, grant.body);
 
     await updateSource(memberId, { providerPreset: null });
+    await waitForAudit();
     assert.deepEqual(await sourceConfig(), {});
     assert.deepEqual(
       (
@@ -523,6 +512,7 @@ test(
     const successesBeforeUpdate = await memberSuccessCount();
     const updatedKey = randomUUID();
     assert.equal((await update(memberId, updatedKey)).id, sourceId);
+    await waitForAudit();
     assert.equal(await resolve(), updatedKey);
     assert.equal(await memberSuccessCount(), successesBeforeUpdate + 1);
 
@@ -534,25 +524,7 @@ test(
     await assert.rejects(update(memberId, randomUUID()), AuthorizationDeniedError);
     assert.equal(await resolve(), updatedKey);
 
-    const valueBeforeRetirement = await resolve();
-    await withRejectedAuditRows(
-      migrator,
-      "openclaw.credential_sources.delete.started",
-      async () => {
-        await assert.rejects(retire(sourceId), AuditAppendUnavailableError);
-      },
-    );
-    assert.equal(await resolve(), valueBeforeRetirement);
-    assert.equal(
-      (await pool.query("SELECT state FROM occ.credential_sources WHERE id=$1", [sourceId])).rows[0]
-        .state,
-      "ready",
-    );
-    // TokenService already removed the Source, custody, and its IAM bindings when OCC's
-    // completion audit fails. The separately committed retirement intent remains attributable.
-    await withRejectedAuditRows(migrator, "openclaw.credential_sources.delete", async () => {
-      await assert.rejects(retire(sourceId), AuditAppendUnavailableError);
-    });
+    await duringOutage("openclaw.credential_sources.delete", () => retire(sourceId));
     assert.deepEqual(await custodyRows(), [{ sources: 0, bindings: 0 }]);
     assert.equal(
       (
@@ -570,7 +542,7 @@ test(
           [sourceId],
         )
       ).rows[0].count,
-      0,
+      1,
     );
     await assert.rejects(retire(sourceId), ScopeViolationError);
     assert.equal(core.secrets.size, 1, "only the accepted orphan from the lost write remains");
@@ -717,6 +689,7 @@ test(
 
     await t.test("a lost static Source commit reply keeps the generic 503", async (subtest) => {
       const name = "Static Source with lost commit reply";
+      const retained = [...core.secrets.keys()];
       const createSecret = core.createNamespacedSecret.bind(core);
       subtest.mock.method(
         core,
@@ -738,6 +711,19 @@ test(
       );
       assert.equal(source?.type, "static");
       assert.equal(result.json().error.message, "A required platform dependency is unavailable.");
+
+      // The committed Source still owns storage. Keep the Namespace until
+      // the original Driver confirms deletion, including after a failed try.
+      const namespace = `/namespaces/${namespaceId}`;
+      const path = `${base}/${source.id}`;
+      core.failureCodes.deleteNamespacedSecret.push(403);
+      assert.equal((await inject("DELETE", path)).statusCode, 503);
+      assert.equal((await inject("DELETE", namespace)).statusCode, 409);
+      assert.equal((await inject("DELETE", path)).statusCode, 204);
+      assert.deepEqual([...core.secrets.keys()], retained);
+      assert.equal((await inject("DELETE", namespace)).statusCode, 202);
+      await controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted");
+      assert.equal((await inject("GET", namespace)).statusCode, 404);
     });
   },
 );

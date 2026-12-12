@@ -26,6 +26,7 @@ import {
   waitFor,
   watchCluster,
 } from "../../scripts/ci/first-agent-smoke.ts";
+import { setLocalSetupAudit } from "../../scripts/ci/first-agent-smoke/setup.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
 import {
@@ -712,6 +713,7 @@ esac
     kubeconfig: join(directory, "kubeconfig"),
     context: "fixture",
     origin: "http://127.0.0.1",
+    namespaceId: "smoke",
     state: { keyPath, cluster: "fixture", apiPort: 0, platformNamespace: "fixture" },
     api: async () => assert.fail("gateway observation made an API call"),
   };
@@ -990,6 +992,7 @@ esac
       service: "occ-worker",
       event: "worker.completed",
       operation: "agent_revision.reconcile",
+      namespaceId: stack.namespaceId,
       agentId,
       revisionId: revision,
       workId: `agent_revision:${revision}:reconcile`,
@@ -1027,13 +1030,15 @@ esac
     ownerRead: { stdout: ownerOutput },
     deployment: measuredDeployment,
   };
+  const revisionCreated = Date.parse(splitTiming.submitted.createdAt);
+  const stopping = { predecessorStoppingAtMs: revisionCreated + 400 };
   const preparation = {
     stdout:
       workerPass({
         revisionId: initialRevision,
         workId: `agent_revision:${initialRevision}:reconcile`,
         channelPrepareMs: 9000,
-      }) + workerPass({ channelPrepareMs: 1600, channelWaitInstalledMs: 1400 }),
+      }) + workerPass({ channelPrepareMs: 1600, channelWaitInstalledMs: 1400, ...stopping }),
     fields: "channelPrepareMs=1600 channelWaitInstalledMs=1400",
   };
   const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
@@ -1085,6 +1090,7 @@ esac
       error?: string;
       fields?: string;
       stopMs?: number;
+      stoppingOffsetMs?: number;
       passes?: string[];
     };
     node?: LogSample;
@@ -1267,7 +1273,7 @@ esac
       ...comparison,
       label: "clearing A's proxy still samples preparation",
       context: "channel-proxy-clear-deploy-a",
-      worker: preparation,
+      worker: { ...preparation, stoppingOffsetMs: 400 },
     },
     { ...comparison, label: "initial B skips logs", context: "channel-proxy-initial-deploy-b" },
     {
@@ -1359,6 +1365,46 @@ esac
       expireAfter: "sampled gateway ReplicaSet offsets",
     },
     ...[
+      {
+        label: "repeated stop records agree across passes and ignore unrelated work",
+        worker: {
+          stdout:
+            workerPass({ predecessorStoppingAtMs: revisionCreated + 1250 }) +
+            workerPass({}) +
+            workerPass({ predecessorStoppingAtMs: revisionCreated + 1250 }) +
+            workerPass({ namespaceId: "other", predecessorStoppingAtMs: revisionCreated }) +
+            workerPass({ workId: "other", predecessorStoppingAtMs: revisionCreated }),
+          stoppingOffsetMs: 1250,
+        },
+      },
+      {
+        label: "the stop record can share the revision creation millisecond",
+        worker: {
+          stdout: workerPass({ predecessorStoppingAtMs: revisionCreated }),
+          stoppingOffsetMs: 0,
+        },
+      },
+      ...[
+        String(revisionCreated),
+        revisionCreated + 0.5,
+        revisionCreated - 1,
+        revisionCreated + 3600001,
+      ].map((predecessorStoppingAtMs) => ({
+        label: "omit malformed or out-of-range stop records",
+        worker: { stdout: workerPass({ predecessorStoppingAtMs }) },
+      })),
+      ...[null, revisionCreated + 800].map((predecessorStoppingAtMs) => ({
+        label: "a conflicting stop record suppresses only the offset",
+        worker: {
+          ...preparation,
+          stdout: workerPass({ predecessorStoppingAtMs }) + preparation.stdout,
+        },
+      })),
+      {
+        label: "preparation exhausts the shared deadline before the stop offset",
+        worker: preparation,
+        expireAfter: "longest sampled Worker channel preparation",
+      },
       {
         label: "yielded Gateway removal and retry channel retirement stay on their own passes",
         worker: {
@@ -1765,6 +1811,11 @@ esac
           for (const pass of observation.worker?.passes ?? []) {
             expected.push(`${prefix} ${pass}\n`);
           }
+          if (observation.worker?.stoppingOffsetMs !== undefined) {
+            expected.push(
+              `${prefix} revisionToPredecessorStoppingRecordMs=${observation.worker.stoppingOffsetMs}\n`,
+            );
+          }
           if (observation.node?.fields !== undefined) {
             expected.push(`${prefix} sampled file node connection ${observation.node.fields}\n`);
           }
@@ -1911,6 +1962,35 @@ test("the Actions smoke command reports no retirement waits when image setup is 
     await readFile(output, "utf8"),
     'retirement-notices={"status":"unreached","completed":0,"rows":[]}\n',
   );
+});
+
+test("runtime audit certificate commands use the caller's filtered environment", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-audit-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const values = { gatewayRouting: { private: { tlsMode: "existingSecret" } } };
+  await writeFile(join(directory, "helm-values.json"), JSON.stringify(values));
+  await writeCommand(directory, "kubectl");
+  await writeCommand(
+    directory,
+    "openssl",
+    `test -z "$PARENT_ONLY" && test "$CHART_ENV" = filtered || exit 1
+if [ "$1" = x509 ]; then
+  echo "reached signing with filtered environment" >&2
+  exit 2
+fi`,
+  );
+  const stack = {
+    directory,
+    context: "k3d-test",
+    kubeconfig: "unused",
+    state: { platformNamespace: "test", apiPort: 1, cluster: "test", keyPath: "unused" },
+  };
+  await withEnvironment({ PATH: directory, PARENT_ONLY: "sentinel" }, async () => {
+    await assert.rejects(
+      setLocalSetupAudit(stack, true, { env: { PATH: directory, CHART_ENV: "filtered" } }),
+      /reached signing with filtered environment/,
+    );
+  });
 });
 
 function runSmokeWithInstaller(installer: string, directory: string, env: NodeJS.ProcessEnv) {

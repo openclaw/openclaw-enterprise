@@ -10,8 +10,11 @@ Kubernetes Service (EKS) before you provision the cluster.
   [OpenShell production qualification](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work)
   is incomplete.
 - [Give a team shared HTTPS access](#give-a-team-shared-https-access).
-  Use the custom Helm procedure and your own ingress. Its standard profiles
-  do not install OpenShell.
+  Use the custom Helm procedure and your own ingress for the control plane.
+  The `openclaw` and `codex` profiles do not install OpenShell. Their Agent
+  tools can read model keys. Use only test credentials and
+  [development mode](../../reference/agents/deployment.md#development-mode)
+  for those examples. Production Agents need a Sandbox and isolated credentials.
 - For [stock Strands Box](#if-you-need-strands-box), check the separate
   cluster, node and admission requirements before provisioning.
 
@@ -168,10 +171,13 @@ API CIDRs and actual node placement in the shared profile.
    then authenticate to the API. The installer generates bootstrap credentials
    unless you select existing-Secret mode. For OIDC, verify the recovery
    administrator before [activating external sign-in](production-installation.md#enable-external-browser-sign-in).
-5. [Deploy and verify a production Agent](production-agents.md). Check a
-   model reply and [browser access](native-admin.md#configure-each-agent)
-   with a team member's own account. Browser sign-in does not grant repository
-   access. Record the [operations handoff](production-handoff.md).
+5. Verify Console sign-in with a team member's own account. Before deploying
+   an Agent, [check runtime isolation](production-agents.md#configure-the-agent-runtime).
+   Stop before production deployment if the Agent or its tools can read the
+   model key. For a model Source, the deployer and Agent each need
+   [`operate` on that Source](production-agents.md#grant-the-agent-access-to-its-model-source).
+   Check a model reply and [browser access](native-admin.md#configure-each-agent).
+   Browser sign-in does not grant repository access. Record the [operations handoff](production-handoff.md).
 
 ## If you need Strands Box
 

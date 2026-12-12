@@ -219,3 +219,13 @@ export function repositoryRestSkillConfiguration(
     skillsDirectory,
   );
 }
+
+/** The Box Shell cannot read bundled skills. Preserve an explicit selection. */
+export function withoutBundledSkills(
+  configuration: OpenClawConfigurationDocument,
+): OpenClawConfigurationDocument {
+  const skills = object(configuration.skills, "skills");
+  return skills.allowBundled === undefined
+    ? { ...configuration, skills: { ...skills, allowBundled: [] } }
+    : configuration;
+}

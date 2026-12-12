@@ -26,6 +26,11 @@
       "path": "tests/integration/postgres-openshell-token-service-gateway.test.ts",
       "expectedTests": [
         "OpenShell Gateway bindings require operator access before deployment or provisioning",
+        "the Sandbox removes its Workspace after the Installation drops the Credential Proxy",
+        "the Worker delivers an Embedded model key from standalone OpenShell custody across restart and retires the Workspace",
+        "the Worker stops an admitted Embedded deployment when OpenShell denies credential export",
+        "standalone OpenShell custody requires operator access for Embedded delivery and cannot admit Dedicated OpenClaw",
+        "OpenShell TokenService refuses to adopt or delete a foreign Workspace",
         "the Worker stages the bound OpenShell Source for the admitted Gateway revision",
         "a refused route clears the OpenShell proxy credential from the reserved Envoy listener"
       ]

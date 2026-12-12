@@ -10,7 +10,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261118-strands-box
 - **Created:** 2026-11-18
-- **Last updated:** 2026-12-05
+- **Last updated:** 2026-12-07
 - **RFC PR:** [#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
 - **Implementation plan:** [Implementation plan](../../plans/20261118-strands-box.md)
 - **Related:** [RFC-0023: Credential Proxy and credential lifecycle](../0023-egress-proxy-credential-lifecycle/index.md) · [Credential Design 1.0](../20261124-credential-design-1-0/index.md) · [Native GitHub PR publication](../20261126-native-github-pr-publication.md)
@@ -89,7 +89,7 @@ config:
     padding: 12
 ---
 flowchart TB
-  Start["Worker deploys a held child"] -.->|stale copy or version| Held["Keep child held"]
+  Start["Worker deploys a held child"] -.->|copy mismatch, static drift or passed deadline| Held["Keep child held"]
   Start -.->|verified release and activation| Work["Agent pushes and opens a draft PR"]
   Work -.->|operator withdraws Git or stops Agent| Remove["Pending<br/>Block issuance, renewal and delivery"]
   Remove -.->|Stop and verify retirement| Stopped["Stopped"]
@@ -129,7 +129,7 @@ Reuse `credential_source:operate`, repository grants, and `agent:operate`. Rejec
 
 Use the next available PostgreSQL migration after whole-Agent model support. Extend the v8
 `standalone` validator to admit `subject: "agent"` on `repository` `DeploymentRequestMatch`
-entries for Git and PR creation. Reject mixed subjects and preserve legacy executable grants.
+entries for Git, PR and issue creation, and issue and PR reads. Reject mixed subjects and preserve legacy executable grants.
 Persist startup identity and retirement state.
 
 ### Driver contracts
@@ -174,9 +174,11 @@ credentials.
 
 - **AC-2** ([Startup](#goal-startup)). Verify all staged Source versions (model, Git, and any
   approved API Sources) against TokenService for one execution and recipient. Hold startup after an
-  unseen commit even if all copies agree. Reject stale releases at use. Test one stale copy and a
-  lost reply. Order actual Box spawn and initial material delivery with Stop or withdrawal
-  admission. Verify both outcomes independently after dispatch.
+  unseen commit even if all copies agree, except a GitHub App or OAuth version change, which
+  [releases](strands-box-held-launch.md#ownership-and-release) on the staged token before its
+  deadline. Reject stale releases at use. Test one stale copy and a lost reply. Order actual Box
+  spawn and initial material delivery with Stop or withdrawal admission. Verify both outcomes
+  independently after dispatch.
 
 <a id="ac-3"></a>
 

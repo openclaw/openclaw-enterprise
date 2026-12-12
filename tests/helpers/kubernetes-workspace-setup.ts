@@ -198,16 +198,6 @@ export function workspaceSetupFixture(
       ...(embedded ? { "gateway-password": Buffer.from("test-password").toString("base64") } : {}),
     },
   });
-  save({
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "occ-model-key",
-      namespace: control,
-      uid: "model-secret-uid",
-    },
-    data: { value: Buffer.from("fixture-model-key").toString("base64") },
-  });
   for (const target of [
     { name: namespace, plane: "execution" },
     { name: control, plane: "control" },
@@ -297,6 +287,12 @@ export function workspaceSetupFixture(
       return {
         items:
           state.failedInitializer &&
+          [...objects.values()].some(
+            ({ kind, metadata }) =>
+              kind === "Deployment" &&
+              metadata.namespace === target &&
+              metadata.name.startsWith(embedded ? "gateway-" : "agent-"),
+          ) &&
           labels["openclaw.dev/workload-role"] === (embedded ? "gateway" : "agent")
             ? [
                 {
@@ -428,7 +424,7 @@ export function workspaceSetupFixture(
     files: { "AGENTS.md": "private-create-documents", "USER.md": "" },
     completed: false,
   };
-  const context = { ...authContext(revision, control), workspaceSetup: setup };
+  const context = { ...authContext(revision), workspaceSetup: setup };
   return { driver, revision, namespace, objects, records, state, setup, context, clients };
 }
 

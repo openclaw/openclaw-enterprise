@@ -123,18 +123,18 @@ Restore valid JSON on that signed-in Agent. At 390 px, open a plugin and focus
 Press Enter to return to the list with **Search plugins** focused. Open another
 plugin and check that **Done** also keeps focus through loading.
 
-At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
+At 1440 and 390 px, open a plugin with a saved tool override. Tab to
 **Tool policy** while the tool shows its ID. When its name appears, Enter
-should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
-Focus should stay there.
+should open the policy. Repeat using Shift+Tab to reach **Filter tools**.
+It should keep focus.
 
 At both widths, open **Pages → Agent detail → Saved Tool Policy While
-Loading**. Reset or reload before each check. In **Calendar**, find
-`app_calendar/create_event` while tools load. Close without saving.
+Loading**. Reset before each check. Find `app_calendar/create_event` while
+**Calendar** loads. Close without saving.
 
-- Tab from **Filter tools** past the summary to its checkbox. After loading,
-  Space should toggle only this override.
-- Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
+- Tab to the checkbox after the summary. After loading, Space should toggle
+  only this override.
+- Tab to the summary. Press Enter and Tab past the checkbox
   to Enable. The dropdown should keep focus and its value after loading.
 - In the tool policy, Tab to **Set reviewer for all tools**. Focus should stay
   visible there when **Create event** appears. Enter should reach Calendar’s
@@ -148,12 +148,14 @@ Loading**. Reset or reload before each check. In **Calendar**, find
 - Hold **Enable plugin** while loading. Release on it to disable **Calendar**.
   Repeat, releasing outside. **Calendar** should stay enabled.
 
-In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
-Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
-and check that focus moves to Calendar's default reviewer. Select **Human**.
-The tool's reviewer should now show **Human** and remain disabled. Switch the
-default back to **Inherit Harness reviewer**. The tool should show
-**Harness default**.
+In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**,
+then **Enable all**. Filter by `delete` and choose **Disable matching**.
+Clear the filter. Only **Delete event** should be off.
+
+Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**.
+Focus should move to Calendar's default reviewer. Select **Human**. The disabled
+tool reviewer should show **Human**. Restore **Inherit Harness reviewer**.
+The tool should show **Harness default**.
 Under **Plugin policies**, check that selectors on each row line up even when
 a label wraps. At 390 px, check that the fields stack in the same order.
 Tab to **Filter tools** and type `create`. Check that the field stays in place when
@@ -248,21 +250,24 @@ Open **Inspect Namespace repository limits** in **Pages / Agent detail**. Open
 to verify that the Agent has no saved repository policy. Its earlier deployment
 requires creating a new Agent for scoped access.
 
-Open **Save Agent repository access and narrow a grant**. In **Manage rules**,
-set `example/application` to **Read** and `example/tooling` to **Write**. Save
-the repository policy. Reopen **Manage rules**, change tooling to **Read**,
-and select **Refresh policy**. Verify that tooling still shows **Read**, then
-save. The notice gives deployment requirements and explains when a new Agent is
-required. Reopen **Manage rules** and set application to **No access**. The
-story rejects this partial list. Check that the selection remains, then select
-**Discard repository changes** to restore the saved choices.
-Reload the story to reset it. Choose **Deny all repositories** and confirm the
-save. Verify that a saved deny-all list replaces the legacy access summary.
+**Save Agent repository access and narrow a grant** simulates the legacy
+editor. Configure new grants in the Agent draft.
+
+1. In **Manage rules**, choose **Add access** for both repositories.
+   Verify **Read-only** for application and **Contributor** for tooling.
+   Select **Save repository policy**.
+2. Reopen the dialog. Change tooling to **Read-only** and select
+   **Refresh policy**. Verify that **Read-only** remains selected. Save.
+3. Reopen the dialog. Set application to **No access** and save.
+   The story rejects this partial list. Verify the choice remains.
+   Select **Discard repository changes**.
+4. Reload the story. In **Manage rules**, choose **Set an empty repository
+   policy**, then **Save empty policy**. Verify **No grants**.
 
 In the protected execution story, remove and save the ordinary network rules
 first. Reopen **Manage rules** and select **Withdraw saved repository grants**.
 Use **Back to editing** to return to the saved grants, then open the review
-again. Select **Save deny-all policy** and verify the saved deny-all state. This
+again. Select **Save empty policy** and verify that the policy has no grants. This
 story simulates the Console and API exchange.
 
 Open **Withdraw grants with an unreadable active revision**. Verify that the

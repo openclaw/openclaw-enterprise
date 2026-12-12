@@ -1,11 +1,12 @@
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import { Check } from "typebox/value";
 import { HarnessAuthBindingSchema } from "./api/common.ts";
+import { SOURCE_PROVIDER_PRESET_CONFIG_KEY } from "./model-providers.ts";
 import type {
+  CredentialSource,
   HarnessAuthBinding,
   HarnessAuthSnapshot,
   RevisionHarnessDescriptor,
-  SecretReference,
   ServiceAccountReference,
 } from "./index.ts";
 
@@ -22,18 +23,40 @@ export function embeddedModelSourceAuth(
   return harness?.id === "openclaw" &&
     harness.mode === "embedded" &&
     auth?.method === "credential_source" &&
-    auth.tokenServiceInstanceId !== undefined
+    auth.tokenServiceInstanceId !== undefined &&
+    auth.startup === undefined
     ? auth
     : undefined;
 }
 
-/** Source ownership, rather than the native login mode, selects credential resolution. */
-export function isSecretHarnessAuth<T extends HarnessAuthBinding | null | undefined>(
-  auth: T,
-): auth is Extract<T, { readonly source: SecretReference }> {
-  return (
-    (auth?.method === "api_key" || auth?.method === "codex_pat") && auth.source.kind === "secret"
-  );
+/** Startup credentials go to the shared Embedded Pod or the Dedicated Harness reader. */
+export function startupModelSourceAuth(
+  harness: Pick<RevisionHarnessDescriptor, "id" | "mode"> | undefined,
+  auth: HarnessAuthSnapshot | undefined,
+) {
+  if (
+    harness?.id === "codex" &&
+    harness.mode === "dedicated" &&
+    auth?.method === "credential_source" &&
+    auth.tokenServiceInstanceId !== undefined &&
+    auth.startup
+  ) {
+    return auth;
+  }
+  return embeddedModelSourceAuth(harness, auth);
+}
+
+/** Recheck the Source presentation when a Worker resumes an admitted deployment. */
+export function startupCodexLogin(source: CredentialSource, delivery: "direct" | "interceptor") {
+  if (source.type !== "static" || source.connectionTemplateId !== undefined) {
+    return undefined;
+  }
+  const preset = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
+  // A managed stock grant must never turn into the older launcher on removal.
+  if (delivery === "interceptor" && preset !== undefined) {
+    return undefined;
+  }
+  return preset === "codex-pat" ? "codex_pat" : "api_key";
 }
 
 export function isServiceAccountHarnessAuth<T extends HarnessAuthBinding | null | undefined>(
@@ -55,11 +78,6 @@ export function normalizeHarnessAuthBinding(input: unknown): HarnessAuthBinding 
 
 /** Public intent excludes private admission and delivery metadata. */
 export function harnessAuthBindingFromSnapshot(snapshot: HarnessAuthSnapshot): HarnessAuthBinding {
-  if (isSecretHarnessAuth(snapshot)) {
-    return snapshot.method === "api_key"
-      ? { method: "api_key", source: snapshot.source }
-      : { method: "codex_pat", source: snapshot.source };
-  }
   if (isServiceAccountHarnessAuth(snapshot)) {
     return { method: snapshot.method, source: snapshot.source };
   }

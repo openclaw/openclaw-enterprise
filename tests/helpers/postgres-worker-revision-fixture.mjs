@@ -10,7 +10,7 @@ import {
 } from "./postgres-backend-runtime.mjs";
 import { ensureInstallation } from "./postgres-backend-state.ts";
 import { requiresPostgres } from "./postgres-database.mjs";
-import { waitFor } from "./wait-for.ts";
+import { waitFor, waitUntil } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
 
@@ -44,16 +44,9 @@ import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
  * }} RevisionOptions
  * @typedef {{
  *   executionMode?: Agent["executionMode"],
- *   serviceAccountId?: string,
- *   backendId?: string | null,
- *   grantHarnessSecret?: boolean,
- *   auth?: string,
- *   nonModelSources?: number | undefined,
- *   modelConfig?: Record<string, unknown> | undefined
+ *   backendId?: string | null
  * }} AgentOptions
  */
-
-export const CREDENTIAL_GATEWAY_FIXTURE_ID = "credential-gateway-worker-fixture";
 
 // Keep the two worker roles distinct. Tests can still replace the boundary's methods
 // after a worker starts to simulate a lost response or a changed grant.
@@ -314,7 +307,6 @@ export function createWorkerRevisionFixtures(
    *   repoDriver?: RepositoryWorkerDriver,
    *   driverSelections?: DriverOverrides,
    *   backends?: BackendDefinition[],
-   *   secretAuthMethod?: string,
    *   disposeLimitsMs?: Partial<typeof disposeLimitsMs>
    * }} [options]
    */
@@ -331,7 +323,6 @@ export function createWorkerRevisionFixtures(
       repoDriver,
       driverSelections = {},
       backends = [],
-      secretAuthMethod = "api_key",
       // Shorter teardown step limits, for a test of the teardown itself.
       disposeLimitsMs: limitsMs,
     } = {},
@@ -368,12 +359,8 @@ export function createWorkerRevisionFixtures(
     const actor = authorizedPrincipal(await state.loadNativeIAMState(), [
       ["deploy", "agent"],
       ["delete", "agent"],
-      ["delete", "secret"],
     ]);
-    assert.ok(
-      actor,
-      "persisted IAM must contain a Principal authorized for Agent lifecycle and Secret cleanup",
-    );
+    assert.ok(actor, "persisted IAM must contain a Principal authorized for Agent lifecycle");
 
     /** @type {Namespace} */
     const namespace = {
@@ -418,109 +405,13 @@ export function createWorkerRevisionFixtures(
     );
     controller.registerDriver(secretDriver);
     controller.selectDriver("secret", secretDriver.id);
-    const secretRoleId = `role-${randomUUID()}`;
-    await observerPool.query(
-      `INSERT INTO occ.iam_roles (id, namespace_id, name, permissions)
-       VALUES ($1, $2, $3, $4::jsonb)`,
-      [
-        secretRoleId,
-        namespace.id,
-        `Harness Secrets ${randomUUID()}`,
-        JSON.stringify([{ action: "operate", resourceKind: "secret" }]),
-      ],
-    );
-
     /**
      * @param {string} label
      * @param {AgentOptions} [options]
      */
-    async function agent(
-      label,
-      {
-        executionMode = "embedded",
-        serviceAccountId,
-        backendId = null,
-        grantHarnessSecret = true,
-        auth = "secret",
-        nonModelSources = 0,
-        modelConfig = {},
-      } = {},
-    ) {
+    async function agent(label, { executionMode = "embedded", backendId = null } = {}) {
       const id = `agt_${randomUUID()}`;
-      // Tool sources are ready gateway-held tokens in the same Namespace as the Agent.
-      const credentialSources = [];
-      for (let index = 0; index < nonModelSources; index += 1) {
-        const source = {
-          id: `cs_${randomUUID()}`,
-          namespaceId: namespace.id,
-          name: `${label}-tool-${index}-${randomUUID()}`,
-          type: "bearer-token",
-          config: { host: `api-${index}.example.com`, env_var: `TOOL_TOKEN_${index}` },
-          secrets: {},
-          ownerCapability: "credential_gateway",
-          driverId: CREDENTIAL_GATEWAY_FIXTURE_ID,
-          state: "registering",
-          createdAt: new Date().toISOString(),
-        };
-        await state.transact(async (unit) => {
-          await unit.credentialSources.createCredentialSource(source);
-          await unit.credentialSources.markCredentialSourceReady(namespace.id, source.id);
-        });
-        credentialSources.push({ sourceId: source.id });
-      }
       const configurationId = `cfg_${randomUUID()}`;
-      let harnessAuth;
-      if (auth === "runtime") {
-        harnessAuth = { method: "runtime" };
-      } else if (auth === "credential_source") {
-        // A gateway-held model key, as registration leaves it once the gateway confirms its copy.
-        const source = {
-          id: `cs_${randomUUID()}`,
-          namespaceId: namespace.id,
-          name: `${label}-${randomUUID()}`,
-          type: "openai",
-          config: modelConfig,
-          secrets: {},
-          ownerCapability: "credential_gateway",
-          driverId: CREDENTIAL_GATEWAY_FIXTURE_ID,
-          state: "registering",
-          createdAt: new Date().toISOString(),
-        };
-        await state.transact(async (unit) => {
-          await unit.credentialSources.createCredentialSource(source);
-          await unit.credentialSources.markCredentialSourceReady(namespace.id, source.id);
-        });
-        harnessAuth = { method: "credential_source", sourceId: source.id };
-      } else if (serviceAccountId === undefined) {
-        const identity = {
-          id: `sec_${randomUUID()}`,
-          namespaceId: namespace.id,
-          name: `key-${randomUUID()}`,
-        };
-        const backendRef = await secretDriver.create(identity, "worker-fixture-key");
-        await state.transact((unit) =>
-          unit.secrets.createSecret({
-            ...identity,
-            driverId: secretDriver.id,
-            backendRef,
-            createdAt: new Date().toISOString(),
-          }),
-        );
-        harnessAuth = {
-          method: secretAuthMethod,
-          source: { kind: "secret", namespaceId: namespace.id, id: identity.id },
-        };
-      } else {
-        harnessAuth = {
-          method: "codex_pat",
-          source: { kind: "service_account", namespaceId: namespace.id, id: serviceAccountId },
-        };
-      }
-      // The list holds every bound source: the Harness source first, then the others.
-      const listedSources = [
-        ...(harnessAuth.method === "credential_source" ? [{ sourceId: harnessAuth.sourceId }] : []),
-        ...credentialSources,
-      ];
       const owner = await state.transact(async (unit) => {
         await unit.configurations.createConfiguration({
           id: configurationId,
@@ -535,60 +426,12 @@ export function createWorkerRevisionFixtures(
           name: `${label}-${randomUUID()}`,
           configurationId,
           backendId,
-          harnessAuth,
-          ...(listedSources.length === 0 ? {} : { credentialSources: listedSources }),
+          harnessAuth: { method: "runtime" },
           executionMode,
           servicePrincipalId: `service-agent-${id}`,
           createdAt: new Date().toISOString(),
         });
       });
-      const operatedSources = listedSources.map(({ sourceId }) => sourceId);
-      if (operatedSources.length > 0) {
-        // Deployment requires the Agent, like the deploying actor, to operate its source.
-        const sourceRoleId = `role-${randomUUID()}`;
-        await observerPool.query(
-          `INSERT INTO occ.iam_roles (id, namespace_id, name, permissions)
-           VALUES ($1, $2, $3, $4::jsonb)`,
-          [
-            sourceRoleId,
-            namespace.id,
-            `Credential sources ${randomUUID()}`,
-            JSON.stringify([{ action: "operate", resourceKind: "credential_source" }]),
-          ],
-        );
-        for (const sourceId of operatedSources) {
-          await observerPool.query(
-            `INSERT INTO occ.iam_access_bindings
-            (id, namespace_id, identity_subject_id, group_subject_id, role_id, resource_kind, resource_id)
-           VALUES ($1, $2, $3, NULL, $4, 'credential_source', $5)`,
-            [
-              `binding-${randomUUID()}`,
-              namespace.id,
-              owner.servicePrincipalId,
-              sourceRoleId,
-              sourceId,
-            ],
-          );
-        }
-      }
-      if (
-        (harnessAuth.method === "api_key" || harnessAuth.method === "codex_pat") &&
-        harnessAuth.source.kind === "secret" &&
-        grantHarnessSecret
-      ) {
-        await observerPool.query(
-          `INSERT INTO occ.iam_access_bindings
-            (id, namespace_id, identity_subject_id, group_subject_id, role_id, resource_kind, resource_id)
-           VALUES ($1, $2, $3, NULL, $4, 'secret', $5)`,
-          [
-            `binding-${randomUUID()}`,
-            namespace.id,
-            owner.servicePrincipalId,
-            secretRoleId,
-            harnessAuth.source.id,
-          ],
-        );
-      }
       return owner;
     }
 
@@ -616,45 +459,8 @@ export function createWorkerRevisionFixtures(
         compute: admittedCompute = { id: compute.id, implementation: compute.implementation },
       } = {},
     ) {
-      let harnessAuth;
-      if (owner.harnessAuth.method === "runtime") {
-        harnessAuth = owner.harnessAuth;
-      } else if (owner.harnessAuth.method === "credential_source") {
-        const source = await state.read((view) =>
-          view.credentialSources.findCredentialSource(namespace.id, owner.harnessAuth.sourceId),
-        );
-        harnessAuth = {
-          method: "credential_source",
-          sourceId: source.id,
-          credentialGatewayId: source.driverId,
-          sourceType: source.type,
-          loginMode: "api_key",
-        };
-      } else if (
-        owner.harnessAuth.method === "codex_pat" &&
-        owner.harnessAuth.source.kind === "service_account"
-      ) {
-        const account = await state.read((view) =>
-          view.serviceAccounts.findServiceAccount(namespace.id, owner.harnessAuth.source.id),
-        );
-        const backendBinding = await state.read((view) =>
-          view.serviceAccounts.findServiceAccountBackendBinding(namespace.id, account.id),
-        );
-        harnessAuth = { ...owner.harnessAuth, credential: account.credential, backendBinding };
-      } else {
-        harnessAuth = { ...owner.harnessAuth, secretDriverId: secretDriver.id };
-      }
-      const credentialSources = [];
-      for (const { sourceId } of owner.credentialSources ?? []) {
-        const source = await state.read((view) =>
-          view.credentialSources.findCredentialSource(namespace.id, sourceId),
-        );
-        credentialSources.push({
-          sourceId,
-          credentialGatewayId: source.driverId,
-          sourceType: source.type,
-        });
-      }
+      const { harnessAuth } = owner;
+      assert.equal(harnessAuth.method, "runtime");
       const approvedHarness =
         harness ??
         (owner.executionMode === "dedicated"
@@ -664,6 +470,7 @@ export function createWorkerRevisionFixtures(
         id: `rev_${randomUUID()}`,
         namespaceId: namespace.id,
         agentId: owner.id,
+        development: true,
         revision: number,
         gatewayManagedMode: owner.gatewayManagedMode,
         backendId: owner.backendId,
@@ -678,7 +485,6 @@ export function createWorkerRevisionFixtures(
         ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
         ...(plugins === undefined ? {} : { plugins }),
         harnessAuth,
-        ...(credentialSources.length === 0 ? {} : { credentialSources }),
         servicePrincipalId: owner.servicePrincipalId,
         ...(repositoryCredentials === undefined ? {} : { repositoryCredentials }),
         createdAt: new Date(Date.now() + controllerSkewMs).toISOString(),
@@ -699,7 +505,7 @@ export function createWorkerRevisionFixtures(
             compute,
             [],
           );
-          assert.deepEqual(sources.snapshots, credentialSources);
+          assert.deepEqual(sources.snapshots, []);
           const configuration = { agents: { defaults: { model: "codex/fixture-model" } } };
           proxyAdmission = await egressAdmission.admitProxyPlan(
             unit,
@@ -949,7 +755,7 @@ export function createWorkerRevisionFixtures(
     // Provisions actorId with the fixture actor's direct bindings. withoutActions binds each
     // scope to a copy of its role minus those actions instead, so the identity is provisioned
     // and keeps its other grants but lacks exactly those permissions. An action is dropped for
-    // every resource kind (["delete"] also drops delete secret). The copied roles keep the
+    // every resource kind. The copied roles keep the
     // source role's scope, usually Installation-wide, so Namespace teardown never removes them;
     // like the copied identity they live until the per-file database is dropped.
     /**
@@ -1024,7 +830,17 @@ export function createWorkerRevisionFixtures(
       );
     }
 
+    // Only audit assertions wait for delivery. Work and recovery assertions
+    // must still read the committed business state independently.
+    async function waitForAudit() {
+      const writers = [state, ...Array.from(database.workers, (owner) => owner.state)];
+      await waitUntil("worker and controller audit delivery", () =>
+        writers.every((writer) => writer.auditDelivery.health().queuedEvents === 0),
+      );
+    }
+
     return {
+      waitForAudit,
       expireClaim,
       copyActorGrants,
       admitInitialRevision,

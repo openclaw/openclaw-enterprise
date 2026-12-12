@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: 2026-12-06
-last_updated_session: authoring-run/39c43220-0259-4a69-a4dc-46ebca196479
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Agent Presets flow
@@ -126,10 +126,9 @@ the grant get 403 before any body is read.
 locks the Namespace, rechecks permission and requires a ready Namespace.
 [`normalizePresetTemplate`](../../packages/contracts/src/presets.ts) copies the
 template and fills omitted `namespaceId` fields in Harness authentication and
-Configuration Secret binding sources. Explicit IDs must match the Namespace.
+Configuration binding sources. Explicit IDs must match the Namespace.
 Validation checks structure, declarations, default types and credential references.
-It rejects literal credentials. Password variables cannot have defaults and must
-occupy the entire `agent.harnessAuth.secret` field.
+It rejects literal credentials. A string variable can supply a Source ID.
 `validatePresetLaunchFields` uses the shared tokenizer to distinguish declared,
 unescaped variable tokens from literal launch fields. Tokens wait for launch,
 including tokens with defaults; other text receives Agent create's rules.
@@ -153,8 +152,7 @@ explicitly request this isolation level. On PostgreSQL, `holdAuthority`
 locks the request session when present, then takes the shared IAM configuration
 lock. OCC checks `preset:delete` before lookup and locks the Namespace.
 `deletePresetInState` rechecks permission, locks the target and deletes its
-AccessBindings and the Preset. The handler commits the deletion and audit
-together. Locks last until the transaction ends.
+AccessBindings and the Preset. The handler stages an observation for [delivery after commit](audit-ledger.md). Locks last until the transaction ends.
 
 AccessBinding deletion takes the same Namespace lock. With Native IAM on
 PostgreSQL at `READ COMMITTED`, the recheck sees withdrawals committed during
@@ -181,10 +179,7 @@ Namespace templates are never exposed by that module.
 
 The chooser prefills typed defaults. Multiline strings preserve exact line endings in
 untouched defaults and restored drafts; edits use browser LF. Empty strings override
-defaults. Only referenced variables without defaults are required. Passwords use a
-masked new token or existing same-Namespace Secret. The chooser reads Secret metadata,
-validates the original template and substitutes the reference in a temporary copy. Mode
-changes discard tokens; stale catalog responses cannot replace later selections.
+defaults. Only referenced variables without defaults are required. Select credentials in the Agent form.
 **Use Preset** calls the shared
 [`renderPresetTemplate`](../../packages/contracts/src/preset-variables.mts), which walks
 JSON once, rejects missing or mistyped inputs and duplicate rendered native keys, and
@@ -197,9 +192,9 @@ select another Preset or ask a Preset editor to fix the template. Null primaries
 unset so users can choose a model; partial Presets and valid roster-only selections
 still open.
 
-Rendering makes no requests. **Use Preset** copies settings and temporary grant
-metadata, moves passwords to the masked input and clears detached controls.
-Later template edits leave the draft intact. Replacement and restart confirm discard.
+Rendering makes no requests. **Use Preset** confirms discarding edits and fills
+a new form. Later template changes leave the draft intact. Before saving,
+**Start over** confirms discard and opens a new form.
 
 Before creation or `create.mts:savePatSource`, `refuseUnused` focuses an unused
 choice and blocks writes. Even during list reload or failure, users can dismiss
@@ -218,7 +213,7 @@ the **Preset** select.
 
 `apps/controller/src/console/console.mts:loadPage`
 
-`loadPage` captures JSON, model controls, workspace files, repositories, staged Secret
+`loadPage` captures JSON, model controls, workspace files, repositories, staged Source
 references and the chooser's state per user/Namespace before resetting views.
 Preset-filled and unfilled forms restore that copy with fresh capability and repository
 discovery. Confirmed **Cancel** removes creation/channel snapshots and the retained
@@ -240,9 +235,9 @@ state. Clearing/navigation retain policies, fallbacks and referenced metadata.
 
 [The creation form](../../apps/controller/src/console/agents/create.mts) copies
 rendered settings into editable fields and checks their representation.
-A method-only Preset default selects API key or Service Accounts without binding a
-credential. Secrets must belong to the same Namespace. **Create new Secret...** saves
-and stages its reference without reading bytes. Admission requires a complete binding.
+A method-only default selects API key or Service Accounts. The operator
+chooses or creates a Source in the same Namespace. A Preset can also supply
+an exact Source ID. Rendering never reads the credential.
 The Console binds the model Source for drafts. The Worker binds it for
 [guided provisioning](agent-provisioning.md).
 Drafts retain `agent.pluginApprovers` and `agent.credentialSources`. Direct `{ sourceId, environment }` entries populate the API credentials editor and require `POST /agents`. The Agent API and Plugin Driver validate approvers and bindings at creation.
@@ -250,37 +245,13 @@ The approver finder uses the selected Slack bot Source; OCC authorizes
 Agent create and exact Source `operate` per lookup, returning workspace-qualified IDs.
 Preset `agent.initialWorkspaceFiles` override workspace defaults,
 including empty strings. The Preset validator checks supported
-filenames, Unicode, NUL, and byte limits before and after expansion; password
-variables stay confined to the credential field. Edited workspace bytes
-follow private workspace setup in both regular and provisioning
-creation. The form keeps bindings internally and shows channel credential controls
-instead of a raw bindings editor.
-Model Secret references survive navigation, Agent conflicts and grant retries; passwords
-do not. Changing provider or authentication clears the selection. Existing bindings are
-reused. An unbound password enrolls a static Credential Source through TokenService when
-Dedicated OpenAI API-key or Codex-token capabilities require it; otherwise it creates
-a same-Namespace Secret. Confirmed credentials survive failures. Unknown writes clear the
-input and lock creation; check the relevant store before acting. Values never enter Agent
-or Configuration JSON. See
-[Agent creation](platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft).
+filenames, Unicode, NUL and byte limits before and after expansion.
+Edited workspace bytes follow private workspace setup in both paths.
 
-Console IAM grants require grant-management permission. Console verifies the saved Agent
-and creates or reuses eligible exact `operate` AccessBindings. Copied Configuration
-bindings alone trigger no grant; deployment rechecks authorization, and deny
-Restrictions can block use. See [credential access](platform-console/agent-creation.md#5-grant-secret-access-and-edit-authentication).
-Model Secrets use `harnessAuth.source`.
-
-After a Secret-name conflict, pick an existing Secret or choose a new name;
-other fields stay. Picking clears the key without reading or deleting the Secret.
-Other known refusals retain input; Agent-name conflicts do not enable Secret recovery.
-The focused notice names the attempted Secret. Changing credential context clears recovery;
-returning to password input cannot restore it. Renaming or resubmitting clears feedback
-but preserves alternate-name edits; submit trims and validates the name. Credential-scoped
-plugin discovery needs a ready model Credential Source. A Dedicated catalog declaring no
-credential can proceed without one, unless unavailable or Codex uses an API key. An uncertain Configuration save prevents Agent POST.
-Known Agent refusal locks Configuration controls; refresh repository choices if required and
-retry with the saved Configuration. An uncertain Agent POST locks creation; check Agents before acting. Follow the [creation trace](platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft)
-and [creation recovery](../reference/console/create-and-deploy.md#create-an-agent).
+If Source creation succeeds but a later step fails, the Source still exists.
+Reuse it when retrying. For an uncertain write, check the relevant inventory
+before creating anything else. See
+[creation recovery](platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft).
 
 ### 5. Hand off to deployment
 
@@ -291,7 +262,7 @@ the saved draft after any required grant checks. A first legacy GitHub draft wit
 saved grants requires **Review saved GitHub access** before deployment. Failed or
 unconfirmed review blocks deployment until review succeeds or the saved draft is
 reloaded and checked. Automatic GitHub App access skips only this legacy review.
-See [Agent creation](platform-console/agent-creation.md#5-grant-secret-access-and-edit-authentication).
+See [Agent creation](platform-console/agent-creation.md#5-delegate-credential-access-and-edit-authentication).
 [Version admission](configuration-driver/persistence-and-revisions.md) reads the
 Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 
@@ -328,7 +299,10 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 
 ## Changelog
 
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+
 - 2026-12-06 15:10: Trace Preset choice before token storage. (authoring-run/39c43220-0259-4a69-a4dc-46ebca196479 - e55715e7642463a2a4016b53477c81640d4d34f4)
+- 2026-12-05 05:29: Trace model selection from a Preset method or Source ID through the shared editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - f26d600cf597f7d9f9cbe7ca5acceb60c48d25ef)
 - 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)
 - 2026-11-25 06:43: Trace authorization and locking for direct Preset deletion. (authoring-run/45279767-5ec8-49ae-a32f-464aab2a86dc - 738d973508be39f8c8f426d7e4688d209d094404)
 - 2026-11-22 12:08: Explain how Preset PATCH rechecks the update grant under the Namespace lock. (authoring-run/fa04a724-f976-4d2d-8880-441c38f9f34d - ec37f064957a64fb8b8f4185ae17de6ca86f0b7a)

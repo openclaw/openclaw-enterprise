@@ -7,17 +7,18 @@ import type { Agent, HarnessAuthBinding, Namespace } from "@openclaw-enterprise/
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
   controlDeviceIssuer,
-  installDeviceTokenService,
   DEVICE_ACCOUNT_ID,
   DEVICE_OAUTH_ACCESS_TOKEN,
   DEVICE_OAUTH_REFRESH_TOKEN,
   type DeviceIssuerOptions,
 } from "../helpers/device-token-service.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
-import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
+import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
+import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
-  MEMBER_WRITE,
+  memberWriteWithout,
   apiRequests,
   expectNoText,
   holdRequests,
@@ -33,7 +34,6 @@ import {
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
-import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { within } from "../helpers/wait-for.ts";
 import {
   AGENT_DEVICE_LOGIN_CANCEL_DENIED,
@@ -84,31 +84,49 @@ function agentIdentity(value: unknown): Pick<Agent, "id"> {
 async function createOAuthConsoleNamespace(
   t: TestContext,
   name: string,
-  options?: Parameters<typeof createReadyConsoleNamespace>[2],
+  options?: Parameters<typeof createProxyModelFixture>[2],
   issuerOptions?: DeviceIssuerOptions,
 ) {
-  const secrets = createTestSecretDriver({ id: "console-oauth-secret" });
-  let state: PlatformStateStore | undefined;
-  const result = await createReadyConsoleNamespace(t, name, {
-    ...options,
-    secretDriver: secrets,
-    wrapState(current: PlatformStateStore) {
-      state = current;
-      return current;
+  const result = await createProxyModelFixture(t, name, options);
+  const controller = result.fixture.controller;
+  assert.ok(controller instanceof OpenClawController);
+  const owner = controller.selectedDriver("token_service");
+  assert.ok(owner instanceof OCCTokenServiceDriver);
+  const issuer = controlDeviceIssuer(t, issuerOptions);
+  return { ...result, issuer, owner, instanceId: controller.currentTokenServiceInstanceId() };
+}
+
+// The real selected Compute exposes guided provisioning, but this in-memory fixture has no
+// durable queue. Seed a draft through the actual Configuration and Agent APIs so the remaining
+// browser steps can independently exercise saved-Agent editing; this is not provision success.
+async function createDraftFromProvisionPlan(
+  fixture: Awaited<ReturnType<typeof createOAuthConsoleNamespace>>["fixture"],
+  namespaceId: string,
+  plan: Record<string, unknown>,
+) {
+  const { requestId: _requestId, development: _development, configuration, ...fields } = plan;
+  const createdConfiguration = await fixture.request(
+    "POST",
+    `/namespaces/${namespaceId}/configurations`,
+    {
+      body: configuration,
+    },
+  );
+  assert.equal(createdConfiguration.status, 201);
+  const auth = sourceAuth(fields.harnessAuth);
+  const created = await fixture.request("POST", `/namespaces/${namespaceId}/agents`, {
+    body: {
+      ...fields,
+      configurationId: jsonString(jsonObject(createdConfiguration.data).id),
+      credentialSources: [{ sourceId: auth.sourceId }],
     },
   });
-  assert.ok(state);
-  const { owner, instanceId } = await installDeviceTokenService(
-    result.fixture.controller,
-    state,
-    secrets,
-  );
-  const issuer = controlDeviceIssuer(t, issuerOptions);
-  return { ...result, issuer, owner, instanceId };
+  assert.equal(created.status, 201);
+  return jsonObject(created.data);
 }
 
 async function sourceCount(
-  fixture: Awaited<ReturnType<typeof createReadyConsoleNamespace>>["fixture"],
+  fixture: Awaited<ReturnType<typeof createOAuthConsoleNamespace>>["fixture"],
   namespaceId: string,
 ) {
   return fixture.controller.transact(
@@ -172,13 +190,13 @@ test("An administrator can disconnect a registering OAuth Source but cannot sele
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   const picker = page.getByLabel("Model credential", { exact: true });
   await picker.waitFor();
   await page.getByRole("button", { name: "Refresh Source list", exact: true }).waitFor();
   assert.equal(await picker.locator(`option[value="${id}"]`).count(), 0);
 
-  await page.goto(`${fixture.origin}/console/secrets?namespace=${namespace.id}`);
+  await page.goto(`${fixture.origin}/console/credentials?namespace=${namespace.id}`);
   const row = page.getByRole("row").filter({ hasText: id });
   await row.getByText("Registering", { exact: true }).waitFor();
   assert.deepEqual(await row.getByRole("button").allTextContents(), ["Disconnect"]);
@@ -214,7 +232,7 @@ test("Credentials keeps an in-flight Codex sign-in and offers a fresh login afte
   assert.equal((await held.requested)?.status(), 200);
   assert.equal(await choice.isDisabled(), true);
   await page.goBack();
-  await page.waitForURL(`**/console/secrets?namespace=${namespace.id}`);
+  await page.waitForURL(`**/console/credentials?namespace=${namespace.id}`);
   assert.equal(await dialog.isVisible(), true);
   held.release();
   await dialog
@@ -276,6 +294,10 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
     {
       provisionedPeople: [],
       agentProvisioning: true,
+      configurationDriver: createTestConfigurationDriver({
+        id: "oauth-configuration",
+        exact: true,
+      }),
       now: () => new Date(Date.now() + apiClockAheadMs),
       oauthIssuer: fixtureOAuthIssuer(
         {
@@ -289,11 +311,9 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
     { approve: async () => approved },
   );
   const installation = await fixture.request("GET", "/installation");
-  assert.deepEqual(
-    jsonObject(jsonObject(jsonObject(installation.data).capabilities).agentProvisioning)
-      .executionModes,
-    ["dedicated"],
-  );
+  const capabilities = jsonObject(jsonObject(installation.data).capabilities);
+  assert.equal(capabilities.dedicatedModelDelivery, "proxy");
+  assert.deepEqual(jsonObject(capabilities.agentProvisioning).executionModes, ["dedicated"]);
   const driver = new CodexPluginDriver();
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
@@ -355,7 +375,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   await page.clock.install();
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).isVisible(), false);
   // The Console polls only after the interval the login asks for, and follows a longer one a
@@ -437,38 +457,38 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name", { exact: true }).fill("OAuth Agent");
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
-  await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
-  await page.getByRole("heading", { name: "OAuth Agent", exact: true }).waitFor();
+  const provisionPath = `/namespaces/${namespace.id}/agents/provision`;
+  await submitCreateAgent(page, fixture, namespace.id, { path: "agents/provision", status: 503 });
   const creation = requests.find(
-    (request) => request.method === "POST" && request.path === `/namespaces/${namespace.id}/agents`,
+    (request) => request.method === "POST" && request.path === provisionPath,
   );
   assert.ok(creation);
   const creationBody = jsonObject(creation.body);
-  // Even when dedicated provisioning is advertised, source auth uses the supported
-  // draft creation path. The durable provisioning API rejects source auth.
-  assert.equal(
-    requests.some(
-      (request) => request.method === "POST" && request.path.endsWith("/agents/provision"),
-    ),
-    false,
-  );
   assert.deepEqual(creationBody.harnessAuth, {
     method: "credential_source",
     sourceId: jsonObject(discoveryBody.credentialSource).id,
   });
-  assert.deepEqual(creationBody.credentialSources, [
-    { sourceId: jsonObject(discoveryBody.credentialSource).id },
-  ]);
   assert.ok(jsonObject(creationBody.plugins)["codex-plugin:calendar@openai-curated-remote"]);
-  const agentId = new URL(page.url()).pathname.split("/").at(-1);
+  // The controlled in-memory queue refused honestly. Create a draft through the real public
+  // APIs for the separate saved-Agent/Plugin workflow, then grant managed Proxy access using
+  // the ordinary Console action rather than inventing an IAM mutation in the fixture.
+  const seeded = await createDraftFromProvisionPlan(fixture, namespace.id, creationBody);
+  const agentId = jsonString(seeded.id);
   const agentPath = `/namespaces/${namespace.id}/agents/${agentId}`;
-  const originalAuth = sourceAuth(
-    jsonObject((await fixture.request("GET", agentPath)).data).harnessAuth,
-  );
+  const originalAuth = sourceAuth(seeded.harnessAuth);
   assert.deepEqual(originalAuth, creationBody.harnessAuth);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.goto(
+    `${fixture.origin}/console/agents/${agentId}?namespace=${namespace.id}&revision=draft&tab=credentials`,
+  );
+  const firstGrant = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && response.url().endsWith("/access-bindings"),
+  );
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await firstGrant).status(), 201);
 
-  // A later version uses the same saved source. No second login, Secret grant, or
-  // authentication mutation is needed merely to configure plugins.
+  // Plugin editing uses the saved Source without a second login or authentication mutation.
   const loginsBeforeBrowse = issuer.operations.filter((operation) => operation === "start").length;
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   assert.equal(
@@ -706,7 +726,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   const existing = page.getByLabel("Model credential", { exact: true });
   await existing.selectOption(originalAuth.sourceId);
   assert.equal(await existing.locator(`option[value="${templateSource.id}"]`).count(), 0);
@@ -738,9 +758,25 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
   const restoreOperate = revokeAdministratorGrant(fixture, ["operate", "credential_source"]);
-  const denial = await submitCreateAgent(page, fixture, namespace.id, { status: 403 });
+  const denial = await submitCreateAgent(page, fixture, namespace.id, {
+    path: "agents/provision",
+    status: 403,
+  });
   const denialMessage = jsonString(jsonObject(jsonObject(await denial.json()).error).message);
   assert.match(denialMessage, /CredentialSource operate/);
+  assert.equal(
+    requests
+      .slice(reuseRequestStart)
+      .filter(
+        ({ method, path }) =>
+          method === "POST" &&
+          [
+            `/namespaces/${namespace.id}/configurations`,
+            `/namespaces/${namespace.id}/agents`,
+          ].includes(path),
+      ).length,
+    0,
+  );
   assert.ok(denialMessage.includes(originalAuth.sourceId));
   const agentsAfterDenial = await fixture.request("GET", `/namespaces/${namespace.id}/agents`);
   assert.ok(Array.isArray(agentsAfterDenial.data));
@@ -749,13 +785,23 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
     false,
   );
   restoreOperate();
-  const reused = responseData(
-    await (await submitCreateAgent(page, fixture, namespace.id, { status: 201 })).json(),
-  );
-  assert.deepEqual(reused.harnessAuth, {
+  const restored = await submitCreateAgent(page, fixture, namespace.id, {
+    path: "agents/provision",
+    status: 503,
+  });
+  assert.equal(restored.status(), 503);
+  const reusePlanRequest = requests
+    .slice(reuseRequestStart)
+    .filter(({ method, path }) => method === "POST" && path === provisionPath)
+    .at(-1);
+  assert.ok(reusePlanRequest);
+  const reusePlan = jsonObject(reusePlanRequest.body);
+  assert.deepEqual(reusePlan.harnessAuth, {
     method: "credential_source",
     sourceId: originalAuth.sourceId,
   });
+  const reused = await createDraftFromProvisionPlan(fixture, namespace.id, reusePlan);
+  assert.deepEqual(reused.harnessAuth, reusePlan.harnessAuth);
   assert.deepEqual(reused.credentialSources, [{ sourceId: originalAuth.sourceId }]);
   const savedReuse = jsonObject(
     (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${jsonString(reused.id)}`))
@@ -763,8 +809,11 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   );
   assert.deepEqual(savedReuse.harnessAuth, reused.harnessAuth);
   assert.deepEqual(savedReuse.credentialSources, reused.credentialSources);
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  const detailSource = page.getByLabel("Existing Credential Source", { exact: true });
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.goto(
+    `${fixture.origin}/console/agents/${jsonString(reused.id)}?namespace=${namespace.id}&revision=draft&tab=credentials`,
+  );
+  const detailSource = page.getByLabel("Model credential", { exact: true });
   const originalName = jsonString(
     jsonObject(listed.find((source) => jsonObject(source).id === originalAuth.sourceId)).name,
   );
@@ -796,13 +845,13 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
 });
 
 test("saving ChatGPT OAuth before sign-in names the missing step and sends nothing", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "OAuth save guard");
+  const { fixture, namespace } = await createOAuthConsoleNamespace(t, "OAuth save guard");
   const agent = agentIdentity(
     await fixture.createAgent(
       namespace.id,
       "OAuth save guard",
       nativeValues("oauth-save-guard", { harnessId: "codex" }),
-      { executionMode: "dedicated" },
+      { executionMode: "dedicated", harnessAuth: null },
     ),
   );
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
@@ -824,25 +873,27 @@ test("saving ChatGPT OAuth before sign-in names the missing step and sends nothi
     requests.some((request) => request.method === "PATCH" && request.path === agentPath),
     false,
   );
-  assert.equal(
-    jsonObject(jsonObject((await fixture.request("GET", agentPath)).data).harnessAuth).method,
-    "api_key",
-  );
+  assert.equal(jsonObject((await fixture.request("GET", agentPath)).data).harnessAuth, null);
 });
 
-const DEVICE_LOGIN_NOT_OFFERED =
-  "ChatGPT sign-in needs a selected TokenService that supports device authorization. Choose another authentication method.";
-
 for (const savedAgent of [false, true]) {
-  test(`Codex sign-in on ${savedAgent ? "Agent credentials" : "Create Agent"} with no device-login Driver is unavailable and says why`, async (t) => {
-    const { fixture, namespace } = await createReadyConsoleNamespace(t, "OAuth unavailable");
+  test(`Codex OAuth on ${savedAgent ? "Agent credentials" : "Create Agent"} cannot be selected without a TokenService`, async (t) => {
+    // With no TokenService owner, OCC advertises neither model delivery nor device authorization.
+    const { fixture, namespace } = await createProxyModelFixture(t, "OAuth unavailable", {
+      installTokenService: false,
+    });
+    const capabilities = jsonObject(
+      jsonObject((await fixture.request("GET", "/installation")).data).capabilities,
+    );
+    assert.equal(capabilities.dedicatedModelDelivery, undefined);
+    assert.equal(capabilities.deviceAuthorization, undefined);
     const agent = savedAgent
       ? agentIdentity(
           await fixture.createAgent(
             namespace.id,
             "OAuth unavailable",
             nativeValues("oauth-unavailable", { harnessId: "codex" }),
-            { executionMode: "dedicated" },
+            { executionMode: "dedicated", harnessAuth: null },
           ),
         )
       : null;
@@ -855,39 +906,18 @@ for (const savedAgent of [false, true]) {
         ? `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials`
         : `/console/agents/new?namespace=${namespace.id}`,
     );
-    if (!agent) {
-      await page.locator("#create-agent-form").waitFor();
+    const method = page.getByLabel(agent ? "Authentication source" : "Authentication method");
+    const oauth = method.locator('option[value="device_login"]');
+    assert.equal(await oauth.isDisabled(), true);
+    if (agent) {
+      assert.match(await oauth.innerText(), /placement unavailable/);
     }
-    await page
-      .getByLabel(agent ? "Authentication source" : "Authentication method")
-      .selectOption(agent ? "device_login" : "credential_source");
-    if (!agent) {
-      await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-    }
-    const start = page.getByRole("button", { name: "Sign in with OAuth", exact: true });
+    assert.equal(await page.getByRole("button", { name: "Sign in with OAuth" }).isVisible(), false);
     const beginPath = `/namespaces/${namespace.id}/agents${agent ? `/${agent.id}` : ""}/device-authorizations`;
-    const starts = () =>
-      requests.filter(({ method, path }) => method === "POST" && path === beginPath).length;
-    const reason = DEVICE_LOGIN_NOT_OFFERED;
-    await page.getByText(reason, { exact: true }).waitFor();
-    assert.equal(await page.getByRole("link", { name: "Open Codex sign-in" }).isVisible(), false);
-    // Sign in stays in the Tab order, described by the reason, and starts nothing.
-    assert.equal(await start.getAttribute("aria-disabled"), "true");
-    await start.focus();
-    assert.equal(await start.evaluate((node) => node === globalThis.document.activeElement), true);
     assert.equal(
-      await start.evaluate((node) =>
-        (node.getAttribute("aria-describedby") ?? "")
-          .split(/\s+/)
-          .map((id) => globalThis.document.getElementById(id)?.textContent)
-          .join(" "),
-      ),
-      reason,
+      requests.some(({ method, path }) => method === "POST" && path === beginPath),
+      false,
     );
-    await page.keyboard.press("Enter");
-    await start.dispatchEvent("click");
-    await settlePageRequests(page);
-    assert.equal(starts(), 0);
   });
 }
 
@@ -897,7 +927,7 @@ test("Codex sign-in cannot repeat a start with an unreadable confirmation", asyn
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const start = page.getByRole("button", { name: "Sign in with OAuth", exact: true });
   await waitForEnabled(start);
@@ -933,7 +963,7 @@ test("Codex sign-in cannot repeat a start with an unreadable confirmation", asyn
   // Changing the method rerenders the controls. Even a delivered click must not repeat Begin.
   const method = page.getByLabel("Authentication method");
   await method.selectOption("api_key");
-  await method.selectOption("credential_source");
+  await method.selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal(await start.isDisabled(), true);
   await start.dispatchEvent("click");
@@ -962,7 +992,7 @@ for (const savedAgent of [false, true]) {
             namespace.id,
             "OAuth navigation",
             nativeValues("oauth-navigation", { harnessId: "codex" }),
-            { executionMode: "dedicated" },
+            { executionMode: "dedicated", harnessAuth: null },
           ),
         )
       : null;
@@ -980,7 +1010,7 @@ for (const savedAgent of [false, true]) {
       await page.locator("#create-agent-form").waitFor();
     }
     const methodLabel = agent ? "Authentication source" : "Authentication method";
-    await page.getByLabel(methodLabel).selectOption(agent ? "device_login" : "credential_source");
+    await page.getByLabel(methodLabel).selectOption("device_login");
     if (!agent) {
       await page.getByLabel("Model credential", { exact: true }).selectOption("new");
     }
@@ -1002,7 +1032,7 @@ for (const savedAgent of [false, true]) {
     );
     assert.equal(stored?.phase, "pending");
     await page.getByRole("link", { name: "Credentials", exact: true }).click();
-    await page.waitForURL("**/console/secrets?**");
+    await page.waitForURL("**/console/credentials?**");
     held.release();
     await waitForSettledFetches(page, beginPath, 1);
     await page.goBack();
@@ -1020,7 +1050,7 @@ for (const savedAgent of [false, true]) {
     );
     // Method changes rerender controls; even a delivered click cannot repeat the write.
     await page.getByLabel(methodLabel).selectOption("api_key");
-    await page.getByLabel(methodLabel).selectOption(agent ? "device_login" : "credential_source");
+    await page.getByLabel(methodLabel).selectOption("device_login");
     if (!agent) {
       await page.getByLabel("Model credential", { exact: true }).selectOption("new");
     }
@@ -1048,7 +1078,7 @@ async function openAgentOAuth(t: TestContext, name: string) {
       namespace.id,
       name,
       nativeValues(name.toLowerCase().replaceAll(" ", "-"), { harnessId: "codex" }),
-      { executionMode: "dedicated" },
+      { executionMode: "dedicated", harnessAuth: null },
     ),
   );
   const { page } = await newPage(t, fixture);
@@ -1372,7 +1402,7 @@ test("a refused device login start on Create Agent names the create grants it ch
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const refused = page.waitForResponse(
     (response) =>
@@ -1389,14 +1419,18 @@ test("a refused device login start on Create Agent names the create grants it ch
 // 403 names the grants, never the Drivers reason.
 test("a member's refused Installation read leaves Sign in offered on Create Agent", async (t) => {
   const { fixture, namespace } = await createOAuthConsoleNamespace(t, "OAuth member");
-  const member = await fixture.createNamespaceMember("oauth-member", namespace.id, MEMBER_WRITE);
+  const member = await fixture.createNamespaceMember(
+    "oauth-member",
+    namespace.id,
+    memberWriteWithout(["create", "credential_source"]),
+  );
   const { page } = await newPage(t, fixture);
   const installationRead = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/installation",
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal((await installationRead).status(), 403);
   await page.getByText("Sign in to connect your ChatGPT account.", { exact: true }).waitFor();
@@ -1419,7 +1453,7 @@ test("a denied pending Source creation requires a new Codex login", async (t) =>
       namespace.id,
       "OAuth completion denied",
       nativeValues("oauth-completion-denied", { harnessId: "codex" }),
-      { executionMode: "dedicated" },
+      { executionMode: "dedicated", harnessAuth: null },
     ),
   );
   const { page } = await newPage(t, fixture);
@@ -1454,7 +1488,7 @@ test("a refused device login on Agent detail allows the same login to finish aft
       namespace.id,
       "OAuth Agent refused",
       nativeValues("oauth-agent-refused", { harnessId: "codex" }),
-      { executionMode: "dedicated" },
+      { executionMode: "dedicated", harnessAuth: null },
     ),
   );
   const loginsPath = `/namespaces/${namespace.id}/agents/${agent.id}/device-authorizations`;

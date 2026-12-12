@@ -23,12 +23,15 @@ export const PluginsTablet = {
 };
 export const SlackDrawer = { ...story("slackDrawer"), name: "Slack editor (drawer)" };
 export const SlackDrawerPhone = { ...phone("slackDrawer"), name: "Slack editor (phone)" };
-export const CreateSecret = { ...story("secretsCreate"), name: "Create Secret" };
-export const CreateSecretPhone = {
-  ...phone("secretsCreate"),
-  name: "Create Secret (phone)",
+export const CreateCredentialSource = {
+  ...story("credentialsSourceCreate"),
+  name: "Create Credential Source",
 };
-export const DesktopBackdrop = story("secretsCreate", {
+export const CreateCredentialSourcePhone = {
+  ...phone("credentialsSourceCreate"),
+  name: "Create Credential Source (phone)",
+};
+export const DesktopBackdrop = story("credentialsSourceCreate", {
   name: "Backdrop at the desktop scrollbar",
   openInNewTab: true,
   instructions:

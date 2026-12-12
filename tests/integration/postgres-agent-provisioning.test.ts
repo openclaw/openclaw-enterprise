@@ -21,7 +21,7 @@ import {
   claimProvisioningWork,
   createFixture,
   createProvisioningConfigurationDriver,
-  createProvisioningSecrets,
+  createModelSource,
   provisioningBody,
   provisioningRow,
   refuseProvisioningWithoutGatewayRouting,
@@ -36,7 +36,7 @@ registerTransactionCases();
 registerCredentialCases();
 registerProvisioningDependencyCases({
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   provisioningBody,
   createProvisioningConfigurationDriver,
   storedProvisioningCounts,
@@ -52,7 +52,7 @@ registerProvisioningRefusalCases({
 });
 registerProvisioningComputeGatewayCase({
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   provisioningBody,
   createProvisioningConfigurationDriver,
   provisioningRow,

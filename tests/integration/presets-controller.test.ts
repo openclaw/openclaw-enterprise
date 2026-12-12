@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,7 +28,7 @@ import {
   NamespaceResponse,
   PresetListResponse,
   PresetResponse,
-  SecretListResponse,
+  CredentialSourceListResponse,
   NAME_RULE,
   type IAMDriver,
   type Preset,
@@ -231,9 +232,19 @@ async function shippedPreset(file: string): Promise<PresetDraftDefinition> {
   return { ...definition, name, template: validatePresetTemplate(definition.template) };
 }
 
-// Shipped versions of the bundled defaults, read from the archive the release ships.
-async function archivedDefault(file: string, version: string) {
-  return shippedPreset(`archive/${file.replace(/\.json$/, "")}/${version}.json`);
+// Seed a previously shipped template in the form persisted after the database upgrade.
+function archivedDefault(runtime: BundledRuntime, file: string, version: string) {
+  const old = required(
+    runtime.bundledPresetVersions.find((entry) => entry.file === file && entry.version === version),
+  );
+  return { name: old.name, template: structuredClone(old.template) };
+}
+
+function modelBinding(sourceId: string) {
+  return {
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
+  };
 }
 
 // Installs a shipped request through the operator API.
@@ -401,16 +412,21 @@ async function launchWithKey(
   fixture: Fixture,
   namespaceId: string,
   rendered: PresetLaunchSettings,
-  secret: Awaited<ReturnType<Fixture["createSecret"]>>,
+  source: Awaited<ReturnType<Fixture["createStaticSource"]>>,
   installed: Awaited<ReturnType<typeof installShipped>>["installed"],
 ) {
   const configuration = await createAgentConfiguration(fixture, namespaceId, rendered);
-  const agent = await postAgent(fixture, namespaceId, rendered, configuration, {
-    harnessAuth: { method: field(rendered.agent, "harnessAuth", "method"), source: secret.ref },
-  });
+  assert.deepEqual(rendered.agent?.harnessAuth, { method: "api_key" });
+  const agent = await postAgent(
+    fixture,
+    namespaceId,
+    rendered,
+    configuration,
+    modelBinding(source.id),
+  );
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
   const data = fixture.fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
-  assert.deepEqual(data.harnessAuth, { method: "api_key", source: secret.ref });
+  assert.deepEqual(data.harnessAuth, modelBinding(source.id).harnessAuth);
   assert.deepEqual(data.plugins, {});
   // These are persisted launch contracts, not proof of a running runtime.
   const values = configuration.data.values;
@@ -877,12 +893,6 @@ describe("Presets", { concurrency: 2 }, () => {
     const fixture = await createFixture(t);
     const alpha = await fixture.createNamespace("Credential owner", { ready: true });
     const beta = await fixture.createNamespace("Other credential owner", { ready: true });
-    const secret = await fixture.createSecret(
-      alpha.id,
-      "Model key",
-      "synthetic-preset-secret-value",
-    );
-    const wrongSecret = await fixture.createSecret(beta.id, "Other key", "synthetic-other-secret");
     const source = await fixture.createStaticSource(alpha.id, "Bot", "synthetic-bot-token");
     const other = await fixture.createStaticSource(beta.id, "Other bot", "synthetic-other-token");
     const sentinel = "synthetic-preset-credential-must-not-persist";
@@ -892,11 +902,14 @@ describe("Presets", { concurrency: 2 }, () => {
     };
     const unsafeTemplates = [
       nullRepositoryTemplate,
+      {
+        variables: { key: { type: "password" } },
+        agent: { harnessAuth: { method: "api_key", secret: "{{ vars.key }}" } },
+      },
+      { agent: { harnessAuth: { method: "api_key", secret: sentinel } } },
       { configuration: { secretBindings: { OPENAI_API_KEY: { source: source.ref } } } },
       { agent: { namespaceId: beta.id } },
-      { agent: { harnessAuth: { method: "api_key", source: wrongSecret.ref } } },
       { agent: { name: "{{ vars.undeclared }}" } },
-      { configuration: { secretBindings: { SLACK_BOT_TOKEN: { source: secret.ref } } } },
       { configuration: { secretBindings: { SLACK_BOT_TOKEN: { source: other.ref } } } },
       { configuration: { values: { models: { providers: { openai: { apiKey: sentinel } } } } } },
       presetVariableTemplate("key", {
@@ -994,7 +1007,7 @@ describe("Presets", { concurrency: 2 }, () => {
         },
       },
     };
-    const unsupportedType = `${contract} body /template/variables/model/type has an unsupported value (expected one of "string", "number", "boolean", "password").`;
+    const unsupportedType = `${contract} body /template/variables/model/type has an unsupported value (expected one of "string", "number", "boolean").`;
     // Each rejection names one field and what it accepts, so a CLI or API user can fix it directly.
     const cases = [
       [
@@ -1004,10 +1017,6 @@ describe("Presets", { concurrency: 2 }, () => {
       [
         { variables: { model: { type: "string", default: 123 } } },
         "Preset variables.model: default must match its declared type, string.",
-      ],
-      [
-        { variables: { key: { type: "password", default: "stored" } } },
-        "Preset variables.key: password variables cannot have stored defaults.",
       ],
       [
         { variables: { model: { type: "strng" } } },
@@ -1195,18 +1204,23 @@ describe("Presets", { concurrency: 2 }, () => {
     const configuration = await createAgentConfiguration(fixture, namespace.id, rendered);
     const rejected = await postAgent(fixture, namespace.id, rendered, configuration);
     assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
-    const secret = await fixture.createSecret(
+    const token = await fixture.createStaticSource(
       namespace.id,
-      "Service account token",
+      "Personal access token",
       "synthetic-token",
+      "codex-pat",
     );
-    const created = await postAgent(fixture, namespace.id, rendered, configuration, {
-      harnessAuth: { method: "codex_pat", source: secret.ref },
-    });
+    const created = await postAgent(
+      fixture,
+      namespace.id,
+      rendered,
+      configuration,
+      modelBinding(token.id),
+    );
     assert.equal(created.status, 201, JSON.stringify(created.body));
     assert.deepEqual(
       fixture.fixtureResponse(created, 201, AgentResponse, "create Agent").data.harnessAuth,
-      { method: "codex_pat", source: secret.ref },
+      modelBinding(token.id).harnessAuth,
     );
   });
 
@@ -1277,7 +1291,11 @@ describe("Presets", { concurrency: 2 }, () => {
   test("standard Codex Preset installs and creates a dedicated Agent with restricted native configuration", async () => {
     const fixture = await shared();
     const namespace = await fixture.createNamespace("Standard Codex", { ready: true });
-    const secret = await fixture.createSecret(namespace.id, "Model key", "synthetic-model-key");
+    const source = await fixture.createStaticSource(
+      namespace.id,
+      "Model key",
+      "synthetic-model-key",
+    );
     // Install the shipped request through the operator API, then render the
     // persisted template as the existing console chooser does.
     const { artifact, installed, preset } = await installFromCatalog(
@@ -1292,13 +1310,12 @@ describe("Presets", { concurrency: 2 }, () => {
     const rendered = renderPresetTemplate(preset.template, {
       name: "Restricted assistant",
       model: "gpt-5.1",
-      modelSecret: "synthetic-model-key",
     });
     const { agent, values } = await launchWithKey(
       fixture,
       namespace.id,
       rendered,
-      secret,
+      source,
       installed,
     );
     assert.equal(agent.executionMode, "dedicated");
@@ -1356,29 +1373,29 @@ describe("Presets", { concurrency: 2 }, () => {
     );
     assert.deepEqual(otherInstalled.data.template, artifact.template);
     const boundTemplate = structuredClone(preset.template);
-    record(boundTemplate.agent).harnessAuth = { method: "api_key", source: secret.ref };
+    Object.assign(record(boundTemplate.agent), modelBinding(source.id));
     const crossNamespaceUpdate = await fixture.request(
       "PATCH",
       presetPath(other.id, otherInstalled.data.id),
       { body: { template: boundTemplate } },
     );
-    assert.equal(crossNamespaceUpdate.status, 400, JSON.stringify(crossNamespaceUpdate.body));
+    // A Preset can name a Source before enrollment. The actual Agent must resolve it locally.
+    assert.equal(crossNamespaceUpdate.status, 200, JSON.stringify(crossNamespaceUpdate.body));
     const otherConfiguration = await createAgentConfiguration(fixture, other.id, rendered);
     const rejected = await postAgent(fixture, other.id, rendered, otherConfiguration, {
-      harnessAuth: { method: "api_key", source: secret.ref },
+      ...modelBinding(source.id),
     });
-    assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
-    assert.equal(
-      fixture.fixtureResponse(rejected, rejected.status, ErrorResponse, "error response").error
-        .message,
-      "Secret references cannot cross Namespaces.",
-    );
+    assert.equal(rejected.status, 404, JSON.stringify(rejected.body));
   });
 
   test("standard OpenClaw Preset installs and creates an embedded Agent with native configuration", async () => {
     const fixture = await shared();
     const namespace = await fixture.createNamespace("Standard OpenClaw", { ready: true });
-    const secret = await fixture.createSecret(namespace.id, "Model key", "synthetic-model-key");
+    const source = await fixture.createStaticSource(
+      namespace.id,
+      "Model key",
+      "synthetic-model-key",
+    );
     const { installed, preset } = await installFromCatalog(
       fixture,
       namespace.id,
@@ -1388,13 +1405,12 @@ describe("Presets", { concurrency: 2 }, () => {
     const rendered = renderPresetTemplate(preset.template, {
       name: "Native assistant",
       model: "gpt-6-sol",
-      modelSecret: "synthetic-model-key",
     });
     const { agent, values } = await launchWithKey(
       fixture,
       namespace.id,
       rendered,
-      secret,
+      source,
       installed,
     );
     assert.equal(agent.executionMode, "embedded");
@@ -1445,14 +1461,15 @@ describe("Presets", { concurrency: 2 }, () => {
     });
   });
 
-  test("SWE Agent Preset defaults to Astra and reuses an existing service-account Secret", async (t) => {
-    // The shipped Preset includes Slack, while this case qualifies service-account reuse.
+  test("SWE Agent Preset defaults to Astra and reuses an existing token Source", async (t) => {
+    // The shipped Preset includes Slack, while this case qualifies token reuse.
     const fixture = await createFixture(t);
     const namespace = await fixture.createNamespace("SWE Agent service account", { ready: true });
-    const serviceAccount = await fixture.createSecret(
+    const serviceAccount = await fixture.createStaticSource(
       namespace.id,
       "Existing service account token",
       "synthetic-existing-service-account-token",
+      "codex-pat",
     );
     const artifact = await shippedPreset("swe-preset.json");
     const originalTemplate = structuredClone(artifact.template);
@@ -1468,16 +1485,13 @@ describe("Presets", { concurrency: 2 }, () => {
     const defaultRendered = renderPresetTemplate(originalTemplate, { name: "SWE lifecycle" });
     assert.deepEqual(field(defaultRendered, "agent", "harnessAuth"), { method: "codex_pat" });
     const selectedTemplate = structuredClone(originalTemplate);
-    record(selectedTemplate.agent).harnessAuth = {
-      method: "codex_pat",
-      source: serviceAccount.ref,
-    };
+    Object.assign(record(selectedTemplate.agent), modelBinding(serviceAccount.id));
 
     const rendered = renderPresetTemplate(selectedTemplate, { name: "SWE lifecycle" });
-    assert.deepEqual(field(rendered, "agent", "harnessAuth"), {
-      method: "codex_pat",
-      source: serviceAccount.ref,
-    });
+    assert.deepEqual(
+      field(rendered, "agent", "harnessAuth"),
+      modelBinding(serviceAccount.id).harnessAuth,
+    );
     assert.deepEqual(
       field(rendered, "configuration", "values", "channels", "slack", "replyToModeByChatType"),
       {
@@ -1521,71 +1535,31 @@ describe("Presets", { concurrency: 2 }, () => {
     );
     // The reusable preset must not admit any preconfigured deployment-specific channels.
     assert.deepEqual(field(configuration.data.values, "channels", "slack", "channels"), {});
-    const secretIds = async () =>
-      fixture
-        .fixtureResponse(
-          await fixture.request("GET", `/namespaces/${namespace.id}/secrets`),
-          200,
-          SecretListResponse,
-          "list Secrets",
-        )
-        .data.map((secret) => secret.id);
-    const existingSecretIds = [serviceAccount.id];
-    assert.deepEqual((await secretIds()).sort(), [...existingSecretIds].sort());
     const created = [];
     for (const name of ["SWE existing service account", "SWE existing service account reuse"]) {
       const agent = await postAgent(fixture, namespace.id, rendered, configuration, { name });
       assert.equal(agent.status, 201, JSON.stringify(agent.body));
       const createdAgent = fixture.fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
       assert.equal(createdAgent.executionMode, "dedicated");
-      assert.deepEqual(createdAgent.harnessAuth, {
-        method: "codex_pat",
-        source: serviceAccount.ref,
-      });
+      assert.deepEqual(createdAgent.harnessAuth, modelBinding(serviceAccount.id).harnessAuth);
       created.push(agent);
     }
-    assert.deepEqual((await secretIds()).sort(), [...existingSecretIds].sort());
+    const sources = fixture.fixtureResponse(
+      await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`),
+      200,
+      CredentialSourceListResponse,
+      "list Sources",
+    ).data;
+    assert.deepEqual(
+      sources.map(({ id }) => id),
+      [serviceAccount.id],
+    );
     for (const body of [installed.body, required(created[0]).body]) {
       assert.equal(
         JSON.stringify(body).includes("synthetic-existing-service-account-token"),
         false,
       );
     }
-  });
-
-  test("password Presets reject stored credentials and password substitution outside credential inputs", async () => {
-    const fixture = await shared();
-    const namespace = await fixture.createNamespace("Password admission", { ready: true });
-    const template = {
-      variables: { key: { type: "password" } },
-      agent: { harnessAuth: { method: "api_key", secret: "{{ vars.key }}" } },
-    };
-    const preset = await createPreset(fixture, namespace.id, "Password", template);
-    const unsafe = [
-      { ...template, variables: { key: { type: "password", default: "sentinel-credential" } } },
-      { ...template, agent: { harnessAuth: { method: "api_key", secret: "sentinel-credential" } } },
-      { ...template, variables: { key: { type: "string", default: "sentinel-credential" } } },
-      { ...template, agent: { name: "{{ vars.key }}" } },
-      { ...template, configuration: { values: { env: { MODEL_KEY: "{{ vars.key }}" } } } },
-      {
-        ...template,
-        agent: { harnessAuth: { method: "api_key", secret: "prefix-{{ vars.key }}" } },
-      },
-    ];
-    for (const candidate of unsafe) {
-      for (const [method, path] of [
-        ["POST", collection(namespace.id)],
-        ["PATCH", presetPath(namespace.id, preset.id)],
-      ] as const) {
-        const response = await fixture.request(method, path, {
-          body: { name: "Unsafe", template: candidate },
-        });
-        assert.equal(response.status, 400, JSON.stringify(response.body));
-        assert.equal(JSON.stringify(response.body).includes("sentinel-credential"), false);
-      }
-    }
-    assert.deepEqual((await readPreset(fixture, namespace.id, preset.id)).data.template, template);
-    assert.equal(JSON.stringify(fixture.audit.events).includes("sentinel-credential"), false);
   });
 
   test("Installation YAML seeds authorized default Presets for new and existing Namespaces without replacing copies", async (t) => {
@@ -1632,10 +1606,9 @@ describe("Presets", { concurrency: 2 }, () => {
     const named = (name: string) => documents.find((preset) => preset.name === name);
     // Seeding occurs before credentials exist. The saved Preset keeps the unresolved Source ID.
     assert.deepEqual(required(named(sourcePreset.name)).template, sourcePreset.template);
-    assert.equal(
-      field(required(named("Standard Codex")).template, "variables", "modelSecret", "type"),
-      "password",
-    );
+    assert.deepEqual(field(required(named("Standard Codex")).template, "agent", "harnessAuth"), {
+      method: "api_key",
+    });
     const customDefault = named(customPreset.name);
     assert.ok(customDefault, `missing ${customPreset.name}`);
     assert.equal(
@@ -1695,6 +1668,13 @@ describe("Presets", { concurrency: 2 }, () => {
     assert.deepEqual(retained.data.template, renamedTemplate);
     const seeded = await listPresets(fixture, existing.id);
     assert.deepEqual(seeded.map((preset) => preset.name).sort(), defaultNames);
+    await waitUntil("the seeded Preset observations", () =>
+      seeded.every((preset) =>
+        auditFrom(fixture, "installation-defaults").some(
+          (event) => event.resource.id === preset.id,
+        ),
+      ),
+    );
     const audit = auditFrom(fixture, "installation-defaults");
     assert.ok(
       audit.some(
@@ -1797,6 +1777,13 @@ describe("Presets", { concurrency: 2 }, () => {
       await presetNames(fixture, existing.id),
       runtime.defaultPresets.map((preset) => preset.name).sort(),
     );
+    await waitUntil(
+      "the seeded Preset observations for the existing Namespace",
+      () =>
+        auditFrom(fixture, "installation-defaults").filter(
+          (event) => event.namespaceId === existing.id,
+        ).length >= runtime.defaultPresets.length,
+    );
     const audit = auditFrom(fixture, "installation-defaults").filter(
       (event) => event.namespaceId === existing.id,
     );
@@ -1864,6 +1851,14 @@ describe("Presets", { concurrency: 2 }, () => {
       state.presets.listPresets(pristine.id),
     );
     assert.deepEqual(remaining, []);
+    await waitUntil(
+      "the cascaded Preset deletions",
+      () =>
+        auditFrom(fixture, "namespace-deletion").filter(
+          (event) =>
+            event.action === "openclaw.presets.delete" && event.namespaceId === pristine.id,
+        ).length >= seeded.length,
+    );
     const cascaded = auditFrom(fixture, "namespace-deletion").filter(
       (event) => event.action === "openclaw.presets.delete" && event.namespaceId === pristine.id,
     );
@@ -1899,14 +1894,14 @@ describe("Presets", { concurrency: 2 }, () => {
     await patchTemplate(fixture, edited.id, first.id, {
       agent: { name: "Operator customization" },
     });
-    const blockingSecret = await fixture.createSecret(edited.id, "blocking-secret", "value");
+    const blockingSource = await fixture.createStaticSource(edited.id, "blocking-source", "value");
     const blocked = await fixture.request("DELETE", `/namespaces/${edited.id}`);
     assertApiError(blocked, 409, "NAMESPACE_NOT_EMPTY");
     // Only the edited default is named; unmodified defaults are deleted with the Namespace.
     assert.equal(
       fixture.fixtureResponse(blocked, blocked.status, ErrorResponse, "error response").error
         .message,
-      `The requested Namespace is not empty. It still contains: Presets (${first.id}), Secrets (${blockingSecret.id}).`,
+      `The requested Namespace is not empty. It still contains: Presets (${first.id}), credential sources (${blockingSource.id}).`,
     );
     assert.equal((await listPresets(fixture, edited.id)).length, rest.length + 1);
   });
@@ -1931,11 +1926,11 @@ describe("Presets", { concurrency: 2 }, () => {
     const seeded = await byName(upgraded.id);
     const rollBack = ({ name, template }: PresetDraftDefinition) =>
       patchTemplate(fixture, upgraded.id, required(seeded[name]).id, template);
-    const staleCodex = await archivedDefault("default-codex.json", "32576b8f13976778");
-    const staleOpenClaw = await archivedDefault("standard-openclaw.json", "ed4bae5153f86b94");
-    const editedStandard = await archivedDefault("standard-codex.json", "e0e77652015e991b");
+    const staleCodex = archivedDefault(runtime, "default-codex.json", "32576b8f13976778");
+    const staleOpenClaw = archivedDefault(runtime, "standard-openclaw.json", "ed4bae5153f86b94");
+    const editedStandard = archivedDefault(runtime, "standard-codex.json", "e0e77652015e991b");
     record(field(editedStandard.template, "variables", "name")).description = "Operator wording";
-    const oldName = await archivedDefault("standard-codex.json", "a07d1e2070d95c99");
+    const oldName = archivedDefault(runtime, "standard-codex.json", "a07d1e2070d95c99");
     const stale = await rollBack(staleCodex);
     const staleStandard = await rollBack(staleOpenClaw);
     const edited = await rollBack(editedStandard);
@@ -1980,6 +1975,7 @@ describe("Presets", { concurrency: 2 }, () => {
 
     // Each refresh is audited with the version it replaced.
     const refreshes = () => auditFrom(fixture, "installation-defaults-refresh");
+    await waitUntil("the refreshed default Preset observations", () => refreshes().length >= 2);
     const versions = Object.fromEntries(
       runtime.bundledPresetVersions
         .filter((version) => version.current)
@@ -2030,7 +2026,7 @@ describe("Presets", { concurrency: 2 }, () => {
       (preset) => preset.name === "default-codex",
     );
     assert.ok(copy);
-    const earlier = await archivedDefault("default-codex.json", "32576b8f13976778");
+    const earlier = archivedDefault(runtime, "default-codex.json", "32576b8f13976778");
     const rolledBack = await patchTemplate(fixture, namespace.id, copy.id, earlier.template);
     const unrelated = await createPreset(fixture, namespace.id, "Operator Preset", {
       agent: { name: "Operator Agent" },
@@ -2123,7 +2119,7 @@ describe("Presets", { concurrency: 2 }, () => {
     const runtime = await bundledRuntime(t, { includeDefaults: true });
     // standard-codex.json once shipped as "standard-codex"; a later release bundles a
     // different file, here with the OpenClaw template, under that retired name.
-    const retired = await archivedDefault("standard-codex.json", "a07d1e2070d95c99");
+    const retired = archivedDefault(runtime, "standard-codex.json", "a07d1e2070d95c99");
     const { template } = required(
       runtime.bundledPresetVersions.find(
         (version) => version.current && version.file === "standard-openclaw.json",
@@ -2163,7 +2159,7 @@ describe("Presets", { concurrency: 2 }, () => {
     const principal = fixture.admin;
     // Administers the Installation but holds no grant inside a Namespace.
     const { principal: scoped } = await installationOnlyAdmin(fixture);
-    const staleCodex = await archivedDefault("default-codex.json", "32576b8f13976778");
+    const staleCodex = archivedDefault(runtime, "default-codex.json", "32576b8f13976778");
     const staleCopy = async (label: string) => {
       const namespace = await fixture.createNamespace(label, { ready: true });
       const copy = (await listPresets(fixture, namespace.id)).find(
@@ -2198,6 +2194,10 @@ describe("Presets", { concurrency: 2 }, () => {
       (await readPreset(fixture, namespace.id, copy.id)).data;
     assert.deepEqual(await read(frozen), frozen.copy);
     assert.notDeepEqual((await read(open)).template, open.copy.template);
+    await waitUntil(
+      "the open Namespace default refresh observation",
+      () => refreshes().length >= 1,
+    );
     assert.deepEqual(
       refreshes().map((event) => [event.resource.id, event.actorId]),
       [[open.copy.id, principal.id]],
@@ -2297,9 +2297,9 @@ describe("Presets", { concurrency: 2 }, () => {
     const fixture = await startupFixture(t, runtime);
     const shipped = [
       await shippedPreset("default-codex.json"),
-      await archivedDefault("default-codex.json", "32576b8f13976778"),
-      await archivedDefault("standard-codex.json", "a07d1e2070d95c99"),
-      await archivedDefault("standard-openclaw.json", "ed4bae5153f86b94"),
+      archivedDefault(runtime, "default-codex.json", "32576b8f13976778"),
+      archivedDefault(runtime, "standard-codex.json", "a07d1e2070d95c99"),
+      archivedDefault(runtime, "standard-openclaw.json", "ed4bae5153f86b94"),
     ] as const;
 
     // Copies seeded by this or an earlier release do not block deletion.
@@ -2318,11 +2318,10 @@ describe("Presets", { concurrency: 2 }, () => {
     const staleCopy = await createPreset(fixture, stale.id, shipped[1].name, shipped[1].template);
     const staleDeleted = await fixture.request("DELETE", `/namespaces/${stale.id}`);
     assert.equal(staleDeleted.status, 202, JSON.stringify(staleDeleted.body));
-    assert.equal(
+    await waitUntil("the stale default deletion", () =>
       auditFrom(fixture, "namespace-deletion").some(
         (event) => event.action === "openclaw.presets.delete" && event.resource.id === staleCopy.id,
       ),
-      true,
     );
 
     // An edit to a shipped version, or a shipped template under another name, is real content.

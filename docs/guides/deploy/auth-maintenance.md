@@ -255,19 +255,44 @@ account is disabled and lists their IDs. Use `--purge-disabled` only if you are
 authorized to erase those accounts’ passwords. They cannot then sign in. Deactivation also removes the
 database fence on unbound sessions.
 
-Confirm that `status` reports `profile: legacy`. Keep ingress closed and
-writers stopped while you prepare the new configuration.
+Before you stop the writers, prepare the password-only configuration. Keep
+Gateway and database trust. Do not apply the changes yet.
 
-- **Helm.** In the protected values, set `auth.google.enabled` and
-  `auth.oidc.enabled` to `false` and `auth.google.allowedDomains` to `[]`.
-  Remove `auth.oidc.enrollment`. Clear `auth.oidc.caSecretName`,
-  `auth.oidc.caSecretKey` and `auth.recoveryUserId`. Set `auth.passwordSignIn`
-  to `all` and `agentNativeAdmin.sessionMode` to `shared-cookie`.
-  Run `helm upgrade` with the updated values to restore the configured replicas.
-- **Without Helm.** Remove every `OCC_AUTH_GOOGLE_*` and `OCC_AUTH_OIDC_*`
-  variable, `OCC_AUTH_RECOVERY_USER_ID`, `OCC_AUTH_PASSWORD_SIGN_IN` and
-  `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` from the API environment. Remove
-  OIDC-only CA trust while preserving Gateway trust. Then restore the writers.
+The new configuration must omit the OIDC CA mount and these variables.
+
+- `OCC_AUTH_GOOGLE_*` and `OCC_AUTH_OIDC_*`
+- `OCC_AUTH_RECOVERY_USER_ID` and `OCC_AUTH_PASSWORD_SIGN_IN`
+- `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE`
+
+Without Helm, remove these settings and any OIDC-only CA trust from your
+configuration. With Helm, prepare the values before deactivation. If you
+use a profile, first remove `google`, `oidc`, `recoveryUserId`, `passwordSignIn`
+and any host-only session override from `controlPlane`. Render again.
+Check `agentNativeAdmin.enabled` because the renderer enables native access
+when you remove Google.
+
+1. Edit a complete protected values file. Replace each of `auth.oidc` and
+   `auth.google` with `{enabled: false}`. Leave no `auth.oidc.providers`
+   entries, enrollment, OIDC CA settings or Google domain restrictions.
+   Set `auth.recoveryUserId` to `""`, `auth.passwordSignIn` to `all` and
+   `agentNativeAdmin.sessionMode` to `shared-cookie`. Preserve unrelated settings.
+2. Run `helm template --is-upgrade` offline with the installed chart version,
+   release name, namespace and this file alone. Keep the output private.
+   Helm merges maps, so an empty map over earlier values can retain providers.
+   **Do not deactivate** unless the chart renders and the API Deployment omits
+   the mount and variables above.
+
+If any OIDC methods must stay retired when you restore a provider,
+[identify them](oidc-operations.md#identify-an-attached-method) and follow
+the [detachment checks](oidc-sign-in.md#attach-and-detach) before deactivation.
+The account API requires external sign-in.
+
+[Stop every writer](#stop-every-writer) and
+[run the maintenance Job](#run-the-command) with `deactivate --writers-stopped`.
+Keep ingress closed and writers stopped until `status` confirms `profile: legacy`.
+Then restore the writers with the prepared configuration. For Helm, run
+`helm upgrade --reset-values` with the same chart and complete file. Do not
+reuse previous release values.
 
 Through [restricted access](#close-ingress-and-use-restricted-access), check
 `GET /api/auth/providers`. Expect `google: false`, `oidc: false`,
