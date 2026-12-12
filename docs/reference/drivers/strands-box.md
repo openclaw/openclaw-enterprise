@@ -13,9 +13,8 @@ older chart omits the check signal and an older controller ignores it. The
 hook checks before its own migration. For a separate migration, run the
 coordinated upgrade preflight first.
 
-For a dedicated Codex Agent, add the supervisor route below to
-`drivers.compute.configuration.network`. Without it, the worker refuses
-to prepare the revision.
+Dedicated Codex requires this supervisor route in
+`drivers.compute.configuration.network`.
 
 ```yaml
 providerHarness:
@@ -26,7 +25,7 @@ providerHarness:
 Before deployment, check `/opt/oce/runtime/provenance.json` in the Gateway
 image. Verify that `source` is `https://github.com/openclaw/openclaw` and
 `commit` matches the controller checkout’s `deploy/runtime/openclaw-source.json`.
-Check the image directly. Gateway readiness alone does not verify its provenance.
+Gateway readiness does not verify image provenance.
 Pin the image by digest and use it as the base for the companion image.
 
 The first Gateway issues workspace-node setup. The trusted file node reports
@@ -77,9 +76,9 @@ You can validate the configuration and save a draft without a model key.
 Deployment requires a dedicated Codex Agent with a Harness authentication
 binding. The draft has no running workspace.
 
-**With the default receiver and API-key authentication, Codex and its tools
-can read the key.**
-For an isolation test, use an invented key that your controlled
+**The default receiver lets Codex and its tools read the model credential.**
+Enable [development mode](../agents/deployment.md#development-mode)
+on each test deployment. Use an invented key that your controlled
 [Responses endpoint](kubernetes-compute/model-provider.md) accepts. Leave
 Credential Proxy and repository credentials unconfigured.
 
@@ -131,10 +130,13 @@ drivers:
               ports: [443]
 ```
 
-4. Store the invented key in a Secret. In the Agent's Harness authentication
-   binding, set `method` to `api_key` and `source` to the Secret reference.
-5. Deploy the Agent. Verify that the model answers and that you can read and
-   write a workspace file.
+4. In the Agent's Namespace, save the test key as a static Credential Source
+   without a Connection Template. Once it is ready, set `harnessAuth.method`
+   to `credential_source` and use its ID in
+   [both model binding fields](../agents.md#harness-authentication).
+5. Select **Development mode** when deploying. The deployer and Agent both need
+   [permission to operate that Source](../credential-sources/managed-static.md#deploy-an-agent-with-the-source).
+   Verify that the model answers and that you can read and write a workspace file.
 
 #### Check network isolation
 
@@ -172,20 +174,18 @@ before switching to Baseline, and keep the RuntimeClass exemption off.
 
 For self-managed Kubernetes 1.35, use an isolated, operator-controlled
 installation. The launcher rejects requests outside its single Kubernetes namespace
-(`SANDBOX_HARNESS_UNSUPPORTED`). In managed Source mode, `agentGrants` allows
-**one Agent per installation**, even with a shared Source.
+(`SANDBOX_HARNESS_UNSUPPORTED`). Several Agents can run there. Each has its own Box
+in its Harness Pod, even when the Agents share a Credential Source.
 
 [Build and verify the companion](../../guides/integrations/build-strands-box-companion.md).
 Run the Worker to create a managed tenant. Restrict access to operators, block
 deployments and keep the RuntimeClass exemption off during setup.
 
 [Install](../../guides/deploy/production-installation.md) with the stock settings
-below. For `stockLauncher.namespace`, pick an unused name outside `oce-`
-that differs from the control-plane namespace; never create or adopt it.
-Start in dedicated-key mode (omit `agentGrants`, the GitHub Backend,
-`repository` and its ceiling; allow only `api.openai.com:443`).
-For managed Sources, select the `occ` TokenService now and follow the
-[managed Source setup](#use-a-managed-openai-source).
+below and the `occ` TokenService. For `stockLauncher.namespace`, pick an unused
+name outside `oce-` that differs from the control-plane namespace. Never create
+or adopt it. For a dedicated key, omit the Credential Proxy and repository
+settings. Allow only `api.openai.com:443`.
 
 1. Find the exact Kubernetes namespace name:
    - OCE-managed Namespace: [look up the generated name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace) (`oce-<15-hex>`).
@@ -219,50 +219,73 @@ drivers:
               ports: [443]
 ```
 
-Keep `agentGrants` omitted for a dedicated key; add the [saved pair](#use-a-managed-openai-source) for a managed Source.
+For each dedicated-key Agent, bind a ready static OpenAI Source without a
+preset or Template. Grant the Agent and deployer `operate` on that Source.
+Stop every Agent that uses the key through the stock interceptor and wait for
+cleanup before replacing it. A failed launch can still hold a copy.
+For managed delivery, [configure the pair](#use-a-managed-openai-source).
 
-[Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and keep the original until rollout checks pass.
+[Apply changes](../../guides/deploy/production-installation-changes.md) with
+matching chart and images. For an immutable startup Secret, stage a successor
+(`installation.secretName`, same Installation ID and key). Keep the original
+until rollout checks pass. Stock rejects projected identity tokens and requires
+the OpenAI defaults above.
 
-Keep workload identity disabled (`servicePrincipalCredentials: { mode: disabled }`; stock rejects projected tokens) and use the OpenAI defaults above rather than a receiver `baseUrl`.
+[Verify and requalify](../../flows/strands-box-companion.md#stock-launcher)
+unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Dedicated-key Box
+substitutes the key only on `POST api.openai.com/v1/responses`. Set spending
+limits because every container process can call it. Its `unprotected` admission
+excludes Git, extra endpoints, standalone search and managed plugins.
 
-Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key on unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify release artifacts and requalify profiles per [stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher). Box substitutes its placeholder only on `POST api.openai.com/v1/responses`; set OpenAI spending limits since every container process can call it. It uses `unprotected` admission (no Git, extra endpoints, standalone search or managed plugins). When migrating launchers, stop old revisions first with a fresh Agent/key while retaining the original Worker for cleanup. Stop halts execution; rotate or revoke static keys after retirement. Omit `stockLauncher` to keep the receiver.
+When changing launchers, stop old revisions with the original Worker. Keep
+it for cleanup. Rotate or revoke retired keys. Use a fresh Agent and key.
+Omit `stockLauncher` for the receiver. Its processes can read the key.
+Select development mode on each deployment and redeploy to use a replacement.
 
 ### Use a managed OpenAI Source
 
-Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
+Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
 
-Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
-with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
-migration 0103 (after approval), and the pinned companion image in both the
-Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
+Apply the current database migrations. Configure the Installation once.
+Select the `occ` TokenService and the
+[Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with
+the Sandbox ID. Use an OCE-managed Namespace and pin the same companion
+image in the Installation and admission policy. Leave
+`sandboxNetworkPolicyCeiling` empty.
 
-```yaml
-agentGrants:
-  - agentId: <saved Agent ID>
-    sourceId: <OpenAI Source ID>
-    profile: openai-responses
-    allowRepositoryAccess: true # optional: GitHub App repository access
-```
+OCC rejects `stockLauncher.agentGrants` at startup. **Review existing grants
+before you remove that list.** Any Agent with the required permissions can
+now use a Source within the Installation limits. Every process in its Box
+can use the approved routes.
 
-Only the named Agent uses this Source under `v8` `standalone` admission. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins and executable-specific rules remain unavailable.
+For each dedicated Codex Agent, [register or select a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
+Grant the deployer and Agent principal `credential_source:operate` on each
+attached Source. Save the model Source in `harnessAuth` and
+`credentialSources`, then deploy. Adding an Agent requires no OCC restart.
+
+The managed launcher does not support Plugins.
+[Additional model routes and renewal](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
+are proposed.
 
 #### Repository access and direct API Sources
 
-- **Git.** Set `allowRepositoryAccess: true`, add `github.com:443` to `policy.network.endpoints`, [configure the GitHub Backend](../backends.md#github-repository-credentials) and approve repositories, then configure the stopped Agent's `repositoryAccess` (never attach installation Sources directly). See [Remove Git write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
-- **GitHub API.** Omit `api.github.com:443` for Git alone. With it, Agents can read metadata without credentials (`GET /repos/{owner}/{repo}`) and open pull requests (`POST /repos/{owner}/{repo}/pulls`) when the Source and Namespace authorize `write`.
-- **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
-- **Issue creation.** With that endpoint, [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService can also let any process in the Agent revision file issues (`POST /repos/{owner}/{repo}/issues`). The reviewed selection must permit issue creation. The App and Source must allow Issues write, and every repository on the token must have Write access.
-- **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
-- **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
+- **Git.** Add `github.com:443` to `policy.network.endpoints`, [configure the GitHub Backend](../backends.md#github-repository-credentials), approve repositories and set `repositoryAccess`. Never attach Installation Sources directly. New managed revisions get [public Git reads](../repository-credentials/public-git-reads.md) ([Box differences](../../flows/agent-sandbox-policy.md#strands-box-public-reads)); credentials stay on selected `.git` paths.
+- **GitHub API.** Omit `api.github.com:443` for Git alone. With it, `GET /repos/{owner}/{repo}` reads public metadata; opening pull requests (`POST /repos/{owner}/{repo}/pulls`) requires Source and Namespace `write`.
+- **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the revision can read by name or ID. For reads and [writes](../repository-credentials/access-levels.md#writing-issues-and-pull-requests), Box rejects `%`, `;` or `//`, and after `/issues/` or `/pulls/` rejects `..` or `.+` before another dot (ignoring query strings).
+- **Issue creation.** With that endpoint and [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService, any process can call `POST /repos/{owner}/{repo}/issues` when the reviewed selection allows it (Issues write on App/Source and Write on every token repo).
+- **Deploy without managed Git.** [Stop and save `repositories: []`](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent). Keep the Client, account and Installation; OCC checks the model Source without adding a Git binding. Direct API rules and public Git reads remain; to end the latter, [set `sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission) and retire older revisions.
+- **Install without managed Git.** Omit the GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`. The same opt-out ends public reads.
+- **Direct API Sources.** [Bind a static or manual OAuth Source](../credential-sources.md#bind-a-source-to-an-agent) in `agent.credentialSources`. List each host on port 443 and keep paths disjoint across bindings and public routes, including GitHub. Call `/usr/bin/curl` by full path with the configured placeholder. Redeploy after adding endpoints to resume renewal.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
+- **Network mode.** Stock defaults to `policy.network.egressMode: public-https-443` (TCP 443 excluding private, reserved and metadata ranges; add canonical `excludedCidrs` for uncovered cluster ranges; Cedar enforces hosts and methods). `pinned-endpoints` (receiver default) forbids `excludedCidrs`, disables downloads and blocks new DNS IPs until OCC updates the NetworkPolicy. [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress) require an eligible repository grant; `policy.deploymentNetworkGrants: false` disables them for new revisions only.
 
 #### Rotation and retirement limits
 
-- **Live rotation.** OCE saves the replacement GitHub App or OAuth token and updates the refresh Secret. Kubernetes projects it without restarting the Pod. Kubelet sync can add about a minute. OAuth renews ten minutes before expiry, or halfway through shorter lifetimes.
+- **Live rotation.** TokenService renews once. OCC updates each authorized Box independently and retries missed writes. Kubernetes can take a minute to project a change. OAuth renews ten minutes before expiry or halfway through shorter lifetimes.
 - **Which token a request uses.** For each rotating credential lookup, `credsd` rereads `tokens.json` and caps `expires_at` at the earlier of 30 seconds from now and token expiry. Git and GitHub API cache answers separately. Idle workloads and failed lookups delay pickup. One check polling every 10–15 seconds saw 35–87 seconds from renewal to acceptance. Timing varies. Revoking the old token before pickup can interrupt requests.
-- **Refresh on Box 0.3.3.** Box schedules [refresh](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/crates/credentials/src/vault.rs#L164-L172) for the last fifth of the remaining lifetime, capped at one minute before expiry. For a 30-second answer, refresh is due about 24 seconds after Box reads it. The first request at or after that point asks `credsd` again and picks up any projected replacement. If refresh fails, Box can reuse its cached token until the answer's `expires_at`. Later requests need a valid replacement.
-- **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. Static model/API Source updates return `409` while referenced by any active or retained revision (retire before rotating).
-- **Withdrawal.** Model Source withdrawal blocks new OCC HTTP chats; withdrawing only a GitHub or direct Source keeps chat working. After any Source withdrawal, refresh checks reject all Sources on that revision offline too (also verifying running state, grants, repository access and `credential_source:operate`). Already-authorized writes or provider mints (returning `503`) cannot be undone.
+- **Box cache.** [Box 0.3.3](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/crates/credentials/src/vault.rs#L164-L172) checks on demand in the last fifth of the token lifetime, at most one minute before expiry. If refresh fails, Box can reuse the cached token until expiry.
+- **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. To replace a static model or API value, stop every dependent Agent and wait for removal of its copies. OCC returns `409` while a deployment can still use it.
+- **Withdrawal.** Withdrawing the model blocks new OCC chats. Withdrawing Git or direct API access preserves chat. Either blocks renewal for that revision. A write or mint in progress can finish even if OCC returns `503`.
 - **Stop.** Running Pods keep static model/API keys and cached Git/OAuth tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
 
 ### Check a denied shell command

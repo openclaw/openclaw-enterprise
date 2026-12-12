@@ -34,7 +34,7 @@ import {
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { expireWorkLease } from "../helpers/postgres-worker-revision-queue.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 
 interface PolicyHttpResponse {
   statusCode: number;
@@ -95,7 +95,8 @@ export function registerSandboxPolicyWorkerRecovery(
       });
       assert.equal(activated?.activeRevisionId, revision.id);
 
-      const queue = new PostgresWorkQueue(pool, { maxAttempts: 1, leaseDurationMs: 50 });
+      // Lease expiry is forced below; setup work must survive ordinary database latency.
+      const queue = new PostgresWorkQueue(pool, { maxAttempts: 1, leaseDurationMs: 5_000 });
       // Prior lifecycle work has completed; the active revision is the exact application target.
       for (let claim = await queue.claim(); claim !== undefined; claim = await queue.claim()) {
         await queue.complete(claim);
@@ -132,6 +133,12 @@ export function registerSandboxPolicyWorkerRecovery(
         const work = await pool.query<Record<string, unknown>>(
           "SELECT * FROM occ.controller_work WHERE idempotency_key=$1",
           [idempotencyKey],
+        );
+        // Include earlier committed observations in both snapshots, even when
+        // the independent writer trails the policy or work update.
+        await waitUntil(
+          "policy observations to settle",
+          () => state.auditDelivery.health().queuedEvents === 0,
         );
         const audit = await pool.query<{ count: string }>(
           "SELECT count(*) AS count FROM occ.audit_events WHERE namespace_id=$1",
@@ -339,7 +346,6 @@ export function registerSandboxPolicyWorkerRecovery(
         compute: computeDriver,
         iam: controller.selectedDriver("iam"),
         installationId: controller.installation.id,
-        ceiling: [grant],
         signal: new AbortController().signal,
         maxAttempts: 5,
         deadlineMs: 60_000,
@@ -474,6 +480,7 @@ export function registerSandboxPolicyWorkerRecovery(
           }),
           drivers: {
             installation: {
+              occ: { cluster: "policy-refusal" },
               drivers: {
                 iam: { id: iam.id, implementation: iam.implementation },
                 compute: { id: computeDriver.id, implementation: computeDriver.implementation },

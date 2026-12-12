@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { waitUntil } from "./wait-for.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import {
   clientAddressConfiguration,
@@ -198,7 +199,8 @@ function resolveSettings(settings, secrets) {
 /**
  * @typedef {import("../../apps/controller/src/composition/production.ts").ProductionConfig} ProductionConfig
  * @typedef {import("../../apps/controller/src/composition/production.ts").CompositionDependencies} CompositionDependencies
- * @typedef {import("../../apps/controller/src/composition/installation-config.ts").InstallationStartupConfiguration["iam"]} IAMConfiguration
+ * @typedef {NonNullable<import("../../apps/controller/src/composition/installation-config.ts").InstallationStartupConfiguration["iam"]>} ResolvedIAM
+ * @typedef {Omit<ResolvedIAM, "roles"> & { roles: readonly { id: string, permissions: readonly string[] }[] }} IAMConfiguration
  * @typedef {{
  *   databaseUrl: string | undefined,
  *   settings: import("./sign-in-chart.ts").SignInSettings,
@@ -256,6 +258,12 @@ export async function productionSignInConfiguration(
     databaseUrl,
     authSecret,
     authBaseURL,
+    ...(environment.OCC_SCIM_SOURCE === undefined
+      ? {}
+      : { scimSource: environment.OCC_SCIM_SOURCE }),
+    ...(environment.OCC_SCIM_BASE_URL === undefined
+      ? {}
+      : { scimBaseURL: environment.OCC_SCIM_BASE_URL }),
     ...(environment.OCC_GATEWAY_API_KEY_PATH === undefined ? {} : { gatewayApiKeyPath: keyFile }),
     ...humanLogin,
     ...(clientAddress === undefined ? {} : { clientAddress }),
@@ -399,6 +407,7 @@ export async function assertExternalSignInRefused(
     `${message}: no session cookie`,
   );
   assert.deepEqual(await authRowCounts(pool), before, `${message}: no user, method or session`);
+  await waitUntil("external sign-in denial", async () => (await denials(reason)) > deniedBefore);
   assert.equal(await denials(reason), deniedBefore + 1, `${message}: the denial is audited`);
   return attemptId;
 }
@@ -415,7 +424,7 @@ export function clientAddresses(prefix = "198.18") {
 /**
  * Installs the shared synthetic OIDC protocol on this test's fetch transport.
  * @param {import("node:test").TestContext} t
- * @param {Omit<import("./oidc-provider.ts").OidcProviderOptions, "issuer"> & { issuer?: typeof fixtureOidcIssuer }} options
+ * @param {Omit<import("./oidc-provider.ts").OidcProviderOptions, "issuer"> & { issuer?: import("./oidc-provider.ts").OidcIssuerEndpoints }} options
  */
 export function fakeOidc(t, { issuer = fixtureOidcIssuer, ...options } = {}) {
   const fixture = createOidcProvider({ issuer, ...options });
