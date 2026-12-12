@@ -1016,12 +1016,20 @@ test(
 );
 
 test("Mixed audit retries and removals lock slots in revocation order", options, async (t) => {
-  const app = await setupExportFixture(t);
+  const app = await setupExportFixture(t, { approve: false });
   const { pool, migrator, collector, receipts, respond } = app;
-  await writeBulk(pool, [app.event(), app.event()]);
+  // A late IAM grant audit could take an earlier slot that settlement locks before ours.
+  await waitUntil("grant audit drain", () => app.state.auditDelivery.health().queuedEvents === 0);
+  await app.approve(migrator);
+
+  const first = app.event();
+  const second = app.event();
+  await writeBulk(pool, [first, second]);
   const slots = await pool.query<{ event_id: string }>(
-    "SELECT event_id FROM occ.audit_otlp_outbox ORDER BY slot",
+    "SELECT event_id FROM occ.audit_otlp_outbox WHERE event_id IN ($1, $2) ORDER BY slot",
+    [first.id, second.id],
   );
+  assert.equal(slots.rows.length, 2);
   const exhausted = slots.rows[0]!.event_id;
   const retry = slots.rows[1]!.event_id;
   await pool.query("UPDATE occ.audit_otlp_outbox SET attempts=7 WHERE event_id=$1", [exhausted]);
