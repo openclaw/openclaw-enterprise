@@ -408,23 +408,20 @@ Restricted on the same UID under both guards.
 
 ## 5. Create the successor and upgrade twice
 
-Recheck step 4's release, fence, guards, tenant pins, predecessor bytes/UID/RV,
-unused successor name and database identity/schema. Protect both Secret names
-against replacement, create once, and verify UID, immutability, type, full data
-and Installation ID.
+Recheck step 4’s release, fence, guards, tenant pins, predecessor bytes/UID/RV,
+unused successor name and database identity/schema. Protect both Secret names against
+replacement. Create once. Verify UID, immutability, type, full data and Installation ID.
 
 ```bash
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
-  --namespace "$CONTROL_NAMESPACE" create --dry-run=server \
-  -f "$OCC_INPUT_DIRECTORY/bind-prepared/successor-secret.json" -o name
-# Recheck all pins before the create-only request.
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
-  --namespace "$CONTROL_NAMESPACE" create \
-  -f "$OCC_INPUT_DIRECTORY/bind-prepared/successor-secret.json" -o name
+create=(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" --namespace "$CONTROL_NAMESPACE"
+  create -f "$OCC_INPUT_DIRECTORY/bind-prepared/successor-secret.json" -o name)
+"${create[@]}" --dry-run=server || exit 1
+# Recheck all pins.
+"${create[@]}"
 ```
 
-Each upgrade reruns initialization. Save the previous hook receipt, intended
-revision and fresh attempt ID first.
+Upgrades rerun initialization. Save the previous hook receipt, intended
+revision and fresh attempt ID.
 Do not use `--atomic`, `--force`, `--install`, `--no-hooks` or automatic rollback.
 
 ```bash
@@ -434,24 +431,26 @@ helm upgrade "$RELEASE" deploy/helm/openclaw-enterprise \
   --values "$OCC_INPUT_DIRECTORY/bind-prepared/api-values.json" --wait --timeout 10m
 ```
 
-Verify the completed hook, database identity, ready API with successor mounted,
+Verify hook completion, database identity, ready API mounting the successor
 and successor Worker ReplicaSet at zero by owner UID. Exclude predecessor Pods
-and old writers. To abandon this completed stage, follow step 6.
-The Worker can claim work immediately. Recheck the fence, guards, queues,
-leases and producers before permitting it.
+and old writers. Abandon via step 6. Recheck fence, guards, queues, leases,
+producers and saved overrides (without `--all`). Workers can claim immediately.
 
 ```bash
-helm upgrade "$RELEASE" deploy/helm/openclaw-enterprise \
-  --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT" \
-  --namespace "$CONTROL_NAMESPACE" \
-  --values "$OCC_INPUT_DIRECTORY/bind-prepared/worker-values.json" --wait --timeout 10m
+set -o pipefail
+target=(--kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT" --namespace "$CONTROL_NAMESPACE")
+prepared="$OCC_INPUT_DIRECTORY/bind-prepared"
+helm get values "$RELEASE" "${target[@]}" -o json |
+  jq -se --slurpfile expected "$prepared/api-values.json" \
+    'length==1 and (.[0]|type=="object") and .==$expected' >/dev/null || exit 1
+helm upgrade "$RELEASE" deploy/helm/openclaw-enterprise "${target[@]}" \
+  --values "$prepared/worker-values.json" --wait --timeout 10m
 ```
 
-Verify the new hook and Worker Pod, mounted bytes, Installation ID, release
-revision, unchanged rights, Configuration and Secrets isolation, and bound
-Compute's no-Namespace-apply behavior.
+Verify the hook, Worker Pod, mounted bytes, Installation ID, revision, unchanged rights,
+Configuration and Secrets isolation, and no Namespace Apply by bound Compute.
 
-After binding, [save the upgrade baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
+[Save the upgrade baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
 
 Keep enrollment and credential delivery closed. For [qualification](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#acceptance-criteria),
 obtain separate approval for one isolated synthetic Agent, invented
