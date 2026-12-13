@@ -375,15 +375,17 @@ test(
   { ...requiresProductionCluster, timeout: 480_000 },
   async (testContext) => {
     const { context } = topologyTeardown(testContext);
+    const sessionMaintenance = { maxDiskBytes: false, maxEntries: 500 };
     const topology = await arrangeProductionTopology(context, "embedded", undefined, {
       secretLifecycle: true,
+      sessionMaintenance,
     });
     assert.equal(topology.harnessPod, undefined, "embedded execution must not create a Codex Pod");
     assert.equal(topology.gatewayPod.spec.serviceAccountName, topology.agentServiceName);
     assert.equal((await resources("deployments", topology.placement)).length, 1);
     assertPrivateStateInitContainer(topology.gatewayPod);
     await assertEmbeddedCreatesNoHarnessWorkspaceClaim(topology);
-    await assertGatewayPrivateResources(topology);
+    await assertGatewayPrivateResources(topology, sessionMaintenance);
 
     const [environment, identity] = await Promise.all([
       inspectWorkloadEnvironment(topology.gatewayPlacement, topology.gatewayPod.metadata.name),

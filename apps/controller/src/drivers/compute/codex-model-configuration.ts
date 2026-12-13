@@ -1,6 +1,7 @@
 import type { OpenClawConfigurationDocument } from "@openclaw-enterprise/contracts";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
+import { ConfigurationFailure } from "./configuration-failure.ts";
 import { rewriteModelSelections } from "./kubernetes/configuration-rules.ts";
 import type { CodexModelEndpoint } from "./plugin-runtime.ts";
 
@@ -22,7 +23,7 @@ export function codexGatewayModelConfiguration(
     .find((value) => typeof value === "string");
   const selected = typeof primary === "string" ? primary : entryPrimary;
   if (typeof selected !== "string") {
-    throw new Error("Dedicated Codex model selection is missing.");
+    throw new ConfigurationFailure("Dedicated Codex model selection is missing.");
   }
   const sourceProvider = splitModelRef(selected).provider;
   const references = new Map<string, string>();
@@ -33,7 +34,7 @@ export function codexGatewayModelConfiguration(
       return reference;
     }
     if (id === undefined) {
-      throw new Error("Dedicated Codex model reference must include its provider.");
+      throw new ConfigurationFailure("Dedicated Codex model reference must include its provider.");
     }
     references.set(reference, id);
     return `codex/${endpoint.modelProvider}/${id}`;

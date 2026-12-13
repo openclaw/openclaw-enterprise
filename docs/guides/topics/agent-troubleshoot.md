@@ -84,17 +84,18 @@ For Kubernetes workload problems, operators can use the
 When a Kubernetes deployment fails with `DEPENDENCY_UNAVAILABLE` after its
 retries, the worker log's `worker.compute-prepare-failed` events for that
 version name the code, preparation step and reason. The log Collector exports
-the code but not the step or reason. `KUBERNETES_OWNERSHIP_CONFLICT` means the
-driver refused an object it does not own, such as a Deployment with the Agent's
-workload name but no OCE ownership labels. The driver never adopts it; delete
-it, then deploy again.
+the code but not the step or reason.
 
-`REVISION_SNAPSHOT_CONFLICT` means the version's immutable ConfigMap in the
-cluster differs from what the controller renders for it now, for example after
-`network.gatewayTrustedProxyCidrs` changed during the deployment. The worker
-fails the deployment without retrying. Deploy a new version. When preparation
-finds the conflict, that event has the same code and its `message` names the
-ConfigMap.
+For `KUBERNETES_OWNERSHIP_CONFLICT`, verify who owns the named object.
+
+- Compute never adopts a foreign object. Ask its owner to remove it when safe, then deploy again.
+- For a retained Gateway claim, restore the original [storage size and class](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
+  Never edit or delete the claim to bypass the check.
+
+`REVISION_SNAPSHOT_CONFLICT` means the immutable ConfigMap named in the event
+differs from the current rendering, for example after a storage size or trusted
+proxy change. The worker fails the deployment without retrying. Restore the
+original storage settings if changed, then deploy a new version.
 
 For a dedicated Agent, a connected workspace node alone does not establish
 enrollment: OCC must record its device through setup handoff. If deployment

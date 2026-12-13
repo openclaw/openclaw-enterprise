@@ -99,6 +99,7 @@ import {
 import { managedNamespaceName } from "./namespace-name.ts";
 import { isKubernetesNamespaceName, isKubernetesResourceName } from "./resource-name.ts";
 import { auditMessageRoute, AUDIT_MESSAGE_SCOPE } from "../../../gateway/audit-message-route.ts";
+import { withSessionDiskBudget } from "./session-disk-budget.ts";
 import {
   MODEL_EGRESS_EXCLUDED_IPV4_CIDRS,
   MODEL_EGRESS_PORT,
@@ -687,6 +688,7 @@ interface ManagedKubernetesObject<Kind extends ReadableResourceKind = ManagedRes
 type GatewayWithdrawal = (resource: ManagedKubernetesObject) => boolean | Promise<boolean>;
 
 interface ReconcilePrecondition {
+  readonly beforeConfigMapCreate?: (data: Readonly<Record<string, string>>) => Promise<void>;
   readonly serviceSelector?: Readonly<Record<string, string>>;
   readonly gatewayStartupCredentials?: ComputeRevisionContext["gatewayStartupCredentials"];
   readonly networkProxyCredential?: ComputeRevisionContext["networkProxyCredential"];
@@ -1571,7 +1573,9 @@ const SERVICE_ACCOUNT_TOKEN_KEY = "token";
 /** The provider credential whose token an account Secret holds, so a leftover can be revoked. */
 const CODEX_ACCESS_TOKEN = "CODEX_ACCESS_TOKEN";
 const MAX_RUNTIME_CREDENTIAL_BYTES = 65_536;
-const MAX_KUBERNETES_SECRET_DATA_BYTES = 1_048_576;
+const MAX_KUBERNETES_DATA_BYTES = 1_048_576;
+const GATEWAY_SNAPSHOT_TOO_LARGE =
+  "The rendered Gateway ConfigMap exceeds 1 MiB. Shorten the Agent configuration and redeploy.";
 const GATEWAY_SECRET_LIMIT_MESSAGE =
   "The staged Gateway credentials exceed the Kubernetes Secret limit of 1 MiB.";
 const RUNTIME_STATUS_IDENTIFIER = /^[A-Za-z0-9._~:@-]{1,64}$/u;
@@ -3701,8 +3705,12 @@ function nativeRuntimeConfiguration(
   };
 }
 
+function isDedicatedOpenClaw(revision: AgentRevision): boolean {
+  return revision.harness.id === "openclaw" && revision.harness.mode === "dedicated";
+}
+
 function nativeRuntimeSnapshot(revision: AgentRevision): NativeRuntimeSnapshot | undefined {
-  if (revision.harness.id !== "openclaw" || revision.harness.mode !== "dedicated") {
+  if (!isDedicatedOpenClaw(revision)) {
     return undefined;
   }
   return {
@@ -3829,13 +3837,17 @@ function gatewayAuditPluginDocument(
   };
 }
 
+function gatewaySnapshotTooLarge(data: Readonly<Record<string, string>>): boolean {
+  const bytes = Object.values(data).reduce((sum, value) => sum + Buffer.byteLength(value), 0);
+  return bytes > MAX_KUBERNETES_DATA_BYTES;
+}
+
 function gatewayConfigurationDocument(
   revision: AgentRevision,
-  nativeRuntime: NativeRuntimeSnapshot | undefined,
   pluginRuntime?: PluginRuntimeSpec,
 ): OpenClawConfigurationDocument {
   let document: OpenClawConfigurationDocument;
-  if (nativeRuntime === undefined) {
+  if (!isDedicatedOpenClaw(revision)) {
     const configuration =
       pluginRuntime?.kind === "codex" && pluginRuntime.modelEndpoint !== undefined
         ? codexGatewayModelConfiguration(revision.configuration, pluginRuntime.modelEndpoint)
@@ -4118,6 +4130,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private readonly options: KubernetesComputeDriverOptions;
   private readonly gatewayRuntimeAudit: GatewayRuntimeAuditEnrollment | undefined;
   private readonly gatewayRuntimeAuditTarget: GatewayRuntimeAuditTarget | undefined;
+  private readonly gatewayRuntimeAuditEnabled: boolean;
   private readonly sandboxDriver: SandboxDriver | undefined;
   private readonly nativeHarness: KubernetesHarnessRuntime<ManagedKubernetesObject>;
   private readonly selectedHarness: HarnessRuntime<ManagedKubernetesObject>;
@@ -4712,6 +4725,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       readonly lifecycleDrivers?: readonly Driver[];
       readonly gatewayRuntimeAudit?: GatewayRuntimeAuditEnrollment;
       readonly gatewayRuntimeAuditTarget?: GatewayRuntimeAuditTarget;
+      readonly gatewayRuntimeAuditEnabled?: boolean;
       readonly channelDrivers?: readonly ChannelProviderDriver[];
       readonly sandboxDriver?: SandboxDriver;
       readonly preparedRepositoryIngress?: true;
@@ -4730,6 +4744,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     // Keep the Driver-owned configuration isolated from its constructor caller.
     this.options = structuredClone(options);
     this.gatewayRuntimeAudit = selection.gatewayRuntimeAudit;
+    this.gatewayRuntimeAuditEnabled =
+      selection.gatewayRuntimeAuditEnabled === true ||
+      selection.gatewayRuntimeAuditTarget !== undefined;
     if (selection.gatewayRuntimeAuditTarget !== undefined) {
       const target = structuredClone(selection.gatewayRuntimeAuditTarget);
       this.gatewayRuntimeAuditTarget = { ...target, caBundle: publicCaBundle(target.caBundle) };
@@ -7705,15 +7722,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const runtimeAuditEnabled =
       this.options.runtime !== undefined &&
       this.runtimeAuditTargetInNamespace(gatewayNamespace) !== undefined;
-    const baseDocument = gatewayConfigurationDocument(
+    const { baseDocument, nativeDocument, rendered } = this.gatewaySnapshotDocuments(
       admittedRevision,
-      nativeRuntime,
       pluginRuntime?.runtime,
+      runtimeAuditEnabled,
     );
-    const nativeDocument = runtimeAuditEnabled
-      ? gatewayAuditPluginDocument(baseDocument, "current")
-      : baseDocument;
-    const document = JSON.stringify(nativeDocument);
+    const preBudgetDocument = JSON.stringify(nativeDocument);
     // Before the prepared sender omitted the gh api skill, Compute rendered it into every
     // Dedicated Codex revision. A revision retained across the upgrade keeps that immutable document.
     const withRestSkill = this.preparedRepositoryIngress
@@ -7729,7 +7743,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     if (withRestSkill !== undefined) {
       const rendering = previousDocument(
-        gatewayConfigurationDocument(withRestSkill, nativeRuntime, pluginRuntime?.runtime),
+        gatewayConfigurationDocument(withRestSkill, pluginRuntime?.runtime),
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));
@@ -7758,12 +7772,22 @@ export class KubernetesComputeDriver implements ComputeDriver {
         delete codexProvider.nativeCodexRouting;
         return JSON.stringify(parsed);
       };
-      for (const rendered of [document, ...earlierDocuments]) {
-        const earlier = beforeNativeCodexRouting(rendered);
+      for (const document of [preBudgetDocument, ...earlierDocuments]) {
+        const earlier = beforeNativeCodexRouting(document);
         if (earlier !== undefined) {
           earlierDocuments.push(earlier);
         }
       }
+    }
+    // Only the current projection ever derived a budget. Earlier renderers could
+    // include an explicit maxDiskBytes, but never added one to an omitted setting.
+    const gatewayStateClaim =
+      this.options.runtime === undefined
+        ? undefined
+        : this.gatewayPrivateStateClaim(revision.agentId, gatewayOwnership, gatewayNamespace);
+    const derivedBudget = rendered !== nativeDocument;
+    if (derivedBudget) {
+      earlierDocuments.push(preBudgetDocument);
     }
     const pluginStatusContainer =
       sandboxDriver?.provisionHarness === undefined &&
@@ -7780,10 +7804,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
       gatewayOwnership,
       gatewayNamespace,
     );
-    const executionCaData: Record<string, string> =
-      this.options.executionCluster?.caBundle === undefined
-        ? {}
-        : { "execution-ca.pem": this.options.executionCluster.caBundle };
     await this.prepareRevisionStage("gateway_config_map", () =>
       this.reconcile(
         {
@@ -7793,18 +7813,22 @@ export class KubernetesComputeDriver implements ComputeDriver {
             annotations: { ...snapshot.metadata.annotations, ...configuration.annotations },
           },
           immutable: true,
-          data: {
-            [CONFIGURATION_DOCUMENT]: document,
-            ...executionCaData,
-          },
+          data: this.gatewaySnapshotData(
+            derivedBudget ? JSON.stringify(rendered) : preBudgetDocument,
+          ),
         },
         gatewayOwnership,
         gatewayNamespace,
-        undefined,
-        earlierDocuments.map((earlier) => ({
-          [CONFIGURATION_DOCUMENT]: earlier,
-          ...executionCaData,
-        })),
+        {
+          beforeConfigMapCreate: (data) =>
+            this.verifyGatewaySnapshotCreation(
+              data,
+              derivedBudget ? gatewayStateClaim : undefined,
+              gatewayOwnership,
+              gatewayNamespace,
+            ),
+        },
+        earlierDocuments.map((earlier) => this.gatewaySnapshotData(earlier)),
       ),
     );
     if (pluginRuntime !== undefined) {
@@ -7896,13 +7920,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
         this.harnessForRevision(revision).workspace.ensure({ revision, namespace }),
       );
     }
-    if (this.options.runtime !== undefined) {
+    if (gatewayStateClaim !== undefined) {
       await this.prepareRevisionStage("gateway_private_state_claim", () =>
-        this.reconcile(
-          this.gatewayPrivateStateClaim(revision.agentId, gatewayOwnership, gatewayNamespace),
-          gatewayOwnership,
-          gatewayNamespace,
-        ),
+        this.reconcile(gatewayStateClaim, gatewayOwnership, gatewayNamespace),
       );
     }
     const deliveredHarnessAuth = await this.prepareRevisionStage("harness_auth", () =>
@@ -15059,6 +15079,59 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
   }
 
+  private gatewaySnapshotDocuments(
+    admittedRevision: AgentRevision,
+    pluginRuntime: PluginRuntimeSpec | undefined,
+    runtimeAuditEnabled: boolean,
+  ) {
+    const baseDocument = gatewayConfigurationDocument(admittedRevision, pluginRuntime);
+    const nativeDocument = runtimeAuditEnabled
+      ? gatewayAuditPluginDocument(baseDocument, "current")
+      : baseDocument;
+    const rendered =
+      this.options.runtime === undefined
+        ? nativeDocument
+        : withSessionDiskBudget(nativeDocument, this.gatewayStorageSizeGiB());
+    return { baseDocument, nativeDocument, rendered };
+  }
+
+  private gatewaySnapshotData(document: string): Record<string, string> {
+    const ca = this.options.executionCluster?.caBundle;
+    return {
+      [CONFIGURATION_DOCUMENT]: document,
+      ...(ca === undefined ? {} : { "execution-ca.pem": ca }),
+    };
+  }
+
+  // Recheck only data about to be written. A retained immutable snapshot can
+  // still fit even when today's rendering of the same revision would not.
+  private async verifyGatewaySnapshotCreation(
+    data: Readonly<Record<string, string>>,
+    budgetClaim: ManagedKubernetesObject<"PersistentVolumeClaim"> | undefined,
+    ownership: Ownership,
+    namespace: KubernetesNamespaceAddress,
+  ): Promise<void> {
+    if (gatewaySnapshotTooLarge(data)) {
+      throw new ConfigurationFailure(GATEWAY_SNAPSHOT_TOO_LARGE);
+    }
+    if (budgetClaim === undefined) {
+      return;
+    }
+    // A temporarily wrong Installation size must never be frozen into a new
+    // snapshot before normal claim reconciliation discovers the retained PVC.
+    await this.prepareRevisionStage("gateway_private_state_claim", async () => {
+      const retained = await this.getOwned(
+        "PersistentVolumeClaim",
+        budgetClaim.metadata.name,
+        namespace,
+        ownership,
+      );
+      if (retained !== undefined) {
+        this.verifyPersistentVolumeClaim(retained, budgetClaim);
+      }
+    });
+  }
+
   private gatewaySnapshotName(revision: AgentRevision): string {
     return `${this.gatewayRouteName(revision.agentId)}-rev-${sha256Hex(revision.id, 12)}`;
   }
@@ -17032,6 +17105,42 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   }
 
   admitRevision(revision: Readonly<AgentRevision>): string | undefined {
+    const admission = this.revisionAdmission(revision);
+    // Exclusive replacement stops the predecessor before preparation. Check the
+    // new snapshot here, including the endpoints selected by this admission.
+    const candidate =
+      admission === undefined
+        ? revision
+        : { ...revision, compute: { ...revision.compute, admission } };
+    const role =
+      candidate.repositoryCredentials !== undefined && !isNativeStagedRepositoryRevision(candidate)
+        ? this.repositoryConsumer(candidate).role
+        : undefined;
+    let rendered: OpenClawConfigurationDocument;
+    try {
+      const { admittedRevision } = this.projectGatewayRevision(candidate, role);
+      rendered = this.gatewaySnapshotDocuments(
+        admittedRevision,
+        this.pluginRuntimeSnapshot(admittedRevision)?.runtime,
+        this.options.runtime !== undefined &&
+          this.gatewayRuntimeAuditEnabled &&
+          (this.options.executionCluster === undefined || candidate.harness.mode === "dedicated"),
+      ).rendered;
+    } catch (error) {
+      // A worker-only configuration refusal has no document to size. Leave its
+      // diagnosis to preparation, which also validates stored revisions.
+      if (error instanceof ConfigurationFailure) {
+        return admission;
+      }
+      throw error;
+    }
+    if (gatewaySnapshotTooLarge(this.gatewaySnapshotData(JSON.stringify(rendered)))) {
+      throw new ConfigurationHarnessError(GATEWAY_SNAPSHOT_TOO_LARGE);
+    }
+    return admission;
+  }
+
+  private revisionAdmission(revision: Readonly<AgentRevision>): string | undefined {
     this.validateGatewayManagedMode(revision);
     this.revisionCallbacks(revision);
     let runtime =
@@ -17116,7 +17225,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       !stagedRepository ||
       !revision.sandboxPolicy?.repositoryNetworkPolicy?.grants.length ||
       revision.compute.admission === undefined ||
-      revision.compute.admission !== this.admitRevision(revision)
+      revision.compute.admission !== this.revisionAdmission(revision)
     ) {
       throw new ConfigurationFailure(
         "Repository network policy requires an admitted staged Repository runtime.",
@@ -17541,6 +17650,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     };
   }
 
+  private gatewayStorageSizeGiB(): number {
+    return this.options.runtime?.gatewayStorageSizeGiB ?? DEFAULT_GATEWAY_STORAGE_SIZE_GIB;
+  }
+
   private gatewayPrivateStateClaim(
     agentId: string,
     ownership: Ownership,
@@ -17563,7 +17676,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ),
         resources: {
           requests: {
-            storage: `${this.options.runtime?.gatewayStorageSizeGiB ?? DEFAULT_GATEWAY_STORAGE_SIZE_GIB}Gi`,
+            storage: `${this.gatewayStorageSizeGiB()}Gi`,
           },
         },
       },
@@ -18854,7 +18967,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           "Resolved Gateway credentials do not match the admitted bindings.",
         );
       }
-      if (aggregateBytes > MAX_KUBERNETES_SECRET_DATA_BYTES) {
+      if (aggregateBytes > MAX_KUBERNETES_DATA_BYTES) {
         throw new CredentialSourceRevisionError(
           "GATEWAY_CREDENTIAL_DELIVERY_REFUSED",
           GATEWAY_SECRET_LIMIT_MESSAGE,
@@ -20159,6 +20272,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const clients = await this.clients(namespace.plane);
     const existing = await this.getOwned(desired.kind, desired.metadata.name, namespace, ownership);
     if (
+      (precondition?.beforeConfigMapCreate !== undefined && desired.kind !== "ConfigMap") ||
       (precondition?.serviceSelector !== undefined && desired.kind !== "Service") ||
       ((precondition?.gatewayStartupCredentials !== undefined ||
         precondition?.networkProxyCredential !== undefined) &&
@@ -20222,6 +20336,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         this.verifyPersistentVolumeClaim(existing, desired);
         return;
       }
+    }
+    if (precondition?.beforeConfigMapCreate !== undefined) {
+      await precondition.beforeConfigMapCreate(desired.data ?? {});
     }
     const request = {
       name: desired.metadata.name,

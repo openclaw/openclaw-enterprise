@@ -77,9 +77,11 @@ function observePreparationFailures(
   context: ProvisioningContext,
   driver: KubernetesComputeDriver,
   agentId: string,
+  snapshotNamespace?: string,
 ) {
   const prepareRevision = driver.prepareRevision.bind(driver);
   const failures: string[] = [];
+  const snapshotChecks = new Set<boolean | Error>();
   const observation = context.mock.method(
     driver,
     "prepareRevision",
@@ -89,12 +91,24 @@ function observePreparationFailures(
       } catch (error) {
         if (args[0].agentId === agentId) {
           failures.push(error instanceof Error ? error.message : String(error));
+          if (snapshotNamespace !== undefined) {
+            // The worker can retire a failed candidate as soon as preparation
+            // returns. Observe the real snapshot first, preserving the original error.
+            const name = `${gatewayName(agentId)}-rev-${hash(args[0].id)}`;
+            try {
+              snapshotChecks.add(await missing("configmap", name, snapshotNamespace));
+            } catch (cause) {
+              snapshotChecks.add(
+                new Error(`Could not check ConfigMap ${name} before cleanup`, { cause }),
+              );
+            }
+          }
         }
         throw error;
       }
     },
   );
-  return { failures, restore: () => observation.mock.restore() };
+  return { failures, snapshotChecks, restore: () => observation.mock.restore() };
 }
 
 // TypeScript declarations omit private method signatures. Preserve the real call and
@@ -285,6 +299,7 @@ export async function runProvisioningApiCase(
       ...requestedBody.configuration,
       values: {
         ...requestedBody.configuration.values,
+        session: { maintenance: { maxEntries: 500 } },
         channels: {
           slack: { ...requestedBody.configuration.values.channels.slack, enabled: false },
         },
@@ -637,6 +652,14 @@ export async function runProvisioningApiCase(
   assert.equal(await missing("configmap", gatewayConfigName, placement), true);
   assert.equal(renderedGatewayConfiguration.immutable, true);
   const renderedGateway: unknown = JSON.parse(renderedGatewayConfiguration.data["openclaw.json"]);
+  // This Installation requests a 1 TiB Gateway claim. Only the rendered document
+  // gets the capped budget alongside the submitted retention setting.
+  assert.deepEqual(asRecord(asRecord(exactRevision.data.configuration)?.session)?.maintenance, {
+    maxEntries: 500,
+  });
+  assert.partialDeepStrictEqual(renderedGateway, {
+    session: { maintenance: { maxEntries: 500, maxDiskBytes: "10240mb" } },
+  });
   assert.deepEqual(
     asRecord(asRecord(renderedGateway)?.gateway)?.auth,
     {
@@ -676,8 +699,7 @@ export async function runProvisioningApiCase(
     `agent_revision:${replacement.data.id}:reconcile`,
   );
   restoreReconciliation();
-  // ConfigMap creation precedes PVC verification. Only a successful real
-  // reconciliation proves this replacement accepted the retained claim.
+  // Observe claim reconciliation as well as the earlier preflight for the snapshot.
   assert.ok(
     claimReconciliations > previousReconciliations,
     "the replacement must reuse the Gateway state claim",
@@ -795,7 +817,12 @@ export async function runProvisioningApiCase(
     "ReadWriteOnce",
     "10Gi",
   );
-  const sizePreparation = observePreparationFailures(context, driver, mismatched.data.id);
+  const sizePreparation = observePreparationFailures(
+    context,
+    driver,
+    mismatched.data.id,
+    placement,
+  );
   const sizeDeployment = await fixture.requestChecked(
     AgentRevisionResponse,
     202,
@@ -813,6 +840,11 @@ export async function runProvisioningApiCase(
   assert.deepEqual(
     new Set(sizePreparation.failures),
     new Set([`Refusing invalid PersistentVolumeClaim ${mismatchedClaimName}.`]),
+  );
+  assert.deepEqual(
+    sizePreparation.snapshotChecks,
+    new Set([true]),
+    "each refused preparation must leave the Gateway ConfigMap absent before cleanup",
   );
   const rejectedSizeClaim = await readResource(
     Claim,

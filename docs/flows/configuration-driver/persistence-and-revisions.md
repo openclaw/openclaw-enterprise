@@ -164,9 +164,7 @@ its value, before an Agent revision exists. Kubernetes and Docker Compute also r
 listeners that routed traffic cannot reach, which the local readiness check would
 pass: a `gateway.bind` other than `auto`, `lan` or `custom`, `custom` unless
 `customBindHost` is `0.0.0.0`, and any `gateway.tailscale.mode` but `off`.
-Kubernetes renders `lan` for an omitted or `auto` bind; an Agent revision prepared before
-that keeps its immutable gateway document, and maintenance accepts exactly that
-earlier rendering, until the Agent is deployed again. Every Compute Driver refuses native TLS and
+Kubernetes renders `lan` for an omitted or `auto` bind. Every Compute Driver refuses native TLS and
 a Codex approval policy outside `never`, `on-request` and `on-failure` this way;
 Kubernetes also refuses a `gateway.auth.password` other than the
 `OPENCLAW_GATEWAY_PASSWORD` reference. The selected PluginDriver's
@@ -186,6 +184,10 @@ Backend locators and value bytes are not stored in the Agent revision. Subsequen
 Configuration edits increment its generation but affect only later explicit
 deployments; historical Agent revisions and their admitted snapshots remain unchanged.
 
+During revision admission, Kubernetes Compute checks the rendered Gateway
+snapshot against the
+[1 MiB limit](../../reference/drivers/compute-admission.md#revision-admission)
+before OCC saves the revision.
 OCC saves the selected Driver's optional `snapshotRuntimeInputs` result in
 `compute.runtimeInputs`. For locally managed dedicated Codex without protected
 egress, Kubernetes uses the admitted Gateway and Agent images during preparation
@@ -200,14 +202,20 @@ attributable sanitized admission event and hands the Agent revision to
 Compute-owned reconciliation without resolving credential bytes or starting a
 gateway during HTTP admission. During revision preparation, a development worker
 can create or reuse exactly one gateway for the owning Agent.
-When Kubernetes Compute owns that gateway, it creates a distinct immutable,
-Agent-owned ConfigMap from the admitted configuration and mounts it
-read-only at `OPENCLAW_CONFIG_PATH=/etc/openclaw/openclaw.json`. The gateway
-wrapper (`GATEWAY_RUNTIME_ENTRYPOINT` in `kubernetes/runtime-entrypoints.ts`)
-starts OpenClaw with `OPENCLAW_CONFIG_READONLY=1` whenever that file's directory
-is not writable, so OpenClaw skips its last-known-good backup. It never mounts
-the mutable Configuration Driver ConfigMap; each changed admitted generation
-selects a new immutable snapshot and rolls the stable Agent gateway.
+Kubernetes Compute creates one distinct immutable, Agent-owned Gateway ConfigMap
+per revision from its admitted configuration. It reuses recognized earlier renderings
+and rechecks the size limit before creation. With `runtime`, it checks any
+retained Gateway claim before writing a derived
+[`session.maintenance.maxDiskBytes`](../../reference/drivers/kubernetes-compute/configuration.md#gateway-session-retention).
+Recreating a snapshot takes effect on Pod replacement.
+
+The Pod mounts the Agent-owned snapshot read-only. Gateways read
+`/etc/openclaw/openclaw.json` or a
+[writable copy](../../reference/drivers/kubernetes-compute/managed-native-configuration.md).
+For a read-only directory, `GATEWAY_RUNTIME_ENTRYPOINT` in
+`kubernetes/runtime-entrypoints.ts` sets `OPENCLAW_CONFIG_READONLY=1` to skip
+last-known-good backups. Each changed admitted generation rolls the Gateway
+with a new snapshot. The mutable Configuration Driver ConfigMap stays unmounted.
 
 During embedded repair or activation, Compute can update the gateway Deployment
 template. It can remove the predecessor revision's gateway ConfigMap only after

@@ -16,6 +16,7 @@ import {
   jsonRecord,
 } from "./repository-runtime-material-fixture.ts";
 import { preparedNativeDocument } from "./repository-runtime-material-observations.ts";
+import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 
 function isArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
@@ -54,6 +55,9 @@ test("Dedicated repository custody and networking belong only to Codex", async (
   const { models } = codexProvider;
   assert.ok(isArray(models));
   jsonRecord(models[0]).id = "openai-compatible/gpt-5";
+  expectedGatewayConfiguration.session = {
+    maintenance: { maxDiskBytes: "5120mb" },
+  };
   expectedGatewayConfiguration.skills = {
     load: { extraDirs: ["/usr/local/lib/oce/skills/github-repository-rest"] },
   };
@@ -127,10 +131,12 @@ async function preparedIngressFixture({
   hostname,
   servicePort = 443,
   targetPort = 8443,
+  auditCaBundle,
 }: {
   hostname?: string;
   servicePort?: number;
   targetPort?: number;
+  auditCaBundle?: string;
 } = {}) {
   const worker = {
     "app.kubernetes.io/name": "openclaw-enterprise",
@@ -140,6 +146,7 @@ async function preparedIngressFixture({
   const f = await fixture("dedicated", undefined, {
     preparedRepositoryIngress: true,
     repositoryPodLabels: worker,
+    ...(auditCaBundle === undefined ? {} : { auditCaBundle }),
   });
   const name = "openclaw-enterprise-prepared-repository-ingress";
   const metadata = { name, namespace: "credentials", uid: "policy-uid", resourceVersion: "1" };
@@ -265,36 +272,59 @@ test("prepared Git leaves out the gh api publication skill", async () => {
   assert.equal(gateway.skills, undefined);
 });
 
-test("prepared Git keeps reconciling a revision the previous worker prepared with the gh api skill", async () => {
-  // The previous worker rendered the skill into this immutable ConfigMap.
-  const previous = await fixture("dedicated");
-  await previous.driver.prepareRevision(previous.revision, previous.context([runtimeBinding()]));
-  const retained = [...previous.objects.values()].filter(
-    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
-  );
-  assert.equal(retained.length, 1);
-  const { f, prepare } = await preparedIngressFixture({
-    hostname: "git.credentials.svc.cluster.local",
-  });
-  for (const object of retained) {
-    f.save(structuredClone(object));
+test("prepared Git keeps the exact earlier Gateway snapshot with the gh api skill", async (t) => {
+  for (const audited of [false, true]) {
+    await t.test(audited ? "with runtime audit" : "without runtime audit", async (t) => {
+      const options = audited ? { auditCaBundle: (await harnessTlsFixture(t)).caBundle } : {};
+      const previous = await fixture("dedicated", undefined, options);
+      await previous.driver.prepareRevision(
+        previous.revision,
+        previous.context([runtimeBinding()]),
+      );
+      const configMap = present(
+        [...previous.objects.values()].find(
+          (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+        ),
+      );
+      const { session, ...historical } = parseRecord(preparedNativeDocument(previous));
+      assert.match(JSON.stringify(historical.skills), /github-repository-rest/);
+      assert.deepEqual(session, { maintenance: { maxDiskBytes: "5120mb" } });
+      const { f, prepare } = await preparedIngressFixture({
+        ...options,
+        hostname: "git.credentials.svc.cluster.local",
+      });
+      const retain = (document: Record<string, unknown>) => {
+        const raw = JSON.stringify(document);
+        f.save({
+          ...structuredClone(configMap),
+          data: { ...configMap.data, "openclaw.json": raw },
+        });
+        return raw;
+      };
+      const refuse = async (document: Record<string, unknown>) => {
+        retain(document);
+        await assert.rejects(prepare(), /invalid immutable Kubernetes ConfigMap/);
+      };
+      // Prepared Git stopped adding this skill before either conversation
+      // access or the derived budget shipped.
+      if (audited) {
+        const audit = recordField(
+          recordField(recordField(historical, "plugins"), "entries"),
+          "oce-runtime-audit",
+        );
+        assert.equal(recordField(audit, "hooks").allowConversationAccess, true);
+        await refuse({ ...historical, session });
+        await refuse(historical);
+        delete audit.hooks;
+      }
+      await refuse({ ...historical, session });
+      const original = retain(historical);
+      await prepare();
+      assert.equal(preparedNativeDocument(f), original);
+
+      await refuse({ ...historical, logging: { level: "debug" } });
+    });
   }
-  const skill = preparedNativeDocument(f);
-  assert.match(skill, /github-repository-rest/);
-
-  // Maintenance prepares the same active revision again: the retained document stays.
-  await prepare();
-  assert.equal(preparedNativeDocument(f), skill);
-
-  // Any other difference from a rendering Compute can produce is still refused.
-  const document = parseRecord(skill);
-  document.logging = { level: "debug" };
-  const [configMap] = retained;
-  f.save({
-    ...structuredClone(present(configMap)),
-    data: { "openclaw.json": JSON.stringify(document) },
-  });
-  await assert.rejects(prepare(), /invalid immutable Kubernetes ConfigMap/);
 });
 
 test("prepared Git binds the session origin to the selected broker Service", async (t) => {

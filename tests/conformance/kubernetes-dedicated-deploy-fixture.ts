@@ -370,6 +370,23 @@ export function readyNativeHarnessPod(
   };
 }
 
+export function gatewayAuditTarget(caBundle: string) {
+  return {
+    endpoint:
+      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
+    caBundle,
+    peer: {
+      namespace: "enterprise",
+      port: "runtime-audit" as const,
+      podLabels: {
+        "app.kubernetes.io/name": "openclaw-enterprise",
+        "app.kubernetes.io/instance": "fixture",
+        "app.kubernetes.io/component": "api",
+      },
+    },
+  };
+}
+
 export function createDedicatedDeployEnrollmentFixture(clock?: FixtureClock) {
   const state: DedicatedDeployEnrollmentState = {
     setupCalls: 0,

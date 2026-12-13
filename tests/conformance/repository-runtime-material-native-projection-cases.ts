@@ -111,6 +111,7 @@ test("Kubernetes projects the repository client into native exec paths without c
   expected.models = {
     providers: { openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1" } },
   };
+  expected.session = { maintenance: { maxDiskBytes: "5120mb" } };
   recordField(recordField(expected, "tools"), "exec").pathPrepend = [
     shim,
     "/operator/bin",
@@ -144,6 +145,7 @@ test("Kubernetes supplies a native repository exec prefix when no tools configur
         models: {
           providers: { openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1" } },
         },
+        session: { maintenance: { maxDiskBytes: "5120mb" } },
         tools: { exec: { pathPrepend: ["/opt/oce/repository-credentials/bin"] } },
       });
       assert.deepEqual(f.revision.configuration, original);
@@ -168,6 +170,7 @@ test("Kubernetes preserves native exec settings without repository bindings", as
         models: {
           providers: { openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1" } },
         },
+        session: { maintenance: { maxDiskBytes: "5120mb" } },
       });
       assert.equal(JSON.stringify(f.revision.configuration), document);
     });
@@ -178,40 +181,32 @@ test("Kubernetes rejects malformed repository exec configuration before any API 
   const rosterRefusal =
     "The OpenClaw Gateway rejects agents.list: remove it and configure each Agent under agents.entries, keyed by its Agent ID.";
   const malformed: Array<[string, OpenClawConfigurationDocument, string]> = [
-    ["tools null", { tools: null }, "Repository credentials require tools to be an object."],
-    ["tools array", { tools: [] }, "Repository credentials require tools to be an object."],
+    ["tools null", { tools: null }, "Configuration setting tools must be an object."],
+    ["tools array", { tools: [] }, "Configuration setting tools must be an object."],
     [
       "exec string",
       { tools: { exec: "full" } },
-      "Repository credentials require tools.exec to be an object.",
+      "Configuration setting tools.exec must be an object.",
     ],
-    [
-      "exec null",
-      { tools: { exec: null } },
-      "Repository credentials require tools.exec to be an object.",
-    ],
-    [
-      "exec array",
-      { tools: { exec: [] } },
-      "Repository credentials require tools.exec to be an object.",
-    ],
+    ["exec null", { tools: { exec: null } }, "Configuration setting tools.exec must be an object."],
+    ["exec array", { tools: { exec: [] } }, "Configuration setting tools.exec must be an object."],
     [
       "prefix scalar",
       { tools: { exec: { pathPrepend: "/operator/bin" } } },
-      "Repository credentials require tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting tools.exec.pathPrepend must be an array of strings.",
     ],
     [
       "prefix null",
       { tools: { exec: { pathPrepend: null } } },
-      "Repository credentials require tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting tools.exec.pathPrepend must be an array of strings.",
     ],
     [
       "prefix nonstring",
       { tools: { exec: { pathPrepend: ["/operator/bin", 1] } } },
-      "Repository credentials require tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting tools.exec.pathPrepend must be an array of strings.",
     ],
-    ["agents null", { agents: null }, "Repository credentials require agents to be an object."],
-    ["agents array", { agents: [] }, "Repository credentials require agents to be an object."],
+    ["agents null", { agents: null }, "Configuration setting agents must be an object."],
+    ["agents array", { agents: [] }, "Configuration setting agents must be an object."],
     // The projection leaves agents.list to the roster refusal: the Gateway rejects every list.
     ["agent list object", { agents: { list: {} } }, rosterRefusal],
     ["agent list null", { agents: { list: null } }, rosterRefusal],
@@ -224,57 +219,57 @@ test("Kubernetes rejects malformed repository exec configuration before any API 
     [
       "agent entries null",
       { agents: { entries: null } },
-      "Repository credentials require agents.entries to be an object.",
+      "Configuration setting agents.entries must be an object.",
     ],
     [
       "agent entries array",
       { agents: { entries: [] } },
-      "Repository credentials require agents.entries to be an object.",
+      "Configuration setting agents.entries must be an object.",
     ],
     [
       "agent entry null",
       { agents: { entries: { main: null } } },
-      "Repository credentials require agents.entries entry to be an object.",
+      "Configuration setting agents.entries entry must be an object.",
     ],
     [
       "agent entry exec string",
       { agents: { entries: { main: { tools: { exec: "full" } } } } },
-      "Repository credentials require agents.entries entry.tools.exec to be an object.",
+      "Configuration setting agents.entries entry.tools.exec must be an object.",
     ],
     [
       "agent entry prefix nonstring",
       { agents: { entries: { main: { tools: { exec: { pathPrepend: [false] } } } } } },
-      "Repository credentials require agents.entries entry.tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting agents.entries entry.tools.exec.pathPrepend must be an array of strings.",
     ],
     [
       "agent entry array",
       { agents: { entries: { main: [] } } },
-      "Repository credentials require agents.entries entry to be an object.",
+      "Configuration setting agents.entries entry must be an object.",
     ],
     [
       "agent tools null",
       { agents: { entries: { main: { tools: null } } } },
-      "Repository credentials require agents.entries entry.tools to be an object.",
+      "Configuration setting agents.entries entry.tools must be an object.",
     ],
     [
       "agent tools array",
       { agents: { entries: { main: { tools: [] } } } },
-      "Repository credentials require agents.entries entry.tools to be an object.",
+      "Configuration setting agents.entries entry.tools must be an object.",
     ],
     [
       "agent exec null",
       { agents: { entries: { main: { tools: { exec: null } } } } },
-      "Repository credentials require agents.entries entry.tools.exec to be an object.",
+      "Configuration setting agents.entries entry.tools.exec must be an object.",
     ],
     [
       "agent exec array",
       { agents: { entries: { main: { tools: { exec: [] } } } } },
-      "Repository credentials require agents.entries entry.tools.exec to be an object.",
+      "Configuration setting agents.entries entry.tools.exec must be an object.",
     ],
     [
       "agent prefix scalar",
       { agents: { entries: { main: { tools: { exec: { pathPrepend: "/agent/bin" } } } } } },
-      "Repository credentials require agents.entries entry.tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting agents.entries entry.tools.exec.pathPrepend must be an array of strings.",
     ],
   ];
   for (const [name, configuration, message] of malformed) {

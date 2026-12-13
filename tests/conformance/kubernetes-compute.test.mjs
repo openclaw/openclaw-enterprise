@@ -106,6 +106,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   createDedicatedDeployEnrollmentFixture,
   createDedicatedDeployKubernetesFixture,
+  gatewayAuditTarget,
   nativeHarnessResource,
   nativeSandboxIdentity,
   nativeSandboxRevision,
@@ -298,6 +299,10 @@ import * as providerObservation from "./kubernetes-provider-observation-cases.ts
 import {
   checkCountedQuotaPrecision,
   checkGatewayAndHarnessStorage,
+  checkGatewaySessionDiskBudgetDerivation,
+  checkGatewaySessionDiskBudgetImmutableAdoption,
+  checkGatewaySessionDiskBudgetRetainedClaim,
+  checkGatewaySnapshotSize,
   checkGatewayStorageCapacity,
   checkGatewayStorageClassNames,
   checkGatewayStoragePlacement,
@@ -720,9 +725,12 @@ test("an audited Gateway keeps its exact immutable document from before conversa
   const entry = document.plugins.entries["oce-runtime-audit"];
   assert.equal(entry.hooks.allowConversationAccess, true);
 
-  // The previous renderer enabled the audit plugin without adding conversation access.
+  // This renderer predates both conversation access and the derived budget.
   // Re-preparing the same revision must keep those bytes and the narrower access.
   delete entry.hooks;
+  const budget = document.session;
+  assert.deepEqual(budget, { maintenance: { maxDiskBytes: "5120mb" } });
+  delete document.session;
   const prior = {
     ...current,
     data: { ...current.data, "openclaw.json": JSON.stringify(document) },
@@ -732,6 +740,9 @@ test("an audited Gateway keeps its exact immutable document from before conversa
   assert.deepEqual(gateway.read("ConfigMap", name).data, prior.data);
 
   for (const change of [
+    (value) => {
+      value.session = budget;
+    },
     (value) => {
       delete value.plugins.entries["oce-runtime-audit"];
     },
@@ -1662,23 +1673,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
     );
   }
 });
-
-function gatewayAuditTarget(caBundle) {
-  return {
-    endpoint:
-      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
-    caBundle,
-    peer: {
-      namespace: "enterprise",
-      port: "runtime-audit",
-      podLabels: {
-        "app.kubernetes.io/name": "openclaw-enterprise",
-        "app.kubernetes.io/instance": "fixture",
-        "app.kubernetes.io/component": "api",
-      },
-    },
-  };
-}
 
 test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
   const recorded = [];
@@ -5426,13 +5420,14 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
     },
   );
   const endpoint = "https://models.example.test/api/v1";
-  for (const [bind, modelEndpoint, cluster] of [
+  for (const [bind, modelEndpoint, cluster, explicitBudget] of [
     [undefined, undefined],
     ["auto", undefined],
     ["lan", undefined],
     [undefined, endpoint],
     ["auto", endpoint],
     ["lan", endpoint],
+    ["lan", endpoint, undefined, "5120mb"],
     [undefined, undefined, executionCluster],
     [undefined, endpoint, executionCluster],
   ]) {
@@ -5459,6 +5454,9 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
       driver.executionApiClients = driver.apiClients;
     }
     revision.configuration = structuredClone(revision.configuration);
+    if (explicitBudget !== undefined) {
+      revision.configuration.session = { maintenance: { maxDiskBytes: explicitBudget } };
+    }
     if (bind !== undefined) {
       revision.configuration.gateway.bind = bind;
     }
@@ -5475,11 +5473,14 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
       assert.equal(rendered.agents.defaults.model, "codex/openai-compatible/gpt-5");
       assert.equal(revision.configuration.agents.defaults.model, "codex/gpt-5");
     }
-    // Earlier controllers wrote an omitted or auto bind as submitted; that rendering differed
-    // from the current one only in this key. Kubernetes refuses edits to an immutable
+    // Earlier controllers wrote an omitted or auto bind as submitted and predated the derived
+    // session.maintenance.maxDiskBytes default. Kubernetes refuses edits to an immutable
     // ConfigMap, so re-preparing a revision prepared then (as maintenance and recovery do)
     // must keep that document instead of failing.
     const earlier = structuredClone(rendered);
+    if (explicitBudget === undefined) {
+      delete earlier.session;
+    }
     if (bind === "auto") {
       earlier.gateway.bind = bind;
     } else {
@@ -5492,7 +5493,7 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
     objects.set(documentKey, structuredClone(kept));
     const writes = records.length;
     if (bind === "lan") {
-      // An explicit lan bind always rendered lan: nothing earlier to keep.
+      // An explicit lan bind always rendered lan: nothing pre-996 to keep with omitted bind.
       await assert.rejects(
         driver.prepareRevision(revision, context),
         /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
@@ -5500,6 +5501,21 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
     } else {
       assert.equal((await driver.prepareRevision(revision, context)).ready, true);
       assert.deepEqual(objects.get(documentKey).data, kept.data, "the earlier document stays");
+      // The never-rendered combination (derived session budget present with pre-996 bind) is refused.
+      const impossible = structuredClone(rendered);
+      if (bind === "auto") {
+        impossible.gateway.bind = bind;
+      } else {
+        delete impossible.gateway.bind;
+      }
+      objects.set(documentKey, {
+        ...structuredClone(current),
+        data: { ...current.data, "openclaw.json": JSON.stringify(impossible) },
+      });
+      await assert.rejects(
+        driver.prepareRevision(revision, context),
+        /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+      );
     }
     assert.equal(
       records.slice(writes).some(({ kind }) => kind === "ConfigMap"),
@@ -5528,6 +5544,23 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
       for (const base of bind === "lan" ? [rendered] : [rendered, earlier]) {
         const beforeRouting = structuredClone(base);
         delete beforeRouting.models.providers.codex.nativeCodexRouting;
+        if (base === rendered) {
+          // The same value was possible before native routing only when explicitly set.
+          const invalid = structuredClone(beforeRouting);
+          if (explicitBudget === undefined) {
+            delete beforeRouting.session;
+          } else {
+            delete invalid.session;
+          }
+          objects.set(documentKey, {
+            ...structuredClone(current),
+            data: { ...current.data, "openclaw.json": JSON.stringify(invalid) },
+          });
+          await assert.rejects(
+            driver.prepareRevision(revision, context),
+            /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+          );
+        }
         const keptRouting = {
           ...structuredClone(current),
           data: { ...current.data, "openclaw.json": JSON.stringify(beforeRouting) },
@@ -8138,6 +8171,26 @@ test(
 );
 
 test(
+  "Kubernetes derives session.maintenance.maxDiskBytes from Gateway storage capacity when omitted",
+  checkGatewaySessionDiskBudgetDerivation,
+);
+
+test(
+  "Gateway storage drift preserves retained snapshots and blocks writes against mismatched claims",
+  checkGatewaySessionDiskBudgetRetainedClaim,
+);
+
+test(
+  "Gateway snapshot admission and creation count rendered UTF-8 bytes and the execution CA together",
+  checkGatewaySnapshotSize,
+);
+
+test(
+  "Kubernetes keeps pre-budget immutable Gateway ConfigMaps and rejects altered or impossible combinations",
+  checkGatewaySessionDiskBudgetImmutableAdoption,
+);
+
+test(
   "Gateway and Harness storage are separate and preserve ephemeral Codex credentials",
   checkGatewayAndHarnessStorage,
 );
@@ -9570,6 +9623,23 @@ test("channel callbacks use only the active revision and withdraw when the domai
   driver.options.gatewayRouting = { ...gatewayRouting, public: { domains } };
   await driver.activateRevision(active, context);
   assert.ok(get("HTTPRoute"));
+});
+
+test("Strands Box admission rejects malformed skills even without repository bindings", async () => {
+  const { staged, fixture } = await stagedStockFixture();
+  const { revision } = staged;
+  assert.equal(revision.repositoryCredentials, undefined);
+  assert.throws(
+    () =>
+      fixture.driver.admitRevision({
+        ...revision,
+        configuration: { ...revision.configuration, skills: [] },
+      }),
+    {
+      name: "ConfigurationHarnessError",
+      message: "Configuration setting skills must be an object.",
+    },
+  );
 });
 
 test("managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps", async () => {

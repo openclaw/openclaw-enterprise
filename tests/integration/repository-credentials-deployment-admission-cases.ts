@@ -699,6 +699,66 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     );
   });
 
+  test("Deploy refuses malformed Gateway settings before saving a repository revision", async (t) => {
+    for (const { harness, executionMode, values, message } of [
+      {
+        harness: "openclaw",
+        executionMode: "embedded",
+        values: { tools: { exec: { pathPrepend: "/operator/bin" } } },
+        message: "Configuration setting tools.exec.pathPrepend must be an array of strings.",
+      },
+      {
+        harness: "codex",
+        executionMode: "dedicated",
+        values: { skills: { load: { extraDirs: "/operator/skills" } } },
+        message: "Configuration setting skills.load.extraDirs must be an array of strings.",
+      },
+      {
+        harness: "codex",
+        executionMode: "dedicated",
+        values: { skills: [] },
+        message: "Configuration setting skills must be an object.",
+      },
+    ] as const) {
+      await t.test(message, async (t) => {
+        const f = await fixture(t, { harness });
+        const agent = await f.createAgent({
+          executionMode,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
+        });
+        await f.prepareDeployment(agent);
+        const path = `${f.collection}/${agent.id}`;
+        // Configuration save does not know which tools and skills deployment will add.
+        checkedEnvelope(
+          await f.request(
+            "PATCH",
+            `/namespaces/${f.namespace.id}/configurations/${f.configuration.id}`,
+            {
+              values: { ...f.configuration.values, ...values },
+            },
+          ),
+          ConfigurationResponse,
+          200,
+        );
+        const pending = f.state.pendingOperations();
+        const { error } = checkedEnvelope(
+          await f.request("POST", `${path}/deploy`, { development: true }),
+          ErrorResponse,
+          400,
+        );
+        assert.equal(error.code, "INVALID_REQUEST");
+        assert.equal(error.message, message);
+        assert.deepEqual(f.state.pendingOperations(), pending);
+        const { data } = checkedEnvelope(
+          await f.request("GET", `${path}/revisions`),
+          AgentRevisionListResponse,
+          200,
+        );
+        assert.deepEqual(data, []);
+      });
+    }
+  });
+
   test("Kubernetes admission supports dedicated Codex repositories for every profile", async (t) => {
     for (const profile of ["git-read", "git-write", "git-full"]) {
       await t.test(profile, async (t) => {
