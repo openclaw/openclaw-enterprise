@@ -147,7 +147,7 @@ An appointed account can have other grants through configured Groups.
   [issue service keys](../../reference/authentication/service-api-keys.md#issuance)
   for principals whose grants it already holds.
 - With only that binding, its Namespace list is empty. It cannot create or read Namespaces, create
-  Secrets, credential sources or Agents, start a device login, read the
+  Credential Sources or Agents, start a device login, read the
   deployment inventory, or change Namespace IAM. Each refusal is a `403`
   audited as an authorization denial. For a refused create, review the required
   permission with whoever manages IAM.
@@ -264,26 +264,26 @@ Finally, disable the person at their identity provider as well.
 
 Exact Namespace bindings cannot grant collection-level `create`. For a person
 who will run an existing Agent, have someone with the required create
-permissions prepare the Agent, Configuration, and Secrets. To let the person
+permissions prepare the Agent, Configuration, and Credential Sources. To let the person
 edit, deploy, stop, and inspect it, keep the Namespace `read` binding from
 [Add a person](#add-a-person), create one Role with all of these permissions,
 and bind it to each target:
 
-| Target                                    | Permissions                                                  |
-| ----------------------------------------- | ------------------------------------------------------------ |
-| The Agent                                 | `read`, `update`, `deploy`, `operate`, `read_logs`, `delete` |
-| Its Configuration                         | `read`, `update`                                             |
-| Each Secret or credential source it binds | `read`, `operate`                                            |
-| Each Preset the Configuration uses        | `read`                                                       |
-| Each AgentRevision                        | `read`                                                       |
-| Its SandboxPolicy                         | `read`                                                       |
+| Target                             | Permissions                                                  |
+| ---------------------------------- | ------------------------------------------------------------ |
+| The Agent                          | `read`, `update`, `deploy`, `operate`, `read_logs`, `delete` |
+| Its Configuration                  | `read`, `update`                                             |
+| Each Source it binds               | `read`, `operate`                                            |
+| Each Preset the Configuration uses | `read`                                                       |
+| Each AgentRevision                 | `read`                                                       |
+| Its SandboxPolicy                  | `read`                                                       |
 
 A binding applies only the Role's permissions for its target's kind. Deploying
-needs `operate` on each Secret and credential source the Agent binds, also for a
+needs `operate` on each Source the Agent binds, also for a
 person without `update`. Omit `delete` if this Role should not permit Agent
 removal. Bind each new Agent revision after it is deployed, or the person cannot
 see its status; see
-[Agent revisions](agent-revisions.md). Secret reads return metadata, never values.
+[Agent revisions](agent-revisions.md). Source reads return metadata.
 The SandboxPolicy ID is `sbp_` followed by the UUID part of the Agent ID.
 `occ agent policy get` and `occ agent policy recommendations` need its `read`.
 
@@ -292,9 +292,9 @@ The console has no form for these grants. **Share Agent** on the Agent's
 of the Agent, not this set, so use the CLI or HTTP API as in
 [Add a person](#add-a-person).
 
-These exact-resource grants do not let the person create Agents, Secrets, or
+These exact-resource grants do not let the person create Agents, Sources, or
 Configurations. Separate configured Group or Owner bindings may grant create.
-Codex device login on the Agent needs Agent `update` and `read`, plus Secret and
+Codex device login on the Agent needs Agent `update` and `read`, plus
 credential-source `create` in the Namespace, which exact-resource grants cannot
 give. See
 [Use a personal Codex login](../deploy/credential-lifecycle.md#use-a-personal-codex-login).
@@ -303,36 +303,29 @@ To message the Agent, the person can use a configured channel or
 Native administration requires `administer`. Password and OIDC sessions support
 native access; Google sessions do not.
 
-## Let an Agent use a Secret
+<a id="let-an-agent-use-a-secret"></a>
 
-Besides the person who deploys it, the Agent's own ServicePrincipal needs
-`operate` on each Secret and credential source the Agent binds; without it, OCC
-refuses the deployment. When a person who can operate those Secrets deploys,
-OCC
-[writes these grants](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
-Otherwise, only an Installation administrator can give the Agent this grant:
-bind a Role that holds only Secret `operate` to the Agent's ServicePrincipal,
-once for each exact Secret.
+## Let an Agent use a Source
 
-When the console creates an Agent, it binds the Role
-`role_<namespace-id>_agent_secret_operate`, named `Agent Secret operate`, and
-creates that Role on first use. Later console grants reuse any Namespace Role
-that holds exactly Secret `operate`. Do the same with an administrator key file
-and `OCC_NAMESPACE` set:
+The deployer and the Agent's ServicePrincipal each need `operate` on every
+bound Credential Source. With managed transactional Native IAM, OCC can
+[grant the Agent access at deployment](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
+Otherwise, grant access in the selected IAM policy before deployment.
 
-```bash
-AGENT_SP="$(occ agent get '<agent-id>' -o json | jq -r .servicePrincipalId)"
-ROLE_ID="$(occ iam role list -o json | jq -r 'map(select(.permissions == [{"action":"operate","resourceKind":"secret"}]))[0].id // empty')"
+To create the binding, you need Installation `administer` and `read` on the
+Namespace and the exact Source. Reuse a Role that grants only Source `operate`.
+Set `AGENT_SP` to the Agent's ServicePrincipal ID.
+
+```sh
+ROLE_ID="$(occ iam role list -o json | jq -r 'map(select(.permissions == [{"action":"operate","resourceKind":"credential_source"}]))[0].id // empty')"
 if [ -z "$ROLE_ID" ]; then
-  echo '{"name":"Agent Secret operate","permissions":[{"action":"operate","resourceKind":"secret"}]}' > role.json
+  echo '{"name":"Agent Source operate","permissions":[{"action":"operate","resourceKind":"credential_source"}]}' > role.json
   ROLE_ID="$(occ iam role create --file role.json -o json | jq -r .id)"
 fi
-jq -n --arg p "$AGENT_SP" --arg r "$ROLE_ID" --arg s '<secret-id>' \
-  '{subjectKind:"identity",subjectId:$p,roleId:$r,resourceKind:"secret",resourceId:$s}' > binding.json
+jq -n --arg p "$AGENT_SP" --arg r "$ROLE_ID" --arg s '<source-id>' \
+  '{subjectKind:"identity",subjectId:$p,roleId:$r,resourceKind:"credential_source",resourceId:$s}' > binding.json
 occ iam access-binding create --file binding.json
 ```
 
-Repeat the last two commands for each Secret. Creating the binding also needs
-`read` on that exact Secret. For a credential source, use `credential_source` in
-the Role and the binding. `occ iam access-binding list` shows the Agent's
-grants: their `SUBJECT` is `$AGENT_SP`.
+Repeat the last two commands for each Source. Run `occ iam access-binding list`
+and check the grants with `SUBJECT` equal to `$AGENT_SP`.

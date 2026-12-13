@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
@@ -8,11 +8,12 @@ author: stevenlee-oai
 
 **RFC-20261126-credential-source-consolidation** · Created 2026-11-26 · Depends on [Gateway startup credentials](20261125-gateway-startup-credentials.md).
 
-The [implementation plan](../plans/20261126-credential-source-consolidation.md)
-tracks Gateway delivery, [Channel proxy accounts](#per-agent-channel-proxy-accounts),
-[Embedded delivery](#embedded-openclaw-delivery), remaining callers and public Secret retirement.
-The [storage amendment](20261203-secret-driver-storage.md) updates the Secret
-Driver proposal below.
+The [implementation plan](../plans/20261126-credential-source-consolidation.md#public-secret-retirement)
+records the removal of public Namespace Secrets and the remaining runtime checks.
+The [storage amendment](20261203-secret-driver-storage.md) changes the Driver
+interface proposed below. When Agent code can read the credential, the deployer must select
+[development mode](../../docs/reference/agents/deployment.md#development-mode)
+for that deployment.
 
 ## Decision
 

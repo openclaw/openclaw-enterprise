@@ -5,6 +5,7 @@ import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers
 import type { ControllerApp } from "../../apps/controller/src/index.ts";
 import {
   ConfigurationResponse,
+  CredentialSourceResponse,
   ErrorResponse,
   JsonValue,
   type ComputeDriver,
@@ -15,7 +16,8 @@ import {
   type OpenClawConfigurationDocument,
   type Principal,
 } from "../../packages/contracts/src/index.ts";
-import type { OpenClawController } from "../../packages/occ/src/index.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import type { OpenClawController, PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
@@ -39,6 +41,7 @@ interface ConfigurationSizeAdmissionFixtures {
     computeDriver: ComputeDriver;
   }): Promise<{
     app: ControllerApp;
+    platformState: PlatformStateStore;
     principal: Principal;
     controller: OpenClawController | undefined;
     namespace: NamespaceWire;
@@ -149,11 +152,21 @@ export function registerConfigurationSizeAdmissionCases({
     await controller.transact((state) =>
       state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
     );
-    const harnessSecret = await controller.createSecret(context.principal.id, {
-      namespaceId: namespace.id,
-      name: "oversized-agent-key",
-      value: "synthetic-configuration-key",
-    });
+    await ensureStaticTokenService(controller, context.platformState);
+    const enrollment = await request(
+      context.app,
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      {
+        body: {
+          name: "oversized-agent-key",
+          type: "static",
+          secret: "synthetic-configuration-key",
+        },
+      },
+    );
+    assert.equal(enrollment.status, 201);
+    assert.ok(Check(CredentialSourceResponse, enrollment.body));
     // Called directly: the provision route's request body limit refuses a 1 MiB document first.
     await assert.rejects(
       controller.provisionAgent(context.principal.id, {
@@ -162,7 +175,7 @@ export function registerConfigurationSizeAdmissionCases({
         name: "Oversized",
         executionMode: "dedicated",
         configuration: { kind: "agent", values: over },
-        harnessAuth: { method: "api_key", source: harnessSecret.ref },
+        harnessAuth: { method: "credential_source", sourceId: enrollment.body.data.id },
       }),
       { name: "ConfigurationSizeError", message: sizeRefusal },
     );

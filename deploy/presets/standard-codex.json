@@ -9,10 +9,6 @@
       "model": {
         "type": "string",
         "description": "Codex model ID without the codex/ prefix"
-      },
-      "modelSecret": {
-        "type": "password",
-        "description": "Model API key; stored as a Secret when you create the Agent"
       }
     },
     "agent": {
@@ -20,8 +16,7 @@
       "executionMode": "dedicated",
       "backendId": null,
       "harnessAuth": {
-        "method": "api_key",
-        "secret": "{{ vars.modelSecret }}"
+        "method": "api_key"
       },
       "plugins": {}
     },
@@ -88,7 +83,9 @@
           }
         },
         "plugins": {
-          "allow": ["codex"],
+          "allow": [
+            "codex"
+          ],
           "entries": {
             "codex": {
               "enabled": true,

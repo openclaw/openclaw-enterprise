@@ -7,11 +7,11 @@ The controller loads the catalog shipped in the Google plugin release. A command
 Run on Linux amd64 with Go, Python 3 and the pinned gog executable and source tree. The command verifies the executable against the OCE release and checks the source digest before inspecting the upstream Go module. Go must have network access on the first run or a populated module cache and the appropriate toolchain.
 
 ```sh
-python3 scripts/google-operation-map/generate.py /path/to/gogcli-0.46.0 /path/to/gog
-python3 scripts/google-operation-map/generate.py --check /path/to/gogcli-0.46.0 /path/to/gog
+python3 scripts/google-operation-map/generate.py /path/to/gogcli-0.48.3 /path/to/gog
+python3 scripts/google-operation-map/generate.py --check /path/to/gogcli-0.48.3 /path/to/gog
 ```
 
-The first command writes the catalog and its SHA-256 into the release. The second regenerates it and compares the output with both checked-in files. A gog upgrade requires reviewing the source and binary pins, changes to the hand-coded request cases, and the resulting catalog diff. [Upstream source](https://github.com/openclaw/gogcli/tree/e0e3cb9c80eb4f1fb8051766e52841b8cd7ab965) · [Google SDK Discovery definitions](https://github.com/googleapis/google-api-go-client/tree/0d9c67e59dc9291c6047cea77122907594b10994)
+The first command writes the catalog and its SHA-256 into the release. The second regenerates it and compares the output with both checked-in files. A gog upgrade requires reviewing the source and binary pins, changes to the hand-coded request cases, and the resulting catalog diff. [Upstream source](https://github.com/openclaw/gogcli/tree/20776018fcc217daa419ea515125b4bb2ace81c8) · [Google SDK Discovery definitions](https://github.com/googleapis/google-api-go-client/tree/02c388d20cd4c8f3b07f7430d13ba1850a24daa9)
 
 ## Catalog coverage
 

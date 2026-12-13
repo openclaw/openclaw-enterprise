@@ -277,12 +277,12 @@ export function createAgentDetailPolicyScenarios({
             ? {
                 policyCeiling: [],
                 description:
-                  "An Agent can propose repository access within the Namespace limits before its first deployment.",
+                  "This story simulates creating a legacy repository policy. In an installation, configure new grants in the Agent draft.",
                 steps: [
                   "Open Manage rules and choose Add access for each repository. Check that application defaults to Read-only and tooling to Contributor, then save.",
                   "Reopen Manage rules, change example/tooling to Read-only, and refresh. Check that Read-only is still selected, then save.",
                   "Set example/application to No access and save. The story rejects the partial list. Check that the choice stays selected, then discard the repository changes.",
-                  "Reload the story from its initial state and choose Deny all repositories. Confirm the empty policy remains distinct from legacy access.",
+                  "Reload the story from its initial state and choose Set an empty repository policy. Confirm the empty policy remains distinct from legacy access.",
                 ],
               }
             : {}),
@@ -302,7 +302,7 @@ export function createAgentDetailPolicyScenarios({
                 steps: [
                   "Check that the active policy is unavailable and the saved grants are readable.",
                   "Open Manage rules and choose Withdraw saved repository grants.",
-                  "Check the compatible controller and Worker guidance, then save the deny-all policy.",
+                  "Check the compatible controller and Worker guidance, then save the empty policy.",
                 ],
               }
             : {}),
@@ -311,9 +311,9 @@ export function createAgentDetailPolicyScenarios({
                 description:
                   "A stopped Agent with no saved Git access still has a legacy repository grant.",
                 steps: [
-                  "Open Manage rules, choose Withdraw saved repository grants, then choose Save deny-all policy.",
-                  "Open Manage rules again and check that the policy denies all repositories. Choose Reset legacy repository policy.",
-                  "Use Back to editing to cancel the review. Check that the deny-all policy is still saved.",
+                  "Open Manage rules, choose Withdraw saved repository grants, then choose Save empty policy.",
+                  "Open Manage rules again and check that the policy has no grants. Choose Reset legacy repository policy.",
+                  "Use Back to editing to cancel the review. Check that the empty policy is still saved.",
                   "Review the reset again, confirm with Reset policy, and check that the Console reports the reset.",
                 ],
                 gap: "Simulated UI proof only. The controller browser integration checks that the first save retains an empty list and the separate reset removes it.",
@@ -325,7 +325,7 @@ export function createAgentDetailPolicyScenarios({
                   "Open Manage rules. The protected execution notice is visible, adding and editing are disabled, and live application is unavailable.",
                   "Existing ordinary rules and repository grants were saved before protected execution applied. First choose Remove saved network rules, review the removal, and choose Save for later.",
                   "Reopen Manage rules. Choose Withdraw saved repository grants and check the confirmation. Back to editing preserves the saved grant.",
-                  "Review again and choose Save deny-all policy. Confirm the saved policy denies all repositories and the feedback describes the saved change. Check that no live application or deployment is offered.",
+                  "Review again and choose Save empty policy. Confirm the saved policy has no grants and the feedback describes the saved change. Check that no live application or deployment is offered.",
                 ],
               }
             : {}),

@@ -1,3 +1,4 @@
+import type { SandboxDeploymentNetworkGrant } from "../../sandbox-deployment-network.ts";
 import type { RepositoryNetworkPolicy } from "../../repository-network-policy.ts";
 import type {
   CredentialDeploymentTarget,
@@ -240,6 +241,8 @@ export type HarnessExecutionModeSupport =
   | { readonly supported: false; readonly reason?: string };
 
 export interface SandboxNetworkPolicyScope {
+  /** Verified integration grants; never ordinary Agent additions. Unsupported Drivers must refuse. */
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly repositoryCredentials?: boolean;
   /**
    * Staged plugin downloads use this executable. `ANY_EXECUTABLE` (`"/**"`) qualifies and keeps
@@ -258,6 +261,10 @@ export interface SandboxDriver extends Driver {
     readonly openclaw: Readonly<Record<HarnessExecutionMode, HarnessExecutionModeSupport>>;
   };
   readonly repositoryAccess?: SandboxRepositoryAccess;
+  /** A provider-owned Harness can receive plugin content inline in its workload files. */
+  readonly supportsInlinePluginFiles?: true;
+  /** Executables qualified for managed MCP credential injection, keyed by Harness ID. */
+  readonly managedMcpBinaries?: Readonly<Record<string, readonly string[]>>;
   /** Provider owns durable Harness storage and reports lifecycle through observeHarness. */
   readonly workspaceStorage?: "provider";
 

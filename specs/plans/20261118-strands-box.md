@@ -22,6 +22,14 @@ separately authorized replacement. Test expiry without renewal independently.
   when each Driver starts its POST. After dispatch, separately order initial material delivery
   and actual Box launch with admission of Stop or withdrawal. Test both orders for each event
   against the [held startup requirements](../rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send).
+- **Withdrawal (part of [AC-5, step 3](../rfcs/20261118-strands-box/index.md#ac-5)).**
+  [#8169](https://github.com/openclaw/openclaw-enterprise/pull/8169) can queue
+  [retirement](../../docs/flows/strands-box-companion.md#credential-failure-and-retirement)
+  when a pending withdrawal blocks first activation or a credential check fails permanently.
+  A healthy running revision still needs [Stop](../../docs/reference/credential-sources/withdrawal.md).
+  Verify the [retirement transaction](../rfcs/20261118-strands-box/strands-box-held-launch.md#driver-owned-retirement-and-retained-status)
+  on an installed Agent, including concurrent Git removal. Confirm the runtime is gone before
+  counting withdrawal as complete.
 - **Dedicated model, merged.** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
   and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) run stock Box `v0.3.3` with
   a dedicated revision Secret, no Git, and no migration. ARM64 qualification on `v0.3.3` remains

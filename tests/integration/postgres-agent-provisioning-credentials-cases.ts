@@ -16,12 +16,10 @@ import { waitFor } from "../helpers/wait-for.ts";
 import {
   claimProvisioningWork,
   createFixture,
-  createNamespaceSecret,
-  createProvisioningSecrets,
+  createModelSource,
   provisioningBody,
   provisioningError,
   provisioningRow,
-  secretRef,
 } from "./postgres-agent-provisioning-setup.ts";
 
 export function registerCredentialCases() {
@@ -32,19 +30,14 @@ export function registerCredentialCases() {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
       const actorId = await fixture.administratorPrincipalId();
-      const secret = await createNamespaceSecret(
-        fixture,
-        namespace.id,
-        "legacy-credential",
-        `Basic ${Buffer.from(`synthetic:${randomUUID()}`).toString("base64")}`,
-      );
-      const model = await createProvisioningSecrets(fixture, namespace.id);
+      const oldId = `sec_${randomUUID()}`;
+      const model = await createModelSource(fixture, namespace.id, "openai");
       for (const legacy of ["proxy", "configuration"]) {
         const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
-        const { requestId, ...plan } = provisioningBody(namespace.id, model);
+        const { requestId, ...plan } = provisioningBody(model);
         const obsolete =
           legacy === "proxy"
-            ? { networkProxy: { url: "https://proxy.example:8443", credentialSecretId: secret.id } }
+            ? { networkProxy: { url: "https://proxy.example:8443", credentialSecretId: oldId } }
             : {
                 configuration: {
                   ...plan.configuration,
@@ -52,7 +45,11 @@ export function registerCredentialCases() {
                     ...plan.configuration.values,
                     cron: { webhookToken: "${WEBHOOK_TOKEN}" },
                   },
-                  secretBindings: { WEBHOOK_TOKEN: { source: secretRef(namespace.id, secret.id) } },
+                  secretBindings: {
+                    WEBHOOK_TOKEN: {
+                      source: { kind: "secret", namespaceId: namespace.id, id: oldId },
+                    },
+                  },
                 },
               };
         // Reproduce the immutable plan shape saved by the old release. By upgrade time the
@@ -109,10 +106,7 @@ export function registerCredentialCases() {
       });
       const fixture = await createFixture(context, { configurationDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const body = provisioningBody(
-        namespace.id,
-        await createProvisioningSecrets(fixture, namespace.id),
-      );
+      const body = provisioningBody(await createModelSource(fixture, namespace.id));
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -122,7 +116,7 @@ export function registerCredentialCases() {
         },
       );
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-      const callsBeforeRevocation = structuredClone(fixture.secretDriver.calls);
+
       const runtimeCallsBeforeRevocation = structuredClone(fixture.computeDriver.calls);
       const externalOperations = (["createExact", "inspectExact"] as const).map((method) =>
         context.mock.method(configurationDriver, method),
@@ -183,11 +177,6 @@ export function registerCredentialCases() {
         },
       ]);
       assert.deepEqual(
-        fixture.secretDriver.calls,
-        callsBeforeRevocation,
-        "revoked initiating authority must not perform further Secret backend operations",
-      );
-      assert.deepEqual(
         fixture.computeDriver.calls,
         runtimeCallsBeforeRevocation,
         "revoked authority must not perform runtime operations",
@@ -203,14 +192,14 @@ export function registerCredentialCases() {
         agents: number;
         configurations: number;
         revisions: number;
-        secrets: number;
+        sources: number;
         source_grants: number;
       }>(
         `SELECT
        (SELECT count(*)::integer FROM occ.agents WHERE namespace_id = $1) AS agents,
        (SELECT count(*)::integer FROM occ.configurations WHERE namespace_id = $1) AS configurations,
        (SELECT count(*)::integer FROM occ.agent_revisions WHERE namespace_id = $1) AS revisions,
-       (SELECT count(*)::integer FROM occ.secrets WHERE namespace_id = $1) AS secrets,
+       (SELECT count(*)::integer FROM occ.credential_sources WHERE namespace_id = $1) AS sources,
        (SELECT count(*)::integer FROM occ.iam_access_bindings
          WHERE namespace_id = $1 AND resource_kind = 'credential_source') AS source_grants`,
         [namespace.id],
@@ -219,7 +208,7 @@ export function registerCredentialCases() {
         agents: 0,
         configurations: 0,
         revisions: 0,
-        secrets: 1,
+        sources: 1,
         source_grants: 0,
       });
     },
@@ -231,16 +220,16 @@ export function registerCredentialCases() {
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
       const provision = () =>
         fixture.request("POST", `/namespaces/${namespace.id}/agents/provision`, {
-          body: provisioningBody(namespace.id, secrets),
+          body: provisioningBody(sourceId),
         });
 
       // The caller keeps every action on every Namespace resource kind, inside this Namespace
       // only, and loses its Installation grants.
       const principalId = await fixture.revokeCurrentPrincipal();
-      const kinds = ["agent", "configuration", "secret", "service_account", "credential_source"];
+      const kinds = ["agent", "configuration", "service_account", "credential_source"];
       const actions = ["create", "read", "update", "delete", "deploy", "operate"];
       const policy = (
         [

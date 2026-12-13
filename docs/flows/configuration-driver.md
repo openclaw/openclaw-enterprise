@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
-updated: 2026-12-04
-last_updated_session: authoring-run/9575b5ce-92c6-4aa2-abd6-de71eaefd16e
+updated: 2026-12-05
+last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -229,6 +229,7 @@ its optional integration is skipped.
 
 ## Changelog
 
+- 2026-12-05 05:42: Record the model Source owner in the revision trace. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-04 17:06: Trace exact Source checks for Configuration bindings. (authoring-run/9575b5ce-92c6-4aa2-abd6-de71eaefd16e - 39442ded1cc6aeb0495730da99d50700e0c527f4)
 
 - 2026-12-04 09:29: Trace Channel validation through the selected TokenService. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 6b23b4d707aa0edaa953687c801e49700b2755f5)

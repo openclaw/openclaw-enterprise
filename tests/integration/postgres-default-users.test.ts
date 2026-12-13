@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -19,9 +20,13 @@ import {
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
+// All tests reopen the same Installation and its selected credential store.
+const store = createTestSecretDriver({ id: "default-users-store" });
 const OWNER_ROLE = "role_config_owner";
 const AGENT_CREATOR_ROLE = "role_config_agent_creator";
 const DEFAULT_USER_GROUP = "group_config_default-user";
@@ -47,8 +52,13 @@ async function defaultUsersApp(
   const accounts: { provision?: ProvisionAuthAccount } = {};
   const agentApp = await createPostgresAgentApp(t, {
     label,
+    secretDriver: store,
     authSecret: "default-users-postgres-auth-secret-minimum-32-chars",
-    controllerOptions: { ...controllerOptions, iamConfiguration: controllerIAMConfiguration(iam) },
+    controllerOptions: {
+      ...controllerOptions,
+      gatewayStartupSourceDelivery: (_, owner) => owner.implementation === "occ/token-service",
+      iamConfiguration: controllerIAMConfiguration(iam),
+    } satisfies ControllerOptions,
     appOptions: {
       ...appOptions,
       provisionAuthAccount: ((...args) =>
@@ -57,6 +67,7 @@ async function defaultUsersApp(
   });
   const { app, controller, inject, state } = agentApp;
   await controller.applyIAMConfiguration();
+  await ensureStaticTokenService(controller, state, store.id);
   const installationId = controller.installation.id;
   const humanAuthentication = new PostgresHumanAuthentication(
     state,
@@ -186,6 +197,10 @@ test(
       members.rows.map(({ principal_id }) => principal_id).sort(),
       [alice.principalId, bob.principalId].sort(),
     );
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const accountAudit = await pool.query(
       `SELECT details->'groupIds' AS group_ids FROM occ.audit_events
        WHERE action = 'openclaw.auth.accounts.create' AND details->>'principalId' = $1`,
@@ -211,21 +226,23 @@ test(
 
     // Alice completes the Agent workflow in default with no administrator action. Each create
     // binds her to the configured Owner Role on exactly that resource, and her deploy gives the
-    // Agent's ServicePrincipal operate on the Secret she can operate.
+    // Agent's ServicePrincipal operate on the Source she can operate.
     const configuration = await alice.request("POST", `${base}/configurations`, {
       kind: "agent",
       values: createHarnessConfiguration("openclaw", "gpt-4.1"),
     });
     assert.equal(configuration.status, 201);
-    const secret = await alice.request("POST", `${base}/secrets`, {
+    const source = await alice.request("POST", `${base}/credential-sources`, {
       name: `alice key ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
+      type: "static",
+      secret: `test-key-${randomUUID()}`,
     });
-    assert.equal(secret.status, 201);
+    assert.equal(source.status, 201);
     const agent = await alice.request("POST", `${base}/agents`, {
       name: `alice agent ${randomUUID()}`,
       configurationId: configuration.data.id,
-      harnessAuth: { method: "api_key", source: secret.data.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.data.id },
+      credentialSources: [{ sourceId: source.data.id }],
     });
     assert.equal(agent.status, 201);
     const owned = await pool.query(
@@ -236,8 +253,12 @@ test(
     assert.deepEqual(owned.rows, [
       { resource_kind: "agent", resource_id: agent.data.id },
       { resource_kind: "configuration", resource_id: configuration.data.id },
-      { resource_kind: "secret", resource_id: secret.data.ref.id },
+      { resource_kind: "credential_source", resource_id: source.data.id },
     ]);
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const ownerAudit = await pool.query(
       `SELECT resource_id FROM occ.audit_events
        WHERE action = 'openclaw.iam.access_bindings.create' AND actor_id = $1
@@ -246,19 +267,25 @@ test(
     );
     assert.equal(ownerAudit.rowCount, 3);
 
-    const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`);
+    const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`, {
+      development: true,
+    });
     assert.equal(deployed.status, 202);
     const grants = await pool.query(
       `SELECT 1 FROM occ.iam_access_bindings
-       WHERE identity_subject_id = $1 AND resource_kind = 'secret' AND resource_id = $2`,
-      [agent.data.servicePrincipalId, secret.data.ref.id],
+       WHERE identity_subject_id = $1 AND resource_kind = 'credential_source' AND resource_id = $2`,
+      [agent.data.servicePrincipalId, source.data.id],
     );
     assert.equal(grants.rowCount, 1);
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const grantAudit = await pool.query(
       `SELECT actor_id FROM occ.audit_events
        WHERE action = 'openclaw.iam.access_bindings.create' AND resource_id = $1
          AND details->>'reason' = 'agent_deploy'`,
-      [secret.data.ref.id],
+      [source.data.id],
     );
     assert.deepEqual(grantAudit.rows, [{ actor_id: alice.principalId }]);
 
@@ -269,7 +296,10 @@ test(
     assert.ok(!bobAgents.data.some(({ id }: { id: string }) => id === agent.data.id));
     assert.equal((await bob.request("GET", `${base}/agents/${agent.data.id}`)).status, 403);
     assert.equal((await bob.request("DELETE", `${base}/agents/${agent.data.id}`)).status, 403);
-    assert.equal((await bob.request("GET", `${base}/secrets/${secret.data.ref.id}`)).status, 403);
+    assert.equal(
+      (await bob.request("GET", `${base}/credential-sources/${source.data.id}`)).status,
+      403,
+    );
     assert.equal(
       (await bob.request("GET", `${base}/configurations/${configuration.data.id}`)).status,
       403,
@@ -277,7 +307,8 @@ test(
     const bobsAgent = await bob.request("POST", `${base}/agents`, {
       name: `bob agent ${randomUUID()}`,
       configurationId: configuration.data.id,
-      harnessAuth: { method: "api_key", source: secret.data.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.data.id },
+      credentialSources: [{ sourceId: source.data.id }],
     });
     assert.equal(bobsAgent.status, 403, "Bob cannot build an Agent on Alice's resources");
 
@@ -310,18 +341,22 @@ test(
       values: createHarnessConfiguration("openclaw", "gpt-4.1"),
     });
     assert.equal(bobConfiguration.status, 201);
-    const bobSecret = await bob.request("POST", `${base}/secrets`, {
+    const bobSource = await bob.request("POST", `${base}/credential-sources`, {
       name: `bob key ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
+      type: "static",
+      secret: `test-key-${randomUUID()}`,
     });
-    assert.equal(bobSecret.status, 201);
+    assert.equal(bobSource.status, 201);
     const bobAgent = await bob.request("POST", `${base}/agents`, {
       name: `bob own agent ${randomUUID()}`,
       configurationId: bobConfiguration.data.id,
-      harnessAuth: { method: "api_key", source: bobSecret.data.ref },
+      harnessAuth: { method: "credential_source", sourceId: bobSource.data.id },
+      credentialSources: [{ sourceId: bobSource.data.id }],
     });
     assert.equal(bobAgent.status, 201);
-    const bobDeployed = await bob.request("POST", `${base}/agents/${bobAgent.data.id}/deploy`);
+    const bobDeployed = await bob.request("POST", `${base}/agents/${bobAgent.data.id}/deploy`, {
+      development: true,
+    });
     assert.equal(bobDeployed.status, 202);
     const crossed = await alice.request("GET", `${agentPath}/revisions/${bobDeployed.data.id}`);
     const unknown = await alice.request("GET", `${agentPath}/revisions/rev_${randomUUID()}`);
@@ -349,17 +384,19 @@ test(
 
     // Any Role works for deploy-time grants. The administrator grants Bob deploy on its Agent
     // and read on the Configuration through a custom Namespace Role, but not operate on the
-    // Agent's Secret: Bob's deploy writes no grant and the Agent principal check refuses it.
-    const adminSecret = await inject("POST", `${base}/secrets`, {
+    // Agent's Source: Bob's deploy writes no grant and the Agent principal check refuses it.
+    const adminSource = await inject("POST", `${base}/credential-sources`, {
       name: `admin key ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
+      type: "static",
+      secret: `test-key-${randomUUID()}`,
     });
-    assert.equal(adminSecret.statusCode, 201, adminSecret.body);
-    const adminSecretId = adminSecret.json().data.ref.id as string;
+    assert.equal(adminSource.statusCode, 201, adminSource.body);
+    const adminSourceId = adminSource.json().data.id as string;
     const adminAgent = await inject("POST", `${base}/agents`, {
       name: `admin agent ${randomUUID()}`,
       configurationId: configuration.data.id,
-      harnessAuth: { method: "api_key", source: adminSecret.json().data.ref },
+      harnessAuth: { method: "credential_source", sourceId: adminSource.json().data.id },
+      credentialSources: [{ sourceId: adminSource.json().data.id }],
     });
     assert.equal(adminAgent.statusCode, 201, adminAgent.body);
     const adminAgentId = adminAgent.json().data.id as string;
@@ -397,17 +434,28 @@ test(
           adminAgentPrincipal,
         ])
       ).rowCount;
-    assert.equal((await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`)).status, 403);
+    assert.equal(
+      (await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`, { development: true }))
+        .status,
+      403,
+    );
     assert.equal(await agentGrants(), 0);
-    // Once a custom Role also lets Bob operate that Secret, his deploy grants the Agent exactly it.
-    await grantBob([{ action: "operate", resourceKind: "secret" }], [["secret", adminSecretId]]);
-    const customDeploy = await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`);
+    // Once a custom Role also lets Bob operate that Source, his deploy grants the Agent exactly it.
+    await grantBob(
+      [{ action: "operate", resourceKind: "credential_source" }],
+      [["credential_source", adminSourceId]],
+    );
+    const customDeploy = await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`, {
+      development: true,
+    });
     assert.equal(customDeploy.status, 202, JSON.stringify(customDeploy.error));
     const customGrant = await pool.query(
       "SELECT resource_kind, resource_id FROM occ.iam_access_bindings WHERE identity_subject_id = $1",
       [adminAgentPrincipal],
     );
-    assert.deepEqual(customGrant.rows, [{ resource_kind: "secret", resource_id: adminSecretId }]);
+    assert.deepEqual(customGrant.rows, [
+      { resource_kind: "credential_source", resource_id: adminSourceId },
+    ]);
   },
 );
 
@@ -482,6 +530,10 @@ test(
         resource_id: preset.id,
       },
     ]);
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const ownerAudit = await pool.query(
       `SELECT resource_kind, resource_id, outcome, details->>'bindingId' AS binding_id,
               details->>'subjectId' AS subject_id, details->>'roleId' AS role_id
@@ -538,17 +590,21 @@ test(
     assert.equal((await bob.request("GET", `/namespaces/${namespace.id}`)).status, 403);
 
     // A restart without the Namespace Creator binding and Role deletes both, audited with the
-    // Installation as actor, and narrows Agent Creator to Agents and Secrets. New Namespaces
+    // Installation as actor, and narrows Agent Creator to Agents and Sources. New Namespaces
     // stop; Alice keeps the Namespace she owns.
     const narrowed = defaultUsersIAM();
     narrowed.roles = narrowed.roles
       .filter((role) => role.id !== "namespace_creator")
       .map((role) =>
         role.id === "agent_creator"
-          ? { ...role, permissions: ["agent:create", "secret:create", "namespace:read"] }
+          ? { ...role, permissions: ["agent:create", "credential_source:create", "namespace:read"] }
           : role,
       );
     await restartedController(controller, state, narrowed).applyIAMConfiguration();
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const changes = await pool.query(
       `SELECT action, details->>'roleId' AS role_id FROM occ.audit_events
        WHERE actor_id = $1 AND details->>'reason' = 'installation_configuration'
@@ -602,6 +658,10 @@ test(
       const refused = await bob.request("POST", "/namespaces", { name: refusedName });
       assert.equal(refused.status, 403, JSON.stringify(refused.error));
       assert.equal(refused.error?.code, "FORBIDDEN");
+      await waitUntil(
+        "IAM audit delivery",
+        () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+      );
       const denial = await pool.query<{ authorization: AuthorizationRequest }>(
         `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
          FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
@@ -654,7 +714,7 @@ async function lockWaiters(pool: AgentApp["pool"], count: number) {
   }
 }
 
-/** A Default user's Secret, Configuration, and Agent in default, ready to deploy. */
+/** A Default user’s Source, Configuration, and Agent in default, ready to deploy. */
 async function ownedAgent(
   base: string,
   owner: { request: Awaited<ReturnType<typeof createAuthenticatedControllerRequest>> },
@@ -664,18 +724,20 @@ async function ownedAgent(
     values: createHarnessConfiguration("openclaw", "gpt-4.1"),
   });
   assert.equal(configuration.status, 201);
-  const secret = await owner.request("POST", `${base}/secrets`, {
+  const source = await owner.request("POST", `${base}/credential-sources`, {
     name: `owned key ${randomUUID()}`,
-    value: `test-key-${randomUUID()}`,
+    type: "static",
+    secret: `test-key-${randomUUID()}`,
   });
-  assert.equal(secret.status, 201);
+  assert.equal(source.status, 201);
   const agent = await owner.request("POST", `${base}/agents`, {
     name: `owned agent ${randomUUID()}`,
     configurationId: configuration.data.id,
-    harnessAuth: { method: "api_key", source: secret.data.ref },
+    harnessAuth: { method: "credential_source", sourceId: source.data.id },
+    credentialSources: [{ sourceId: source.data.id }],
   });
   assert.equal(agent.status, 201);
-  return { secretId: secret.data.ref.id as string, agent: agent.data };
+  return { sourceId: source.data.id as string, agent: agent.data };
 }
 
 test(
@@ -686,7 +748,7 @@ test(
     const { pool, account } = agentApp;
     const base = `/namespaces/${await defaultNamespace(agentApp)}`;
     const alice = await account("alice");
-    const { secretId, agent } = await ownedAgent(base, alice);
+    const { sourceId, agent } = await ownedAgent(base, alice);
     const user = await pool.query('SELECT id FROM occ."user" WHERE email = $1', [alice.email]);
     const userId = user.rows[0].id;
 
@@ -695,19 +757,21 @@ test(
     const revoker = await pool.connect();
     await revoker.query("BEGIN");
     await revoker.query('SELECT id FROM occ."user" WHERE id = $1 FOR UPDATE', [userId]);
-    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`);
+    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`, {
+      development: true,
+    });
     await lockWaiters(pool, 1);
     await revoker.query("DELETE FROM occ.session WHERE user_id = $1", [userId]);
     await revoker.query("COMMIT");
     revoker.release();
 
     // The deploy then finds its session gone: it is refused, and neither a revision nor the
-    // Agent's Secret grant, which would outlive the session, is written.
+    // Agent's Source grant, which would outlive the session, is written.
     const deployed = await deploying;
     assert.equal(deployed.status, 403, JSON.stringify(deployed.error));
     const grants = await pool.query(
       "SELECT 1 FROM occ.iam_access_bindings WHERE identity_subject_id = $1 AND resource_id = $2",
-      [agent.servicePrincipalId, secretId],
+      [agent.servicePrincipalId, sourceId],
     );
     assert.equal(grants.rowCount, 0);
     const revisions = await pool.query("SELECT 1 FROM occ.agent_revisions WHERE agent_id = $1", [
@@ -727,11 +791,14 @@ test(
     const base = `/namespaces/${namespaceId}`;
     const alice = await account("alice");
     const user = await pool.query('SELECT id FROM occ."user" WHERE email = $1', [alice.email]);
-    const secretCount = async () =>
+    // A Configuration and its owner grant commit in the same transaction.
+    const draft = { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") };
+    const configurationCount = async () =>
       (
-        await pool.query("SELECT count(*)::int AS n FROM occ.secrets WHERE namespace_id = $1", [
-          namespaceId,
-        ])
+        await pool.query(
+          "SELECT count(*)::int AS n FROM occ.configurations WHERE namespace_id = $1",
+          [namespaceId],
+        )
       ).rows[0].n as number;
     // A restart whose configuration no longer binds the Group in default.
     const withoutAgentCreation = { ...defaultUsersIAM(), roleBindings: [] };
@@ -740,20 +807,17 @@ test(
     // applies the change and commits. The create then holds the IAM configuration lock,
     // authorizes against the committed change, and writes nothing, so no Owner binding is
     // created from a Group binding that no longer exists.
-    const before = await secretCount();
+    const before = await configurationCount();
     const userLock = await pool.connect();
     await userLock.query("BEGIN");
     await userLock.query('SELECT id FROM occ."user" WHERE id = $1 FOR UPDATE', [user.rows[0].id]);
-    const refusedCreate = alice.request("POST", `${base}/secrets`, {
-      name: `alice after the change ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
-    });
+    const refusedCreate = alice.request("POST", `${base}/configurations`, draft);
     await lockWaiters(pool, 1);
     await restartedController(controller, state, withoutAgentCreation).applyIAMConfiguration();
     await userLock.query("COMMIT");
     userLock.release();
     assert.equal((await refusedCreate).status, 403);
-    assert.equal(await secretCount(), before);
+    assert.equal(await configurationCount(), before);
 
     // Create first: Alice's create holds the IAM configuration lock shared and waits on the
     // Namespace lock. The restart's exclusive lock waits for that create to COMMIT, so the create
@@ -766,15 +830,10 @@ test(
       namespaceId,
     ]);
     const settled: string[] = [];
-    const creating = alice
-      .request("POST", `${base}/secrets`, {
-        name: `alice before the change ${randomUUID()}`,
-        value: `test-key-${randomUUID()}`,
-      })
-      .then((response) => {
-        settled.push("create");
-        return response;
-      });
+    const creating = alice.request("POST", `${base}/configurations`, draft).then((response) => {
+      settled.push("create");
+      return response;
+    });
     await lockWaiters(pool, 1);
     const changing = restartedController(controller, state, withoutAgentCreation)
       .applyIAMConfiguration()
@@ -789,13 +848,10 @@ test(
     assert.deepEqual(settled, ["create", "configuration"]);
     const owner = await pool.query(
       "SELECT 1 FROM occ.iam_access_bindings WHERE id = $1 AND identity_subject_id = $2",
-      [`binding_owner_${created.data.ref.id}`, alice.principalId],
+      [`binding_owner_${created.data.id}`, alice.principalId],
     );
     assert.equal(owner.rowCount, 1);
-    const later = await alice.request("POST", `${base}/secrets`, {
-      name: `alice later ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
-    });
+    const later = await alice.request("POST", `${base}/configurations`, draft);
     assert.equal(later.status, 403);
   },
 );
@@ -809,11 +865,11 @@ test(
     const namespaceId = await defaultNamespace(agentApp);
     const base = `/namespaces/${namespaceId}`;
     const alice = await account("alice");
-    const { secretId, agent } = await ownedAgent(base, alice);
+    const { sourceId, agent } = await ownedAgent(base, alice);
 
     // Another writer holds the Namespace lock. The administrator's delete of only the Agent's
     // Owner binding queues on it first. Alice's deploy, which that binding still allows, queues
-    // second. She keeps her Owner bindings on the Configuration and Secret, so only the Agent
+    // second. She keeps her Owner bindings on the Configuration and Source, so only the Agent
     // binding stands between her deploy and a durable grant for the Agent's principal.
     const namespaceLock = await pool.connect();
     await namespaceLock.query("BEGIN");
@@ -822,20 +878,22 @@ test(
     ]);
     const revoking = inject("DELETE", `${base}/iam/access-bindings/binding_owner_${agent.id}`);
     await lockWaiters(pool, 1);
-    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`);
+    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`, {
+      development: true,
+    });
     await lockWaiters(pool, 2);
     await namespaceLock.query("COMMIT");
     namespaceLock.release();
 
     // The revocation commits first. The deploy authorizes again under the Namespace lock, is
-    // refused, and writes neither a revision nor the Secret grant.
+    // refused, and writes neither a revision nor the Source grant.
     const revoked = await revoking;
     assert.equal(revoked.statusCode, 204, revoked.body);
     const deployed = await deploying;
     assert.equal(deployed.status, 403, JSON.stringify(deployed.error));
     const grants = await pool.query(
       "SELECT 1 FROM occ.iam_access_bindings WHERE identity_subject_id = $1 AND resource_id = $2",
-      [agent.servicePrincipalId, secretId],
+      [agent.servicePrincipalId, sourceId],
     );
     assert.equal(grants.rowCount, 0);
     const revisions = await pool.query("SELECT 1 FROM occ.agent_revisions WHERE agent_id = $1", [

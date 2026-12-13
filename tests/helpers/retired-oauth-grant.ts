@@ -6,6 +6,7 @@ import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-s
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import { withPool } from "./postgres-database.mjs";
 import { createTestSecretDriver } from "./secret-driver.ts";
 
 interface SavedGrant {
@@ -97,8 +98,8 @@ export async function assertRetiredOAuthGrantRequiresConsent({
   device: SavedGrant;
 }) {
   const { credential_source_id: sourceId, secret_ref: secretRef } = template;
-  const pool = new pg.Pool({ connectionString: applicationUrl });
-  try {
+
+  async function checkGrant(pool: pg.Pool) {
     const state = new PostgresPlatformState(pool);
     const installation = await state.loadInstallation();
     assert.ok(installation);
@@ -210,7 +211,8 @@ export async function assertRetiredOAuthGrantRequiresConsent({
       store.withValue(secretRef, async () => true),
       /does not exist/,
     );
-  } finally {
-    await pool.end();
   }
+
+  // Keep pg's default capacity and wait for every client before the caller drops the database.
+  await withPool(applicationUrl, checkGrant, { max: 10 });
 }

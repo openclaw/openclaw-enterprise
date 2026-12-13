@@ -155,17 +155,16 @@ export function imageBuildBudgetMs() {
   return deadline === undefined ? undefined : deadline - Date.now();
 }
 
-type LaneImageOperation = "current-build" | "baseline-build" | "cache-probe";
+type LaneImageOperation = "current-build" | "cache-probe";
 
 // The lane cannot pass once its image build has used the time its tests need, so it stops
 // with this instead of building on and cutting every test file at the deadline.
 function imageBuildOutOfTime(role: ImageRole, limitMs: number, operation: LaneImageOperation) {
-  const revision = operation === "baseline-build" ? "Baseline" : "Current";
   const action = operation === "cache-probe" ? "cache probe" : "build";
   const title =
     limitMs > 0
-      ? `${revision} ${role} image ${action} timed out`
-      : `Insufficient lane time to start the ${revision.toLowerCase()} ${role} image ${action}`;
+      ? `Current ${role} image ${action} timed out`
+      : `Insufficient lane time to start the current ${role} image ${action}`;
   const message =
     `The ${role} image did not finish building within this lane's time` +
     (limitMs > 0 ? ` (stopped after ${Math.round(limitMs / 1000)} s)` : "") +
@@ -183,11 +182,6 @@ function commandStderr(error: unknown): string {
   return typeof stderr === "string" ? stderr : "";
 }
 
-export function formatBaselineRuntimeBuildNotice(elapsedMs: number) {
-  const seconds = (elapsedMs / 1000).toFixed(1);
-  return `::notice title=Baseline runtime image build ${seconds}s::Elapsed time for the pinned upgrade image.\n`;
-}
-
 // Runs a lane image build command within the lane's budget (unbounded without one).
 export async function laneImageCommand(
   role: ImageRole,
@@ -198,10 +192,6 @@ export async function laneImageCommand(
   if (budgetMs !== undefined && budgetMs < 1_000) {
     throw imageBuildOutOfTime(role, 0, operation);
   }
-  const started =
-    operation === "baseline-build" && role === "runtime" && process.env.GITHUB_ACTIONS === "true"
-      ? performance.now()
-      : undefined;
   try {
     return await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, {
       timeoutMs: budgetMs,
@@ -220,10 +210,6 @@ export async function laneImageCommand(
       throw imageBuildOutOfTime(role, budgetMs, operation);
     }
     throw error;
-  } finally {
-    if (started !== undefined) {
-      process.stdout.write(formatBaselineRuntimeBuildNotice(performance.now() - started));
-    }
   }
 }
 

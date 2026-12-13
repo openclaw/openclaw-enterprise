@@ -629,7 +629,7 @@ export function openShellPushedPolicyMatches(
     routes.every(
       (route) =>
         !openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
+          openShellNetworksOverlappingCredentialPath(networks, route),
           route,
           route.binding.consumer.kind === "model" && route.binding.bindingRef === "model"
             ? modelNames

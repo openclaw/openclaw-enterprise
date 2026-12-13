@@ -1,10 +1,12 @@
 ---
 created: 2026-08-24
-updated: 2026-11-25
-last_updated_session: authoring-run/4d9407a1-7805-45fe-a064-3c6084ef4a36
+updated: "2026-12-13"
+last_updated_session: "authoring-run/6b217c7a-664a-4654-bae3-5b2687f4862c"
 ---
 
 # Service Account Driver Credential Delivery Flow
+
+## Overview
 
 OCC creates the provider account and issues its Codex PAT in separate
 operations. The selected TokenService stores the PAT as a static Source.
@@ -13,6 +15,8 @@ The Agent receives a Proxy placeholder tied to the Source.
 
 ## Entry Points
 
+`packages/occ/src/service-account-operations.ts:createServiceAccount` handles account creation.
+
 - Create the account with `POST /namespaces/:namespaceId/service-accounts`.
 - Issue the PAT with `POST /namespaces/:namespaceId/service-accounts/:id/credentials`.
 - Bind the returned Source to the Agent and deploy through the ordinary Agent API.
@@ -20,7 +24,7 @@ The Agent receives a Proxy placeholder tied to the Source.
 ## Flow
 
 ```mermaid
-flowchart TD
+graph TD
   A["Authorize account update and Namespace Source create"] --> B["ChatGPT issues a new PAT"]
   B --> C["TokenService enrolls a static Codex PAT Source"]
   C --> D["OCC saves the Source reference and issuer receipt"]
@@ -29,15 +33,19 @@ flowchart TD
   F --> G["Dedicated Codex starts with the placeholder"]
 ```
 
-## Issue and store the PAT
+## Execution Trace
+
+<a id="issue-and-store-the-pat"></a>
+
+### 1. Issue and store the PAT
 
 The API composes the selected ChatGPT ServiceAccount Driver with the Backend
 client and mounted admin key. Account creation stores the exact upstream
 account, workspace and Driver in a private binding. The Worker has only
 nonsecret Backend configuration.
 
-[Account operations](../../packages/occ/src/service-account-operations.ts)
-check the exact account update grant, the Namespace Source create grant,
+`packages/occ/src/service-account-operations.ts:createServiceAccountCredential`
+checks the exact account update grant, the Namespace Source create grant,
 Namespace readiness and selected TokenService support before minting.
 The [ChatGPT Driver](../../apps/controller/src/drivers/service-account/chatgpt.ts)
 passes the fresh bearer in-process to the selected TokenService, which commits
@@ -46,35 +54,53 @@ returned ready Source, binds the creator's Source grants, and saves the account'
 with a known outcome, the Driver revokes the exact new issuer credential and
 OCC cleans up the unfinished Source when one was enrolled.
 
-## Bind the Source and deploy
+<a id="bind-the-source-and-deploy"></a>
+
+### 2. Bind the Source and deploy
 
 The Agent saves `harnessAuth: { method: "credential_source", sourceId }`.
-Admission and the Worker authorize that Source and use the ordinary
+`packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
+and the Worker authorize that Source and use the ordinary
 [native credential delivery flow](credential-source-lifecycle.md).
 Dedicated Codex uses the PAT login mode and a Credential Proxy placeholder.
-Every process in the Sandbox can send the admitted requests, and only those
-requests qualify for substitution. The
+Every Sandbox process can send the admitted requests. Fixed Codex PAT
+`GET` routes also match `HEAD`. Hosted Plugin reads deny `HEAD` unless approved. The
 [Codex PAT reference](../reference/credential-sources/managed-static.md#codex-pat)
 states the transport limit.
 
-## Revoke and retire
+<a id="revoke-and-retire"></a>
 
-Deleting the ServiceAccount revokes the exact issuer credential and removes
+### 3. Revoke and retire
+
+`packages/occ/src/service-account-operations.ts:deleteServiceAccount`
+revokes the exact issuer credential and removes
 the upstream account. A saved Source binding can still exist on the Agent.
 Withdraw or retire the Source separately through the ordinary Source API.
 
-## Verification
+<a id="verification"></a>
+
+## Debugging and Verification
+
+Check the ServiceAccount’s `credentialSourceId` and the
+`openclaw.credential_sources.create` audit outcome after issuance.
 
 Run the focused ServiceAccount issuance test in the `postgres-platform` lane.
 It covers the real account route and selected TokenService with a controlled
 issuer. Use the [native Agent verification](../testing/manual-tests.md) for
 a model turn in an installed runtime.
 
+## Related docs
+
+- [Credential Source lifecycle](credential-source-lifecycle.md)
+- [Sandbox policy](agent-sandbox-policy.md)
+
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-13 11:06: Trace model request substitution for Sandbox processes. (authoring-run/6b217c7a-664a-4654-bae3-5b2687f4862c - 3f260efa87bdcd4f22003c7c2bfb794dc7f8a47f)
 
 - 2026-12-04 22:34: Every process in the Sandbox can send the admitted requests, not only the Codex executable.
 - 2026-11-25 06:40: Record the issued Source directly on the ServiceAccount. (authoring-run/4d9407a1-7805-45fe-a064-3c6084ef4a36 - a6321ae62c96d1a56154d82755e21eeea83ffc5b)

@@ -219,6 +219,7 @@ export function dockerAgentRevision(
     id,
     namespaceId: tenant.id,
     agentId,
+    development: true,
     revision,
     backendId: null,
     gatewayManagedMode: false,

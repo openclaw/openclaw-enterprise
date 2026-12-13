@@ -15,7 +15,7 @@ import {
   type CreateAgentBody,
   type NamespaceResponse,
   type OpenClawConfigurationDocument,
-  type SecretResponse,
+  type CredentialSourceResponse,
 } from "../../packages/contracts/src/index.ts";
 import { verifyPlatformStateStoreContract } from "../conformance/platform-state-store.contract.ts";
 import { admittedConfiguration } from "./admitted-configuration.ts";
@@ -25,7 +25,6 @@ import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
 import { createConsoleFixtureTransport, fetchLoopback } from "./console-fixture-transport.ts";
 import { jsonRequestInit } from "./inject-json.ts";
 import { jsonLines as parseJsonLines } from "./json-lines.ts";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import {
   cleanupKubernetesNamespaces,
   createKubernetesStartupEnvironment,
@@ -46,7 +45,7 @@ type RequestOptions = {
   session?: string | Pick<Session, "cookie" | "origin">;
 };
 export type KubernetesFixtureAgent = Agent & {
-  harnessAuth: Extract<Agent["harnessAuth"], { method: "api_key" }>;
+  harnessAuth: Extract<Agent["harnessAuth"], { method: "credential_source" }>;
 };
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
@@ -210,46 +209,45 @@ async function createConfiguredAgent(
   return { configuration, agent: agent.data };
 }
 
-async function createKubernetesHarnessAuth(
-  api: Controller,
-  namespaceId: string,
-): Promise<KubernetesFixtureAgent["harnessAuth"]> {
+async function createKubernetesModelBinding(api: Controller, namespaceId: string) {
   // Fixture workloads receive an owned synthetic source, never a real provider credential.
-  const secret = await request<SecretResponse["data"]>(
+  const source = await request<CredentialSourceResponse["data"]>(
     api,
     "POST",
-    `/namespaces/${namespaceId}/secrets`,
+    `/namespaces/${namespaceId}/credential-sources`,
     {
       name: `fixture-model-${randomUUID()}`,
-      value: `synthetic-fixture-key-${randomUUID()}`,
+      type: "static",
+      secret: `synthetic-fixture-key-${randomUUID()}`,
     },
   );
-  assert.equal(secret.status, 201, JSON.stringify(secret.error));
-  return { method: "api_key", source: secret.data.ref };
+  assert.equal(source.status, 201, JSON.stringify(source.error));
+  const sourceId = source.data.id;
+  return {
+    harnessAuth: { method: "credential_source" as const, sourceId },
+    credentialSources: [{ sourceId }],
+  };
 }
 
 async function createKubernetesConfiguredAgent(
-  pool: Pool,
   api: Controller,
   namespaceId: string,
   name: string,
   values?: OpenClawConfigurationDocument,
   body: AgentOptions = {},
 ) {
-  const harnessAuth = await createKubernetesHarnessAuth(api, namespaceId);
   const created = await createConfiguredAgent(api, namespaceId, name, values, {
     // The fixture image does not contain an OC Gateway runtime.
     gatewayManagedMode: false,
     ...body,
-    harnessAuth,
+    ...(await createKubernetesModelBinding(api, namespaceId)),
   });
-  await grantAgentSecretOperate(pool, created.agent, harnessAuth.source.id);
   assertFixtureHarnessAuth(created.agent);
   return { configuration: created.configuration, agent: created.agent };
 }
 
 function assertFixtureHarnessAuth(agent: Agent): asserts agent is KubernetesFixtureAgent {
-  assert.equal(agent.harnessAuth?.method, "api_key");
+  assert.equal(agent.harnessAuth?.method, "credential_source");
 }
 
 function admitted(values: OpenClawConfigurationDocument): OpenClawConfigurationDocument {
@@ -523,7 +521,7 @@ export {
   createConfiguration,
   createConfiguredAgent,
   createKubernetesConfiguredAgent,
-  createKubernetesHarnessAuth,
+  createKubernetesModelBinding,
   createDurableController,
   databaseUrl,
   defaultAgentConfigurationValues,

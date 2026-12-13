@@ -28,7 +28,7 @@ export function skipperInstalledProof(teamReview: boolean): string[] {
 export function skipperTestCheckpoints(teamReview: boolean): string[] {
   return [
     ...skipperInstalledProof(teamReview).slice(0, -1), // Retirement can follow a failure before proof.
-    "create-synthetic-model-secret",
+    "create-synthetic-model-source",
     "deploy-request-started",
     "observe-installed-agent-readonly-skill-directories",
     "gateway-chat-refused",
