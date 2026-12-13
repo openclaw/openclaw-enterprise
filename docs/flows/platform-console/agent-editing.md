@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-10
-last_updated_session: authoring-run/30f58243-5a2c-4e6a-97b3-3d65ee17c249
+updated: 2026-12-13
+last_updated_session: authoring-run/50c41f09-53bc-4b83-9e24-d4919f91237b
 ---
 
 # Console Agent editing and runtime requests
@@ -225,10 +225,17 @@ requirement if the Agent read fails. Failed checks block editing and deployment
 until **Refresh** confirms access.
 
 `agents/detail.mts:renderConfigurationTab` reads draft Harness authentication
-from the Agent, or admitted authentication and channel `secretBindings` from the
-version. Configuration bindings render Source references without retrieving credential values.
-Model authentication shows the Source reference. Editing a known binding requires
-Agent `update` and Source `operate`. Discovery is optional.
+from the Agent or admitted authentication and channel `secretBindings` from the
+version. Configuration and model authentication show Source references without
+fetching credentials. Editing a known model binding requires Agent `update` and Source
+`operate`. Discovery is optional.
+
+`agents/harness-auth.mts:createHarnessAuthFields` preserves cleared pickers across
+delivery changes. If a method disappears, choose another or **Reload authentication source**
+before saving. **None** removes the binding.
+`agents/device-login.mts:createDeviceLogin` keeps refused OAuth checks paused
+across draft reloads. Select **Retry login check** if available. If OCC refused
+Source creation, cancel and restart login.
 
 `apps/controller/src/console/channels/slack.mts:appendFields` separates channel
 senders from DMs. Wildcard, empty, or omitted channel `users` selects **Allow
@@ -244,23 +251,24 @@ and native `dm.enabled` remain unchanged. Configuration save persists the
 selection; redeployment applies it. See
 [Slack policies](../../reference/configuration/secrets.md#native-channel-configuration).
 
-Before saving channel credentials, the Console rereads the Agent and Configuration. **Credentials** checks their IDs and the Configuration generation. The **Channels** drawer also checks the service principal. Changes require **Reload draft**.
+Before saving, **Credentials** and **Channels** reread and check Agent and Configuration
+IDs and Configuration generation. **Channels** also checks the service principal.
+Changes require **Reload draft**.
 
-The JSON editor derives Source fields from unsaved Slack references. One PATCH
-sends `{values, expectedGeneration}` and the full binding map if it changes.
-The JSON editor, Channels and Credentials block saves that keep a denied Source.
-**Disable** keeps all bindings, so replace denied Sources before disabling Slack.
+Unsaved Slack references determine JSON editor Source fields. One PATCH sends
+`{values, expectedGeneration}` plus any changed binding map in full.
+The JSON editor, Channels and Credentials reject saves retaining denied Sources.
+**Disable** preserves bindings, so replace denied Sources first.
 The API checks Configuration `update` and exact `operate` on each submitted Source.
 
-`agents/configuration-credentials.mts:trackSavedBindings` tracks the newest
-Configuration generation. Changing a Source invalidates the previous permission
-answer, even if the binding name stays the same. For a bound draft, a save
-receipt or earlier refocus read cannot confirm which Source the answer covers.
-The Console compares the saved bindings again after the reply. Deploy and dependent saves
-wait for a current answer for the displayed bindings. A failed or invalid check
-leaves the replacement saved. Select **Refresh** to retry. A confirmed denial
-identifies the missing access. An existing denial of Agent `update` or
-Configuration `read` still applies during the check.
+`agents/configuration-credentials.mts:trackSavedBindings` tracks the latest
+Configuration generation. Source changes invalidate previous permission checks even under
+unchanged binding names. Neither save receipts nor earlier refocus reads
+confirm coverage. The Console rechecks saved bindings after each reply.
+Deploy and dependent saves await current permissions for displayed bindings.
+Failed or invalid checks preserve saved replacements. **Refresh** retries.
+Denials identify missing access. Agent `update` and Configuration `read`
+denials remain effective throughout.
 
 Slack Source binding needs no Console IAM mutation. Deployment checks caller
 `operate` on each Source. `agent-deployment-admission.ts` passes bindings to
@@ -360,6 +368,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-13 13:30: Explain editor recovery after delivery changes and refused OAuth checks. (authoring-run/50c41f09-53bc-4b83-9e24-d4919f91237b - e31f1a49fdd938506141c8f0d48b2fe26b4a49fd)
 - 2026-12-10 21:35: Check saved bindings and changed default approvers on refocus. (authoring-run/30f58243-5a2c-4e6a-97b3-3d65ee17c249 - 8365faddef581d8214417e66578abeef6ae1c590)
 - 2026-12-09 02:15: Clarify when Source checks block saves and when Plugins discards edits. (authoring-run/a3600c54-9282-4848-8d95-4caaca4ad97e - d2a9335383d831045a2b79255c47ffd646a1d4e5)
 - 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)

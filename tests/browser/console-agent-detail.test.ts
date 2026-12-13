@@ -17,6 +17,7 @@ import {
   AgentRevisionResponse,
   AgentRevisionListResponse,
   AgentCallerPermissionsResponse,
+  AgentDeviceAuthorizationResponse,
   ConfigurationResponse,
   CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
@@ -24,6 +25,7 @@ import { SandboxPolicyViewResponse } from "../../packages/contracts/src/api/sand
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
 import { createReadyComputeDriver } from "../helpers/development.ts";
+import { controlDeviceIssuer } from "../helpers/device-token-service.ts";
 import {
   persistedDeploymentError,
   accessBindingPostRequests,
@@ -49,6 +51,7 @@ import {
   nonAuthWriteRequests,
   pathRequests,
   recordLayoutShifts,
+  revokeAdministratorGrant,
   revealNativeConfiguration,
   revokeMemberGrant,
   settlePageRequests,
@@ -264,6 +267,7 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   assert.equal((await fixture.request("GET", capabilityPath, { session })).status, 403);
 
   const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const permissions = responseTo(page, "GET", fixture.origin + path + "/permissions");
@@ -285,10 +289,55 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   const refreshed = object(object(await (await reread).json()).data);
   assert.equal(object(refreshed.modelDelivery).dedicatedModelDelivery, "direct");
   assert.equal(await picker.isEnabled(), true);
+  // An update-only caller loses the delivery hint on revocation. Restoring it must
+  // preserve both an explicit clear and an incompatible key cleared by switching to PAT.
+  const method = page.getByLabel("Authentication source", { exact: true });
+  const submit = page.getByRole("button", { name: "Save authentication source", exact: true });
+  const refresh = async (allowed: boolean) => {
+    const reply = responseTo(page, "GET", fixture.origin + path + "/permissions");
+    await refocusHeld(t, page);
+    const response = await reply;
+    assert.equal(response.status(), 200);
+    const { data } = wireBody(fixture, AgentCallerPermissionsResponse, await response.json());
+    assert.equal(data.update, allowed);
+    assert.equal(data.modelDelivery?.dedicatedModelDelivery, allowed ? "direct" : undefined);
+    if (allowed) {
+      await waitForEnabled(picker);
+    } else {
+      assert.equal(await picker.isDisabled(), true);
+    }
+    assert.equal(await picker.inputValue(), "");
+  };
+  for (const choice of ["api_key", "codex_pat"]) {
+    await method.selectOption("api_key");
+    await picker.locator(`option[value="${replacement.id}"]`).waitFor({ state: "attached" });
+    await picker.selectOption(current.id);
+    if (choice === "api_key") {
+      await picker.selectOption("");
+    } else {
+      await method.selectOption(choice);
+    }
+    assert.equal(await picker.inputValue(), "");
+    const restriction = restrict(fixture.policy, "update", "agent", {
+      namespaceId: namespace.id,
+      resourceId: agent.id,
+    });
+    await refresh(false);
+    liftRestriction(fixture.policy, restriction);
+    await refresh(true);
+    assert.equal(await method.inputValue(), choice);
+    await submit.click();
+    await waitForIdleFetches(page);
+    await settlePageRequests(page);
+    assert.equal(await picker.evaluate((node) => node.matches(":invalid")), true);
+    assert.deepEqual(nonAuthWriteRequests(requests), []);
+  }
+  await method.selectOption("api_key");
   await picker.selectOption(replacement.id);
   const save = responseTo(page, "PATCH", fixture.origin + path);
   await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
   assert.equal((await save).status(), 200);
+  assert.equal(pathRequests(requests, "PATCH", path).length, 1);
   const saved = (await fixture.request("GET", path)).data;
   assert.deepEqual(saved.harnessAuth, { method: "credential_source", sourceId: replacement.id });
   assert.deepEqual(saved.credentialSources, [{ sourceId: replacement.id }]);
@@ -324,6 +373,283 @@ test("an update-only Agent editor replaces a direct model Source without Create 
       .length,
     0,
   );
+});
+
+for (const [staged, initial, changed, scenario] of [
+  ["codex_pat", "direct", "interceptor", ""],
+  ["device_login", "proxy", "direct", ""],
+  ["device_login", "proxy", "direct", " after a denied poll"],
+] as const) {
+  const title = `losing ${staged} on a delivery change does not clear saved authentication`;
+  test(title + scenario, async (t) => {
+    const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
+    await fixture.bootstrap();
+    const namespace = await fixture.createNamespace("Model delivery change", { ready: true });
+    const key = await fixture.createStaticSource(namespace.id, "Current key", "synthetic-key");
+    const binding = { method: "credential_source", sourceId: key.id } as const;
+    const agent = await fixture.createAgent(
+      namespace.id,
+      "Model delivery Agent",
+      nativeValues("delivery-change", { harnessId: "codex" }),
+      {
+        executionMode: "dedicated",
+        harnessAuth: binding,
+        credentialSources: [{ sourceId: key.id }],
+      },
+    );
+    const { page } = await newPage(t, fixture);
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    const permissions = fixture.origin + path + "/permissions";
+    const requests = apiRequests(page, fixture.origin);
+    await trackSettledFetches(page);
+    if (scenario) {
+      await page.clock.install();
+    }
+    // Vary the editor hint. Agent reads and saves still go to the controller.
+    let delivery: typeof initial | typeof changed = initial;
+    await page.route(permissions, async (route) => {
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      const body = wireBody(fixture, AgentCallerPermissionsResponse, await response.json());
+      assert.equal(body.data.update, true);
+      const modelDelivery = {
+        dedicatedModelDelivery: delivery,
+        ...(delivery === "proxy" ? { deviceAuthorization: true } : {}),
+      };
+      await route.fulfill({ response, json: { ...body, data: { ...body.data, modelDelivery } } });
+    });
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+    const method = page.getByLabel("Authentication source", { exact: true });
+    const save = page.getByRole("button", { name: "Save authentication source", exact: true });
+    await waitForShownInputValue(method, "credential_source");
+    await method.selectOption(staged);
+    // Exercise the real login timer with a synthetic challenge and a refused check.
+    const start = path + "/device-authorizations";
+    const session = { id: `sec_${randomUUID()}`, namespaceId: namespace.id };
+    const poll = `${start}/${session.id}/poll`;
+    if (scenario) {
+      const data = {
+        status: "pending",
+        session,
+        verificationUrl: "https://auth.openai.com/codex/device",
+        userCode: "TEST-CODE",
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        intervalSeconds: 5,
+      };
+      const json = wireBody(fixture, AgentDeviceAuthorizationResponse, {
+        data,
+        meta: { requestId: `req_${randomUUID()}` },
+      });
+      await page.route(fixture.origin + start, (route) => route.fulfill({ json }));
+      await page.route(fixture.origin + poll, (route) =>
+        route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+      );
+      await page.getByRole("button", { name: "Sign in with OAuth" }).click();
+      await page.getByText(data.userCode, { exact: true }).waitFor();
+      await page.clock.fastForward(5_000);
+      await page.getByRole("button", { name: "Retry login check" }).waitFor();
+    }
+    const writesBeforeRefresh = nonAuthWriteRequests(requests);
+    assert.deepEqual(
+      writesBeforeRefresh.map((write) => [write.method, write.path]),
+      scenario
+        ? [
+            ["POST", start],
+            ["POST", poll],
+          ]
+        : [],
+    );
+    for (const hint of [changed, changed, initial]) {
+      delivery = hint;
+      const reply = responseTo(page, "GET", permissions);
+      await refocusHeld(t, page);
+      const response = await reply;
+      assert.equal(response.status(), 200);
+      const { data } = wireBody(fixture, AgentCallerPermissionsResponse, await response.json());
+      assert.equal(data.modelDelivery?.dedicatedModelDelivery, hint);
+      const restored = hint === initial;
+      await method.locator(`option[value="${staged}"]`).waitFor({
+        state: restored ? "attached" : "detached",
+      });
+      if (restored && scenario) {
+        await page.clock.fastForward(6_000);
+        await settlePageRequests(page);
+        assert.deepEqual(nonAuthWriteRequests(requests), writesBeforeRefresh);
+      }
+      await waitForEnabled(save);
+      await save.click();
+      await waitForIdleFetches(page);
+      await settlePageRequests(page);
+      assert.deepEqual(nonAuthWriteRequests(requests), writesBeforeRefresh);
+      assert.equal(await method.inputValue(), "unavailable");
+      await page
+        .getByText("Choose another authentication source or reload the saved binding.", {
+          exact: true,
+        })
+        .waitFor();
+      assert.deepEqual((await fixture.request("GET", path)).data.harnessAuth, binding);
+    }
+
+    if (scenario) {
+      await method.selectOption(staged);
+      await page.clock.fastForward(6_000);
+      await settlePageRequests(page);
+      await waitForIdleFetches(page);
+      assert.deepEqual(nonAuthWriteRequests(requests), writesBeforeRefresh);
+      assert.equal(await page.getByRole("button", { name: "Retry login check" }).isVisible(), true);
+    }
+
+    // Only an explicit None may remove the model binding.
+    await method.selectOption("");
+    const saving = responseTo(page, "PATCH", fixture.origin + path);
+    await save.click();
+    assert.equal((await saving).status(), 200);
+    await waitForIdleFetches(page);
+    await settlePageRequests(page);
+    const writes = nonAuthWriteRequests(requests).slice(writesBeforeRefresh.length);
+    assert.deepEqual(
+      writes.map((write) => [write.method, write.path]),
+      [["PATCH", path]],
+    );
+    const [write] = writes;
+    assert.ok(write);
+    assert.equal(object(write.body).harnessAuth, null);
+    assert.deepEqual(object(write.body).credentialSources, []);
+    const read = await fixture.request("GET", path);
+    assert.equal(read.status, 200);
+    const saved = wireBody(fixture, AgentResponse, read.body).data;
+    assert.equal(saved.harnessAuth ?? null, null);
+    assert.deepEqual(saved.credentialSources ?? [], []);
+  });
+}
+
+test("A rebuilt OAuth login resumes pending checks but preserves a refused poll", async (t) => {
+  let ahead = 0;
+  const { fixture, namespace } = await createProxyModelFixture(t, "Login recovery", {
+    now: () => new Date(Date.now() + ahead),
+  });
+  let approved = false;
+  const issuer = controlDeviceIssuer(t, { approve: async () => approved });
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Login recovery",
+    nativeValues("login-recovery", { harnessId: "codex" }),
+    { executionMode: "dedicated", harnessAuth: null },
+  );
+  const { page } = await newPage(t, fixture);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const start = path + "/device-authorizations";
+  const requests = apiRequests(page, fixture.origin);
+  await trackSettledFetches(page);
+  await page.clock.install();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  const method = page.getByLabel("Authentication source", { exact: true });
+  const retry = page.getByRole("button", { name: "Retry login check", exact: true });
+  const cancel = page.getByRole("button", { name: "Cancel login", exact: true });
+  const code = page.getByText("CODE-12345", { exact: true });
+  await method.selectOption("device_login");
+  const starting = responseTo(page, "POST", fixture.origin + start);
+  await page.getByRole("button", { name: "Sign in with OAuth" }).click();
+  const started = await starting;
+  assert.equal(started.status(), 200);
+  const { data } = wireBody(fixture, AgentDeviceAuthorizationResponse, await started.json());
+  assert.equal(data.status, "pending");
+  const session = `${start}/${data.session.id}`;
+  const poll = session + "/poll";
+  await code.waitFor();
+
+  const tick = async () => {
+    ahead += 6_000;
+    await page.clock.fastForward(6_000);
+    await settlePageRequests(page);
+    await waitForIdleFetches(page);
+  };
+  const scope = { namespaceId: namespace.id, resourceId: agent.id };
+  const refresh = async (allowed: boolean) => {
+    const reading = responseTo(page, "GET", fixture.origin + path + "/permissions");
+    await refocusHeld(t, page);
+    const response = await reading;
+    assert.equal(response.status(), 200);
+    const { data } = wireBody(fixture, AgentCallerPermissionsResponse, await response.json());
+    assert.equal(data.update, allowed);
+    assert.equal(data.deploy, allowed);
+    assert.equal(data.modelDelivery?.dedicatedModelDelivery, allowed ? "proxy" : undefined);
+    await waitForShownInputValue(method, "unavailable");
+  };
+  // This Installation stays on Proxy. Only the permission to see delivery changes.
+  const rebuild = async () => {
+    const update = restrict(fixture.policy, "update", "agent", scope);
+    const deploy = restrict(fixture.policy, "deploy", "agent", scope);
+    try {
+      await refresh(false);
+    } finally {
+      liftRestriction(fixture.policy, deploy);
+      liftRestriction(fixture.policy, update);
+    }
+    await refresh(true);
+    await waitForEnabled(method);
+    await method.selectOption("device_login");
+    await code.waitFor();
+    await tick();
+  };
+
+  const pending = responseTo(page, "POST", fixture.origin + poll);
+  await rebuild();
+  const checked = await pending;
+  assert.equal(checked.status(), 200);
+  const answer = wireBody(fixture, AgentDeviceAuthorizationResponse, await checked.json());
+  assert.equal(answer.data.status, "pending");
+  assert.deepEqual(answer.data.session, data.session);
+  assert.deepEqual(issuer.operations, ["start", "poll"]);
+  assert.equal(await retry.isVisible(), false);
+  const denied = restrict(fixture.policy, "update", "agent", scope);
+  const checking = responseTo(page, "POST", fixture.origin + poll);
+  await tick();
+  assert.equal((await checking).status(), 403);
+  await retry.waitFor();
+  const cancelling = responseTo(page, "DELETE", fixture.origin + session);
+  await cancel.click();
+  assert.equal((await cancelling).status(), 403);
+  await retry.waitFor();
+  await waitForEnabled(retry);
+  liftRestriction(fixture.policy, denied);
+
+  const stopped = nonAuthWriteRequests(requests);
+  await rebuild();
+  assert.deepEqual(nonAuthWriteRequests(requests), stopped);
+  assert.equal(await retry.isVisible(), true);
+
+  // Retry once. A refusal during Source creation consumes the pending login.
+  approved = true;
+  const restore = revokeAdministratorGrant(fixture, ["create", "credential_source"]);
+  const finishing = responseTo(page, "POST", fixture.origin + poll);
+  await retry.click();
+  assert.equal((await finishing).status(), 403);
+  await page
+    .getByText(/Cancel this login and start a new login after access is restored/)
+    .waitFor();
+  restore();
+  await rebuild();
+  assert.equal(await retry.isVisible(), false);
+  assert.equal(await cancel.isVisible(), true);
+  assert.deepEqual(
+    nonAuthWriteRequests(requests).map((write) => [write.method, write.path]),
+    [
+      ["POST", start],
+      ["POST", poll],
+      ["POST", poll],
+      ["DELETE", session],
+      ["POST", poll],
+    ],
+  );
+  const count = await fixture.controller.transact(
+    async (state) => (await state.credentialSources.listCredentialSources(namespace.id)).length,
+  );
+  assert.equal(count, 0);
+  const cancelled = responseTo(page, "DELETE", fixture.origin + session);
+  await cancel.click();
+  assert.equal((await cancelled).status(), 204);
+  await page.getByRole("button", { name: "Sign in with OAuth" }).waitFor();
 });
 
 test("canceling model credential creation clears the key before switching to a PAT", async (t) => {
@@ -418,6 +744,40 @@ test("canceling model credential creation clears the key before switching to a P
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     1,
   );
+
+  // A saved PAT must not seed the new API key picker when delivery drops PAT support.
+  await waitForShownInputValue(method, "credential_source");
+  await method.selectOption("codex_pat");
+  await picker.selectOption(pat.id);
+  await picker.selectOption("new");
+  await value.fill("synthetic-unsent-pat");
+  const unsent = await value.evaluateHandle((node) => node as HTMLInputElement);
+  const before = nonAuthWriteRequests(requests);
+  const permissions = fixture.origin + path + "/permissions";
+  await page.route(permissions, async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    const body = wireBody(fixture, AgentCallerPermissionsResponse, await response.json());
+    const modelDelivery = { dedicatedModelDelivery: "interceptor" };
+    await route.fulfill({ response, json: { ...body, data: { ...body.data, modelDelivery } } });
+  });
+  await refocusHeld(t, page);
+  await modal.waitFor({ state: "detached" });
+  assert.equal(await unsent.evaluate((node) => node.value), "");
+  await waitForShownInputValue(method, "unavailable");
+  await method.selectOption("api_key");
+  assert.equal(await picker.inputValue(), "");
+  await picker.selectOption(first.id);
+  assert.equal(await picker.inputValue(), first.id);
+  await settlePageRequests(page);
+  assert.deepEqual(nonAuthWriteRequests(requests), before);
+  const replacing = responseTo(page, "PATCH", fixture.origin + path);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await replacing).status(), 200);
+  assert.deepEqual((await fixture.request("GET", path)).data.harnessAuth, {
+    method: "credential_source",
+    sourceId: first.id,
+  });
 });
 
 test("Automation deep link survives sign-in and session expiry", async (t) => {
@@ -1738,6 +2098,10 @@ test("Agent detail blocks repeat Configuration saves after an uncertain draft up
   assert.equal(saved.data.generation, 2);
   assert.deepEqual(saved.data.values, nextValues);
 
+  const navigation = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (await navigation.isVisible()) {
+    await navigation.click();
+  }
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
   await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
   await page.goBack();

@@ -337,15 +337,23 @@ export function createHarnessAuthFields(
     : binding?.method === "runtime" || binding?.method === "credential_source"
       ? binding.method
       : "";
-  let selectedCredentialSource: CredentialSourceReference | null =
-    options.draft?.credentialSource ??
-    (binding?.method === "credential_source"
-      ? { kind: "credential_source", namespaceId: context.namespaceId, id: binding.sourceId }
-      : null);
-  let clearingReplacement = false;
   const draft = options.draft;
+  // An empty picker is an edit too. Only a fresh form starts from the saved Source.
+  let selectedCredentialSource: CredentialSourceReference | null = draft
+    ? draft.credentialSource
+    : binding?.method === "credential_source"
+      ? { kind: "credential_source", namespaceId: context.namespaceId, id: binding.sourceId }
+      : null;
+  let clearingReplacement = false;
   if (draft) {
     method.value = draft.method;
+    if (method.selectedIndex < 0 || method.selectedOptions[0]?.disabled) {
+      // Keep this choice blocked across refreshes. Restoring the old method could
+      // restart a denied login check or reuse a Source under a different method.
+      method.append(element("option", { value: "unavailable", disabled: true }, "Unavailable"));
+      method.value = "unavailable";
+      selectedCredentialSource = null;
+    }
   }
   let disabled = false;
   let disabledReason: HTMLElement | null = null;
@@ -372,7 +380,7 @@ export function createHarnessAuthFields(
     id: "harness-auth-existing-source",
     label: "Model credential",
     deliveryHint: "Save authentication and deploy a new version to apply it.",
-    initial: selectedCredentialSource,
+    initial: method.value === "device_login" ? null : selectedCredentialSource,
     currentId: binding?.method === "credential_source" ? binding.sourceId : null,
     ...(initialPurpose === undefined ? {} : { criteria: initialPurpose }),
     enrollmentAllowed: canEnroll,
@@ -538,6 +546,9 @@ export function createHarnessAuthFields(
       oauthLogin.setDisabled(value || delivery !== "proxy");
     },
     async readBinding(): Promise<HarnessAuthBinding | null> {
+      if (method.selectedIndex < 0 || method.value === "unavailable") {
+        throw new Error("Choose another authentication source or reload the saved binding.");
+      }
       if (!method.value) {
         return null;
       }
