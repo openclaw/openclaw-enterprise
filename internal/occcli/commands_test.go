@@ -699,6 +699,16 @@ func TestDeploymentStatusNamesTheRevisionItChose(t *testing.T) {
 			if strings.Contains(out, "notice:") {
 				t.Fatalf("notice leaked to stdout:\n%s", out)
 			}
+			server := httptest.NewServer(&fakeOCC{responses: test.responses})
+			defer server.Close()
+			keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
+			stderr := &runtimeNoticeWriter{err: io.ErrClosedPipe}
+			var stdout bytes.Buffer
+			cmd := New(&stdout, stderr)
+			cmd.SetArgs([]string{"--url", server.URL, "--service-key-file", keyFile, "--namespace", testNamespaceID, "agent", "deployment-status", testAgentID})
+			if err := cmd.Execute(); !errors.Is(err, io.ErrClosedPipe) || stdout.Len() != 0 || stderr.attempt.String() != test.notice {
+				t.Fatalf("failed selection notice: err = %v, stdout = %q, notice = %q", err, stdout.String(), stderr.attempt.String())
+			}
 		})
 	}
 }

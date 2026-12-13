@@ -1,7 +1,7 @@
 ---
 created: 2026-10-10
-updated: 2026-11-19
-last_updated_session: authoring-run/d6c35425-ad20-4bc3-a09a-0756d3839065
+updated: 2026-12-13
+last_updated_session: authoring-run/0d353be9-f29f-4240-99a7-5ccc3ded766a
 ---
 
 # CLI Agent metadata browsing flow
@@ -123,7 +123,10 @@ For `occ agent deployment-status`, the CLI reads the selected revision's saved
 deployment record and reads the current Agent once. With Agent read access, the
 operator can see that a deployment succeeded even when the Agent now has no
 active revision or has selected a newer one. If the Agent read fails, the CLI
-still prints the revision record. The table shows the repository redeployment
+can still show the revision record. Without a deployment ID, the CLI first
+explains its choice on stderr. If that write fails, it returns the error
+without printing the record. An explicit ID skips the selection notice.
+The table shows the repository redeployment
 notice when the revision record contains it. `output.go:printDeploymentStatus`
 adds a `CLEANUP` column when the deployment record contains a non-null `cleanup`
 object. The cell shows its status. JSON and YAML keep the full object.
@@ -181,6 +184,8 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-13 08:31: Stop before printing status when the revision notice fails. (authoring-run/0d353be9-f29f-4240-99a7-5ccc3ded766a - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 
 - 2026-11-19 14:44: Show the recorded cleanup status in the deployment status table. (authoring-run/d6c35425-ad20-4bc3-a09a-0756d3839065 - 7e8f8612809e5c18ad9f0bdde73aa5ab29edfb22)
 
