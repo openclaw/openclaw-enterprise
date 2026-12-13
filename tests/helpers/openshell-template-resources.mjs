@@ -265,7 +265,8 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
             serviceExposures: [],
             spec: {
               command: ["/bin/true"],
-              policy: current.spec.policy,
+              // This probe attaches no Providers. A live credential binding fails before Driver admission.
+              policy: { ...current.spec.policy, network_policies: {} },
               template: {
                 image: current.spec.template.image,
                 driver_config: {
