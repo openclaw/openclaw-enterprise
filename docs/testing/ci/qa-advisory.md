@@ -25,6 +25,7 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 | Eligible PR with `full-qa`                         | All jobs, including both native Podman jobs                     |
 | Eligible PR with only `qa-openshell-compose`       | Compose OpenShell first-Agent job only                          |
 | Eligible PR with only `qa-openshell-k3d`           | Kubernetes OpenShell first-Agent job only                       |
+| Eligible PR with only `qa-openshell-upstream`      | OpenShell upstream outage and recovery only                     |
 | Eligible PR with `qa-keycloak-installation`        | Keycloak installation shard only                                |
 | Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                         |
 | Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | All except local installation. Includes both native Podman jobs |
@@ -155,7 +156,7 @@ gh workflow run qa-advisory.yml --repo openclaw/openclaw-enterprise --ref main \
   -f test_file=tests/integration/harness-topology-k3d-routing-real.test.mjs
 ```
 
-For OpenShell only, use [Full Integration](full-integration.md#run-a-protected-integration-lane)
+For the whole OpenShell lane, use [Full Integration](full-integration.md#run-a-protected-integration-lane)
 with `lane=openshell`.
 
 For suites outside the **QA matrix**, use
