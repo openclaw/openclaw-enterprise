@@ -69,7 +69,7 @@ export function enabledChannelEntries(
 export function requireChannelSecretBindings(
   configuration: Readonly<OpenClawConfigurationDocument>,
   providers: readonly string[],
-  bound: ((name: string, requiresSource: boolean) => boolean) | undefined,
+  bound: ((name: string) => boolean) | undefined,
   createError: SettingError,
 ): void {
   const channels = asRecord(configuration.channels) ?? {};
@@ -90,7 +90,6 @@ export function requireChannelSecretBindings(
       [],
       Object.hasOwn(CHANNEL_SECRET_INPUTS, provider) ? CHANNEL_SECRET_INPUTS[provider] : undefined,
       bound,
-      provider === "slack",
     );
     if (refusal !== undefined) {
       throw createError(refusal.path, refusal.requirement);
@@ -253,14 +252,12 @@ function slackTokenRefusal(
   return undefined;
 }
 
-const unboundRequirement = (name: string, requiresSource: boolean): string => {
+const unboundRequirement = (name: string): string => {
   // Plain names show as written; any other env SecretRef id is quoted and shortened, so the
   // message keeps its cap.
   const written =
     name.length <= 32 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : quotedSettingKey(name, 32);
-  return requiresSource
-    ? `references ${written} without a Credential Source binding: bind ${written} to a Credential Source in secretBindings, or remove the reference`
-    : `references ${written} without a Configuration binding: bind ${written} in secretBindings, or remove the reference`;
+  return `references ${written} without a Credential Source binding: bind ${written} to a Credential Source in secretBindings, or remove the reference`;
 };
 
 // The text the runtime keeps as written may be the credential itself, so the refusal shows it only
@@ -301,12 +298,9 @@ function channelReferenceRefusal(
   path: string,
   keys: readonly (string | number)[],
   fields: SecretInputFields | undefined,
-  bound: (name: string, requiresSource: boolean) => boolean,
-  slack: boolean,
-  enabled = true,
+  bound: (name: string) => boolean,
 ): { readonly path: string; readonly requirement: string } | undefined {
   const secretInput = isSecretInput(keys, fields);
-  const requiresSource = slack && secretInput && enabled;
   if (typeof value === "string") {
     const literal = secretInput ? unsubstitutedReference(value) : undefined;
     if (literal !== undefined) {
@@ -318,10 +312,8 @@ function channelReferenceRefusal(
     const name = [
       ...environmentReferenceNames(value, { fallbacks: secretInput }),
       ...(shorthand === undefined ? [] : [shorthand]),
-    ].find((reference) => !bound(reference, requiresSource));
-    return name === undefined
-      ? undefined
-      : { path, requirement: unboundRequirement(name, requiresSource) };
+    ].find((reference) => !bound(reference));
+    return name === undefined ? undefined : { path, requirement: unboundRequirement(name) };
   }
   if (Array.isArray(value)) {
     for (const [index, item] of value.entries()) {
@@ -331,8 +323,6 @@ function channelReferenceRefusal(
         [...keys, index],
         fields,
         bound,
-        slack,
-        enabled,
       );
       if (refusal !== undefined) {
         return refusal;
@@ -348,9 +338,9 @@ function channelReferenceRefusal(
     record.source === "env" &&
     typeof record.id === "string" &&
     record.id.length > 0 &&
-    !bound(record.id, requiresSource)
+    !bound(record.id)
   ) {
-    return { path, requirement: unboundRequirement(record.id, requiresSource) };
+    return { path, requirement: unboundRequirement(record.id) };
   }
   for (const [key, item] of Object.entries(record)) {
     const refusal = channelReferenceRefusal(
@@ -359,9 +349,6 @@ function channelReferenceRefusal(
       [...keys, key],
       fields,
       bound,
-      slack,
-      enabled &&
-        !(keys.length === 1 && keys[0] === "accounts" && asRecord(item)?.enabled === false),
     );
     if (refusal !== undefined) {
       return refusal;

@@ -201,10 +201,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       ),
       custody,
     );
-    assert.equal(
-      await fixture.secretDriver.privateSecrets.withValue(custody.secret, async () => true),
-      true,
-    );
+    assert.equal(await fixture.secretDriver.withValue(custody.secret, async () => true), true);
     assertNoCredentials(fixture);
   });
 
@@ -287,14 +284,17 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.deepEqual(sources, []);
   });
 
-  test("the Agent sources answer checks the Codex Source and each bound Secret", async (t) => {
+  test("the Agent sources answer requires operate on both the Codex and Configuration Sources", async (t) => {
     const fixture = await createFixture(t, { native: true });
     const login = await readyLogin(fixture);
-    const listed = await fixture.createSecret(
-      fixture.namespace.id,
-      "Bound tool token",
-      "synthetic-token",
-    );
+    const tool = fixture.fixtureResponse(
+      await fixture.request("POST", fixture.sourcesPath, {
+        body: { name: "Bound tool token", type: "static", secret: "synthetic-token" },
+      }),
+      201,
+      CredentialSourceResponse,
+      "enroll the Configuration Source",
+    ).data;
     const harnessAuth = { method: "credential_source", sourceId: login.source.id };
     const agent = await fixture.createAgent(
       fixture.namespace.id,
@@ -304,7 +304,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
         executionMode: "dedicated",
         harnessAuth,
         credentialSources: [{ sourceId: login.source.id }],
-        secretBindings: { EXTERNAL_API_TOKEN: { source: listed.ref, delivery: { type: "env" } } },
+        secretBindings: { EXTERNAL_API_TOKEN: { source: tool.ref, delivery: { type: "env" } } },
       },
     );
     const account = await fixture.createAccountWithPolicy("source-editor", (principal) => {
@@ -334,7 +334,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
     // Agent update and Configuration read, but no operate on the bound sources.
     assert.equal(await answer(), false);
     assert.equal((await save()).status, 403);
-    // The model Source alone is insufficient when the Configuration also binds a Secret.
+    // The model Source alone is insufficient when the Configuration binds another Source.
     grantRole(fixture.policy, account.principal.id, {
       id: "source-editor-source",
       namespaceId: fixture.namespace.id,
@@ -344,10 +344,10 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.equal(await answer(), false);
     assert.equal((await save()).status, 403);
     grantRole(fixture.policy, account.principal.id, {
-      id: "source-editor-bound-secret",
+      id: "source-editor-bound-tool",
       namespaceId: fixture.namespace.id,
-      permissions: { secret: ["operate"] },
-      resource: listed.ref,
+      permissions: { credential_source: ["operate"] },
+      resource: tool.ref,
     });
     assert.equal(await answer(), true);
     const saved = await save();

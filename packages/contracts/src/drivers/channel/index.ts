@@ -1,5 +1,5 @@
 import type { Driver } from "../index.ts";
-import type { JSONSchema } from "../../index.ts";
+import type { JSONSchema, OpenClawConfigurationDocument } from "../../index.ts";
 import type { NetworkDestinationRule } from "../../network-destination.ts";
 
 export interface ChannelDirectoryLookupInput {
@@ -35,6 +35,12 @@ export interface ChannelDriver extends Driver {
   readonly capability: "channel";
   /** Deterministic provider requirements; never reads credentials or changes infrastructure. */
   enableRouting(): readonly NetworkDestinationRule[];
+  /**
+   * Return the fixed POST path owned and authenticated by this provider on the
+   * main Gateway port. Inspect the configuration without changing it. Reject
+   * unsupported settings. Omit this method for outbound-only transports.
+   */
+  publicCallbackPath?(configuration: Readonly<OpenClawConfigurationDocument>): `/${string}`;
   /**
    * Closed JSON Schema object for this provider's lookup fields in `context`. OCC
    * validates every lookup's `context`, an absent one as `{}`, before it reads the

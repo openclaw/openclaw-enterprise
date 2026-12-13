@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: 2026-12-04
-last_updated_session: authoring-run/a4348015-d543-4600-8587-20a95e98c11d
+updated: "2026-12-13"
+last_updated_session: "authoring-run/2c6388a2-bcc0-4aa0-82bc-b7116a5c5de7"
 ---
 
 # Agent runtime logs flow
@@ -37,10 +37,9 @@ graph TD
   E -->|Pod selected| G{"New view?"}
   E -->|No Pod| N
   F --> G
-  G -->|New or download| H[Write access audit]
+  G -->|New or download| H[Attempt access audit]
   G -->|Continuing poll| I{"Log source?"}
-  H -->|Written| I
-  H -->|Failed| J(["<b>HTTP 503</b><br/>No log content"])
+  H --> I
   I -->|Container| K["<b>Recheck Pod</b><br/>Read logs, re-read Pod"]
   I -->|Sandbox| L["<b>Resolve placement</b><br/>Sandbox Driver reads logs"]
   K --> M[Sanitize records]
@@ -52,7 +51,7 @@ graph TD
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class A,N api
   class C,E,F,H,K,L,M operation
-  class G,I,J gate
+  class G,I gate
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
@@ -90,11 +89,17 @@ includes each Pod's 100 newest eligible Events, excluding settled
 (`null` for Pod Events). OCC observes Harness status separately. Sandbox logs require Compute
 placement lookup and the provisioning Driver’s `readSandboxLogs`.
 
-Gateway and legacy Agent logs remain readable after Sandbox reconfiguration.
-A missing legacy Pod reports `NO_POD`. For managed OpenShell, `runtimeLogContainers`
-checks the saved storage mode and current registration before omitting the Agent
-source. Without an Agent source, OCC reports unknown Harness status for a Dedicated
-Sandbox if the observer is unavailable or the selected Driver changes during the read.
+Gateway logs remain readable after a Sandbox Driver configuration change.
+For a Kubernetes-owned Dedicated Harness, Compute keeps the `agent` source
+and reports `NO_POD` if its Pod is missing. For an OpenShell-managed Harness,
+`runtimeLogContainers` checks the saved storage mode and Sandbox Driver
+registration before listing `gateway` as the only container source.
+
+For a Dedicated Harness with a Sandbox and no `agent` source, OCC requires
+the Sandbox Driver to own workspace storage and report Harness status.
+`AgentRuntimeObservations.describeAgentRuntime` returns Harness state `unknown`
+with code `UNAVAILABLE` if either requirement fails or the selected Compute
+or Sandbox Driver changes during the read.
 
 Container log reads set `{ source, events: false }`. Kubernetes `runtimeLogStep`
 gives Pod and Event operations five-second deadlines.
@@ -116,8 +121,7 @@ A missing or expired cursor (one hour) or changed Pod name, container or
 within the view. OCC records the admitting action in
 `openclaw.agents.runtime_logs.view`.
 Continuing polls repeat authorization, admission and Pod checks without another
-access audit. Audit failure returns `503 RUNTIME_LOGS_AUDIT_UNAVAILABLE` before
-log reads. Compute rechecks revision labels, Pod UID and container, then
+access audit. An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
 calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
 `previous`, a 1 MiB `limitBytes` and timestamps, and re-reads the Pod. A never-started
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
@@ -176,7 +180,7 @@ best-effort.
 `source=sandbox` skips Compute description. `runtime-logs/driver-read.ts:readSandboxLogs`
 selects the provisioning Driver. `runtime-logs/sandbox.ts:readSandboxLogPage`
 validates cursor and source and rejects `pod` or `previous=true`. Expiry starts a
-new view. After validation and any required audit, the read callback calls
+new view. After validation and any audit attempt, the read callback calls
 Compute's `resolveSandboxNamespace`, then the Sandbox Driver's `readSandboxLogs`.
 `OpenShellSandboxDriver.readSandboxLogs` derives the Sandbox name from the
 version and calls `GetSandboxLogs` through `openShellSandboxLogReader`, which
@@ -246,6 +250,9 @@ See the [CLI reference](../reference/cli.md#runtime-status-and-logs) for flags,
 polling and `Retry-After` (`internal/occclient/transport.go:apiError`).
 A cursor poll keeps the initial `tailLines`; timing stays cursor-owned, so the
 poll does not send `sinceSeconds` again or widen the tail.
+If OCC rejects a cursor, `runAgentLogs` writes a notice to stderr before
+it clears the cursor. A failed write stops both text and JSON output before
+a new view can repeat earlier lines.
 Cancellation succeeds only for `runAgentLogs --follow`.
 
 When an Agent has no active revision, a failed fallback notice stops
@@ -281,7 +288,12 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 
 ## Changelog
 
+- 2026-12-13 00:48: Explain how Harness ownership determines the log sources and runtime status. (authoring-run/2c6388a2-bcc0-4aa0-82bc-b7116a5c5de7 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+
 - 2026-12-04 21:13: Describe managed Harness status and log reads after Sandbox reconfiguration. (authoring-run/a4348015-d543-4600-8587-20a95e98c11d - 8b063c72867dfbe486aa50164dba0b7b32b9104f)
+
 - 2026-11-29 02:15: Explain how Follow scrolls during text selection. (authoring-run/cb397d4b-8f7b-4840-ab13-d0dd640f6e0d - bec40fef3fe06b08a984fe21905f32af76c287ee)
 
 - 2026-11-22 16:53: Distinguish runtime paths. (authoring-run/780fdd65-c36c-4e49-96d0-82230c495d93 - 3eedffbaae63cdc1b006e51d49b88504462d2a5c)
@@ -331,30 +343,5 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 - 2026-10-16 19:09: Retain Pods unless proven older. (codex/01a10a81-070c-7aa3-97d0-fbce8f285d4d - 646709121b8ad092df151d16cd4ca6a6c523e34d)
 
 - 2026-10-16 13:46: Require Pod candidate recency. (authoring-run/75d1c4b0-a13f-4188-9aec-3adb7fa43164 - 591feb34bdbaaf7f316607347a02f7335ee816c0)
-
-- 2026-10-15 20:56: Label container exports. (authoring-run/5d925828-f306-4469-bedb-9c60bc9c6def - 7041b4c11a1bc9109fbb150beac2f8bc430474a6)
-
-- 2026-10-15 22:11: Merge main; preserve both flows. (authoring-run/8e4e2c2d-907a-411c-96f0-f882c1118e6d - 20d9edc976cc)
-
-- 2026-10-15 10:38: Verify Podless Harness recency; unknown ordering retains active. (authoring-run/7163351c-af75-410f-bd45-a2809e178c9e - c1a15e2e953c)
-
-- 2026-10-15 09:08: Select newer provider Harness status before version Pods exist. (authoring-run/7163351c-af75-410f-bd45-a2809e178c9e - 422cb3fe407204d4add49ea8494f0fd0ce49be52)
-
-- 2026-10-15 09:25: Honor HTTP-date Retry-After in CLI follow. (authoring-run/613fa018-dc4e-4c4d-b05b-f2f8f79e3244 - 422cb3fe407204d4add49ea8494f0fd0ce49be52)
-- 2026-10-15 16:14: Move OpenShell decision parsing into its Driver; redact shared metadata. (authoring-run/43cb74b9-e1fe-4fc2-adde-9d932b061d7c - a28596ab8)
-
-- 2026-10-13: Key cursor hashes; `v1` cursors expire. (#2274)
-
-- 2026-10-12 11:55: Advertise and select actual main and init container streams with container-bound audit views. (authoring-run/adccd418-cf61-4fbb-b3ba-0fcad194d907 - 040e7498ecd89e0e565af71f234776ecfaad2186)
-
-- 2026-10-11: Reject impossible OpenShell timestampMessage values before gRPC. (#2146)
-
-- 2026-10-11 09:48: Refuse impossible or offset Kubernetes Pod and Event times. (fix-1096 - 839b0c90cb1c54d7ed70eb23229bd117f25278be)
-
-- 2026-10-11 15:20: Reject malformed or impossible Compute Driver timestamps at the runtime-description boundary. (authoring-run/b5dc3ace-2767-4645-9b89-e30d18fa3184 - 2a1eae472d6a820a574cdbcb75dd7d31e3619a68)
-
-- 2026-10-11 09:10: Reject sub-second runtime-log `--since` before any API request. (issue-2114 - 724b37bd1630f0b066bb2cbc23e3e965d172f9a7)
-
-- 2026-10-11 08:15: Distinguish an omitted runtime-log `--since` from an explicit zero and refuse the latter before any API request. (issue-2109 - 731db98bbbc8e5296571e64130ac62482413520e)
 
 [Agent runtime logs documentation history](agent-runtime-logs/history.md) preserves the earlier dated entries.

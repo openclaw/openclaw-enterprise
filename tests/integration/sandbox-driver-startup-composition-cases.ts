@@ -29,7 +29,7 @@ export function verifyDedicatedHarnessSelection({
 }) {
   const configuration = { agents: { defaults: { model: "openai/gpt-5" } } };
   assert.deepEqual(configureAgent(configuration, "openclaw"), {
-    agents: { defaults: { model: "openai/gpt-5", workspace: "/sandbox/enterprise" } },
+    agents: { defaults: { model: "openai/gpt-5", workspace: "/sandbox/oce/workspace" } },
   });
   assert.deepEqual(configuration, { agents: { defaults: { model: "openai/gpt-5" } } });
 
@@ -145,7 +145,7 @@ export async function verifyManagedNamespaceRejectsMutation({
 }) {
   const events: KubernetesMutation[] = [];
   const configuration = sandboxInstallation().drivers.sandbox.configuration;
-  configuration.integrationMode = "service";
+
   Object.assign(configuration.gateway, {
     operatorWorkspaceResources: [
       { apiVersion: "v1", kind: "ServiceAccount", metadata: { name: "must-not-be-applied" } },

@@ -86,7 +86,8 @@ JS
         # supervisor and operator, including an earlier supervisor if retained.
         # Print only regional package hostnames, never paths or signed queries.
         runtime_log="$RUNNER_TEMP/oce-credentials/capability-runtime.log"
-        for scope in "$TENANT_NAMESPACE:openshell.ai/boundary-role=supervisor" "$TENANT_NAMESPACE:openclaw.dev/agent=$agent" "$PLATFORM_NS:app.kubernetes.io/instance=openshell-gateway"; do
+        harness_namespace="openshell-openshell-gateway-${TENANT_NAMESPACE:?}"
+        for scope in "$harness_namespace:openshell.ai/boundary-role=supervisor" "$harness_namespace:openclaw.dev/agent=$agent" "$PLATFORM_NS:app.kubernetes.io/instance=openshell-gateway"; do
           kube --request-timeout=10s -n "${scope%%:*}" logs -l "${scope#*:}" --all-containers --tail=4000 --prefix --ignore-errors=true
         done > "$runtime_log" 2>/dev/null
         # A preparation Pod can disappear on failure. Include the worker's own

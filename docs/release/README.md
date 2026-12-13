@@ -13,7 +13,9 @@ To publish only the controller and runtime, see [Publish images only](#publish-i
 
 1. Set root `package.json` and the Helm chart's `version` and `appVersion` to
    the same numeric `X.Y.Z` version. Merge the version change to protected `main`.
-2. Select a reviewed commit in `main` history. Check [release configuration](configuration.md),
+2. Select a reviewed commit in `main` history. Its CLI must support
+   `occ version -o json` and report the chart and image references embedded by the
+   release build. Packaging stops if that check fails. Review [release configuration](configuration.md),
    [GHCR package setup](configuration.md#bootstrap-ghcr-packages), and the
    [integration approval environment](../testing/ci/configuration.md#environments).
 3. Dispatch [Release OCE](../../.github/workflows/release-oce.yml) on `main`.
@@ -33,7 +35,10 @@ the release code; the workflow SHA identifies the protected workflow that tested
 
 Dispatch a fresh **Release OCE** run with the reviewed inputs, `publish: true`, and
 `images_only: false`. Approve it and require successful qualification and publication.
-Release OCE calls **Publish OCE images** for the image transfers. It publishes in this order. The image paths below are the configured GHCR destinations:
+Release OCE calls **Publish OCE images** for the image transfers. It publishes in this order.
+The image paths below are examples. The `container-publish` environment sets
+`GHCR_CONTROLLER_IMAGE` and `GHCR_RUNTIME_IMAGE`. The prepared chart and CLI
+record those destinations with the tested digests, even for an unpublished rehearsal.
 
 | Output                     | Published location and verification                                                                                                                                                                                   |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

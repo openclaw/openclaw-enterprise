@@ -142,7 +142,7 @@ export async function consentFixture(
     // Share durable state and custody, but not the first API process's in-flight promises.
     const replica = new OAuthAccountTokens(
       state,
-      secrets.privateSecrets,
+      secrets,
       controller.resolveConnectionClient.bind(controller),
     );
     const custody = await state.read(({ oauthCredentials }) =>

@@ -40,42 +40,47 @@ also answers 503, so a session can get it with fewer requests. Run parallel clon
 fetches in groups no larger than the configured
 [service limits](../repository-credentials.md#client-routing-and-limits).
 
-A separately selected protected Credential Proxy can authorize a bounded
-`metadata-read` operation. Its [response policy](../../../apps/controller/src/drivers/repo/github/access/metadata-response.ts)
-requires HTTP 200 and the exact repository ID and full name. After stream end, the
-[transport](../../../apps/controller/src/drivers/repo/access/transport/upstream.ts)
-rejects actual trailers (a declaration alone is not one), enforces byte limits before and
-after rewriting, then releases the configured `{ id, full_name }` as fixed JSON with
-no-store headers. Streamed responses cannot make that guarantee.
+The [protected metadata exchange](../credential-sources/protected-repository-metadata.md)
+is retired. A prepared session does not grant repository metadata API access.
 
 ## Let the Agent open a draft pull request
 
 If the task includes handing work to a reviewer, explicitly select
 `transport: git-and-draft-pr`, keep one exact writable review ref, and set
 `pullRequestBase: main` in the registry policy. The worker then requests
-`pull_requests: write` as well. GitHub does not limit that permission to drafts;
-the broker limits it to creating one draft from the review branch to the selected
-base. Later feedback and commits use ordinary Git on the same branch. The Agent may
-also force-push or delete that branch, and deleting it closes the draft; protect the
-branch on GitHub to stop either.
+`pull_requests: write` as well. GitHub does not limit that permission to drafts.
+The broker accepts only draft requests from the review branch to the selected base.
+Push later commits to the same branch. Protect it at GitHub if the Agent must
+not force-push or delete it. Deleting the branch closes the draft.
 
-On this route, each grant allows one draft. The grant is the repository, review ref and
-base, and every Agent and version that has it shares the allowance. Closing the draft or
-deleting its branch does not give the allowance back. A later create gets
-`operation_conflict`, and GitHub does not receive it. Changing the policy's review ref, base
-or transport makes a new grant: after a new version deploys, it allows one more draft. The
-`draftPullLimit: none` opt-out applies only to [OpenShell Git](protected-openshell-git.md#use-the-admitted-repository).
+**Agents and versions with the same registry grant ID share one draft attempt.**
+The ID depends on the Namespace, repository, GitHub App installation and registry
+policy, including the review ref and base. The attempt counts when the worker
+commits authorization, even if GitHub never receives the request. Closing the
+draft, deleting its branch, redeploying or switching to Git-only and back to
+the same grant cannot restore the attempt. The `draftPullLimit: none` opt-out
+applies only to
+[legacy OpenShell Git](protected-openshell-git.md#use-the-admitted-repository).
 
-The Agent uses `oce-github pr-create --draft` with the head, base, title, optional
-explicit `--body` text and a fresh operation ID. Compute does not load the
-`github-repository-rest` skill for this Agent. The helper refuses `--body-file`;
-the JSON request body must fit within 64 KiB. A broker refusal, such as a spent allowance or
-another head or base (`unsupported-request`), prints `Draft not created:` with the reason and
-states that GitHub did not receive the request. The helper prints `Draft not confirmed` only
-when the create may have reached GitHub. If the reply is lost, look
-for the draft at GitHub; do not submit another create. The receipt identifies the admitted Agent session,
-not the person who assigned the task. Use a trusted team for the initial trial;
-do not treat that receipt as per-person task authorization.
+Run `oce-github pr-create --draft` with `--head`, `--base`, `--title` and optional
+`--body` text. The helper generates an operation ID unless you pass a lowercase
+UUIDv4 with `--operation-id`. It refuses `--body-file`. The JSON request body
+must fit within 64 KiB. Compute does not load the `github-repository-rest`
+skill for this Agent.
+
+When the broker finds a saved attempt, it checks the session admission,
+operation ID and request. An authorized exact match can return the saved
+result. A mismatch returns HTTP 409 (`operation_conflict`). In both cases,
+the broker sends nothing new to GitHub.
+
+Read the reason after `Draft not created`. For example, the broker can refuse
+a different head or base with `unsupported-request`. If the attempt is spent,
+the reply is lost or the helper prints `Draft not confirmed`, have someone with
+repository access check GitHub for a pull request from the review branch.
+**Do not submit another create.**
+
+Use a trusted team for the initial trial. OCE links the receipt to the Agent's
+repository session. The receipt does not establish who assigned the task.
 
 ## Install and check
 
@@ -106,7 +111,7 @@ Every fresh native OPEN carries `preparedOnly: true`. The receiver requires a
 prepared backend, and the durable attempt records protocol 3. Readiness alone
 cannot authorize OPEN; an older receiver rejects the new request field. Existing
 v1 records support original-ID lookup and close, never fresh creation or native
-release. The independent direct development-token tool cannot answer this request.
+release.
 If OCE cannot verify prepared authority, do not fall back to an ambient token or
 grant broader broker access.
 The broker Service must record the same hostname selected for the session and route
@@ -152,42 +157,51 @@ incompatible stored admission, or confirmed loss of model authority.
 
 ## Read broker refusals
 
-Git shows only the HTTP status of a refusal, so read the reason in the log of the worker
-Pod's `repository-credentials` container. Each refused request that carried a session
-credential writes one `repository-credentials.denied` JSON line. `reasonCode` is the code
-the Agent received, and `reason` says where the broker refused the request:
+When Git shows only an HTTP status, look for `repository-credentials.denied`
+in the worker Pod's `repository-credentials` container log. Each JSON line
+gives the broker's `status`, `reasonCode` and `reason`. Look for `operation`
+(such as `git-push`) once the broker selects a route.
 
-| `reason`              | Cause                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------ |
-| `session_unavailable` | The session is closed, expired or unknown to this broker                                               |
-| `capacity`            | The session has four requests in progress, or the broker is at its total limit (`exchange-capacity`)   |
-| `request_refused`     | A wrong `Host` or bad framing, or the route does not admit it (a GitHub API request on Git-only)       |
-| `input_refused`       | The request body was refused, for example a push to another ref or a draft with another head or base   |
-| `not_dispatched`      | The worker did not authorize the send, for example after withdrawal, or the GitHub connection failed   |
-| `operation_conflict`  | The grant's draft allowance was already used                                                           |
-| `credential_refused`  | The route does not accept the credential, for example a request for a repository that no binding names |
-| `service_error`       | An internal broker failure                                                                             |
+- `session_unavailable` — Check whether the session ended or the broker restarted.
+- `capacity` (HTTP 503, `exchange-capacity`) — Reduce parallel requests.
+  The session or broker reached its configured
+  [concurrent request limit](../repository-credentials.md#service-limits).
+- `request_refused` — Check `Host`, request framing and the route.
+  Git-only excludes the GitHub API.
+- `input_refused` — Check the request body, including push refs or the
+  draft head and base.
+- `not_dispatched` — Check authorization, the send deadline and the
+  connection to GitHub.
+- `operation_conflict` — Check GitHub for the earlier draft. The grant
+  already has a different attempt on record.
+- `credential_refused` — Check that the route accepts the credential and
+  the binding covers the repository.
+- `service_error` — Check the broker for an internal failure.
 
-The line also carries `status`, and `operation` (such as `git-push`) once the route is known.
-A `not_dispatched` line carries `upstreamConnect` when the worker could not open the GitHub
-connection: `host`, the `addresses` it resolved to when known (each one a dual-stack host
-tried, or the one it reached before TLS failed), `port`, and the socket or TLS `error` code,
-such as `ECONNREFUSED` or `connect-timeout`. The worker has unrestricted
-control-plane egress. Check DNS, routing, the reported addresses, and TLS trust
-when a connection fails.
-A draft create that GitHub did not receive, for example because the connection failed, gets a
-`409` receipt with `not-submitted` and logs `not_dispatched`. An uncertain push or draft
-(`exchange-uncertain`, `outcome_unknown`) is not a refusal and is not logged.
+For a connection failure, look for `upstreamConnect` on the original
+`not_dispatched` line. It gives the `host`, `port`, `error` (such as
+`ECONNREFUSED` or `connect-timeout`) and up to 16 known IP `addresses`.
+The broker may have tried only some of them. The chart allows unrestricted
+worker egress by default. Check DNS, routing, egress rules and TLS trust.
 
-The session ID, Namespace and `repositoryRef` appear only when the credential names an open
-session. A `session_unavailable` line has none of them, because the broker no longer knows the
-session, for example after a worker Pod
-[restart](../../guides/repository-credentials/installation.md#install-and-verify). Match it by
-time to that restart or to the session's end. A request refused while the broker reads its
-head, for example for a wrong `Host`, is logged only when its credential names an open session.
-A line never carries the session credential,
-a token, a URL or a ref. Unauthenticated requests are part of Git's normal authentication and
-are not logged.
+A saved draft receipt with HTTP 409 and `not-submitted` means the broker did
+not send that request. The attempt still counts. Returning the receipt logs
+`not_dispatched` again without the connection details.
+
+The broker includes session details only when it recognizes an open session.
+If the session ID, Namespace or `repositoryRef` is missing, compare the time
+with session expiry, closure or a worker Pod
+[restart](../../guides/repository-credentials/installation.md#install-and-verify).
+The line omits credentials, URLs, Git refs and request bodies.
+
+The broker does not log requests without `Authorization`, such as Git's
+initial request. It can also reject malformed or oversized headers without
+logging a refusal. For later header checks, such as a wrong `Host`, it logs a
+refusal only if the credential identifies an open session.
+
+A missing line cannot tell you whether GitHub received a write. The broker
+does not log uncertain outcomes (`exchange-uncertain` or `outcome_unknown`) as
+refusals. Check the remote ref or pull requests without repeating the write.
 
 ## Deployment and the first token
 

@@ -115,6 +115,20 @@ async function waitForNamespaceConvergence(
   });
 }
 
+// Business convergence can precede the independent audit commit. Require exactly
+// one successful observation, even if an expired worker later finishes Compute.
+async function assertLifecycleObservation(pool: Pool, namespaceId: string) {
+  const rows = await waitFor("the fresh claim's lifecycle observation", async () => {
+    const { rows } = await pool.query<{ outcome: string }>(
+      `SELECT outcome FROM occ.audit_events
+       WHERE resource_id = $1 AND action = 'openclaw.namespaces.lifecycle.ensure'`,
+      [namespaceId],
+    );
+    return rows.length ? rows : undefined;
+  });
+  assert.deepEqual(rows, [{ outcome: "success" }]);
+}
+
 async function waitForClaimExpiry(description: string, pool: Pool, key: string, timeoutMs: number) {
   await waitFor(
     description,
@@ -651,14 +665,7 @@ test(
     );
 
     assert.equal(calls.filter((id) => id === namespace.id).length, 2);
-    const published = await observerPool.query<{ action: string; outcome: string }>(
-      `SELECT action, outcome FROM occ.audit_events
-       WHERE resource_id = $1 AND action = 'openclaw.namespaces.lifecycle.ensure'`,
-      [namespace.id],
-    );
-    assert.deepEqual(published.rows, [
-      { action: "openclaw.namespaces.lifecycle.ensure", outcome: "success" },
-    ]);
+    await assertLifecycleObservation(observerPool, namespace.id);
   },
 );
 
@@ -1042,12 +1049,7 @@ async function heldRenewalHandoff(context: TestContext, stage: "initial" | "inte
     warnings.filter(({ name }) => name === "TimeoutNegativeWarning").map(({ message }) => message),
     [],
   );
-  const published = await observerPool.query<{ outcome: string }>(
-    `SELECT outcome FROM occ.audit_events
-     WHERE resource_id = $1 AND action = 'openclaw.namespaces.lifecycle.ensure'`,
-    [namespace.id],
-  );
-  assert.deepEqual(published.rows, [{ outcome: "success" }]);
+  await assertLifecycleObservation(observerPool, namespace.id);
   return { calls, lost, staleEvents, staleStoppedAt, idempotencyKey, leaseDurationMs };
 }
 
@@ -1162,6 +1164,7 @@ test(
       id: `rev_${randomUUID()}`,
       namespaceId: namespace.id,
       agentId: owner.id,
+      development: true,
       revision: 1,
       backendId: null,
       configuration: { revision: "1" },

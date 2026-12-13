@@ -1,3 +1,4 @@
+import { apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -208,6 +209,7 @@ function admittedRevision(driver: KubernetesComputeDriver, routed: boolean): Age
     id: revisionId,
     agentId,
     namespaceId,
+    development: true,
     revision: 1,
     backendId: null,
     executionAdmission: { version: 2, mode: "unprotected" },
@@ -235,15 +237,7 @@ function admittedRevision(driver: KubernetesComputeDriver, routed: boolean): Age
         : {}),
     },
     harness: { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {}, configuration: {} },
-    harnessAuth: {
-      method: "api_key",
-      source: {
-        kind: "secret",
-        namespaceId,
-        id: "sec_00000000-0000-4000-8000-000000000001",
-      },
-      secretDriverId: "kubernetes-secret",
-    },
+    harnessAuth: apiKeyAuth,
     compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId,
     createdAt: "2026-08-18T00:00:00.000Z",

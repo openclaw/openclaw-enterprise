@@ -33,37 +33,6 @@ export function isClientSessionId(value: unknown): value is string {
   return typeof value === "string" && matchesRepositorySessionId(value);
 }
 
-/** Refuse a direct gh session whose private files disagree. */
-export async function requireGhMaterial(
-  configuration: ClientFiles,
-  directory: string,
-): Promise<void> {
-  const credential = await readPrivateFile(
-    join(directory, "bearer"),
-    clientSessionFileMaxBytes.bearer,
-  );
-  let hosts: Buffer | undefined;
-  let expected: Buffer | undefined;
-  try {
-    const bearer = credential.toString("utf8");
-    if (!isClientBearer(bearer)) {
-      throw new Error("invalid-client-gh-material");
-    }
-    hosts = await readPrivateFile(
-      join(directory, "gh", "hosts.yml"),
-      clientSessionFileMaxBytes["gh/hosts.yml"],
-    );
-    expected = Buffer.from(renderClientGhHosts(configuration.client, bearer));
-    if (!hosts.equals(expected)) {
-      throw new Error("invalid-client-gh-material");
-    }
-  } finally {
-    credential.fill(0);
-    hosts?.fill(0);
-    expected?.fill(0);
-  }
-}
-
 function validateClient(client: RepositoryCredentialClientConfiguration): void {
   if (Object.hasOwn(client, "pushRefAllowlist")) {
     normalizePushRefAllowlist(client.pushRefAllowlist);

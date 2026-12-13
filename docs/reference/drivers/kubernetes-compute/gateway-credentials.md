@@ -1,6 +1,16 @@
 # Gateway startup credentials
 
-Kubernetes Compute delivers ready static Credential Sources to dedicated Gateways, including Slack credentials. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or [OpenShell TokenService](#openshell-operator-access).
+Kubernetes Compute delivers ready static Credential Sources to Gateway containers. Channels such as Slack require dedicated execution. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or [OpenShell TokenService](#openshell-operator-access).
+
+## Embedded OpenClaw
+
+Select [Development mode](../../agents/deployment.md#development-mode) each
+time you deploy an Embedded Agent. The Gateway, Harness and tools share a Pod
+and can read its credentials. Select a ready static model Source
+in [Harness authentication](../../harness-execution.md#harness-authentication).
+Use Configuration bindings for other Gateway settings such as webhook tokens.
+OCC rejects renewable credentials before it queues deployment. A startup copy
+cannot track OAuth refresh or GitHub App token renewal.
 
 ## Revision copy
 
@@ -8,21 +18,16 @@ The Worker checks the deploying actor's and Agent service principal's exact gran
 
 Compute rejects a resolved value above 65,536 bytes or a combined staged value size above 1 MiB before writing the Secret.
 
-A replacement Pod for a running revision reuses that revision's staged Secret. A new managed revision reads the current Source into a separate Secret. An unlaunched retry replaces values and versions together. Compute checks current authorization immediately before each Gateway launch operation. Canonical Namespace Secrets remain direct references.
+A replacement Pod for a running revision reuses that revision's staged Secret. A new managed revision reads the current Source into a separate Secret. An unlaunched retry replaces values and versions together. Compute checks current authorization immediately before each Gateway launch operation.
 
 On stop, retirement, or abandonment, Compute waits for the revision's Gateway Pods to stop, then deletes its staged Secret. Failed deletion can leave a copy until cleanup succeeds. Cleanup does not delete owner material or another revision's Secret. Withdrawal cannot erase an existing process environment; see [Source withdrawal](../../credential-sources/withdrawal.md).
 
 ## OpenShell operator access
 
-Use the [OpenShell TokenService](../../credential-sources/openshell.md#configure-the-installation)
-with Kubernetes Compute and the paired OpenShell Sandbox and Credential Proxy.
-The Provider keeps the original value. Attaching it to a Sandbox needs only
-management access.
-
-The API reads Slack credentials for validation and directory lookup.
-The Worker reads each bound credential for Compute. Both use the same
-operator identity. Keep its key in the control plane. The Agent Gateway
-receives only the bound value.
+With [OpenShell TokenService](../../credential-sources/openshell.md#configure-the-installation),
+the Worker reads the bound Provider for Compute. The original stays in OpenShell.
+Keep the operator key in the control plane. Native Sandbox attachment uses
+management access and requires the paired OpenShell Credential Proxy.
 
 Enable management and operator mTLS on the OpenShell gateway. In the
 [OpenShell 0.1.11 Helm values](https://github.com/NVIDIA/OpenShell/blob/v0.1.11/deploy/helm/openshell/README.md#L592-L600),
@@ -44,9 +49,11 @@ Job supplies only a management client certificate.
 
 Follow the [OpenShell credential setup](../../credential-sources/openshell.md#supply-the-gateway-credentials)
 to set `backend.openshell.operatorSecretName` and the matching Backend
-`operatorTls` paths. Helm mounts the same optional operator Secret in the API
-and Worker. If you omit the Secret and paths, OCC refuses these bindings
-before admitting a revision. A successful Slack lookup verifies only the API request.
+`operatorTls` paths. If only the Worker needs operator access, set
+`backend.openshell.operatorWorkerOnly: true`. Leave it false if the API must
+also read Providers, for example to validate Slack credentials or search the
+directory. Without operator configuration, OCC refuses OpenShell startup
+bindings before admitting a revision.
 
 OpenShell checks the certificate when OCC reads the Provider. Keep Workspace
 Secret reveal disabled unless another feature needs it. See the
@@ -55,7 +62,8 @@ Secret reveal disabled unless another feature needs it. See the
 ### Configure both development processes
 
 For local development, supply the same Backend settings and make the CA,
-management credentials and operator files readable in each process.
+management credentials readable in each process. Supply the operator files
+to the Worker and to the API only if it needs to read values.
 Mount keys read-only in containers.
 
 Set `OCC_DATABASE_URL` in both processes to the same initialized Installation database using the application role. Keep your [development settings](../../settings/development.md), including API authentication. For a host API, bind `OCC_HOST` to loopback. From the checkout root, start each process in its own shell with the same `OCC_CONFIG_PATH`.
@@ -74,8 +82,9 @@ Management access must allow `GetGatewayInfo`, `GetWorkspace`, `GetProviderProfi
 TokenService checks the store, Workspace, Provider and version before and after
 each read. It uses the operator connection for `GetProviderCredentials`.
 
-Bind a ready static Source, deploy a dedicated Agent and exercise the Gateway
-feature that uses it. OCC checks `operate` on the exact Source. If export fails,
-check the operator mount and authentication. OCC refuses a failed read or
-an identity change. [Upstream channel proxy authentication](../../agents/network-proxy.md)
+Bind a ready static Source and deploy the Agent. For an Embedded model, send
+a message and verify a model response. For a Dedicated Gateway, exercise the
+feature that uses the binding. OCC checks `operate` on the exact Source.
+If export fails, check the reader's mount and authentication. OCC refuses
+a failed read or an identity change. [Upstream channel proxy authentication](../../agents/network-proxy.md)
 and model authentication keep their own delivery rules.

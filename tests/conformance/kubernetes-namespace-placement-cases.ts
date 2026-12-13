@@ -102,11 +102,7 @@ export function checkDedicatedHarnessPlacementAdmission() {
     version: "1.0.0",
     mode: "embedded",
   };
-  const authentication: HarnessAuthSnapshot = {
-    ...apiKeyAuth,
-    method: "api_key",
-    source: { ...apiKeyAuth.source, kind: "secret" },
-  };
+  const authentication: HarnessAuthSnapshot = apiKeyAuth;
   const codexConfiguration = createHarnessConfiguration("codex", "gpt-5");
   const nativeConfiguration = createHarnessConfiguration("openclaw", "gpt-4o-mini");
   const embeddedConfiguration = { agents: { defaults: { model: "openai/gpt-5" } } };
@@ -162,7 +158,7 @@ export function checkDedicatedHarnessPlacementAdmission() {
     () =>
       new KubernetesComputeDriver(options({ runtime }), {
         nodeEnrollment: unexpectedNodeEnrollment(),
-      }).validateHarnessAuth(native, authentication, nativeConfiguration, null),
+      }).validateHarnessAuth(native, { method: "planned" }, nativeConfiguration, null),
     { name: "ConfigurationHarnessError", message: nativeMessage },
   );
   new KubernetesComputeDriver(routedOptions({ runtime }), {
@@ -385,10 +381,7 @@ export async function checkAdoptedSplitLayoutPlacement(embedded: boolean) {
     { adopted: true },
   );
   assert.equal(namespace, kubernetesGatewayNamespaceName(tenant.id));
-  assert.equal(
-    (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-    false,
-  );
+  assert.equal((await driver.prepareRevision(revision, context)).ready, false);
   const placed = (kind: string, prefix: string) =>
     [...objects.values()]
       .filter((object) => object.kind === kind && object.metadata.name.startsWith(prefix))
@@ -405,10 +398,7 @@ export async function checkAdoptedSplitLayoutPlacement(embedded: boolean) {
     false,
   );
   state.ready = true;
-  assert.equal(
-    (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-    true,
-  );
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
 }
 
 export async function checkSharedTenantPreparationOwnership() {
@@ -419,16 +409,10 @@ export async function checkSharedTenantPreparationOwnership() {
       const annotations = objects.get(key)?.metadata.annotations;
       assert.ok(annotations);
       annotations["openclaw.dev/namespace-id"] = "another-tenant";
-      await assert.rejects(
-        driver.prepareRevision(revision, { ...context, secretEnvironment: [] }),
-        /Refusing/,
-      );
+      await assert.rejects(driver.prepareRevision(revision, context), /Refusing/);
     } else {
       objects.delete(key);
-      assert.equal(
-        (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-        false,
-      );
+      assert.equal((await driver.prepareRevision(revision, context)).ready, false);
     }
     assert.equal(records.length, 0);
   }

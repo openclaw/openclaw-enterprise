@@ -16,14 +16,14 @@ import {
   IAMAccessBindingListResponse,
   InstallationResponse,
   NamespaceAgentCapabilitiesResponse,
-  SecretListResponse,
+  CredentialSourceListResponse,
   WORKSPACE_DEFAULTS_ID,
   type ConfigurationValues,
   type CreateAgentBody,
   type CreateConfigurationBody,
   type PluginDesiredState,
   type ResourceRef,
-  type SecretReference,
+  type CredentialSourceReference,
   type ValidateAgentCreateBody,
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
@@ -130,12 +130,12 @@ async function setup(
       AgentListResponse,
       "list Agents",
     ).data;
-  const listSecrets = async () =>
+  const listSources = async () =>
     fixture.fixtureResponse(
-      await fixture.request("GET", `/namespaces/${namespace.id}/secrets`),
+      await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`),
       200,
-      SecretListResponse,
-      "list Secrets",
+      CredentialSourceListResponse,
+      "list Sources",
     ).data;
   const mutationCount = () =>
     fixture.auditSink.events.filter((event) => event.kind === "mutation").length;
@@ -148,7 +148,7 @@ async function setup(
     create,
     configurationIds,
     listAgents,
-    listSecrets,
+    listSources,
     mutationCount,
   };
 }
@@ -190,10 +190,10 @@ test("Agent create preflight refuses what Agent create refuses, with its message
     workspaceError.message,
     "Configuration setting agents.entries must hold only main, or be omitted, for initial workspace files: only the main Agent reads them.",
   );
-  // The preflight wrote nothing: no Secret, Configuration or Agent, and no mutation audit row.
+  // The preflight wrote nothing: no Source, Configuration or Agent, and no mutation audit row.
   assert.deepEqual(await f.configurationIds(), configurationsBefore);
   assert.deepEqual(await f.listAgents(), []);
-  assert.deepEqual(await f.listSecrets(), []);
+  assert.deepEqual(await f.listSources(), []);
   assert.equal(f.mutationCount(), mutationsBefore);
   // Agent create gives each pair the same answer once its Configuration is saved.
   for (const [index, { values, fields }] of refusals.entries()) {
@@ -432,7 +432,7 @@ async function setupConfigurationAdmission(t: TestContext) {
     configurations: await f.configurationIds(),
     nativeDocuments: await nativeDocuments(),
     agents: await f.listAgents(),
-    secrets: await f.listSecrets(),
+    sources: await f.listSources(),
     accessBindings: f.fixtureResponse(
       await f.request("GET", `/namespaces/${f.namespace.id}/iam/access-bindings`),
       200,
@@ -521,32 +521,34 @@ test("Agent create preflight applies the required Configuration Driver admission
   });
 });
 
-test("Agent create preflight checks Configuration Secret Namespace scope without reading saved Secrets", async (t) => {
+test("Agent create preflight checks Configuration Source scope without reading saved Sources", async (t) => {
   const f = await setupConfigurationAdmission(t);
-  const secret = await f.createSecret(
+  const { ref: own } = await f.createStaticSource(
     f.namespace.id,
     "preflight-webhook-token",
     "synthetic-preflight-webhook-token",
   );
-  const own: SecretReference = { kind: "secret", namespaceId: f.namespace.id, id: secret.id };
   const foreign = { ...own, namespaceId: `ns_${randomUUID()}` };
-  const missing = { ...own, id: `sec_${randomUUID()}` };
-  const configurationFor = (source: SecretReference): CreateConfigurationBody => ({
+  const missing = { ...own, id: `cs_${randomUUID()}` };
+  const configurationFor = (source: CredentialSourceReference): CreateConfigurationBody => ({
     kind: "agent",
     values: { cron: { webhookToken: "${PREFLIGHT_WEBHOOK_TOKEN}" } },
     secretBindings: {
       PREFLIGHT_WEBHOOK_TOKEN: { source, delivery: { type: "env" } },
     },
   });
-  await f.expectRefused(configurationFor(foreign), "Secret references cannot cross Namespaces.");
+  await f.expectRefused(
+    configurationFor(foreign),
+    "Credential Source references cannot cross Namespaces.",
+  );
 
   // A missing same-Namespace source passes the request-only check. Only the actual write
-  // reads the saved Secret and returns 404; preflight must not reveal whether it exists.
+  // reads the saved Source and returns 404; preflight must not reveal whether it exists.
   const unsavedSource = configurationFor(missing);
   await f.acceptWithoutWrites(unsavedSource);
   const missingSave = await f.withoutWrites(() => f.save(unsavedSource));
   assert.equal(
-    f.fixtureResponse(missingSave, 404, ErrorResponse, "save missing Secret reference").error.code,
+    f.fixtureResponse(missingSave, 404, ErrorResponse, "save missing Source reference").error.code,
     "NOT_FOUND",
   );
   await f.expectAccepted(configurationFor(own));

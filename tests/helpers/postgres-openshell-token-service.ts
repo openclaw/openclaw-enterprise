@@ -48,8 +48,10 @@ async function prepareController(t: TestContext, options: Options) {
     "Use an isolated loopback PostgreSQL database with the limited application role.",
   );
   const installation = createCredentialProxyInstallationConfiguration();
-  const { configuration, iam, compute, secret, sandbox } = installation.drivers;
-  const openShell = openShellSourceBackend(sandbox.id, options.operatorTls === true);
+  const openShell = openShellSourceBackend(
+    installation.drivers.sandbox.id,
+    options.operatorTls === true,
+  );
   const startup = {
     occ: installation.occ,
     ...(options.liveGitHub && {
@@ -57,11 +59,7 @@ async function prepareController(t: TestContext, options: Options) {
     }),
     presets: { includeDefaults: false },
     drivers: {
-      configuration,
-      iam,
-      compute,
-      secret,
-      sandbox,
+      ...installation.drivers,
       token_service: { id: "openshell", configuration: {} },
     },
     backend: [

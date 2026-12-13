@@ -17,16 +17,13 @@ SSH Compute, and Drivers that own their runtime logging (`runtimeLogging:
    lists each container's state and recent warning Events. Last termination
    shows the current exit for a terminated container, otherwise its prior exit.
    A failed refresh keeps the cards and says when they were last observed.
-3. In **Source**, choose **Gateway**, **Agent (Harness)** or **Sandbox (policy decisions)**
-   (see [Sandbox source](#sandbox-source)). **Agent (Harness)** is available for a
-   Dedicated Harness whose Pod Compute can inspect. OpenShell service mode omits this source.
-   If **Gateway** or **Agent (Harness)** lists multiple streams, choose
-   **Pod / container**.
-   A successful init container does not establish that the main process succeeded.
-   When Compute can inspect the Harness Pod but it is not ready, the Gateway logs failed connections to it
-   (`ECONNREFUSED`); the console then points you to the **Agent (Harness)**
-   source for the cause (such as a failed model probe), or to Deployment
-   activity when the Harness Pod does not exist yet.
+3. Choose **Gateway**, **Agent (Harness)** or [**Sandbox (policy decisions)**](#sandbox-source)
+   under **Source**. Managed OpenShell omits **Agent (Harness)**.
+   For multiple streams, select **Pod / container**. A successful init container
+   doesn't prove the main process started.
+   If the Gateway logs `ECONNREFUSED` for a Kubernetes-owned Harness,
+   check **Agent (Harness)** for startup failures. If its Pod is missing, open
+   **Deployment activity**.
 4. Select **Follow** to poll for new lines every 2 seconds. Following pauses while
    the browser tab is hidden or you scroll up, and stops after a permission denial.
 5. For a restarted **Gateway** or **Agent (Harness)** container, select
@@ -88,6 +85,8 @@ occ agent logs agt_... --source agent --previous
 occ agent logs agt_... --source sandbox --follow
 ```
 
+Keep stderr writable. `--follow` stops if it cannot report a cursor reset.
+
 See the [CLI reference](../../reference/cli.md#runtime-status-and-logs) for
 version selection, flags, output formats, retries and exit codes.
 
@@ -98,6 +97,8 @@ version selection, flags, output formats, retries and exit codes.
 | Runtime status: Pods, phase, readiness, restarts, last termination, Events | Agent `operate` and `read`, and `read` on the Agent revision | No, like [diagnostics](../../reference/agents.md)                    |
 | Log text                                                                   | Agent `read_logs` or `administer`, and Agent `read`          | Before each view’s first read as `openclaw.agents.runtime_logs.view` |
 | Log download                                                               | Same as log text                                             | Before reading logs as `openclaw.agents.runtime_logs.download`       |
+
+OCC attempts to record these reads. An authorized read can succeed even if audit delivery fails.
 
 Installation administrators hold Agent `administer`, which also reaches Gateway
 log text in the [native admin UI](../../reference/agent-native-admin.md). To
@@ -288,7 +289,6 @@ Do not infer from the logs:
 | `501 NOT_IMPLEMENTED`                 | The Compute Driver does not expose runtime logs, or an operator disabled them.                |
 | `503 RUNTIME_LOGS_CLUSTER_RBAC`       | The cluster or OpenShell denied the read. An operator must grant the roles or scope.          |
 | `503 RUNTIME_LOGS_SANDBOX_NOT_FOUND`  | OpenShell reports no such sandbox: not provisioned yet, removed, or outside OCC's Workspace.  |
-| `503 RUNTIME_LOGS_AUDIT_UNAVAILABLE`  | The view could not be audited, so nothing was read. Retry.                                    |
 | `503 RUNTIME_LOGS_UNAVAILABLE`        | The runtime or cluster is unreachable. Retry.                                                 |
 | `504 RUNTIME_LOGS_TIMEOUT`            | The read exceeded 10 seconds. Retry or read fewer lines.                                      |
 

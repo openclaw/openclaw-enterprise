@@ -97,14 +97,13 @@ workspace access on your runtime.
 2. The form opens on **Basics** with **No Preset**. To start from the installed
    [`default-codex` copy](../../reference/presets.md#plain-console-default) in
    one action, select **Start with default Preset**. For another Preset, choose
-   it in **Preset**, fill its variables, and select **Use Preset**. The form
-   does not change until then, and **Create Agent**
-   waits: select **Use Preset**, or choose the earlier option again. If the form has
-   changes, confirm that the draft can be discarded. The form then holds the
-   rendered copy and shows a **From Preset** badge.
-   To create an Agent without a saved setup, keep **No Preset**.
-   If the console cannot read the Presets, **Preset** is disabled and the text
-   under it gives the reason.
+   it in **Preset**. Selecting it leaves the draft unchanged. Decide whether to
+   replace the draft before you add a model credential or create the Agent.
+   To replace the draft, wait for the Preset to load, fill its variables and select
+   **Use Preset**. Confirm the discard if asked. Each tab then names the applied Preset.
+   To keep your edits, reselect the Preset in use. Choose **No Preset** only
+   if none is in use. You can still keep your draft if you return to the form
+   and the selected Preset no longer loads.
 3. Review each tab: the model, execution mode, authentication, and
    **Direct API credentials** on **Basics**,
    native Configuration JSON on **Configuration**, plugin selections on
@@ -119,10 +118,10 @@ workspace access on your runtime.
    [credentials and deployment](../../reference/console/create-and-deploy.md#initial-runtime-credentials)
    for that saved Agent; saving a draft alone does not start a workload.
 
-Variables with defaults are prefilled and can be changed. A model password
-variable offers **Create new Secret** or **Use existing Secret** in the same
-Namespace. Enter a token only in new mode; it is stored when you create the Agent.
-Existing mode reuses the selected reference without reading credential bytes.
+You can change the default values of variables. If the Preset leaves model
+authentication open, select a saved **Model credential** or choose **Add new
+credential…**. **Create Source** saves the credential separately. The Source
+stays in **Credentials** if you discard the Agent draft.
 
 Choosing another primary model keeps the ordered fallback list and saved options for
 still-referenced models. Review the resulting Configuration JSON before saving.
