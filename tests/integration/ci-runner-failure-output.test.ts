@@ -8,6 +8,7 @@ import {
   redactFailureDetail,
   redactOutputLine,
 } from "../../scripts/ci/failure-redaction.ts";
+import { nestedLocations } from "../../scripts/ci/reporter-diagnostics.ts";
 import reporter from "../../scripts/ci/reporter.ts";
 import { failureDetails } from "../../scripts/ci/runner-failure-diagnostics.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
@@ -716,6 +717,14 @@ test("saved failure details include a direct cause position in the selected test
       'test("longer filename", () => {',
       '  throw new Error("outer longer filename failed", { cause: fromColonPath() });',
       "});",
+      'test("nested failures", () => {',
+      "  function emptyFailure() { return new Error(); }",
+      "  const inner = resolverFailure();",
+      "  const member = { message: inner.message, stack: inner.stack };",
+      '  throw new AggregateError([member, resolverFailure(), emptyFailure()], "outer", {',
+      '    cause: new Error("middle", { cause: inner }),',
+      "  });",
+      "});",
       'test("healthy control", () => {});',
       "",
     ].join("\n"),
@@ -727,19 +736,19 @@ test("saved failure details include a direct cause position in the selected test
   const resultText = await readFile(resultsPath, "utf8");
   const results: unknown = JSON.parse(resultText);
   assert(isRecord(results) && isRecord(results.counts));
-  assert.equal(results.counts.failed, 6);
+  assert.equal(results.counts.failed, 7);
   assert.equal(results.counts.passed, 1);
   assert.deepEqual(results.issues, []);
   assert.doesNotMatch(
     `${resultText}\n${run.stderr}`,
-    /causeLocation|private nested synthetic detail/u,
+    /causeLocation|nestedLocations|private nested synthetic detail/u,
   );
 
   const savedText = await readFile(`${statePath}.diagnostics.json`, "utf8");
   const saved: unknown = JSON.parse(savedText);
   assert(isRecord(saved) && Array.isArray(saved.failures) && saved.failures.length === 1);
   const [failure]: unknown[] = saved.failures;
-  assert(isRecord(failure) && Array.isArray(failure.tests) && failure.tests.length === 6);
+  assert(isRecord(failure) && Array.isArray(failure.tests) && failure.tests.length === 7);
   const savedFailures: unknown[] = failure.tests;
   function failureNamed(name: string) {
     const row = savedFailures.find((entry) => isRecord(entry) && entry.name === name);
@@ -759,6 +768,14 @@ test("saved failure details include a direct cause position in the selected test
   ]) {
     assert.equal(failureNamed(name).causeLocation, undefined, name);
   }
+  const nested = failureNamed("nested failures").nestedLocations;
+  assert(Array.isArray(nested));
+  assert.deepEqual(nested.slice(0, 2), [
+    { path: ["cause", "cause"], line: 6, column: 10 },
+    { path: [0], line: 6, column: 10 },
+  ]);
+  assert.deepEqual(nested[2], { path: [1], line: 6, column: 10 });
+  assert.deepEqual(nested[3], { path: [2], line: 26, column: 36 });
   assert.doesNotMatch(savedText, /private nested synthetic detail/u);
 });
 
@@ -771,6 +788,11 @@ test("reporter cause locations require a complete first frame at the capture bou
   }
   const incompleteTail = "\n    at other (" + "x".repeat(50);
   const causes = [
+    {
+      message: "check",
+      stack: `AssertionError [ERR_ASSERTION]: check\n    at sample (${file}:4:12345)`,
+    },
+    { message: "typed", stack: `TypeError: typed\n    at ${file}:4:12345` },
     causeEnding("12345)", 1),
     causeEnding("123456789)", 1),
     causeEnding("12345)", 6),
@@ -789,7 +811,35 @@ test("reporter cause locations require a complete first frame at the capture bou
     }
   }
   const expected = { line: 4, column: 12345 };
-  assert.deepEqual(positions, [undefined, undefined, expected, expected, expected]);
+  assert.deepEqual(positions, [
+    expected,
+    expected,
+    undefined,
+    undefined,
+    expected,
+    expected,
+    expected,
+  ]);
+});
+
+test("nested failure paths bound cycles, deep chains and wide aggregates", () => {
+  const errors: unknown[] = [];
+  const root = { errors };
+  errors.push(root, { cause: root });
+  errors.length = 1_000_000;
+  errors[32] = { message: "outside the visit budget" };
+  assert.deepEqual(
+    nestedLocations(root, () => undefined),
+    [{ path: [1] }],
+  );
+
+  let chain: unknown = {};
+  for (let i = 0; i < 12; i++) {
+    chain = { cause: chain };
+  }
+  const rows = nestedLocations(chain, () => undefined);
+  assert.equal(rows?.length, 7);
+  assert.deepEqual(rows?.at(-1)?.path, Array(8).fill("cause"));
 });
 
 test("reporter cause locations skip accessors and proxies", async () => {
@@ -818,7 +868,15 @@ test("reporter cause locations skip accessors and proxies", async () => {
       },
     },
   );
+  const native = new Error("custom");
+  Object.defineProperty(native, "stack", {
+    get() {
+      reads++;
+      throw new Error("unexpected stack read");
+    },
+  });
   const errors = [
+    { message: "outer error", errors: [native, proxy] },
     lazyCause,
     { message: "outer error", cause: lazyStack },
     { message: "outer error", cause: proxy },
@@ -847,11 +905,26 @@ test("reporter cause locations skip accessors and proxies", async () => {
         name: "wire",
         error: { message: "failure" },
         causeLocation,
+        nestedLocations: [
+          { path: [0, "cause"], ...causeLocation },
+          { path: ["untrusted text"] },
+          { path: [-1] },
+          { path: Array(9).fill(0) },
+        ],
       },
     })),
     file,
     [],
     "/repo",
+  );
+  assert.deepEqual(
+    details?.tests.map((row) => row.nestedLocations),
+    [
+      [{ path: [0, "cause"], line: 4, column: 10 }],
+      [{ path: [0, "cause"] }],
+      [{ path: [0, "cause"] }],
+      undefined,
+    ],
   );
   assert.deepEqual(
     details?.tests.map((row) => row.causeLocation),

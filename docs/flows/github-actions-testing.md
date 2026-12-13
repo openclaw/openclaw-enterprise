@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-03 16:35"
-last_updated_session: "authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4"
+updated: "2026-12-13 07:44"
+last_updated_session: "authoring-run/bd9762c7-b3fa-458e-a502-09b3f683bba3"
 ---
 
 # GitHub Actions testing flow
@@ -205,7 +205,7 @@ preparation. `file.env` wins for model selectors. Unfocused
 `openshell`, `openshell-policy`, and `openshell-installers` require both
 credentials. `scripts/k3d` passes `--selected-file` to `scripts/ci/prepare.ts`.
 
-Compact results retain test names, locations and outcomes. Messages/frames cap at 600/240 UTF-16 units before markers. Saved message/stack inputs cap at 16,384. A second cut splitting a complete registered single-line value omits its field and context. Redaction strips checkout paths. Nonpublic job/child values (8+ units) use `[env:NAME]`. Token/key shapes, URL passwords and password assignments use `[redacted]`, including generated values. Saved diagnostics mask whole credential-bearing lines and may include a direct cause’s same-file coordinates.
+Results retain names, locations and outcomes. Messages/frames cap at 600/240 UTF-16 units before markers. Saved message/stack inputs cap at 16,384. Recutting registered single-line values omits field and context. Redaction strips checkout paths. Nonpublic job/child values (8+ units) use `[env:NAME]`. Token/key shapes, URL passwords and password assignments use `[redacted]`, including generated values. Diagnostics mask credential-bearing lines. Nested diagnostics retain paths and same-file coordinates only. Node 24 can drop nested aggregate members.
 
 HTTP diagnostics keep numeric actual/expected statuses, allowlisted OCC codes and available ChatGPT operation/status. Denials, plugin-readiness and rollout stages use allowlists. Rollouts keep allowlisted Pod phases/reasons, readiness/scheduling flags, restarts and exit codes.
 
@@ -301,6 +301,7 @@ awaits an approved resource ledger.
 
 ## Changelog
 
+- 2026-12-13 07:44: Locate nested failures. (authoring-run/bd9762c7-b3fa-458e-a502-09b3f683bba3 - ffca0579558b01943cfe07dd680d181156fb20ab)
 - 2026-12-09 05:52: Explain skipped job timestamps.
 
 - 2026-12-03 16:35: Trace registry handoff. (authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4 - f582e3f8509673237c7267dedd08c4c5b153ae2d)

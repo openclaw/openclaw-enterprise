@@ -22,6 +22,88 @@ export function projectCauseLocation(value: unknown) {
   return isCoordinate(line) && isCoordinate(column) ? { line, column } : undefined;
 }
 
+const depthLimit = 8;
+const nodeLimit = 32;
+type Step = "cause" | number;
+type NestedLocation = { path: Step[]; line?: number; column?: number };
+
+function arrayLength(value: unknown) {
+  if (types.isProxy(value) || !Array.isArray(value)) {
+    return 0;
+  }
+  return value.length;
+}
+
+// A cause edge is named. A numeric edge identifies a zero-based aggregate member.
+// Spend the same budget on missing slots and repeated references as on real errors.
+export function nestedLocations(
+  root: unknown,
+  locate: (error: unknown) => ReturnType<typeof projectCauseLocation>,
+) {
+  const rows: NestedLocation[] = [];
+  let remaining = nodeLimit;
+  const ancestors = new Set<unknown>([root]);
+  function visit(value: unknown, path: Step[]) {
+    if (path.length >= depthLimit || !remaining) {
+      return;
+    }
+    function child(error: unknown, step: Step) {
+      remaining--;
+      if (error === undefined || ancestors.has(error)) {
+        return;
+      }
+      const next = [...path, step];
+      // Keep the existing direct cause field for older readers.
+      if (path.length || step !== "cause") {
+        rows.push({ path: next, ...locate(error) });
+      }
+      ancestors.add(error);
+      visit(error, next);
+      ancestors.delete(error);
+    }
+    const cause = ownFailureData(value, "cause");
+    if (cause !== undefined) {
+      child(cause, "cause");
+    }
+    const members = ownFailureData(value, "errors");
+    const length = arrayLength(members);
+    for (let i = 0; i < length && remaining; i++) {
+      child(ownFailureData(members, String(i)), i);
+    }
+  }
+  visit(root, []);
+  return rows.length ? rows : undefined;
+}
+
+// Rebuild the allowlisted shape after the private JSON pipe.
+export function projectNestedLocations(value: unknown) {
+  const rows: NestedLocation[] = [];
+  const length = Math.min(arrayLength(value), nodeLimit);
+  for (let i = 0; i < length; i++) {
+    const row = ownFailureData(value, String(i));
+    const raw = ownFailureData(row, "path");
+    const size = arrayLength(raw);
+    if (!size || size > depthLimit) {
+      continue;
+    }
+    const path: Step[] = [];
+    for (let j = 0; j < size; j++) {
+      const step = ownFailureData(raw, String(j));
+      if (
+        step !== "cause" &&
+        !(typeof step === "number" && Number.isInteger(step) && step >= 0 && step < nodeLimit)
+      ) {
+        break;
+      }
+      path.push(step);
+    }
+    if (path.length === size) {
+      rows.push({ path, ...projectCauseLocation(row) });
+    }
+  }
+  return rows.length ? rows : undefined;
+}
+
 const safeOccErrorCodes = new Set([
   "INVALID_REQUEST",
   "UNAUTHENTICATED",

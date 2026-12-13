@@ -2,7 +2,12 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join, normalize, resolve, sep } from "node:path";
 import type { TestEvent } from "node:test/reporters";
 import { pathToFileURL } from "node:url";
-import { ownFailureData, projectFailureDiagnostic } from "./reporter-diagnostics.ts";
+import { types } from "node:util";
+import {
+  nestedLocations,
+  ownFailureData,
+  projectFailureDiagnostic,
+} from "./reporter-diagnostics.ts";
 import { isRecord } from "./records.ts";
 import {
   boundedProgressLines,
@@ -649,20 +654,60 @@ function nativeFailureKind(data: ReporterEventData) {
   }
 }
 
-function directCauseLocation(cause: unknown, file: string) {
-  const nested = ownFailureData(cause, "cause");
-  const message = ownFailureData(nested, "message");
-  const stack = ownFailureData(nested, "stack");
+// Node 24 deserializes aggregate members with V8's own stack accessor.
+const nativeStack = Object.getOwnPropertyDescriptor(new Error(), "stack")?.get;
+const errorPrototypes = new Set<unknown>([
+  Error.prototype,
+  TypeError.prototype,
+  RangeError.prototype,
+  SyntaxError.prototype,
+  URIError.prototype,
+  ReferenceError.prototype,
+  EvalError.prototype,
+]);
+
+function nestedStack(error: unknown): unknown {
+  const data = ownFailureData(error, "stack");
+  if (data !== undefined || !nativeStack || types.isProxy(error) || !types.isNativeError(error)) {
+    return data;
+  }
   if (
-    typeof message !== "string" ||
-    typeof stack !== "string" ||
-    message.length >= failureInputLimit
+    !errorPrototypes.has(Object.getPrototypeOf(error)) ||
+    Object.hasOwn(error, "name") ||
+    Object.getOwnPropertyDescriptor(error, "stack")?.get !== nativeStack
   ) {
     return undefined;
   }
+  try {
+    return nativeStack.call(error);
+  } catch {
+    // A custom stack formatter must not interrupt failure reporting.
+    return undefined;
+  }
+}
+
+function sameFileLocation(nested: unknown, file: string) {
+  const message =
+    !types.isProxy(nested) && types.isNativeError(nested) && !Object.hasOwn(nested, "message")
+      ? ""
+      : ownFailureData(nested, "message");
+  if (typeof message !== "string" || message.length >= failureInputLimit) {
+    return undefined;
+  }
+  const stack = nestedStack(nested);
+  if (typeof stack !== "string") {
+    return undefined;
+  }
   // The message can itself quote a stack. Skip it before looking at the first frame.
-  const header = message ? `Error: ${message}\n` : "Error\n";
   const bounded = stack.slice(0, failureInputLimit);
+  const name =
+    /^(?:AssertionError \[ERR_ASSERTION\]|(?:Type|Range|Syntax|URI|Reference|Eval|Aggregate)?Error)/u.exec(
+      bounded,
+    )?.[0];
+  if (!name) {
+    return undefined;
+  }
+  const header = message ? `${name}: ${message}\n` : `${name}\n`;
   if (!bounded.startsWith(header)) {
     return undefined;
   }
@@ -676,7 +721,9 @@ function directCauseLocation(cause: unknown, file: string) {
     return undefined;
   }
   const frame = bounded.slice(header.length, end === -1 ? undefined : end);
-  const match = /^ {4}at [^()\s]+ \(([^()\r\n]+):([1-9]\d{0,5}):([1-9]\d{0,5})\)\r?$/u.exec(frame);
+  const match =
+    /^ {4}at [^()\s]+ \(([^()\r\n]+):([1-9]\d{0,5}):([1-9]\d{0,5})\)\r?$/u.exec(frame) ??
+    /^ {4}at ([^()\r\n]+):([1-9]\d{0,5}):([1-9]\d{0,5})\r?$/u.exec(frame);
   if (match && (match[1] === file || match[1] === pathToFileURL(file).href)) {
     return { line: Number(match[2]), column: Number(match[3]) };
   }
@@ -714,10 +761,12 @@ function location(
     file: data.file,
     line: data.line,
     column: data.column,
-    causeLocation:
-      failed && typeof file === "string" && file === data.entryFile
-        ? directCauseLocation(cause, file)
-        : undefined,
+    ...(failed && typeof file === "string" && file === data.entryFile
+      ? {
+          causeLocation: sameFileLocation(ownFailureData(cause, "cause"), file),
+          nestedLocations: nestedLocations(cause, (error) => sameFileLocation(error, file)),
+        }
+      : {}),
     name: data.name,
     nesting: data.nesting,
     skip: data.skip,
