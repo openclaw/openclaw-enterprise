@@ -565,12 +565,11 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     engine === "podman" && platform === "Linux" ? expectedDockerSock : "",
   );
   assert.equal(recorded.containerHost, engine === "podman" ? expectedDockerHost : "");
-  // A named Podman connection overrides CONTAINER_HOST, so a Linux Podman
-  // selection clears an inherited selector to keep every command on the
-  // pinned socket; other selections must not disturb it.
+  // A named Podman connection overrides CONTAINER_HOST. Podman selection
+  // clears it so the CLI uses the pinned socket. Docker leaves it unchanged.
   assert.equal(
     recorded.containerConnection,
-    engine === "podman" && platform === "Linux" ? "" : (inheritedConnection ?? ""),
+    engine === "podman" ? "" : (inheritedConnection ?? ""),
   );
   assert.equal(recorded.containerBin, join(bin, engine));
   assert.equal(recorded.composeProvider, engine === "podman" ? join(bin, "podman-compose") : "");

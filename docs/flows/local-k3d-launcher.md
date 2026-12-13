@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
-updated: "2026-12-12 18:21"
-last_updated_session: "authoring-run/cea09466-4e9a-4e1e-97c7-a8d631e76aba"
+updated: "2026-12-12 20:06"
+last_updated_session: "authoring-run/afaad9e2-cd18-4846-b8c4-37516057fa1a"
 ---
 
 # Local k3d launcher
@@ -49,33 +49,33 @@ graph TD
 
 `scripts/k3d:select_engine` discovers a running Docker daemon or Podman API socket.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`, `podman` or `podman-rootful`
-explicitly; `OCC_K3D_PODMAN_SOCKET` names one exact socket. An exported
-`DOCKER_HOST=unix://…` socket is used instead of discovery. On macOS, when `DOCKER_HOST` is not a unix socket and `CONTAINER_CONNECTION`
-is unset, an exported `CONTAINER_HOST=unix://…` socket is used the same way,
-including when the default Podman Machine socket is absent. A unix
-`DOCKER_HOST` wins when both are set. After selection, macOS sets
-`CONTAINER_HOST` to the selected socket so later Podman commands use it. A
-named `CONTAINER_CONNECTION` stays set and still overrides `CONTAINER_HOST`
-for the Podman CLI. The launcher checks that socket before `info` and
-commands that use the engine, and stops, naming the path, when it is missing
-or not answering. `get` and `copy` read saved files and do not require the
-socket to be listening. Linux selection does not read `CONTAINER_HOST`, so a stale value still lets
-automatic selection try Docker after Podman discovery fails. Discovery,
-including macOS `podman machine inspect`, runs only when no socket is already
-selected.
+explicitly. In automatic mode, a nonempty `DOCKER_HOST` that does not name a
+Podman socket selects Docker before these Podman rules run. The rules below
+apply only after Podman selection.
+
+`OCC_K3D_PODMAN_SOCKET` names one exact socket. An exported
+`DOCKER_HOST=unix://…` socket is used instead of discovery. On macOS, when
+that value is not a unix socket and `CONTAINER_CONNECTION` is unset, an
+exported `CONTAINER_HOST=unix://…` socket is used the same way, including when
+the default Podman Machine socket is absent. A unix `DOCKER_HOST` wins when
+both are set. After selection, the launcher sets `CONTAINER_HOST` to the
+selected socket and clears `CONTAINER_CONNECTION`, so later Podman commands
+use that socket. A named connection would otherwise win over `CONTAINER_HOST`.
+The launcher checks the selected socket before `info` and commands that use
+the engine, and stops, naming the path, when it is missing or not answering.
+`get` and `copy` do not require the socket to be listening, and they still
+need a selected socket path. Linux selection does not read `CONTAINER_HOST`
+as an input, so a stale value still lets automatic selection try Docker after
+Podman discovery fails. Discovery, including macOS `podman machine inspect`,
+runs only when no socket is already selected.
 
 The state directory is
 `k3d-<engine>-<harness>` under `OCC_K3D_STATE_DIR`.
 
-On Linux the selection exports `DOCKER_SOCK` (the socket k3d mounts into
-its tools node) and `CONTAINER_HOST` (the variable the Podman CLI honors;
-it ignores `DOCKER_HOST`) beside `DOCKER_HOST`, so k3d and the Podman CLI
-use one socket and one image store. A named Podman connection overrides
-`CONTAINER_HOST`, so the selection also clears an inherited
-`CONTAINER_CONNECTION`; otherwise the CLI and the preflight probe would
-follow the named connection to another service. On macOS the selection
-exports `CONTAINER_HOST` to the selected socket and does not export
-`DOCKER_SOCK`. It leaves `CONTAINER_CONNECTION` unchanged.
+On Linux the selection also exports `DOCKER_SOCK`, the socket k3d mounts into
+its tools node, beside `DOCKER_HOST`. The Podman CLI ignores `DOCKER_HOST`
+and uses `CONTAINER_HOST`, which both platforms set from the selected socket.
+macOS does not export `DOCKER_SOCK`.
 
 The selection exports `OCC_K3D_CONTAINER_ENDPOINT`, the identity of the
 chosen service. `scripts/ci/prepare.ts:baseState` records it in the state
@@ -148,6 +148,7 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-12-12 20:06: Clear a named Podman connection after socket selection on macOS, and limit socket precedence to the Podman branch. (authoring-run/afaad9e2-cd18-4846-b8c4-37516057fa1a - 75e360f2e07446e79d0579d848c027870b0a48cb)
 - 2026-12-12 18:21: Point macOS Podman commands at the selected socket and let saved-state reads skip a stopped socket. (authoring-run/cea09466-4e9a-4e1e-97c7-a8d631e76aba - 27acf4322d03bfbbf2858bad2df02b4a1d27aefe)
 - 2026-12-12 17:38: Carry the selected engine into bare down and record the macOS socket check. (authoring-run/a37b9be3-3446-4c3c-9607-eb713bde658b - 4fe87a4efd7a95b74005e5ba2f99c446d8667cdf)
 - 2026-12-12 17:03: Keep macOS `CONTAINER_HOST` selection off Linux and reject a missing macOS socket. (authoring-run/86824a11-514e-4f10-a377-8c6804721041 - b1fec13bb1cbe8b65ce39d1d09c05be085b92020)

@@ -284,10 +284,11 @@ configure_podman() {
     # on one socket and one image store.
     unset CONTAINER_CONNECTION
   elif [ "$(uname -s)" = "Darwin" ]; then
-    # Podman follows CONTAINER_HOST and ignores DOCKER_HOST. Point it at the
-    # socket this selection already chose. A named connection still overrides
-    # CONTAINER_HOST, so leave CONTAINER_CONNECTION unchanged.
+    # Podman resolves a named connection before CONTAINER_HOST and ignores
+    # DOCKER_HOST. Point CONTAINER_HOST at the selected socket and clear the
+    # connection so later Podman commands, including cleanup, use that socket.
     export CONTAINER_HOST="$DOCKER_HOST"
+    unset CONTAINER_CONNECTION
   fi
   export PODMAN_COMPOSE_PROVIDER="$podman_compose_bin"
 }

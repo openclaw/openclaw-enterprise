@@ -193,7 +193,7 @@ exit 0
       "node",
       `if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
 if [ "$1" = scripts/ci/cleanup.ts ]; then
-  printf '%s\\n' "\${OCC_K3D_CONTAINER_ENGINE:-}" > '${engineSeen}'
+  printf 'engine=%s connection=%s\\n' "\${OCC_K3D_CONTAINER_ENGINE:-}" "\${CONTAINER_CONNECTION:-}" > '${engineSeen}'
   rm -f "$3"
   exit 0
 fi
@@ -205,10 +205,10 @@ exec '${process.execPath}' "$@"
         ...process.env,
         DOCKER_HOST: "",
         DOCKER_SOCK: "",
-        CONTAINER_HOST: endpoint,
-        CONTAINER_CONNECTION: "",
+        CONTAINER_HOST: "",
+        CONTAINER_CONNECTION: "engine-b",
         OCC_K3D_CONTAINER_ENGINE: "",
-        OCC_K3D_PODMAN_SOCKET: "",
+        OCC_K3D_PODMAN_SOCKET: socket,
         OCC_K3D_STATE_DIR: "",
         XDG_STATE_HOME: stateHome,
         PATH: `${bin}:/usr/bin:/bin`,
@@ -216,7 +216,7 @@ exec '${process.execPath}' "$@"
     });
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /Podman-backed k3d environment removed/);
-    assert.equal(await readFile(engineSeen, "utf8"), "podman\n");
+    assert.equal(await readFile(engineSeen, "utf8"), "engine=podman connection=\n");
     await assert.rejects(readFile(journalPath, "utf8"), { code: "ENOENT" });
     await assert.rejects(readFile(dockerCalls, "utf8"), { code: "ENOENT" });
   });
@@ -522,6 +522,52 @@ exit 0
       },
     });
     const seen = `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint}\n`;
+    assert.equal(await readFile(calls, "utf8"), seen + seen);
+  });
+
+  test("macOS Podman clears a named connection that disagrees with the pinned socket", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-named-connection-");
+    const bin = join(root, "bin");
+    const state = join(root, "state");
+    await mkdir(bin);
+    await mkdir(state);
+    const socket = await listenUnixSocket(context, "engine-a.sock");
+    const endpoint = `unix://${socket}`;
+    const calls = join(root, "podman-calls");
+    await writeCommand(bin, "uname", "printf 'Darwin\\n'\n");
+    await writeCommand(
+      bin,
+      "podman",
+      `if [ "$1" = ps ]; then printf 'DOCKER_HOST=%s CONTAINER_HOST=%s CONTAINER_CONNECTION=%s\\n' "\${DOCKER_HOST:-}" "\${CONTAINER_HOST:-}" "\${CONTAINER_CONNECTION:-}" >> '${calls}'; exit 0; fi
+exit 0
+`,
+    );
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+    const journalPath = join(state, "state.json");
+    await writeFile(
+      journalPath,
+      `${JSON.stringify({
+        ...preparedState(repositoryRoot, 1, "openclaw-ci-test", "gateway-routing", endpoint),
+        statePath: journalPath,
+        createdAt: "2026-12-12T00:00:00.000Z",
+      })}\n`,
+    );
+    await execute("scripts/k3d", ["info"], {
+      env: {
+        ...process.env,
+        DOCKER_HOST: "",
+        CONTAINER_HOST: "",
+        CONTAINER_CONNECTION: "engine-b",
+        OCC_K3D_CONTAINER_ENGINE: "podman",
+        OCC_K3D_PODMAN_SOCKET: socket,
+        OCC_K3D_STATE_DIR: state,
+        PATH: `${bin}:/usr/bin:/bin`,
+      },
+    });
+    const seen = `DOCKER_HOST=${endpoint} CONTAINER_HOST=${endpoint} CONTAINER_CONNECTION=\n`;
     assert.equal(await readFile(calls, "utf8"), seen + seen);
   });
 
