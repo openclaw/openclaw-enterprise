@@ -23,13 +23,12 @@ export function optionalReporterField(value: unknown, key: string): unknown {
   return value == null ? undefined : reporterField(value, key);
 }
 
-// The job log and results keep 600 characters of a failure; the lane's
-// diagnostics report keeps the whole redacted message, stack and output tail.
+// Full diagnostics keep the redacted message, stack and output tail.
 const maxFailureDetailFiles = 8;
 const maxFailureDetailTests = 20;
 const failureOutputLineChars = 1_000;
-const writtenFailureDetails = new Set<string>();
-export const failureDetailFiles: ReadonlySet<string> = writtenFailureDetails;
+const writtenFailureDetails = new Map<string, string>();
+export const failureDetailFiles: ReadonlyMap<string, string> = writtenFailureDetails;
 
 // The reporter sends the tail as one batch, or after an interruption as batches
 // newest first, each counting the lines before it; a cut can lose the oldest.
@@ -70,11 +69,22 @@ export function failureDetails(
   secrets: RedactionSecrets,
   root: string,
 ) {
-  const failed = events.filter(
-    (event) =>
-      reporterField(event, "type") === "test:fail" &&
-      optionalReporterField(reporterField(event, "data"), "error"),
-  );
+  return failureReports(events, absolutePath, secrets, root)?.details;
+}
+
+type ThrowLocation = { file: string; line: number; column: number };
+
+export function failureReports(
+  events: readonly unknown[],
+  absolutePath: string,
+  secrets: RedactionSecrets,
+  root: string,
+  locate?: (data: Record<string, unknown>) => ThrowLocation | undefined,
+) {
+  const failed = events
+    .filter((event) => reporterField(event, "type") === "test:fail")
+    .map((event) => reporterField(event, "data"))
+    .filter((data): data is Record<string, unknown> => isRecord(data) && Boolean(data.error));
   const output = outputTailLines(events);
   // Tests a runner timeout interrupted, without the file itself.
   const interrupted = events.find((event) => reporterField(event, "type") === "test:interrupted");
@@ -98,39 +108,67 @@ export function failureDetails(
   if (failed.length === 0 && output.lines.length === 0 && interruptedTests.length === 0) {
     return undefined;
   }
-  return {
-    ...(interruptedTests.length > 0 ? { interruptedTests } : {}),
-    tests: failed.slice(0, maxFailureDetailTests).map((event) => {
-      const data = reporterField(event, "data");
-      const error = reporterField(data, "error");
-      const causeLocation =
-        ownFailureData(data, "file") === absolutePath
-          ? projectCauseLocation(ownFailureData(data, "causeLocation"))
-          : undefined;
-      return {
-        name: testName(reporterField(data, "name"), absolutePath, secrets),
-        line:
-          optionalReporterField(reporterField(error, "location"), "line") ??
-          reporterField(data, "line"),
+
+  const tests = failed.slice(0, maxFailureDetailTests).map((data) => {
+    const { error } = data;
+    const at = locate?.(data);
+    const fileNamed = data.name === absolutePath;
+    // Keep ordinary full diagnostics unchanged. For file-named directives,
+    // use the same checked throw site even when another failure requires full detail.
+    const line =
+      locate && fileNamed && (data.skip !== undefined || data.todo !== undefined)
+        ? at?.line
+        : (optionalReporterField(reporterField(error, "location"), "line") ?? data.line);
+    const causeLocation =
+      ownFailureData(data, "file") === absolutePath
+        ? projectCauseLocation(ownFailureData(data, "causeLocation"))
+        : undefined;
+    const kind = data.testType === "suite" ? "(suite)" : "(test)";
+    return {
+      full: {
+        name: testName(data.name, absolutePath, secrets),
+        line,
         ...redactFailureDetail(error, secrets, root),
         ...(causeLocation ? { causeLocation } : {}),
-      };
-    }),
-    omittedTests: Math.max(0, failed.length - maxFailureDetailTests),
-    output: {
-      lines: redactOutputLines(output.lines, secrets, root, failureOutputLineChars),
-      omittedLines: output.omitted,
+      },
+      // New reports must not inherit arbitrary text from the full record.
+      limited: {
+        name: fileNamed ? "(file)" : kind,
+        file: at?.file,
+        line: at?.line,
+        column: at?.column,
+      } as const,
+    };
+  });
+  const omittedTests = failed.length - tests.length;
+  return {
+    details: {
+      ...(interruptedTests.length > 0 ? { interruptedTests } : {}),
+      tests: tests.map((test) => test.full),
+      omittedTests,
+      output: {
+        lines: redactOutputLines(output.lines, secrets, root, failureOutputLineChars),
+        omittedLines: output.omitted,
+      },
+    },
+    directiveDetails: {
+      locationsOnly: true as const,
+      tests: tests.map((test) => test.limited),
+      omittedTests,
+      output: { lines: [], omittedLines: output.omitted + output.lines.length },
     },
   };
 }
 
-type FailureDetails = NonNullable<ReturnType<typeof failureDetails>>;
+export type FailureReports = NonNullable<ReturnType<typeof failureReports>>;
+type FailureDetails = FailureReports["details"];
 type FailureReportEntry =
   | {
       reason: "prepare";
       error: { name: string; message?: string | undefined; stack?: string | undefined };
     }
   | ({ reason: "failed" } & FailureDetails)
+  | ({ reason: "failed" } & FailureReports["directiveDetails"])
   | ({
       reason: "timeout";
       timeoutMs: number;
@@ -163,7 +201,17 @@ export async function recordFailure(
       // The first failed file (or passing k3d file) starts the report.
     }
     const failures = report.failures ?? [];
+    const entry = { file, capturedAt: new Date().toISOString(), ...details };
     if (Number(reporterField(failures, "length")) >= maxFailureDetailFiles) {
+      // New location records must never crowd an existing full failure out
+      // of the bounded report. Keep the earliest locations that still fit.
+      if (!("locationsOnly" in details) && Array.isArray(failures)) {
+        const index = failures.findLastIndex(isLocationRecord);
+        if (index >= 0) {
+          failures.splice(index, 1);
+          failures.push(entry);
+        }
+      }
       const omitted = report.omittedFailureFiles ?? 0;
       report.omittedFailureFiles =
         typeof omitted === "object" || typeof omitted === "string"
@@ -174,14 +222,19 @@ export async function recordFailure(
         throw new TypeError("Previous diagnostic failures are not iterable");
       }
       const previousFailures: readonly unknown[] | string = failures;
-      report.failures = [
-        ...previousFailures,
-        { file, capturedAt: new Date().toISOString(), ...details },
-      ];
+      report.failures = [...previousFailures, entry];
     }
     await writeFile(diagnosticsPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
-    writtenFailureDetails.add(diagnosticsPath);
+    const description =
+      Array.isArray(report.failures) && report.failures.some(isLocationRecord)
+        ? "failure diagnostics"
+        : "whole failure messages, stacks and output tails";
+    writtenFailureDetails.set(diagnosticsPath, description);
   }).catch(() => {
     console.error(`[run:${lane}] failure details unavailable for ${file}`);
   });
+}
+
+function isLocationRecord(value: unknown) {
+  return isRecord(value) && value.locationsOnly === true;
 }

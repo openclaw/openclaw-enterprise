@@ -649,10 +649,7 @@ function nativeFailureKind(data: ReporterEventData) {
   }
 }
 
-function directCauseLocation(cause: unknown, file: string) {
-  const nested = ownFailureData(cause, "cause");
-  const message = ownFailureData(nested, "message");
-  const stack = ownFailureData(nested, "stack");
+function firstFrameLocation(message: unknown, stack: unknown, file: string) {
   if (
     typeof message !== "string" ||
     typeof stack !== "string" ||
@@ -682,6 +679,13 @@ function directCauseLocation(cause: unknown, file: string) {
   }
 }
 
+function directCauseLocation(cause: unknown, file: string) {
+  const nested = ownFailureData(cause, "cause");
+  const message = ownFailureData(nested, "message");
+  const stack = ownFailureData(nested, "stack");
+  return firstFrameLocation(message, stack, file);
+}
+
 function location(
   data: ReporterEventData = {},
   recordCoverage = false,
@@ -696,7 +700,8 @@ function location(
   const fileFailure = typeof data.file === "string" && data.name === data.file;
   const exitCode = fileFailure ? error?.exitCode : undefined;
   const signal = fileFailure ? error?.signal : undefined;
-  // Only retain coordinates in the known test file, never arbitrary stack text.
+  // Preserve the existing display for ordinary failures. This lookup can also
+  // match a location quoted in the message, so never reuse it for new reports.
   let failureLocation: { file: string; line: number; column: number } | undefined;
   if (typeof file === "string" && typeof fields?.stack === "string") {
     const marker = `${file}:`;
@@ -710,10 +715,17 @@ function location(
       };
     }
   }
+  // A reconstructed header can end inside a DOMException message. Only an
+  // independent message can establish where the first frame starts.
+  const message = failed ? fields?.message : undefined;
   return {
     file: data.file,
     line: data.line,
     column: data.column,
+    throwLocation:
+      message && typeof file === "string" && isAbsolute(file)
+        ? firstFrameLocation(message, fields?.stack, file)
+        : undefined,
     causeLocation:
       failed && typeof file === "string" && file === data.entryFile
         ? directCauseLocation(cause, file)

@@ -6,12 +6,14 @@ import { failureSecrets, redactFailure, visibleFailureCategory } from "./failure
 import { exercisedAssertionFailures, recordsCoverage } from "./full-integration-coverage.ts";
 import { openShellReplacementCheckpoints, upstreamOutageCase } from "./openshell-progress.ts";
 import {
-  failureDetails,
+  failureReports,
+  type FailureReports,
   optionalReporterField,
   reporterField,
 } from "./runner-failure-diagnostics.ts";
 import { absoluteInputPath, issue, repoRelativePath } from "./runner-inputs.ts";
 import { isRecord } from "./records.ts";
+import { projectCauseLocation } from "./reporter-diagnostics.ts";
 import { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
 
 // A superseded revision can change the CLI's selection while it waits. Report
@@ -37,6 +39,8 @@ function reportedDeploymentCode(message: string) {
 
 // Only the split failure notice consumes this value; symbols stay out of result JSON.
 export const splitCaseFailure = Symbol("failed declared split case");
+// A throwing directive still needs its failure log even when Node counts a skip.
+export const logCaseFailure = Symbol("report case failure");
 
 const nativeRedeploymentCase =
   "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution";
@@ -50,12 +54,15 @@ type TerminalEvent = Parameters<typeof exercisedAssertionFailures>[1][number] & 
   data: Record<string, unknown>;
 };
 
-type TestStatus = "passed" | "failed" | "skipped" | "todo";
+type DirectiveStatus = "skipped" | "todo";
+type TestStatus = "passed" | "failed" | DirectiveStatus;
 type TestCase = {
   name: unknown;
   status: TestStatus;
+  [logCaseFailure]: boolean;
+  nameWasAbsolutePath?: true;
   assertionFailure?: true;
-  file: string;
+  file: string | undefined;
   line: unknown;
   column: unknown;
   skip: unknown;
@@ -64,7 +71,7 @@ type TestCase = {
   durationMs: unknown;
 };
 
-type SuiteSource = {
+type ReporterSource = {
   file: string;
   line?: number;
   column?: number;
@@ -76,7 +83,9 @@ type OpenShellReplacement = {
   outcome: "failed" | "unfinished";
 };
 export type FileEvidence = {
-  details?: NonNullable<ReturnType<typeof failureDetails>> | undefined;
+  details?: FailureReports["details"] | undefined;
+  skippedPass?: boolean;
+  directiveDetails?: FailureReports["directiveDetails"];
   fileFailure?: { error: unknown; diagnosticKind?: "post-test-async-activity" };
   measurements: unknown[];
   unfinishedStage?: "installation" | "replacement" | undefined;
@@ -84,10 +93,19 @@ export type FileEvidence = {
   [splitCaseFailure]?: ReturnType<typeof nativeFirstAgentProofDiagnostic>;
   testRunExercised: boolean;
   tests: TestCase[];
-  skippedSuites: { name: unknown; source: SuiteSource | undefined }[];
+  unlocatedDirectives: DirectiveStatus[];
+  skippedSuites: { name: unknown; source: ReporterSource | undefined }[];
 };
 
-function suiteSource(root: string, data: Record<string, unknown>): SuiteSource | undefined {
+function isCoordinate(value: unknown, minimum = 1): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
+}
+
+function reporterSource(
+  root: string,
+  data: Record<string, unknown>,
+  onlyFile?: string,
+): ReporterSource | undefined {
   if (typeof data.file !== "string" || data.file.length === 0) {
     return undefined;
   }
@@ -99,6 +117,9 @@ function suiteSource(root: string, data: Record<string, unknown>): SuiteSource |
     }
     const path = absoluteInputPath(root, data.file);
     const file = repoRelativePath(root, path);
+    if (onlyFile !== undefined && file !== onlyFile) {
+      return undefined;
+    }
     const actual = relative(realpathSync(root), realpathSync(path));
     if (
       !file ||
@@ -112,14 +133,10 @@ function suiteSource(root: string, data: Record<string, unknown>): SuiteSource |
     ) {
       return undefined;
     }
-    const source: SuiteSource = { file };
+    const source: ReporterSource = { file };
     for (const key of ["line", "column", "nesting"] as const) {
       const coordinate = data[key];
-      if (
-        typeof coordinate === "number" &&
-        Number.isSafeInteger(coordinate) &&
-        coordinate >= (key === "nesting" ? 0 : 1)
-      ) {
+      if (isCoordinate(coordinate, key === "nesting" ? 0 : 1)) {
         source[key] = coordinate;
       }
     }
@@ -127,6 +144,46 @@ function suiteSource(root: string, data: Record<string, unknown>): SuiteSource |
   } catch {
     return undefined;
   }
+}
+
+function throwLocation(data: Record<string, unknown>, source: ReporterSource | undefined) {
+  const location = projectCauseLocation(data.throwLocation);
+  return source && location ? { file: source.file, ...location } : undefined;
+}
+
+// Keep the throw location distinct from the declaration. Only the failure
+// previously shown for the file can contribute free-form text to a public row.
+function fileNamedError(
+  data: Record<string, unknown>,
+  source: ReporterSource | undefined,
+  fileError: unknown,
+) {
+  if (!source || !isRecord(data.error)) {
+    return undefined;
+  }
+  const location = throwLocation(data, source);
+  if (isRecord(fileError)) {
+    return { ...fileError, location };
+  }
+  return location ? { location } : undefined;
+}
+
+// A second failure with the file's name can be a wrapper or another test.
+// Keep only fixed Node fields.
+function additionalFileError(error: unknown) {
+  if (!isRecord(error)) {
+    return undefined;
+  }
+  const { code, name, failureType, exitCode, signal, message } = error;
+  return {
+    code: code === "ERR_TEST_FAILURE" ? code : undefined,
+    name: name === "Error" ? name : undefined,
+    failureType: failureType === "testCodeFailure" ? failureType : undefined,
+    exitCode: Number.isInteger(exitCode) ? exitCode : undefined,
+    signal:
+      signal === "SIGABRT" || signal === "SIGKILL" || signal === "SIGTERM" ? signal : undefined,
+    message: message === "test failed" ? message : undefined,
+  };
 }
 
 function parseReporter(stdout: string, timedOut: boolean): unknown[] {
@@ -265,29 +322,21 @@ function upstreamReplacement(
   return { checkpoint, outcome };
 }
 
-function isTerminalEvent(event: unknown, absolutePath: string): event is TerminalEvent {
-  const type = reporterField(event, "type");
-  if (type !== "test:pass" && type !== "test:fail") {
-    return false;
-  }
-  const data = reporterField(event, "data");
-  return (
-    isRecord(data) &&
-    (data.testType === "suite" || (Number.isInteger(data.line) && data.name !== absolutePath))
-  );
-}
-
-function testStatus(event: TerminalEvent): TestStatus {
-  if (event.type === "test:fail") {
-    return "failed";
-  }
-  if (event.data.skip !== undefined) {
+// Node counts a present skip before a TODO, even with a falsy reason or a throw.
+function directiveStatus(data: Record<string, unknown>): DirectiveStatus | undefined {
+  if (data.skip !== undefined) {
     return "skipped";
   }
-  if (event.data.todo !== undefined) {
-    return "todo";
-  }
-  return "passed";
+  return data.todo !== undefined ? "todo" : undefined;
+}
+
+function isTopLevelDirective(data: Record<string, unknown>) {
+  return data.nesting === 0 && data.testType !== "suite" && directiveStatus(data) !== undefined;
+}
+
+function isTerminalEvent(event: unknown): event is TerminalEvent {
+  const type = reporterField(event, "type");
+  return (type === "test:pass" || type === "test:fail") && isRecord(reporterField(event, "data"));
 }
 
 function assertionFailures(
@@ -345,17 +394,11 @@ export function readFileEvidence(
   const events = parseReporter(output.stdout, output.error?.code === "ETIMEDOUT");
   if (
     focused &&
-    events.some((event) => {
-      const type = reporterField(event, "type");
-      if (type !== "test:pass" && type !== "test:fail") {
-        return false;
-      }
-      const data = reporterField(event, "data");
-      return (
-        optionalReporterField(data, "testType") === "suite" ||
-        Number(optionalReporterField(data, "nesting")) > 0
-      );
-    })
+    events.some(
+      (event) =>
+        isTerminalEvent(event) &&
+        (event.data.testType === "suite" || Number(event.data.nesting) > 0),
+    )
   ) {
     // Flat required names cannot establish which absent descendants belong
     // to a selected ancestor. Nested coverage still requires the whole file.
@@ -404,37 +447,53 @@ export function readFileEvidence(
     const message = prior ? `${summary}\n${prior}` : summary;
     return redactFailure({ ...failure, message }, secrets, root);
   };
-  evidence.details = failureDetails(events, absolutePath, secrets, root);
-  const rootFailure = events.find((event) => {
-    if (reporterField(event, "type") !== "test:fail") {
-      return false;
+  const reports = failureReports(events, absolutePath, secrets, root, (data) => {
+    // A nonzero exit always keeps full details, so ordinary cases need no new site.
+    if (output.status && data.name !== absolutePath) {
+      return undefined;
     }
-    const data = reporterField(event, "data");
-    return (
-      optionalReporterField(data, "file") === absolutePath &&
-      reporterField(data, "name") === absolutePath
-    );
+    return throwLocation(data, reporterSource(root, data, relativePath));
   });
-  if (rootFailure) {
+  evidence.details = reports?.details;
+  if (reports) {
+    evidence.directiveDetails = reports.directiveDetails;
+  }
+  const rawTerminalEvents = events.filter(isTerminalEvent);
+  const rootFailures = rawTerminalEvents.filter(
+    ({ type, data }) =>
+      type === "test:fail" && data.file === absolutePath && data.name === absolutePath,
+  );
+
+  // Only the first match used to supply public detail. Move it to its case
+  // when possible, without losing a separate wrapper failure.
+  const [rootFailure] = rootFailures;
+  const firstError = rootFailure && failureError(rootFailure.data.error);
+  const fileFailure =
+    rootFailure && isTopLevelDirective(rootFailure.data)
+      ? rootFailures.find(({ data }) => directiveStatus(data) === undefined)
+      : rootFailure;
+  const diagnostics = events
+    .filter((event) => reporterField(event, "type") === "test:diagnostic")
+    .map((event) => reporterField(event, "data"));
+  const postTestActivity =
+    rootFailure &&
+    diagnostics.some((data) => optionalReporterField(data, "kind") === "post-test-async-activity");
+  // Keep the category even if Node supplied no separate wrapper error.
+  if (fileFailure || postTestActivity) {
+    const data = fileFailure?.data;
+    const error =
+      fileFailure === rootFailure ? firstError : additionalFileError(failureError(data?.error));
     evidence.fileFailure = {
-      error: failureError(reporterField(reporterField(rootFailure, "data"), "error")),
-      ...(events.some(
-        (event) =>
-          reporterField(event, "type") === "test:diagnostic" &&
-          optionalReporterField(reporterField(event, "data"), "kind") ===
-            "post-test-async-activity",
-      )
-        ? { diagnosticKind: "post-test-async-activity" }
-        : {}),
+      error:
+        data && directiveStatus(data)
+          ? fileNamedError(data, reporterSource(root, data, relativePath), error)
+          : error,
+      ...(postTestActivity ? { diagnosticKind: "post-test-async-activity" } : {}),
     };
   }
-  evidence.measurements = events
-    .filter(
-      (event) =>
-        reporterField(event, "type") === "test:diagnostic" &&
-        optionalReporterField(reporterField(event, "data"), "kind") === "measurement",
-    )
-    .map((event) => reporterField(reporterField(event, "data"), "measurement"));
+  evidence.measurements = diagnostics
+    .filter((data) => optionalReporterField(data, "kind") === "measurement")
+    .map((data) => reporterField(data, "measurement"));
   const upstream =
     relativePath === upstreamOutageCase.entry &&
     ["openshell", "openshell-installers"].includes(laneName);
@@ -442,8 +501,29 @@ export function readFileEvidence(
     evidence.unfinishedStage = upstreamUnfinishedStage(events, evidence.measurements);
   }
 
-  const terminalEvents = events.filter((event) => isTerminalEvent(event, absolutePath));
+  const terminalEvents: TerminalEvent[] = [];
+  for (const event of rawTerminalEvents) {
+    const { data } = event;
+    const directive = directiveStatus(data);
+    // A directive distinguishes a file-named case from Node's file wrapper.
+    const counted =
+      data.name === absolutePath ? directive !== undefined : Number.isInteger(data.line);
+    if (data.testType === "suite" || counted) {
+      terminalEvents.push(event);
+    } else if (directive) {
+      // Refuse the directive without attributing a case or exposing its name or reason.
+      evidence.unlocatedDirectives.push(directive);
+    }
+  }
   const caseEvents = terminalEvents.filter(({ data }) => data.testType !== "suite");
+  // A passing, literally named skip (or TODO case) already requires full
+  // diagnostics. File labels and throws need a separate reason to save text.
+  evidence.skippedPass = terminalEvents.some(
+    ({ type, data }) =>
+      type === "test:pass" &&
+      data.name !== absolutePath &&
+      (data.skip !== undefined || (data.testType !== "suite" && data.todo !== undefined)),
+  );
   if (upstream && expectedTests.length === 1 && expectedTests[0] === upstreamOutageCase.name) {
     const interruptions = events.filter(
       (event) => reporterField(event, "type") === "test:interrupted",
@@ -502,8 +582,32 @@ export function readFileEvidence(
     coverageAssertions = assertionFailures(events, terminalEvents, output.status);
     evidence.testRunExercised = coverageAssertions !== undefined;
   }
-  evidence.tests = caseEvents.map((event) => {
+  evidence.tests = caseEvents.map((event): TestCase => {
     const { name, file, line, column, skip, todo, error, durationMs } = event.data;
+    const status: TestStatus =
+      directiveStatus(event.data) ?? (event.type === "test:fail" ? "failed" : "passed");
+    if (name === absolutePath) {
+      // The display label is public. Only attribute source to the verified entry,
+      // and never copy directive reasons or nested failure text into these rows.
+      const source = reporterSource(root, event.data, relativePath);
+      const prior = event === rootFailure ? firstError : undefined;
+      const detail = isTopLevelDirective(event.data)
+        ? fileNamedError(event.data, source, prior)
+        : undefined;
+      return {
+        name: relativePath,
+        nameWasAbsolutePath: true,
+        [logCaseFailure]: event.type === "test:fail" && detail !== undefined,
+        status,
+        file: source?.file,
+        line: source?.line,
+        column: source?.column,
+        skip: skip === undefined ? undefined : true,
+        todo: todo === undefined ? undefined : true,
+        error: detail,
+        durationMs,
+      };
+    }
     let caseFile = relativePath;
     if (typeof file === "string" && file.length > 0) {
       caseFile = repoRelativePath(root, file);
@@ -515,7 +619,8 @@ export function readFileEvidence(
     }
     return {
       name,
-      status: testStatus(event),
+      status,
+      [logCaseFailure]: event.type === "test:fail",
       ...(coverageAssertions?.has(event) ? { assertionFailure: true } : {}),
       file: caseFile,
       line,
@@ -558,12 +663,14 @@ export function readFileEvidence(
   evidence.skippedSuites = terminalEvents
     .filter(
       ({ type, data }) =>
-        type === "test:pass" &&
         data.testType === "suite" &&
-        data.skip !== undefined &&
-        data.name !== absolutePath,
+        directiveStatus(data) === "skipped" &&
+        (type === "test:pass" || data.name === absolutePath),
     )
-    .map(({ data }) => ({ name: data.name, source: suiteSource(root, data) }));
+    .map(({ data }) => ({
+      name: data.name === absolutePath ? relativePath : data.name,
+      source: reporterSource(root, data, data.name === absolutePath ? relativePath : undefined),
+    }));
 }
 
 // Read the redacted error on the named case. A sibling may report a different
@@ -601,6 +708,14 @@ export function validateExpectedTests(
         }),
       );
       return;
+    }
+    // The relative path only labels this skip or TODO in the receipt. A sibling
+    // can have that literal name and must satisfy its own manifest entry.
+    if (testCase.nameWasAbsolutePath === true && testCase.name === path) {
+      const directive = directiveStatus(testCase);
+      if (directive !== undefined && directive === testCase.status) {
+        continue;
+      }
     }
     const previousStatus = statusByName.get(testCase.name);
     // A pass cannot erase a non-passing occurrence of the same required name.
