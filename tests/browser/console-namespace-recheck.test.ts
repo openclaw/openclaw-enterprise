@@ -38,8 +38,7 @@ const WAITS =
 const READY_PLAN = "Dedicated Agents are provisioned and deployed when created.";
 const DRAFT_PLAN =
   "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation.";
-const SOURCE_WAITS =
-  "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
+const SOURCE_WAITS = "Creating a Credential Source requires a ready Namespace.";
 const NOT_READY = /This Namespace is not ready yet\. Check its status on the Namespaces page/;
 const READY_NOTE = "Namespace status: Ready. Agents created here can be deployed now.";
 const REFUSES = "This Namespace cannot hold new Agents, so Create Agent is unavailable.";
@@ -371,13 +370,12 @@ test("the open Create Agent form's Namespace recheck", async (t) => {
     const { view, create, poll } = await openGatedForm(t, team);
     // Embedded is a draft, but a new Credential Source cannot be enrolled while provisioning.
     await view.getByLabel("Harness", { exact: true }).selectOption("openclaw");
-    await view.getByLabel("Model credential", { exact: true }).selectOption("new");
+    const picker = view.getByLabel("Model credential", { exact: true });
+    assert.equal(await picker.locator('option[value="new"]').isDisabled(), true);
     await view.getByText(SOURCE_WAITS, { exact: true }).waitFor();
-    assert.equal(await create.isDisabled(), true);
     await poll();
     await view.getByLabel("Harness", { exact: true }).selectOption("codex");
-    // Removing new enrollment leaves only the guided plan's ready-Namespace requirement.
-    await view.getByLabel("Model credential", { exact: true }).selectOption("");
+    assert.equal(await create.isDisabled(), true);
     await view.getByText(WAITS, { exact: true }).waitFor();
     await poll();
   });

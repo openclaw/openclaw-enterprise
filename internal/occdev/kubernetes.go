@@ -507,7 +507,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"iam":           map[string]any{"id": "native-iam", "configuration": map[string]any{}},
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"plugin": []map[string]any{
-				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
+				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "hosted"}},
 				{"id": "occ-plugin", "configuration": map[string]any{}},
 			},
 			"compute": map[string]any{"id": "compute-kubernetes", "configuration": map[string]any{

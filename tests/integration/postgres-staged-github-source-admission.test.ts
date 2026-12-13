@@ -711,6 +711,15 @@ function openShellGitCase(mode: "configured" | "live") {
       nativeController.registerDriver(selected);
       nativeController.selectDriver(capability, selected.id);
     }
+    // Bootstrap already saved an empty ceiling. The administrator must explicitly
+    // delegate the model route; the later controller's startup seed cannot replace it.
+    const ceiling = await nativeController.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
+
     function effective(loadedPolicy: Readonly<Record<string, unknown>>) {
       const effectivePolicy = structuredClone(loadedPolicy);
       const endpoints = Object.values(asRecord(effectivePolicy.network_policies) ?? {})
@@ -2441,6 +2450,19 @@ function openShellGitCase(mode: "configured" | "live") {
     const agents: string[] = [];
     let gitSourceId: string | undefined;
     for (const access of ["write", "read"] as const) {
+      const metadataAllowed = access === "write";
+      if (!metadataAllowed) {
+        // Remove saved delegation while the startup seed still includes metadata.
+        // The next admission must omit public routes without losing Git access.
+        const currentCeiling = await nativeController.getInstallationSandboxNetworkPolicyCeiling(
+          principal.id,
+        );
+        await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+          principal.id,
+          currentCeiling.version,
+          currentCeiling.rules.filter(({ id }) => id !== metadataGrant.id),
+        );
+      }
       const grants = [
         {
           repository: repositories[0]!.repository,
@@ -2647,7 +2669,10 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(repositoryInjection);
       assert.deepEqual(
         deployedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-        [...grants.map(({ repository }) => metadataRequest(repository)), ...publication],
+        [
+          ...(metadataAllowed ? grants : []).map(({ repository }) => metadataRequest(repository)),
+          ...publication,
+        ],
       );
       assert.deepEqual(
         repositoryInjection.allowedRequests.filter(({ host }) => host === "api.github.com"),
@@ -2770,10 +2795,13 @@ function openShellGitCase(mode: "configured" | "live") {
           .flatMap(
             (rule) => (asRecord(rule)?.endpoints as Record<string, unknown>[] | undefined) ?? [],
           )
-          .filter((endpoint) => endpoint.host === metadataGrant.host);
+          .filter(
+            (endpoint) =>
+              endpoint.host === metadataGrant.host && endpoint.credential_binding === undefined,
+          );
         assert.deepEqual(
           metadataEndpoints,
-          grants.map(({ repository }) => ({
+          (metadataAllowed ? grants : []).map(({ repository }) => ({
             host: metadataGrant.host,
             ports: [443],
             path: `/repos/${repository}`,
@@ -2809,6 +2837,15 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       agents.push(agent.id);
     }
+    // Later publication cases need metadata delegation restored through its persisted owner.
+    const currentCeiling = await nativeController.getInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+    );
+    await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      currentCeiling.version,
+      [...currentCeiling.rules, metadataGrant],
+    );
     assert.ok(gitSourceId);
     const enrolled = await request("GET", `${base}/credential-sources/${gitSourceId}`);
     assert.equal(enrolled.statusCode, 200, enrolled.body);
@@ -5266,6 +5303,15 @@ test(
       );
     }
 
+    // Delegate executable access through the saved owner; restarting with a seed cannot
+    // replace the fixture's ceiling. Repository scope below remains separately configured.
+    const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await controller.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
+
     // Helper to compose an API controller + TokenService with a specific Installation ceiling.
     const composeForCeiling = async (
       repositoryNetworkPolicyCeiling: readonly { repository: string; access: "read" | "write" }[],
@@ -5765,6 +5811,14 @@ test(
     nativeController.registerDriver(runtime.computeDriver);
     nativeController.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(nativeController, runtime);
+    // The first API bootstrap saved an empty ceiling. A later startup seed cannot
+    // authorize this model route; save the administrator's delegation explicitly.
+    const ceiling = await nativeController.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
     await seedTokenServiceStoreIdentity(pool, driver, controller.installation.id);
     const owner = await installTokenServiceDriver(
       nativeController,

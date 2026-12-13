@@ -225,11 +225,10 @@ restore exports.
 
 ### Advanced: copy manual YAML examples
 
-Without profiles, this branch refuses overwrites and selects curated discovery;
-Codex profiles use hosted discovery.
-
-Hosted discovery needs API connectivity; OAuth renewal needs refresh-Worker
-connectivity. See [hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
+The command refuses to overwrite existing files. Both the manual example and
+Codex profiles use hosted discovery. The API needs network access to search
+for plugins. The refresh Worker needs network access to renew OAuth tokens.
+See [hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
 
 ```bash
 (

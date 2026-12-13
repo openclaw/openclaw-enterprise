@@ -1013,7 +1013,7 @@ test(
         [google.id]: {
           enabled: true,
           driverPolicy: {
-            releaseSha256: google.releaseSha256,
+            releaseSha256: google.digest,
             credentials: { account: defaultsId },
           },
         },

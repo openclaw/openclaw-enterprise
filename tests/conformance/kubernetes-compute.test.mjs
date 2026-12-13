@@ -142,6 +142,8 @@ import {
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 import {
   checkFirstDeployWorkloadStarts,
+  checkPendingManifestRechecks,
+  checkTerminatingHarnessSecretAvoidsReplace,
   checkActivationAwaitsPreparedNode,
   checkBoundedAcknowledgementAcrossActivations,
   checkAcknowledgementYieldsToDueWork,
@@ -150,6 +152,8 @@ import {
 } from "./kubernetes-workspace-node-activation-cases.ts";
 import { createEmbeddedReplacementKubernetesFixture } from "./kubernetes-embedded-replacement-fixture.ts";
 import {
+  checkCodexImportedSkills,
+  checkCodexImportedDelivery,
   checkManagedReleaseDelivery,
   stagedManagedRelease,
   managedSandbox,
@@ -2255,7 +2259,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
           [google.id]: {
             enabled: true,
             driverPolicy: {
-              releaseSha256: google.releaseSha256,
+              releaseSha256: google.digest,
               credentials: { [slot]: pluginSource.id },
             },
           },
@@ -3359,6 +3363,14 @@ test("dedicated OpenClaw delivers managed releases and selected MCP tools withou
   await checkManagedReleaseDelivery(dedicatedFirstDeployFixture);
 });
 
+test("dedicated Codex stages MCP-only and mixed imports in its provider runtime files", async () => {
+  await checkCodexImportedDelivery(dedicatedFirstDeployFixture);
+});
+
+test("dedicated Codex installs imported plugins in the Harness independently of hosted plugins", async () => {
+  await checkCodexImportedSkills(dedicatedFirstDeployFixture);
+});
+
 test(
   "the dedicated Gateway exposes reviewed MCP tools subject to its admitted allowlist",
   enforceDedicatedGatewayToolAllowlist,
@@ -4363,6 +4375,12 @@ test(
 
 test("an upgraded file-delivered node drops its leftover setup code and tolerates a missing Pod", () =>
   checkUpgradeRemovesSetupCode(dedicatedFirstDeployFixture));
+
+test("pending dedicated readiness passes do not reapply unchanged manifests", () =>
+  checkPendingManifestRechecks(dedicatedFirstDeployFixture));
+
+test("dedicated preparation rejects a terminating transport-only Harness Secret without replacing it", () =>
+  checkTerminatingHarnessSecretAvoidsReplace(dedicatedFirstDeployFixture));
 
 test("a first dedicated deploy pins its workload starts through activation", () =>
   checkFirstDeployWorkloadStarts(dedicatedFirstDeployFixture));

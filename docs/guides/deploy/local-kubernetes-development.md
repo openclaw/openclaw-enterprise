@@ -70,7 +70,7 @@ It prepares [routing prerequisites](workspace-routing.md#requirements)
 and matching Helm/Installation settings before bootstrap.
 
 `occ dev up` enables both [Plugin Drivers](../../reference/drivers/plugin-bundled.md).
-Dedicated Agents use OpenClaw's Google Workspace/Slack catalog or Codex's OpenAI curated catalog.
+Dedicated Agents use the OpenClaw catalog or the hosted Codex catalog.
 [Configure plugins](../../reference/agent-plugins.md) with required credentials and network access.
 
 Before bootstrapping, startup checks the Codex `0.164.0` sandbox with

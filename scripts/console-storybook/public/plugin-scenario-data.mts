@@ -4,12 +4,15 @@ import type {
   PluginCatalogPage,
   PluginDesiredState,
 } from "../../../packages/contracts/src/index.ts";
+import { form } from "./create-agent-form-data.mts";
 import type { StoryAction } from "../story-action.mts";
 import type { servePluginDiscovery } from "./plugin-discovery-fixture.mts";
 
 // A plugin tool-deny refusal as the API words it, naming the selected plugin.
 export const pluginToolRefusal =
   'Configuration setting agents.entries.research_assistant.tools.deny denies every tool, so every turn of that Agent fails with plugin codex-plugin:calendar@openai-curated-remote selected; remove "*" or move the Agent to a Configuration without plugins.';
+
+export const openClawManagedMcp = { approval: ["all_actions", "none"] } as const;
 
 export const pluginCapabilities = {
   driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
@@ -173,6 +176,239 @@ export const pluginSelectionState = {
 } satisfies PluginDesiredState;
 
 export const pluginSelections = JSON.stringify(pluginSelectionState, null, 2);
+
+const slackPluginId = "occ-plugin:slack@1.0.1";
+const slackEntry = { id: slackPluginId, name: "Slack", selectableWithoutTools: false, tools: [] };
+export const slackPlugin = {
+  entry: slackEntry,
+  slot: {
+    pluginId: slackPluginId,
+    releaseSha256: "a".repeat(64),
+    id: "account",
+    label: "Slack account",
+    toolDiscovery: true as const,
+    sources: [
+      {
+        id: "cs_00000000-0000-4000-8000-000000000001",
+        name: "Slack search connection (simulated)",
+      },
+    ],
+  },
+  detail: {
+    ...slackEntry,
+    tools: ["slack_search_public", "slack_send_message"].map((id) => ({
+      id,
+      name: id,
+      ownerId: slackPluginId,
+    })),
+  },
+};
+
+export const importedSkillCapabilities = {
+  managedMcp: openClawManagedMcp,
+  policyScopeByPlugin: { [slackPluginId]: "tool_human_approval" },
+  driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+  approvers: { agent: true, plugin: true, tools: true },
+  toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
+  tools: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
+  driverPolicySchema: { type: "object", properties: {} },
+} satisfies NonNullable<PluginFieldsOptions["capabilities"]>;
+
+export const importedSkillDiscovery = {
+  pages: {
+    initial: {
+      plugins: [
+        {
+          id: "occ-plugin:weekly-reports@1.0.0",
+          name: "weekly-reports",
+          description: "Prepare a weekly summary with the imported reporting skill.",
+          policyScope: "enablement_only",
+          selectableWithoutTools: true,
+          tools: [],
+        },
+      ],
+      nextCursor: null,
+      credentialSlots: [],
+    },
+  },
+  details: {},
+} satisfies Parameters<typeof servePluginDiscovery>[0];
+
+export const savedCodexImportCapabilities = {
+  managedMcp: { approval: [] },
+  driver: importedSkillCapabilities.driver,
+  driverPolicySchema: importedSkillCapabilities.driverPolicySchema,
+  approvers: { agent: true, plugin: false, tools: false },
+  toolDefaults: { enabled: false, approval: [], reviewer: [] },
+  tools: { enabled: false, approval: [], reviewer: [] },
+} satisfies NonNullable<PluginFieldsOptions["capabilities"]>;
+
+function importedMcpRelease(
+  name: string,
+  digest: string,
+  description: string,
+  withSkills: boolean,
+  server: string,
+  access: { id: string; name: string } | "public",
+  tools: string[],
+) {
+  const id = `occ-plugin:${name}@1.0.0`;
+  const entry = {
+    id,
+    name,
+    description,
+    selectableWithoutTools: withSkills,
+    tools: [],
+  };
+  return {
+    entry,
+    slot: {
+      pluginId: id,
+      releaseSha256: digest,
+      id: server,
+      label: server,
+      serverUrl: "https://" + server + ".example.com/mcp",
+      toolDiscovery: true as const,
+      ...(access === "public"
+        ? { publicAccess: true as const, sources: [] }
+        : { sources: [access] }),
+    },
+    detail: { ...entry, tools: tools.map((tool) => ({ id: tool, name: tool, ownerId: id })) },
+  };
+}
+
+const reports = importedMcpRelease(
+  "reporting-kit",
+  "c116a7b09f6453cd".repeat(4),
+  "Draft a summary with the reporting skill and look up reports on the team server.",
+  true,
+  "reports",
+  { id: "cs_00000000-0000-4000-8000-000000000092", name: "Team reports (simulated)" },
+  ["read_report", "publish_report"],
+);
+const issues = importedMcpRelease(
+  "issue-tracker",
+  "d9016257ab496e72".repeat(4),
+  "Find and update issues in the team tracker.",
+  false,
+  "issues",
+  { id: "cs_00000000-0000-4000-8000-000000000093", name: "Team tracker (simulated)" },
+  ["search_issues", "update_issue"],
+);
+
+const docs = importedMcpRelease(
+  "docs-search",
+  "a0b31ba2c188563f".repeat(4),
+  "Search the public documentation and read a page without signing in.",
+  false,
+  "docs",
+  "public",
+  ["search_docs", "read_page"],
+);
+
+const namespacePickerCases = {
+  mixed: {
+    selected: reports,
+    name: "Skills and remote MCP with an API key",
+    description:
+      "Use the reporting skill on its own or connect the reports server to read team reports.",
+    setup:
+      "Add reporting-kit. Leave the account empty to use the skill alone, then choose Team reports and load the tools.",
+    grant: "Select only read_report.",
+  },
+  mcp: {
+    selected: issues,
+    name: "Remote MCP with an API key",
+    description: "Connect the issue tracker and select which tools the Codex Agent can call.",
+    setup:
+      "Add issue-tracker. Check the connection requirement, choose Team tracker and load the tools.",
+    grant: "Select only search_issues.",
+  },
+  public: {
+    selected: docs,
+    name: "Public MCP without server credentials",
+    description:
+      "Load public documentation tools without connecting an account and grant access to just one.",
+    setup: "Add docs-search. Choose Public (no credentials) for docs, then choose Load tools.",
+    grant: "Check that both tools start off. Enable only search_docs.",
+  },
+  openclaw: {
+    selected: docs,
+    name: "OpenClaw public MCP with tool approval",
+    description:
+      "Require human approval when the OpenClaw Gateway calls one public documentation tool.",
+    setup: "Add docs-search. Choose Public (no credentials) for docs, then choose Load tools.",
+    grant: "Enable only search_docs. Open its Tool policy and choose Every action.",
+  },
+  rejected: {
+    selected: docs,
+    name: "Public MCP requires an account",
+    description: "Recover when a documentation server rejects public access.",
+    setup:
+      "Add docs-search. Choose Public (no credentials), then Load tools. Check the server refusal.",
+    grant: "Choose Team docs (simulated), load tools again and enable only search_docs.",
+  },
+};
+
+export function namespacePluginPicker(
+  page: "create" | "detail",
+  kind: keyof typeof namespacePickerCases,
+) {
+  const { selected, name, description, setup, grant } = namespacePickerCases[kind];
+  const releases = [slackPlugin, reports, issues, ...(selected === docs ? [docs] : [])];
+  const credentialSlots = releases.map(({ slot }) =>
+    kind === "rejected" && slot === docs.slot
+      ? {
+          ...slot,
+          sources: [
+            { id: "cs_00000000-0000-4000-8000-000000000094", name: "Team docs (simulated)" },
+          ],
+        }
+      : slot,
+  );
+  const capabilities =
+    kind === "openclaw" ? importedSkillCapabilities : savedCodexImportCapabilities;
+  const save =
+    page === "create"
+      ? "Choose Done and inspect Plugin selections JSON."
+      : "Choose Done and save the plugin selections in the draft.";
+  return {
+    name,
+    pluginCapabilities:
+      page === "create" ? importedSkillCapabilities : { ...capabilities, credentialSlots },
+    pluginDiscovery: {
+      pages: {
+        initial: {
+          plugins: [
+            ...releases.map(({ entry }) => entry),
+            ...importedSkillDiscovery.pages.initial.plugins,
+          ],
+          nextCursor: null,
+          credentialSlots,
+        },
+      },
+      ...(kind === "rejected" && { rejectPublicPluginId: docs.entry.id }),
+      details: Object.fromEntries(releases.map(({ entry, detail }) => [entry.id, detail])),
+    } satisfies Parameters<typeof servePluginDiscovery>[0],
+    ...((kind === "public" || kind === "openclaw") && {
+      rules: [{ method: "POST", suffix: "/plugins/details", delayMs: 1_200, once: true }],
+    }),
+    actions: [
+      ...(page === "create" ? form : []),
+      ...(page === "create" && kind === "openclaw"
+        ? [
+            { selector: "#agent-harness", value: "openclaw" },
+            { selector: "#execution-mode", value: "dedicated" },
+          ]
+        : []),
+      { click: "Configure plugins" },
+      { selector: 'button[aria-label="' + selected.entry.name + '"]', click: true },
+    ] satisfies StoryAction[],
+    description,
+    steps: [setup, grant + " " + save],
+    gap: "The Namespace, accounts, tools and draft are simulated. No credentials are exchanged and no Agent is deployed.",
+  };
+}
 
 export const pluginDiscovery = {
   pages: {

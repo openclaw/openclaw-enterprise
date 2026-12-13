@@ -137,7 +137,9 @@ chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.y
 
 [Convert flat routing](gateway-routing-upgrade.md).
 Candidates support [separate migrations](separate-database-upgrade.md) and [immutable Installation Secrets](immutable-installation-upgrade.md).
-Candidates support the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+If `codex-plugin` uses `catalogSource: openai-curated`, check
+[hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
+Set `catalogSource: hosted` in the file you pass to `--candidate-installation`.
 See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`

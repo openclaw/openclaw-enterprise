@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
@@ -108,6 +109,14 @@ export async function prepareFixture({
 export async function firstDeploymentFixture(options: FirstDeploymentFixtureOptions = {}) {
   const prepared = await prepareFixture(options);
   const { controller, namespace, agent, path, intent } = prepared;
+  // Setup commits before external audit delivery finishes. Start each scenario
+  // after that evidence arrives so later count assertions describe its own requests.
+  const committed = await controller.fixture.platformState.transact((view) => view.audit.list());
+  await waitUntil("first-deployment setup audit delivery", async () =>
+    committed.every(({ id }) =>
+      controller.fixture.auditSink.events.some((event) => event.id === id),
+    ),
+  );
   const recover = (
     body: FirstDeploymentIntent = intent,
     requestOptions: FixtureRequestOptions = {},

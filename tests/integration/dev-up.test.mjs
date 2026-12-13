@@ -111,8 +111,7 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
     config,
     /gateway: docker.io\/library\/openclaw-enterprise-runtime@sha256:[a-f0-9]{64}/,
   );
-  // Load the generated file as OCC does. Both Harnesses must support browsing
-  // their catalogs before the user connects an account.
+  // Load the generated file as OCC does. Only the hosted catalog needs an account.
   const { installation, pluginDrivers } = await loadInstallationConfiguration({
     mode: "development",
     environment: { OCC_CONFIG_PATH: installationPath },
@@ -123,7 +122,7 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
     Object.fromEntries(
       pluginDrivers.map((driver) => [driver.harnessId, driver.discoveryCredential]),
     ),
-    { codex: "none", openclaw: "none" },
+    { codex: "required", openclaw: "none" },
   );
   const compute = installation.drivers.compute.configuration;
   assert.deepEqual(compute.network.gatewayTrustedProxyCidrs, ["127.0.0.1/32"]);

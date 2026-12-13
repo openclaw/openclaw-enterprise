@@ -4,7 +4,7 @@ import {
   startupModelSourceAuth,
   isNativeStagedRepositoryRevision,
   startupCodexLogin,
-  importedPluginDigest,
+  publishedPluginId,
   normalizeSecretBindings,
   type AgentRevision,
   type ComputeDriver,
@@ -297,10 +297,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     if (workspaceSetup !== undefined && compute.supportsWorkspaceSetup !== true) {
       return refuseRevisionInputs("WORKSPACE_SETUP_UNSUPPORTED");
     }
-    const imported = Object.entries(revision.plugins?.plugins ?? {}).flatMap(([id, selection]) => {
-      const digest = selection.enabled ? importedPluginDigest(id) : undefined;
-      return digest === undefined ? [] : [{ id, digest }];
-    });
+    const imported = Object.values(revision.plugins?.importedReleases ?? {});
     let importedMaterial:
       Promise<Readonly<Record<string, InspectedPluginPackage>> | undefined> | undefined;
     return {
@@ -310,8 +307,8 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
             (importedMaterial ??= state.read(async (view) => {
               const releases: Record<string, InspectedPluginPackage> = {};
               for (const { id, digest } of imported) {
-                const release = await view.pluginReleases.find(revision.namespaceId, digest);
-                if (!release || release.digest !== digest) {
+                const release = await view.pluginReleases.findPinned(revision.namespaceId, digest);
+                if (!release || release.digest !== digest || publishedPluginId(release) !== id) {
                   return undefined;
                 }
                 releases[id] = release;

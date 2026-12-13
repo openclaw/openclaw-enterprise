@@ -935,10 +935,11 @@ export async function checkProductionExamples(
   const pluginDriver = drivers.pluginDrivers?.[0];
   assert.ok(pluginDriver, "Expected the example Codex Plugin Driver");
   assert.equal(pluginDriver.id, "codex-plugin");
-  assert.equal(pluginDriver.discoveryCredential, "none");
+  assert.equal(pluginDriver.discoveryCredential, "required");
   assert.ok(pluginDriver.discoverCatalog, "Expected Plugin catalog discovery");
-  const catalog = await pluginDriver.discoverCatalog({ q: "Linear" });
-  assert.ok(catalog.plugins.some(({ name }) => name === "Linear"));
+  await assert.rejects(pluginDriver.discoverCatalog({ q: "Linear" }), {
+    reason: "credentials_rejected",
+  });
   assert.equal(drivers.computeDriver.id, "compute-kubernetes");
   const compute = drivers.installation.drivers.compute.configuration;
   assert.ok(

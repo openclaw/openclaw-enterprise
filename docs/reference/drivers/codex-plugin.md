@@ -22,19 +22,12 @@ Compute prepares the native Codex runtime and the selected-only OpenClaw bridge.
 The [Agent plugin reference](../agent-plugins.md) owns the shared Agent API and
 policy fields.
 
-The Driver supports two discovery sources. `hosted`, the default, searches the
-ChatGPT plugin service's GLOBAL catalog using a TokenService Source for a Codex
-personal access token (PAT) or Codex OAuth login. `openai-curated` searches recorded
-catalog entries without a discovery credential. Both use selection IDs of the
-form `codex-plugin:<plugin>@openai-curated-remote`; neither source grants app or
-workspace access.
-
-The recorded catalog includes Linear, Slack, GitHub, Notion, Figma, Canva,
-Datadog, Sentry, Adobe, Coursera Learning, and Google Contacts. Recorded entries
-have no tool inventory or account-specific availability. Sentry is unavailable
-because its recorded release has no concrete supported hosted app. Details accept
-the entry's `remoteId` or selection `id`. See the
-[Codex plugin guide](../../guides/integrations/codex-plugins.md) for a complete
+The Driver searches the ChatGPT plugin service's GLOBAL catalog with a
+TokenService Source for Codex OAuth or a Codex personal access token (PAT).
+A model API key cannot authorize this search. Selections keep the ID
+`codex-plugin:<plugin>@openai-curated-remote`. For details, send the
+`remoteId` from the search result. Discovery grants no app or workspace access.
+See the [Codex plugin guide](../../guides/integrations/codex-plugins.md) for a complete
 Agent workflow.
 
 ## Lifecycle
@@ -47,7 +40,6 @@ on demand. Queries use hosted search. Requests have a 15-second deadline and a
 Codex home, return download URLs, or verify external app connections. The Console
 preloads and reuses the first page, waits 300 ms after the last search keystroke,
 and cancels pending discovery when the picker closes or its credential changes.
-The bundled catalog searches its local entries.
 
 OCC validates policy before saving an Agent and again at deployment admission.
 Deployment saves requested selections and the selected Driver identity in an
@@ -76,10 +68,14 @@ All paths start with `/backend-api/ps/` on `chatgpt.com:443`.
 | POST   | `apps/batch`                  | Read app metadata.                                               |
 | POST   | `mcp`                         | Discover and invoke hosted tools.                                |
 
-With either discovery source, the Driver resolves each remote ID in the
-recorded catalog. Admission rejects unknown or unavailable selections when
-these requests are needed. Codex reads details for disabled selections too,
-so it can detect conflicting policies for the same app.
+Before OCC grants these requests, the Driver searches the live catalog with the
+Agent's OAuth or PAT Source. Each saved name must match one plugin exactly.
+If a match is missing or ambiguous, or the account cannot use an enabled plugin,
+check the selection with the same account and retry deployment.
+
+OCC saves the exact paths in the Agent revision. Only enabled plugins receive
+install access. If you enable at least one plugin, Codex also reads disabled
+selections to check for conflicting policies on the same app.
 
 On OpenShell, every Sandbox process can use these routes (`/**`). The
 Installation ceiling does not restrict them. OpenShell can also inject the
@@ -159,23 +155,23 @@ Settings inside `configuration`:
 
 | Setting            | Type    | Requirement | Value, default, and constraints                                                                  |
 | ------------------ | ------- | ----------- | ------------------------------------------------------------------------------------------------ |
-| `catalogSource`    | string  | Optional    | `hosted` (default) or `openai-curated`.                                                          |
+| `catalogSource`    | string  | Optional    | `hosted` is the only supported value and the default.                                            |
 | `codexExecutable`  | string  | Optional    | Nonempty executable path for the controller-side native catalog reader. Requires `codexHome`.    |
 | `codexHome`        | string  | Optional    | Nonempty, separately authenticated Codex home for the native reader. Requires `codexExecutable`. |
 | `requestTimeoutMs` | integer | Optional    | Native reader timeout, 1–60,000 ms; default 10,000 ms. Requires both reader paths.               |
 
-Minimal credential-free discovery configuration:
+To enable the Driver, add this registration to the Installation.
 
 ```yaml
 drivers:
   plugin:
     - id: codex-plugin
-      configuration:
-        catalogSource: openai-curated
+      configuration: {}
 ```
 
-For hosted discovery, omit `catalogSource` or set it to `hosted`. Select an
-authorized Codex PAT or OAuth Source in the Agent's Namespace. An issued
+The Driver rejects `catalogSource: openai-curated`. For an existing Installation,
+review [upgrade settings](../../guides/deploy/production-upgrade.md#include-reviewed-settings).
+Select an authorized Codex PAT or OAuth Source in the Agent's Namespace. An issued
 ServiceAccount PAT has its own Source. The API needs DNS and HTTPS access to
 `auth.openai.com` and `chatgpt.com`. See [hosted discovery connectivity](../../guides/deploy/installation-profiles.md#hosted-discovery-connectivity).
 Enable the plugins and connect external apps for the same ChatGPT workspace
@@ -183,8 +179,8 @@ and identity. A ChatGPT login is required for native remote
 installation; an API-key login receives `PLUGIN_AUTH_REQUIRED` when best-effort
 preparation can report authentication warnings.
 
-The optional native reader serves explicit controller-side `listCatalog` calls in
-hosted mode. Configure `codexExecutable` and `codexHome` together, provision that
+The optional native reader serves explicit controller-side `listCatalog` calls.
+Configure `codexExecutable` and `codexHome` together, provision that
 home with separate ChatGPT-backed authentication, and optionally set
 `requestTimeoutMs`. The reader starts app-server, calls `account/read` and
 `plugin/list`, and may update its cache. Without it, an explicit hosted
