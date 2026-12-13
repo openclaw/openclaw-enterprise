@@ -4884,8 +4884,9 @@ function openShellGitCase(mode: "configured" | "live") {
       metadata: "read",
       contents: "read",
     });
+    const readerTokenIndex = github.issuesOfTokens.at(-1)?.index;
     // Queued deployment work protects the Source even before the first activation.
-    async function sweepReaders(expectedStatus: number) {
+    async function sweepReaders(expectedStatus: 200 | 404) {
       // PostgreSQL now() can be a fraction of a millisecond ahead of the sweep's cutoff.
       const reserved = await pool.query(
         "UPDATE occ.credential_sources SET git_cleanup_after='epoch' WHERE id=$1 AND git_cleanup_after IS NOT NULL",
@@ -4895,6 +4896,8 @@ function openShellGitCase(mode: "configured" | "live") {
       await nativeController.cleanupDeploymentSources();
       const response = await request("GET", `${base}/credential-sources/${readers[0]}`);
       assert.equal(response.statusCode, expectedStatus, response.body);
+      const token = github.tokenState().find(({ index }) => index === readerTokenIndex);
+      assert.equal(token?.revoked, expectedStatus === 404);
     }
     await sweepReaders(200);
     // Settle two failed deployments individually. The last outstanding job
