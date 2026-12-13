@@ -3208,6 +3208,16 @@ test(
           );
           assert.equal(locked.rowCount, 1);
           const scanPid = locked.rows[0]!.pid;
+          const readLateAudit = async () => {
+            const { rows } = await pool.query(
+              `SELECT outcome, details->>'reasonCode' AS reason FROM occ.audit_events
+               WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
+                 AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
+              [namespaceId, agent.id, revision.id, model.id],
+            );
+            return rows;
+          };
+          let auditShutdownError: string | undefined;
           await withWorker(
             box.drivers,
             async () => {
@@ -3249,18 +3259,10 @@ test(
                 assert.equal(late.lastReason, "WITHDRAWAL_REVISION_RETIRED");
                 assert.ok(late.completedAt);
                 await waitUntil("late withdrawal work to finish", drained);
-                const audit = await waitFor("late withdrawal audit record", async () => {
-                  const result = await pool.query(
-                    `SELECT outcome, details->>'reasonCode' AS reason FROM occ.audit_events
-             WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
-               AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
-                    [namespaceId, agent.id, revision.id, model.id],
-                  );
-                  return result.rows.length > 0 ? result : undefined;
-                });
-                assert.deepEqual(audit.rows, [
-                  { outcome: "success", reason: "WITHDRAWAL_REVISION_RETIRED" },
-                ]);
+                await waitUntil(
+                  "late withdrawal audit record",
+                  async () => (await readLateAudit()).length > 0,
+                );
                 const latest = await pool.query(
                   `SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2
            AND revision_id=$3 AND agent_target='credentials_withdrawn' ORDER BY created_at DESC LIMIT 1`,
@@ -3275,9 +3277,23 @@ test(
               }
             },
             1,
-            undefined,
+            (event) => {
+              if (
+                event.event === "audit.delivery_health" &&
+                (event.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT" ||
+                  event.reasonCode === "AUDIT_POOL_SHUTDOWN_TIMEOUT" ||
+                  event.reasonCode === "AUDIT_POOL_SHUTDOWN_FAILED")
+              ) {
+                auditShutdownError ??= event.reasonCode;
+              }
+            },
             workerPool,
           );
+          // Withdrawal work can finish while the Worker still has audit events to deliver.
+          assert.equal(auditShutdownError, undefined);
+          assert.deepEqual(await readLateAudit(), [
+            { outcome: "success", reason: "WITHDRAWAL_REVISION_RETIRED" },
+          ]);
         } finally {
           blocker.release(true);
         }
