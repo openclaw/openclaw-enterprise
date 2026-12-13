@@ -150,6 +150,54 @@ export function credentialsOAuthScenarios({ draft }: Pick<CredentialDependencies
       description:
         "Start a replacement sign-in and open Configuration within 3 s. The reply arrives while Configuration shows; Credentials keeps it, so returning shows the code and Cancel login. The fixture delays the reply; it does not prove provider persistence.",
     },
+    authOAuthPollRetry: {
+      group: "Components/Credentials",
+      name: "ChatGPT login check paused after reload (Experimental)",
+      path: `${draft}&tab=credentials`,
+      deviceAuthorization: true,
+      deployed: true,
+      auth: "oauth",
+      actions: [{ selector: "#harness-auth-method", value: "device_login" }],
+      rules: [
+        {
+          method: "POST",
+          pathIncludes: "/device-authorizations/",
+          suffix: "/poll",
+          status: 403,
+          code: "FORBIDDEN",
+          once: true,
+        },
+        {
+          suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
+          // Skip the opening read. Refocusing the preview also rechecks permissions.
+          skip: 1,
+          once: true,
+          data: {
+            update: false,
+            deploy: false,
+            operate: true,
+            delete: true,
+            administer: true,
+            configurationUpdate: true,
+            configurationRead: true,
+            configurationSecretsOperate: true,
+            configurationSecretsOperateDeniedBindings: [],
+            agentSourcesOperate: false,
+            sandboxPolicyRead: true,
+            readLogs: true,
+          } satisfies NonNullable<Parameters<typeof agentSaveGap>[0]>,
+        },
+      ],
+      description:
+        "The simulated login check is refused. Agent update and deploy access disappear for one reload. Restoring access keeps the login paused.",
+      steps: [
+        "Keep the preview focused until sign-in finishes. If you leave it, choose Reset story and start again.",
+        "Choose Sign in with OAuth. Wait for Retry login check, then choose Reload direct API credentials. Authentication source shows Unavailable.",
+        "Reload direct API credentials again. Save authentication source asks you to choose another source and sends no Agent update.",
+        "Select ChatGPT OAuth (Experimental). Wait two seconds with the same code and no further poll. Choose Retry login check once to finish sign-in.",
+        "Now check the request log for one start and two polls on the same session. There should be no cancellation or Agent update.",
+      ],
+    },
     authOAuthPollDenied: {
       group: "Components/Credentials",
       name: "ChatGPT login poll denied (Experimental)",
@@ -160,7 +208,7 @@ export function credentialsOAuthScenarios({ draft }: Pick<CredentialDependencies
       actions: [{ selector: "#harness-auth-method", value: "device_login" }],
       oauthPollCreateDenied: true,
       description:
-        "Choose Sign in with OAuth. The first poll refuses Source creation and cancels the attempt. Choose Cancel login, then start a new login after access is restored. The fixture simulates the restored grant.",
+        "Choose Sign in with OAuth. The first poll refuses Source creation and cancels the attempt. Choose Reload direct API credentials and wait two seconds. Cancel login remains available without Retry login check. Cancel and start a new login with the simulated grant restored.",
     },
     authOAuthStartTabSwitchRefused: {
       group: "Components/Credentials",

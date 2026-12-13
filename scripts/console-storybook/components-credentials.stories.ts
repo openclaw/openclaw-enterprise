@@ -86,6 +86,8 @@ export const AuthApiKeySwitch = {
 };
 export const AuthRuntime = { ...story("authRuntime"), name: "Operator-managed authentication" };
 export const AuthService = { ...story("authService"), name: "ChatGPT service account" };
+export const AuthOAuthPollRetry = story("authOAuthPollRetry");
+
 export const AuthOAuthPollDenied = story("authOAuthPollDenied");
 
 export const AuthOAuthReconnect = story("authOAuthReconnect");

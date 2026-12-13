@@ -52,12 +52,34 @@ show no new device authorization or Source enrollment.
 
 ## Check a refused poll
 
+Open **Components/Credentials → ChatGPT login check paused after reload (Experimental)**.
+Keep the preview focused until you finish. Returning to the preview can trigger
+the one-time denial early. If you leave, choose **Reset story** and start again.
+Use **Reload direct API credentials** throughout. **Reload authentication source**
+discards the sign-in draft.
+
+1. Choose **Sign in with OAuth**. Wait for **Retry login check** after the first refusal.
+2. Choose **Reload direct API credentials**. The preview temporarily removes
+   Agent update and deploy access. **Authentication source** shows **Unavailable**.
+3. Choose **Reload direct API credentials** again. Access returns but the selection
+   stays **Unavailable**. Choose **Save authentication source**. The editor asks
+   for another choice and sends no Agent PATCH.
+4. Select **ChatGPT OAuth (Experimental)**. The same code and **Retry login check**
+   return. Wait two seconds. The login stays paused. Choose **Retry login check**
+   once. The second poll completes the simulated login.
+5. Check the preview frame’s request log (`window.__consoleStory.requests`).
+   Expect one start, two polls on the same session, three Agent permission reads,
+   no cancellation and no Agent PATCH.
+
 Open **Components/Credentials → ChatGPT login poll denied (Experimental)** and choose
 **Sign in with OAuth**. The simulated API starts the login, then refuses the first poll.
 Confirm the refusal names the missing CredentialSource create permission and shows a
-request ID. The failed attempt is cancelled and has no Source. Choose **Cancel login**,
-then start a new login after access is restored. The new login becomes ready. The request
-log shows separate starts for the failed attempt and the successful login.
+request ID. The failed attempt is cancelled and has no Source. Choose **Reload direct
+API credentials**. Wait two seconds. The editor says this login cannot continue.
+**Retry login check** stays hidden. Choose **Cancel login** and start a new login.
+The new login becomes ready. Check the request log for two starts, one poll per
+session and one cancellation of the first session between starts. Expect two
+Agent permission reads and no Agent PATCH.
 
 ## Return after an interrupted start
 
