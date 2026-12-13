@@ -300,9 +300,10 @@ Development logging override variables:
 | `OTEL_COLLECTOR_METRICS_PORT`      | `8888`.                                        | Publishes Collector self-metrics on `127.0.0.1:<port>`.                                                          |
 | `OCC_DOCKER_LOGGING_ADDRESS`       | `127.0.0.1:24224` when the override is active. | Tells Docker Compute where the Engine should forward managed gateway and Codex container logs; keep it loopback. |
 
-Both Compose files publish PostgreSQL on `127.0.0.1`. Set `OCC_POSTGRES_PORT`
-(default `55432`) to change the port for host connections. Services in the
-root Compose stack still connect to `postgres:5432`.
+Both development Compose files publish PostgreSQL on `127.0.0.1`. Set
+`OCC_POSTGRES_PORT` to change the port for host connections. If the variable
+is unset or empty, the port is `55432`. Services in the root Compose stack
+still connect to `postgres:5432`.
 
 For a second Compose project, set `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR` to an
 unused range. It sets both the network range and the controller's trust range.

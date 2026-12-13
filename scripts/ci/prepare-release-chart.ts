@@ -266,8 +266,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const directory = process.argv[2];
   assert.ok(directory && process.env.GITHUB_OUTPUT);
   const receipt = await prepareReleaseChart(directory, process.env);
-  await appendFile(
-    process.env.GITHUB_OUTPUT,
-    `chart_sha256=${receipt.chartSha256}\nversion=${receipt.version}\n`,
-  );
+  const outputs = [
+    `chart_sha256=${receipt.chartSha256}`,
+    `version=${receipt.version}`,
+    `controller_image=${receipt.controller}`,
+    `runtime_image=${receipt.runtime}`,
+  ];
+  await appendFile(process.env.GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
 }

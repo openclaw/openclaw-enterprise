@@ -415,6 +415,9 @@ export class SetupDiscovery {
         .map((entry) => ({
           capability: entry.capability,
           driverId: entry.driverId,
+          ...(entry.configuredDriverId === undefined
+            ? {}
+            : { configuredDriverId: entry.configuredDriverId }),
           implementation: entry.implementation,
           scope: entry.contribution.scope,
           key: entry.contribution.key,

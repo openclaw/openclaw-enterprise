@@ -21,6 +21,7 @@ import { once } from "node:events";
 import { promisify } from "node:util";
 import {
   readSkipperJourney,
+  recordSkipperInstallerExit,
   recordSkipperCheckpoint,
   recordSkipperTestFailure,
 } from "../../scripts/ci/skipper-failure-receipt.ts";
@@ -814,6 +815,27 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     process.env = saved;
   });
   process.env = { ...saved, GITHUB_ACTIONS: "true", GITHUB_OUTPUT: files.stageOutput };
+
+  const marker =
+    "[occ-dev-startup] primary_stage=routing cleanup_failed=true parent_context_done=false\n";
+  const installer = { component: "occ-dev-up", exitCode: 1 };
+  for (const [stdout, expected] of [
+    ["private-canary\n" + marker, { ...installer, observedStartupStage: "routing" }],
+    [marker + marker, installer],
+  ] as const) {
+    await writeFile(files.stageOutput, "");
+    const result = { code: 1, signal: null, stdout };
+    assert.equal(await recordSkipperInstallerExit(result), "occ dev up exited 1");
+    checkPublicText(await readFile(files.stageOutput, "utf8"));
+    const receipt = await files.failureReceipt(undefined, undefined, await files.transport());
+    assert.deepEqual(receipt.installer, expected);
+    assert.equal(receipt.installedCleanup, "unknown");
+  }
+  const invalid = await files.failureReceipt("install/occ-dev-up/1", "passed", {
+    SKIPPER_STARTUP_STAGE: "routing\nprivate-canary",
+  });
+  assert.deepEqual(invalid.installer, installer);
+  await writeFile(files.stageOutput, "");
 
   await checkChatObservations(t, files);
   const runSelectedFailure = await selectedFailureRunner(files);

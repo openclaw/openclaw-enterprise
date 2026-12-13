@@ -11,6 +11,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   admitRevisionHarness,
   authContext as computeAuthContext,
+  embeddedAuth,
   digest,
   labelSelectorLabels,
   options,
@@ -183,16 +184,6 @@ export async function checkCandidateGatewayReplacement(t: TestContext) {
     data: {
       "app-server-token": Buffer.from("test-transport").toString("base64"),
     },
-  });
-  save({
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "occ-model-key",
-      namespace: gatewayNamespace,
-      uid: "model-secret-uid",
-    },
-    data: { value: Buffer.from("fixture-model-key").toString("base64") },
   });
   for (const target of [
     { name: namespace, plane: "execution" },
@@ -692,6 +683,7 @@ export async function checkSurvivingDedicatedPredecessor(
   const successor: AgentRevision = {
     ...revision,
     id: "embedded-mode-successor",
+    harnessAuth: embeddedAuth,
     revision: revision.revision + 1,
     harness: {
       id: "openclaw",
@@ -735,7 +727,7 @@ export async function checkSurvivingDedicatedPredecessor(
     };
   }
   const projectionKey = (selected: AgentRevision) =>
-    `Secret:${namespace}:harness-secrets-${suffix}-${digest(selected.id)}`;
+    `Secret:${namespace}:${selected.harness.mode === "embedded" ? "gateway" : "harness"}-secrets-${suffix}-${digest(selected.id)}`;
   const predecessorProjection = structuredClone(objects.get(projectionKey(revision)));
   assert.ok(predecessorProjection);
   await driver.prepareRevision(successor, computeAuthContext(successor));

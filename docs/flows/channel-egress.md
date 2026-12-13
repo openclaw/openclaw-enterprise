@@ -93,26 +93,26 @@ flowchart TB
 
 `scripts/render-installation-profile.ts:renderInstallationProfile` writes matching channel
 settings into Helm and the external Installation. Explicit false remains off.
-`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` uses chart
-defaults and discovered cluster exclusions for local Kubernetes installations.
+`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` runs when
+`OCC_DEVELOPMENT_CHANNEL_EGRESS=1` (off by default), applying chart defaults and
+discovered exclusions on `gateway_k3d.go`'s Envoy Gateway without
+`scripts/setup-channel-egress`.
 `scripts/setup-channel-egress:main` checks the pinned controller, CRDs and
 GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
 ownership; incompatible configuration requires the owner's repair.
 
-`scripts/upgrade-channel-egress:prepare` runs `scripts/upgrade-gateway-routing.py:convert`
-for [flat Gateway routing](../guides/deploy/gateway-routing-upgrade.md).
-It omits `images.gateway` and `images.agent` from candidate Helm values without
-changing Installation images. `validate` rejects either key.
-Before preparation or validation, `helm_values` reads each private regular file once.
-If its first line matches `USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` (trailing
-whitespace allowed), it parses the first entry as YAML regardless of filename.
-An implicit null or parse failure prompts recapture. Otherwise `yq` uses the
-filename to parse the same bytes from stdin.
-`validate` checks the source, target channel fields and normalized remainder,
-allowing the verified immutable Secret switch. `scripts/upgrade-production-images`
-records the mode and helper hashes for recovery. It keeps the live-input, identity,
-Secret, startup, migration, quiescence and Helm checks.
+`scripts/upgrade-channel-egress:prepare` [converts flat routing](../guides/deploy/gateway-routing-upgrade.md)
+through `scripts/upgrade-gateway-routing.py:convert`. It drops `images.gateway`
+and `images.agent` from candidate Helm values. Installation images stay unchanged.
+`helm_values` reads each private regular file once. Leading `USER-SUPPLIED VALUES:`
+or `COMPUTED VALUES:` lines allow trailing whitespace and force YAML parsing of
+the first entry. Implicit nulls or parse errors require recapture. Otherwise
+`yq` parses stdin by filename.
+`validate` rejects either image key, checks source, target channel fields and
+normalized remainder, and permits a verified immutable Secret switch.
+`scripts/upgrade-production-images` records mode and helper hashes for recovery.
+Live-input, identity, Secret, startup, migration, quiescence and Helm checks remain.
 
 The candidate Worker startup Job receives a compact list of dedicated channel
 targets and resolves each Agent's tenant namespace. In a single cluster it uses
@@ -172,6 +172,7 @@ Agent before recording `sending`, so a failed read leaves that Deploy unsent and
 later run resumes it. Deploy then rereads each original
 revision through `--retain-harness-overrides` and submits its requested overrides
 with the current saved draft. An empty object uses current Installation defaults.
+If Deploy cannot write the fallback notice to stderr, it stops before submission.
 The script waits for each accepted deployment and checks the recorded new
 revision. An uncertain submission requires manual inspection and is not replayed.
 Disabled channels skip Agent transitions. Follow [One Off

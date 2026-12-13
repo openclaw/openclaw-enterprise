@@ -5,7 +5,11 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { failureSecrets } from "../../scripts/ci/failure-redaction.ts";
-import { probeChannelConnect } from "../helpers/channel-egress-probe.ts";
+import {
+  gatewayServes,
+  observeRetriedGateway,
+  probeChannelConnect,
+} from "../helpers/channel-egress-probe.ts";
 import { setEnvironment } from "../helpers/environment.ts";
 import {
   codexTurnTrace,
@@ -154,6 +158,154 @@ function fakeKubectl({
   };
   return { kubectl, calls };
 }
+
+test("the retried Gateway must converge to one Ready Pod on the expected binding", () => {
+  const pod = (uid: string, ready: boolean, deleting = false) => ({
+    metadata: {
+      name: "gateway-" + uid,
+      uid,
+      labels: { "openclaw.dev/channel-egress-binding": syntheticSecret },
+      ownerReferences: [{ controller: true, uid: "rs-" + uid }],
+      ...(deleting ? { deletionTimestamp: "2026-01-01T00:00:00Z" } : {}),
+    },
+    status: { phase: "Running", conditions: [{ type: "Ready", status: ready ? "True" : "False" }] },
+  });
+  const old = pod("old", false, true);
+  const starting = pod("new", false);
+  const current = pod("new", true);
+  const observe = (pods: Record<string, unknown>[]) => observeRetriedGateway(pods, syntheticSecret);
+  const overlap = observe([old, starting]);
+  assert.equal(overlap.current, starting);
+  assert.equal(overlap.target, undefined);
+  assert.match(overlap.details, /Ready 0, deleting 1, Ready without deletion 0/);
+  assert.match(overlap.details, /Controller UIDs 2 distinct of 2 known/);
+  assert.ok(!overlap.details.includes(syntheticSecret));
+  assert.equal(observe([old, current]).target, undefined);
+  assert.equal(observe([starting]).target, undefined);
+  assert.equal(observe([current]).target, current);
+  assert.equal(observe([{ ...starting, status: { phase: "Pending" } }]).target, undefined);
+  assert.throws(
+    () => observe([{ ...starting, status: { ...starting.status, phase: "Failed" } }]),
+    /Ambiguous/,
+  );
+  assert.throws(
+    () => observe([old, { ...starting, metadata: { ...starting.metadata, labels: {} } }]),
+    /conflicting/,
+  );
+  assert.throws(() => observe([current, starting]), /Ambiguous/);
+  assert.throws(() => observe([pod("old", true, true)]), /Ambiguous/);
+});
+
+test("all serving Gateway endpoints must target the observed Pod", () => {
+  const service = { namespace: "placement", name: "gateway", uid: "service" };
+  const pod = { metadata: { name: "new", uid: "current" }, status: { podIP: "192.0.2.1" } };
+  const metadata = {
+    namespace: service.namespace,
+    labels: { "kubernetes.io/service-name": service.name },
+    ownerReferences: [
+      { controller: true, kind: "Service", apiVersion: "v1", name: service.name, uid: service.uid },
+    ],
+  };
+  const endpoint = {
+    targetRef: { kind: "Pod", namespace: service.namespace, ...pod.metadata },
+    addresses: [pod.status.podIP],
+    conditions: { ready: true, serving: true },
+  };
+  const empty = {
+    apiVersion: "discovery.k8s.io/v1",
+    kind: "EndpointSlice",
+    metadata,
+    endpoints: null,
+  };
+  const serving = { ...empty, endpoints: [endpoint] };
+  assert.equal(gatewayServes([empty], service, pod), false);
+  assert.throws(() => gatewayServes([{ metadata }], service, pod), /Missing Gateway endpoint list/);
+  assert.equal(gatewayServes([], service, pod), false);
+  assert.equal(gatewayServes([serving], service, pod), true);
+  const stale = { ...endpoint, targetRef: { ...endpoint.targetRef, uid: syntheticSecret } };
+  for (const other of [
+    stale,
+    { ...stale, conditions: { ready: false, serving: true, terminating: true } },
+    { ...endpoint, addresses: ["192.0.2.2"] },
+  ]) {
+    assert.throws(
+      () => gatewayServes([empty, serving, { ...serving, endpoints: [other] }], service, pod),
+      /conflicting/,
+    );
+  }
+  const stopped = { ...stale, conditions: { ready: false, serving: false, terminating: true } };
+  assert.equal(gatewayServes([{ ...serving, endpoints: [stopped] }], service, pod), false);
+});
+
+test("a deleting Ready Pod still counts against the retried Gateway limit", () => {
+  const metadata = {
+    uid: syntheticSecret,
+    labels: { "openclaw.dev/channel-egress-binding": syntheticSecret },
+    ownerReferences: [{ controller: true, uid: syntheticSecret }],
+  };
+  const status = { conditions: [{ type: "Ready", status: "True" }] };
+  const current = { metadata, status };
+  const retiring = {
+    metadata: {
+      ...metadata,
+      uid: "previous",
+      deletionTimestamp: "2026-01-01T00:00:00Z",
+      labels: { "openclaw.dev/channel-egress-binding": "previous" },
+    },
+    status,
+  };
+  assert.throws(
+    () => observeRetriedGateway([current, retiring], syntheticSecret),
+    (error) => {
+      assert.ok(error instanceof assert.AssertionError);
+      assert.match(error.message, /Expected one retried Gateway Pod, found 2/);
+      assert.match(error.message, /Ready 2, deleting 1, Ready without deletion 1/);
+      assert.match(error.message, /Pod UIDs 2 distinct of 2 known/);
+      assert.match(error.message, /Controller UIDs 1 distinct of 2 known/);
+      assert.match(error.message, /Earlier binding ID matched 1 of 2 known Pod labels/);
+      assert.ok(!error.message.includes(syntheticSecret));
+      assert.ok(!JSON.stringify(error).includes(syntheticSecret));
+      return true;
+    },
+  );
+  assert.throws(
+    () => observeRetriedGateway([current, current], syntheticSecret),
+    /Ready without deletion 2.*Pod UIDs 1 distinct of 2 known/,
+  );
+});
+
+test("missing and ambiguous Gateway evidence stays separate from confirmed observations", () => {
+  const ambiguous = {
+    metadata: {
+      ownerReferences: [
+        { controller: true, uid: "one" },
+        { controller: true, uid: "two" },
+      ],
+    },
+    status: {
+      conditions: [
+        { type: "Ready", status: "True" },
+        { type: "Ready", status: "False" },
+      ],
+    },
+  };
+  assert.throws(
+    () => observeRetriedGateway([{}, ambiguous], undefined),
+    (error) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /Ready 0, deleting 0, Ready without deletion 0/);
+      assert.match(error.message, /Unknown Ready 1, unknown deletion 1/);
+      assert.match(error.message, /multiple Ready conditions 1, multiple controllers 1/);
+      assert.match(error.message, /Earlier binding ID unavailable \(0 known Pod labels\)/);
+      return true;
+    },
+  );
+  assert.equal(observeRetriedGateway([], syntheticSecret).target, undefined);
+  assert.throws(
+    () => observeRetriedGateway([{ metadata: { name: "only" } }], syntheticSecret),
+    /Unknown Ready 1/,
+  );
+});
 
 test("a Gateway CONNECT probe reports fixed progress and requires a successful exec", async (t) => {
   const proxy = createServer();

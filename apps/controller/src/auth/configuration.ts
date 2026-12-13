@@ -102,6 +102,27 @@ export function validHttpBaseURL(value: string): boolean {
   }
 }
 
+export function validateScimBaseURL(value: string | undefined): void {
+  if (value === undefined) {
+    return;
+  }
+  const url = URL.parse(value);
+  // Comparing the original spelling also rejects empty user info, bare ? or #,
+  // normalized dot segments, backslashes and rewritten hostnames.
+  if (
+    url?.protocol !== "https:" ||
+    value !== url.origin + "/scim/v2" ||
+    url.port === "0" ||
+    url.hostname.length > 253 ||
+    (!url.hostname.startsWith("[") &&
+      !url.hostname
+        .split(".")
+        .every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+  ) {
+    throw new Error("OCC_SCIM_BASE_URL must be a canonical HTTPS origin followed by /scim/v2.");
+  }
+}
+
 const DEVELOPMENT_LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 // The development browser origin rule in docs/reference/settings/development.md. startApi

@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -121,6 +122,12 @@ export function registerPluginAuthorizationCase(configuredController: Configured
     selectPluginDriver(controller, new OCCPluginDriver());
     const { auditSink } = controller.fixture;
     assert(auditSink instanceof InMemoryAuditSink);
+    // Let the committed startup events finish before checking malformed requests.
+    assert.ok(controller.fixture.platformState);
+    const committed = await controller.fixture.platformState.transact((view) => view.audit.list());
+    await waitUntil("bootstrap audit delivery", async () =>
+      committed.every(({ id }) => auditSink.events.some((event) => event.id === id)),
+    );
     const auditCount = auditSink.events.length;
     const policy = diffsSelection[diffsPluginId];
 
@@ -371,7 +378,7 @@ export function registerPluginAuthorizationCase(configuredController: Configured
       false,
     );
 
-    const beforeAuditFailure = readAgent(await controller.request("GET", agentPath));
+    const disabledSelection = { [diffsPluginId]: { ...policy, enabled: false } };
     const originalAppend = auditSink.append;
     auditSink.append = async () => {
       throw new Error("plugin audit sink unavailable");
@@ -380,14 +387,20 @@ export function registerPluginAuthorizationCase(configuredController: Configured
       const failedAudit = await controller.request("PATCH", agentPath, {
         body: {
           configurationId: configuration.id,
-          plugins: { [diffsPluginId]: { ...policy, enabled: false } },
+          plugins: disabledSelection,
         } satisfies AgentUpdate,
       });
-      apiError(failedAudit, 503, "DEPENDENCY_UNAVAILABLE");
+      assert.deepEqual(
+        checkedInjectedBody(failedAudit, 200, AgentResponse).data.plugins,
+        disabledSelection,
+      );
     } finally {
       auditSink.append = originalAppend;
     }
-    assert.deepEqual(readAgent(await controller.request("GET", agentPath)), beforeAuditFailure);
+    assert.deepEqual(
+      readAgent(await controller.request("GET", agentPath)).plugins,
+      disabledSelection,
+    );
 
     // After the Installation switches Plugin Drivers, the Agent's stored selection is refused
     // where the plugins are read from storage: an update that omits plugins and a bodiless
@@ -405,7 +418,9 @@ export function registerPluginAuthorizationCase(configuredController: Configured
     const storedUpdate = await controller.request("PATCH", agentPath, {
       body: { configurationId: configuration.id } satisfies AgentUpdate,
     });
-    const storedDeploy = await controller.request("POST", `${agentPath}/deploy`);
+    const storedDeploy = await controller.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     for (const response of [storedUpdate, storedDeploy]) {
       const error = apiError(response, 400, "INVALID_REQUEST");
       assert.match(error.message, /No Plugin Driver is enabled for the openclaw Harness/);

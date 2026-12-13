@@ -359,7 +359,7 @@ test("a caller denial names each checked grant without disclosing a Restriction 
 // Agent only when the request carried its ID, and never names the principal.
 test("an Agent principal denial names a bound resource only when the caller sent or may read it", () => {
   const agentId = "agt_1";
-  const secret: ResourceRef = { kind: "secret", id: "sec_1", namespaceId: "ns_1" };
+  const source: ResourceRef = { kind: "credential_source", id: "cs_1", namespaceId: "ns_1" };
   const deploy = requestedValues({ params: { namespaceId: "ns_1", agentId } });
   const answer = (resource: ResourceRef, callerMayReadResource: boolean, requested = deploy) =>
     requestFailure(
@@ -369,42 +369,33 @@ test("an Agent principal denial names a bound resource only when the caller sent
       }),
       { requested, actorId: "prn_caller" },
     );
-  const hidden = answer(secret, false);
+  const hidden = answer(source, false);
   assert.equal(hidden.status, 403);
   assert.equal(hidden.code, "FORBIDDEN");
   assert.equal(
     hidden.message,
-    agentPrincipalDenied(`Agent ${agentId}`, "one of its bound Secrets"),
+    agentPrincipalDenied(`Agent ${agentId}`, "one of its bound CredentialSources"),
   );
-  assert.doesNotMatch(hidden.message, /sec_1|prn_agent/);
+  assert.doesNotMatch(hidden.message, /cs_1|prn_agent/);
   assert.equal(
-    answer(secret, true).message,
-    agentPrincipalDenied(`Agent ${agentId}`, "Secret sec_1"),
+    answer(source, true).message,
+    agentPrincipalDenied(`Agent ${agentId}`, "CredentialSource cs_1"),
   );
   // An ID the request itself sent is named even without read, as in the caller's own denials.
   assert.equal(
-    answer(secret, false, requestedValues({ params: { agentId }, body: { secretId: "sec_1" } }))
+    answer(source, false, requestedValues({ params: { agentId }, body: { sourceId: "cs_1" } }))
       .message,
-    agentPrincipalDenied(`Agent ${agentId}`, "Secret sec_1"),
+    agentPrincipalDenied(`Agent ${agentId}`, "CredentialSource cs_1"),
   );
   // A request that did not carry the Agent's ID, such as a provisioning retry, names no Agent.
   assert.equal(
-    answer(secret, true, requestedValues({ params: { workId: "work_1" } })).message,
-    agentPrincipalDenied("This Agent", "Secret sec_1"),
-  );
-  const source: ResourceRef = { kind: "credential_source", id: "crs_1", namespaceId: "ns_1" };
-  assert.equal(
-    answer(source, false).message,
-    agentPrincipalDenied(
-      `Agent ${agentId}`,
-      "one of its bound CredentialSources",
-      "CredentialSource operate",
-    ),
+    answer(source, true, requestedValues({ params: { workId: "work_1" } })).message,
+    agentPrincipalDenied("This Agent", "CredentialSource cs_1"),
   );
   // An ID outside the plain shape is never echoed, even when the caller may read it.
   assert.equal(
-    answer({ ...secret, id: "sec_1\u001b[2J" }, true).message,
-    agentPrincipalDenied(`Agent ${agentId}`, "one of its bound Secrets"),
+    answer({ ...source, id: "cs_1\u001b[2J" }, true).message,
+    agentPrincipalDenied(`Agent ${agentId}`, "one of its bound CredentialSources"),
   );
 });
 
@@ -417,10 +408,10 @@ test("only path parameters and reference fields count as IDs a request sent", ()
     body: {
       configurationId: "cfg_body",
       name: "cfg_name",
-      secretBindings: [{ name: "TOKEN", secretId: "sec_nested" }],
-      secretIds: ["sec_list"],
-      ref: { kind: "secret", id: "sec_ref" },
-      description: "sec_free",
+      secretBindings: { TOKEN: { source: { id: "cs_nested" } } },
+      sourceIds: ["cs_list"],
+      ref: { kind: "credential_source", id: "cs_ref" },
+      description: "cs_free",
     },
   });
   for (const id of [
@@ -428,13 +419,20 @@ test("only path parameters and reference fields count as IDs a request sent", ()
     "agt_path",
     "rev_query",
     "cfg_body",
-    "sec_nested",
-    "sec_list",
-    "sec_ref",
+    "cs_nested",
+    "cs_list",
+    "cs_ref",
   ]) {
     assert.equal(sent(id), true, id);
   }
-  for (const id of ["agt_search", "agt_cursor", "cfg_name", "TOKEN", "secret", "sec_free"]) {
+  for (const id of [
+    "agt_search",
+    "agt_cursor",
+    "cfg_name",
+    "TOKEN",
+    "credential_source",
+    "cs_free",
+  ]) {
     assert.equal(sent(id), false, id);
   }
   assert.equal(requestedValues({})("anything"), false);
@@ -470,7 +468,7 @@ test("denial ID discovery charges primitive and reference-list entries to its bu
       ...Object.fromEntries(
         Array.from(
           { length: 17 },
-          (_, index) => [`group${index}Ids`, Array<string>(256).fill("sec_list")] as const,
+          (_, index) => [`group${index}Ids`, Array<string>(256).fill("cs_list")] as const,
         ),
       ),
       configurationId: "cfg_late",
@@ -512,8 +510,8 @@ test("denial ID discovery charges primitive and reference-list entries to its bu
 
   // The list's ordinary first 256 string references still count; later direct strings do not.
   const listed = requestedValues({
-    body: { secretIds: [...Array<string>(256).fill("sec_list"), "sec_after_list_cap"] },
+    body: { sourceIds: [...Array<string>(256).fill("cs_list"), "cs_after_list_cap"] },
   });
-  assert.equal(listed("sec_list"), true);
-  assert.equal(listed("sec_after_list_cap"), false);
+  assert.equal(listed("cs_list"), true);
+  assert.equal(listed("cs_after_list_cap"), false);
 });

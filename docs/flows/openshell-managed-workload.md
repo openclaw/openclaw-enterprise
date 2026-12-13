@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-12-04"
-last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
+updated: "2026-12-07"
+last_updated_session: authoring-run/3837c984-c115-4ac0-89a1-457d5094462c
 ---
 
 # Managed OpenShell workload flow
@@ -15,8 +15,8 @@ owns Harness storage. OCE manages the Gateway in its tenant namespace.
 ## Entry Points
 
 - `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
-  selects managed execution from the bundled Sandbox's `integrationMode: service`.
-  All Kubernetes modes retain `occ/kubernetes` and the configured Compute ID.
+  selects managed execution whenever the bundled OpenShell Sandbox is selected.
+  Kubernetes Compute retains `occ/kubernetes` and the configured Compute ID.
 - `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
   receives the authorized Agent revision and prepares the Gateway.
 - `apps/controller/src/drivers/sandbox/openshell/managed.ts:reconcileHarness`
@@ -60,13 +60,15 @@ Retries can adopt the same revision after a lost response. Failed readback preve
 creates or verifies the logical Workspace through OpenShell.
 `KubernetesComputeDriver.prepareRevision` prepares the Gateway and credentials
 in OCE's tenant namespace. `apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:createHarnessRuntime`
-selects `ManagedOpenShellHarnessRuntime` for service mode. The Compute constructor
+selects `ManagedOpenShellHarnessRuntime` for bundled OpenShell. The Compute constructor
 requires a runtime and refuses an execution cluster or ServicePrincipal projection.
 
 `KubernetesComputeDriver.admitRevision` records the storage owner in
 `compute.admission`. `validateHarnessStorage` checks it against the Installation
-settings for preparation, activation, stop and retirement. Restore the saved
-mode if they differ. `harnessForRevision` also checks the saved Sandbox Driver ID.
+settings for preparation, activation, stop, retirement and final deletion.
+An incompatible saved revision blocks the operation; the worker does not adopt
+or delete storage owned by a different runtime. `harnessForRevision` also checks
+the saved Sandbox Driver ID.
 
 `KubernetesComputeDriver.harnessLaunch` builds the command, environment,
 identity and retained-directory requirements. `harnessLaunchWithNode` adds
@@ -136,7 +138,7 @@ For a saved native Git grant, OCC checks the selected Sandbox and Credential Pro
 version 8 for Dedicated Codex or OpenClaw when the selected managed Sandbox,
 Credential Proxy, canonical Repository binding, immutable image and managed
 Workspace route agree. A changed image or route blocks deployment. OpenClaw also
-requires service mode. The Sandbox verifies the node setup
+requires managed OpenShell. The Sandbox verifies the node setup
 against that URL and checks the exact Workspace rule during policy readback.
 When the Proxy attaches a model Provider without Git, Compute asks the Sandbox
 to apply the admitted HTTP policy. The [managed Sandbox](../../apps/controller/src/drivers/sandbox/openshell/managed.ts)
@@ -178,7 +180,7 @@ before starting its native worker. See the
 
 `KubernetesComputeDriver.prepareWorkspaceNode` supplies the
 [Envoy node URL](../reference/gateway-routing.md#native-node-endpoint).
-`networkPolicies` admits OCE's Envoy Pods in service mode.
+`networkPolicies` admits OCE's Envoy Pods.
 `deleteUnwrittenAgentPolicies` removes obsolete direct workspace-node policies
 at activation.
 
@@ -210,7 +212,14 @@ TokenService retains the Sources. See the
 `KubernetesComputeDriver.deleteAgentRuntimeCredentials` resolves the tenant's
 Kubernetes namespace name and calls `ManagedOpenShellHarnessRuntime.deleteAgent`.
 It deletes the owned Sandbox and runtime Provider through OpenShell before shared
-Gateway cleanup. Failure leaves final Agent deletion incomplete. Namespace cleanup removes unused runtime profiles and the Workspace. OCE makes no Harness PVC calls.
+Gateway cleanup. Failure leaves final Agent deletion incomplete. OCE makes no
+Harness PVC calls.
+
+`ManagedOpenShellSandbox.cleanupWorkspace` removes unused runtime profiles and
+the Workspace before Compute deletes the Kubernetes namespace. If OpenShell
+returns `PERMISSION_DENIED` or `UNAUTHENTICATED`, the Namespace lifecycle stops
+without an automatic retry. Transient gateway errors still retry. This failure
+classification does not apply to Agent revision cleanup.
 
 #### Stop and replacement ordering
 
@@ -238,7 +247,10 @@ do not establish cluster isolation or durable replacement after failures.
 
 ## Changelog
 
+- 2026-12-07 09:38: Trace permanent gateway identity refusals during Namespace cleanup. (authoring-run/3837c984-c115-4ac0-89a1-457d5094462c - b67034a69232e73972f0b3f6ce2b8edad1a0767e)
+
 - 2026-12-04 01:21: Explain how managed activation verifies model routes after attachment. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
+- 2026-12-02 11:22: Trace managed baseline verification for a model binding without an Agent network grant. (authoring-run/24f688dd-0a52-44cd-9921-abac011aa7ac - 12eac439789451e079a085f5d78d262643f6aebf)
 
 - 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 

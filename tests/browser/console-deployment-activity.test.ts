@@ -8,6 +8,7 @@ import { callbackGate } from "../helpers/wait-for.ts";
 import { callerDenied } from "../helpers/refusal-text.mjs";
 import {
   AGENT_READ,
+  accessibleDescription,
   detailUrl,
   denyRevisionRead,
   expireSessions,
@@ -17,6 +18,7 @@ import {
   loginThroughForm,
   nativeValues,
   newPage,
+  versionChooser,
   waitForCondition,
 } from "./console-agents-browser-helpers.ts";
 import { waitForIdleFetches, trackSettledFetches } from "./console-fetch-accounting.ts";
@@ -1467,6 +1469,9 @@ for (const refusal of [403, 404] as const) {
         : "Resource unavailable in this Namespace. Check the ID and your access.";
     await activity.getByRole("alert").getByText(notice, { exact: true }).waitFor();
     await card.getByText(notice, { exact: true }).waitFor();
+    // Only the deployment record failed. The selected snapshot is still on the page.
+    assert.equal(await page.getByText("Read denied", { exact: true }).isVisible(), false);
+    assert.equal(await accessibleDescription(versionChooser(page)), "");
     const older = page.waitForResponse(url);
     delivery.resolve();
     assert.equal((await older).status(), 200);

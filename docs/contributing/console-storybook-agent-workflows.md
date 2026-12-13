@@ -28,11 +28,11 @@ These simulated **Pages → Create Agent** stories show the tabs and Preset stat
 a chosen, unused Preset. In **Initial workspace file the API would refuse**,
 **Create Agent** on **Basics** selects **Workspace files**.
 
-**Plugins Curated** exercises token-free discovery against simulated Driver
-responses, leaving access unverified. Hosted discovery requires an eligible Codex
-service-account token. Workspace and Standard OpenClaw stories preview file and
-harness settings. Preset Secret stories cover existing, pending, denied, and empty
-results while keeping new-token entry.
+**Plugins Discovered** shows simulated hosted search results.
+**Plugins Require Pat Source** shows the account requirement.
+Workspace and Standard OpenClaw stories preview file and harness settings.
+Preset Secret stories cover existing, pending, denied, and empty results while
+keeping new-token entry.
 
 The [DevDay storyboard](../../scripts/console-storybook/devday-storyboard.md)
 gives presenter actions, expected visible states, and fallbacks for creating an
@@ -81,7 +81,7 @@ In **Locale-stable repository search**, search `ibm`, select `acme/platform`, an
 confirm reference `IBM-platform`. Simulated data does not prove GitHub App access
 or credential delivery.
 In **Repository choices unavailable**, follow the setup link (no retry); creation
-without repository access stays available. The recovery story keeps its saved
+without managed repository access stays available. The recovery story keeps its saved
 Configuration and needs a current nonempty repository selection to retry.
 The fixture does not verify operator prerequisites: GitHub App setup, Namespace
 approvals, runtime images, and credential-service networking.

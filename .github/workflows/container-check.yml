@@ -36,6 +36,10 @@ on:
         value: ${{ jobs.assemble.outputs.runtime_digest }}
       chart_sha256:
         value: ${{ jobs.chart.outputs.chart_sha256 }}
+      controller_image:
+        value: ${{ jobs.chart.outputs.controller_image }}
+      runtime_image:
+        value: ${{ jobs.chart.outputs.runtime_image }}
       version:
         value: ${{ jobs.chart.outputs.version }}
 

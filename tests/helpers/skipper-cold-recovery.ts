@@ -607,7 +607,7 @@ export async function proveSkipperColdRecovery(journey: Journey) {
   assert.equal(saved.configurationId, revision.configurationId);
   await checkpoint("cold-deploy-same-agent-started", { agentId: agent.id });
   lifecycle.admit(23 * minute);
-  const successor = record(await api("POST", agentPath + "/deploy", undefined, 202));
+  const successor = record(await api("POST", agentPath + "/deploy", { development: true }, 202));
   const successorId = readString(successor.id);
   assert.notEqual(successorId, revision.id);
   assert.equal(successor.agentId, agent.id);

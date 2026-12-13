@@ -137,6 +137,9 @@ def comparable(chart):
         "domains": [], "externalPort": 443, "listenerPort": 8443, "tlsSecretName": "",
         "ingressPeers": [], **mapping(chart.get("public", {})),
     }
+    public = chart["public"]
+    if isinstance(public["listenerPort"], str):
+        public["listenerPort"] = helm_port(public["listenerPort"], "public.listenerPort")
     return chart
 
 

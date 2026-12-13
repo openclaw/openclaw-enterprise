@@ -34,6 +34,7 @@ export interface LiveRepositorySelection extends Pick<
 > {
   readonly repository: string;
   readonly review: string;
+  readonly issueCreation: boolean;
 }
 
 /** An immutable projection for one operation. Each evaluator closes over the same policy. */
@@ -93,12 +94,22 @@ function verifySelection(access: RepositoryAccess, current: LiveRepositoryPolicy
   const permissions = new Set<string>();
   for (const item of access.repositories) {
     const option = current.options.get(item.repositoryRef);
+    // The saved review covers the access level too, so name a lowered level before it.
+    if (
+      item.access === "write" &&
+      option &&
+      option.repository === item.repository &&
+      option.access !== "write"
+    ) {
+      throw new ResourceStateConflictError(
+        "GitHub now allows only Read access to a repository this Agent selects with Write. Select Read for it, or restore Write in the Installation limit, the Namespace grant or the GitHub App permissions, then review the repositories.",
+      );
+    }
     if (
       !option ||
       !item.access ||
       option.review !== item.review ||
-      option.repository !== item.repository ||
-      (item.access === "write" && option.access !== "write")
+      option.repository !== item.repository
     ) {
       staleRepositoryPolicy();
     }
@@ -116,6 +127,7 @@ function verifySelection(access: RepositoryAccess, current: LiveRepositoryPolicy
 export type RepositoryDraftReview = Readonly<{
   access: RepositoryAccess;
   current: LiveRepositoryPolicy | undefined;
+  previousAssignmentVersion: string | undefined;
 }>;
 
 export interface RepositoryPicker {
@@ -252,8 +264,9 @@ export function createLiveRepositoryOperations(
     }
     const previous = await editableAssignment(principalId, namespaceId, agentId);
     await authorizeAssignment(principalId, previous, access);
+    const previousAssignmentVersion = previous?.assignmentVersion;
     if (onlyRemovesRepositories(previous, access)) {
-      return { access: immutableCopy(access), current: undefined };
+      return { access: immutableCopy(access), current: undefined, previousAssignmentVersion };
     }
     const current = await reviewRepositoryAccess(principalId, namespaceId, access, async () => {
       await authorizeAssignment(
@@ -262,7 +275,7 @@ export function createLiveRepositoryOperations(
         access,
       );
     });
-    return { access: immutableCopy(access), current };
+    return { access: immutableCopy(access), current, previousAssignmentVersion };
   }
 
   // Take the Client and policy locks before the Agent lock, as withdrawal does.

@@ -416,6 +416,27 @@ function redactDetailText(text: unknown, secrets: RedactionSecrets, root: string
   return redactText(raw, failureInputLimit, secrets, root, cut, dropCredentialLines);
 }
 
+// A summary can bring a category past the ordinary display cutoff. Only
+// promote a fixed value that was present before filtering and survives both
+// masks in context. In particular, private detail can drop a line that opened
+// a quoted secret in the ordinary message.
+export function visibleFailureCategory(
+  message: unknown,
+  secrets: RedactionSecrets,
+  root: string,
+  category: (text: string) => string | undefined,
+) {
+  if (typeof message !== "string" || message.length >= failureInputLimit) {
+    return undefined;
+  }
+  const value = category(message);
+  return value &&
+    category(redactText(message, failureInputLimit, secrets, root) ?? "") === value &&
+    category(redactDetailText(message, secrets, root) ?? "") === value
+    ? value
+    : undefined;
+}
+
 export function redactFailureDetail(error: unknown, secrets: RedactionSecrets, root: string) {
   if (!error || typeof error !== "object") {
     return undefined;

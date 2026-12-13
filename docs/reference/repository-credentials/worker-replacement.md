@@ -1,95 +1,61 @@
 # Repository access across worker replacement
 
-`occ installation deployment-inventory` reports an optional
-`repositoryWorkerRestart` for each assessed active revision. Its selected Compute
-and Sandbox owners read the saved revision and existing execution evidence:
+Before a controller-only upgrade, run
+`occ --output json installation deployment-inventory` against the installed
+API. If any Agent has `deploymentInProgress` set to `true`, wait for pending
+deployments to finish and run the command again.
 
-| Disposition                | Meaning                                                                                                                                               |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `original-worker-required` | The identified repository execution depends on its original worker's launch witness.                                                                  |
-| `reverification-supported` | The owner recognizes durable evidence and supports verification after replacement. The replacement must still verify the actual execution and fences. |
-| `not-applicable`           | The revision has no repository access, or its identified delivery owner establishes that this worker dependency does not apply.                       |
-| `unknown`                  | Evidence is missing, inconsistent or unsupported, or observation fails.                                                                               |
+In the complete inventory, check `repositoryWorkerRestart` for each active
+Agent with `desiredRuntimeState` set to `running` and an `activeRevisionId`.
+The candidate controller cannot assess its own upgrade.
 
-No current bundled owner returns `reverification-supported`. The generic contract
-permits that result only when an owner can establish the evidence described above;
-accepting the value in the API or upgrade helper does not establish implementation
-support.
+| Result                     | Meaning                                                                                             | Passes this check |
+| -------------------------- | --------------------------------------------------------------------------------------------------- | ----------------- |
+| `not-applicable`           | Repository access has no dependency on the original worker.                                         | Yes               |
+| `reverification-supported` | The replacement can verify the saved evidence. It must still check the execution and its authority. | Yes               |
+| `original-worker-required` | Repository access depends on the original worker.                                                   | No                |
+| `unknown`                  | The API could not establish whether repository access depends on the original worker.               | No                |
 
-This read does not issue credentials, adopt execution, advance fences or change
-`repositoryAccess.state`. A positive result is not a promise of uninterrupted
-Git access or credential renewal. Profile names and successful Git requests do
-not establish restart support. OpenShell reports `original-worker-required` for
-supported held launches and observed-hook previews when their admitted mode and
-execution evidence match. Unsupported legacy installation-wide routes return
-`unknown`; historical recovery does not establish current support.
+A missing or unrecognized value also blocks retention. An older API can omit
+the field even for an Agent without Git access. If a complete inventory shows
+no revisions to retain, skip this check. Resolve a failed or denied inventory
+read before proceeding.
 
-The inventory keeps its existing authorization checks: Installation `administer`,
-Namespace and Agent `read`, plus Agent `deploy` and revision `read` for eligible
-running Agents. OCC reads owners outside the State transaction with one ten-second
-observation budget, then reauthorizes and compares the complete fleet and selected
-Drivers. A changed inventory refuses the read. The
-[upgrade helper](../../guides/deploy/production-upgrade.md#prepare-the-release) rechecks
-before stopping writers; operators must still exclude concurrent deployment.
+If retention fails, stop and settle the affected Agents during authorized
+downtime or plan [revision replacement](../../guides/deploy/production-upgrade.md#upgrade-agent-runtimes).
+Keep the dispatch journal for replacement. The [upgrade helper](../../guides/deploy/production-upgrade.md#prepare-the-release)
+also checks the saved Harness settings. Keep other deployments paused. The
+helper checks the inventory again before stopping writers. Prepare again if
+the inventory changes.
 
-An unreadable saved revision snapshot yields `unknown` for that Agent; the
-inventory retains its active revision ID and the rest of the authorized fleet.
-Database and identity failures still fail the read. This does not make the
-snapshot executable: deployment reads and the upgrade helper's saved-Harness
-validation remain strict.
+## What current Drivers report
 
-The optional `ComputeDriver.repositoryWorkerRestartDisposition(revision, signal)`
-operation receives the immutable revision. Kubernetes Compute delegates to
-`SandboxRepositoryAccess.repositoryWorkerRestartDisposition(context)`, passing
-the revision, owned Namespace and cancellation signal. Both operations return
-one disposition without exposing owner IDs, fingerprints or provider data.
+The bundled Drivers yield only `not-applicable` or `unknown`. Kubernetes
+Compute assesses the saved revision directly. Protected execution or any saved
+`egressPlan` gives `unknown`. Otherwise, Kubernetes must confirm Namespace
+ownership and one of the following conditions to report `not-applicable`.
 
-Kubernetes Compute verifies Namespace ownership through a read-only Kubernetes
-request before calling its Sandbox owner or reporting `not-applicable`. The
-assessment makes no repository or Sandbox provider calls. Missing methods or a
-mismatched Driver selection produce `unknown`. Kubernetes reports `not-applicable`
-when repository credentials and the egress plan's `repositoryGit` and
-`repositoryGitAuthorization` are absent. It also reports `not-applicable` for a
-Source-backed repository revision on the selected OpenShell Sandbox and its
-Credential Proxy: TokenService custody, the Gateway Provider and policy, and
-withdrawal state outlive the worker, and the worker never renews the token.
-With OCC custody, the replacement API resumes periodic renewal when it starts.
-If the token expires while both writers are stopped, Git fails until a renewal
-succeeds and the Gateway accepts the new token, which can take more than one
-pass. Other delivery modes, including broker delivery and Strands Box, remain
-`unknown`. The helper reads this assessment from the running API, so the
-installed controller must already report `not-applicable`: the first upgrade
-from a controller that reports `unknown` for these revisions still needs a Stop
-or revision replacement.
+- The revision has no `repositoryCredentials`.
+- The revision uses staged, Source-backed Git. Its saved execution settings
+  pass validation and match the selected OpenShell Sandbox, credential
+  delivery registration and Credential Proxy.
 
-Supported OpenShell standing routes also need matching durable installation and
-route evidence. The saved execution fingerprint must match the route's observed
-execution identity. A recognized finite held launch requires its original worker;
-it does not need standing-route evidence.
-The ten-second API budget ignores late results. Cancellation after a queued
-connection acquisition starts no SQL; cancellation during a transaction prevents
-further reads while permitting rollback and connection cleanup. It does not
-physically cancel in-flight PostgreSQL evidence queries, which retain their four-second
-statement and one-second lock timeouts.
+Other repository delivery modes, including broker delivery and Strands Box,
+give `unknown`. The assessment leaves credentials and execution unchanged.
+Check Git access and [token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
+separately. With OCC custody, scheduled renewal needs the API. If the token
+expires during the interruption, Git can fail until delivery succeeds.
 
-For controller-only upgrades, the helper accepts only `not-applicable` and
-`reverification-supported` for retained running revisions. It refuses other or
-omitted values before stopping either writer. Stop and settle affected Agents
-under an authorized interruption, or plan normal revision replacement. A missing
-endpoint or denied inventory does not establish an empty fleet. Runtime upgrades
-keep their explicit replacement and dispatch journal.
+## How the API checks the fleet
 
-When OpenShell checks whether an execution can stay running after Git withdrawal,
-`worker.openshell-git-expiry` distinguishes four launch failures. The Sandbox
-lookup can return no result (`launch_sandbox_missing`), the workload check can
-fail to confirm its Pod identities (`launch_workload_unconfirmed`), or the
-observed Sandbox can fail its launch checks (`launch_contract_mismatch`).
-`launch_fingerprint_mismatch` means the observed Sandbox and workload identity
-produced a different combined fingerprint.
+You need `administer` on the Installation and `read` on each Namespace and
+Agent. For each eligible revision, you also need Agent `deploy` and Agent
+revision `read`. The upgrade guide lists the other permissions.
 
-For the first upgrade from a controller that returns inventory without this
-assessment, even a revision without repository access cannot establish
-`not-applicable`. Stop and settle retained running Agents before preparation, or
-use the authorized runtime replacement workflow. A complete inventory with no
-retained running revisions needs no assessment. The helper never infers an empty
-fleet or bypasses this check to upgrade the controller first.
+The API gives the selected Compute Driver ten seconds across all assessments
+outside the State transaction. A missing Compute assessment method, a
+mismatched Compute Driver, an unreadable revision snapshot, a failed
+observation or a timeout yields `unknown` for the affected revision.
+Database or authorization failures can fail the whole read. The API reads
+the inventory again and rechecks permissions. If the inventory or Driver
+selection differs, the API rejects the read. Run the command again.
