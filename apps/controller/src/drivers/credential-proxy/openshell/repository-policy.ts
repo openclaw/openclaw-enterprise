@@ -265,7 +265,9 @@ export function openShellRepositoryDeploymentPolicy(
   baseline: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
   nativeSourceOwner = false,
+  operation?: "withdraw",
 ): {
+  readonly withdrawalDefaults?: Readonly<Record<string, unknown>>;
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
@@ -281,6 +283,9 @@ export function openShellRepositoryDeploymentPolicy(
   const admittedNonRepoRoutes = compileOpenShellCredentialPolicy(
     deployment,
     snapshot.defaults,
+    nativeSourceOwner,
+    revision,
+    operation,
   ).credentialRoutes.filter(({ binding }) => binding.consumer.kind !== "repository");
   const additions = openShellAgentNetworkRules(snapshot.additions);
   // A repository overlap check considers one port at a time. Ignore the exact generic
@@ -311,7 +316,15 @@ export function openShellRepositoryDeploymentPolicy(
     admitted: generic,
     repositoryPublicRuleNames,
     deploymentRuleBindings,
-  } = stagedCredentialPolicies(baseline, revision, snapshot, activeBindingRefs, nativeSourceOwner);
+    withdrawalDefaults,
+  } = stagedCredentialPolicies(
+    baseline,
+    revision,
+    snapshot,
+    activeBindingRefs,
+    nativeSourceOwner,
+    operation,
+  );
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
     throw new Error("The admitted Sandbox network policy is unavailable.");
@@ -340,6 +353,7 @@ export function openShellRepositoryDeploymentPolicy(
     };
   }
   return {
+    ...(withdrawalDefaults && { withdrawalDefaults }),
     idle,
     generic,
     combined: { ...generic, network_policies: networks },

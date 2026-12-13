@@ -72,7 +72,9 @@ The complete requested scope must fit the ceiling. An addition's `binary` must
 equal the ceiling entry's text: a symlink or alternate interpreter path is a
 different executable, and a glob in the ceiling delegates only that same glob.
 OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
-and its ancestors, so a `/**` rule covers every process in the Sandbox.
+and its ancestors, so `/**` covers every process. OpenShell pins executable content
+on first connection. Changed executables and affected descendants cannot open new
+proxied connections until restart or content restoration.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
@@ -88,29 +90,31 @@ Measure compact UTF-8 bytes; variable grant sizes prevent a fixed entry count.
 The 16,384-rule fixture's ceiling alone is 1,780,053 bytes and cannot fit.
 File startup proves schema capacity, not full-size Helm deployability.
 
-Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Direct template-associated Credential
-Sources on OpenShell need no Agent addition and no Installation ceiling entry: the Template is
-the only approval. OCC renders each Template destination (`host:443`) as an HTTP rule with
-`binaries: [{ path: "/**" }]`, so every process in the Sandbox can use it. Each saved exact
-addition for that host loses port 443, whatever its executable, so that port carries only the
-HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
-the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
-make it exact or remove it. Deployment returns `409` and names the binding’s environment variable
-when direct paths overlap on one host and port, an Installation default reaches that host and
-port without a matching model route, or the direct route uses the Workspace host and port
-reserved for node enrollment, regardless of path. OpenShell also rejects IPv4 literals, emits `HEAD`
-`deny_rules` when `GET` is allowed without `HEAD`, and keeps
-`repository` routes on disjoint paths. After an upgrade, you can keep or remove an
+Default rules, workspace access, model delivery and Compute isolation keep their existing owners.
+An OpenShell direct Source needs Template approval, with no Agent addition or Installation ceiling
+entry. Every Sandbox process can use the Template routes on port 443. Exact additions lose that
+port regardless of executable. Remove a covering wildcard addition or make it exact.
+
+On overlap between direct paths, a default covering a direct destination outside the model route,
+or a direct route to the Kubernetes WSS Workspace host and port reserved for node enrollment
+(regardless of path), deployment returns `409` and
+names the binding’s environment variable. OpenShell removes the model port from exact-host
+defaults listing it in `ports`. A default that still
+[covers the model host and port](drivers/openshell-sandbox.md#configuration) blocks delivery.
+
+OpenShell rejects IPv4 literals and keeps `repository` routes disjoint.
+For direct and Plugin HTTP reads, including hosted Plugin requests, `GET` alone
+does not allow `HEAD`. Fixed Codex PAT `GET` routes also match `HEAD`. After an upgrade, you can keep or remove an
 existing exact addition for an otherwise compatible direct host. If deployment returns `409`
 for a Workspace conflict, remove the direct binding identified by the environment variable
 or remove the Workspace destination from the Source’s Template. Then deploy again.
-A Template destination on `github.com:443`
-conflicts with [public Git reads](repository-credentials/public-git-reads.md#conflicts-with-agent-access). The OpenShell compile accepts
-`binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
-routes with it. Users cannot submit
-arbitrary provider policy YAML, alter defaults, share policies, or change their
-Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
+A Template destination on `github.com:443` conflicts with
+[public Git reads](repository-credentials/public-git-reads.md#conflicts-with-agent-access).
+Every Sandbox process can send the approved model and direct requests, including
+hosted Plugin requests on the model binding. Each Plugin binding follows its
+reviewed executable scope, which can include every process (`/**`).
+Users cannot supply arbitrary policy YAML, change defaults, share policies or move them
+between Agents or Namespaces. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
 create/delete or policy-reference API. Exact policy AccessBindings and
 Restrictions are removed with their policy.

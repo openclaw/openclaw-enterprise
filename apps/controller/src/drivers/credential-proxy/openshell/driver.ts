@@ -1235,6 +1235,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     sandbox: OpenShellSandboxResponse,
     currentPolicy: unknown,
     routes: readonly OpenShellCredentialRoute[],
+    operation?: "withdraw",
   ) {
     // A managed Sandbox keeps its original spec.policy across stopped replacements.
     // Rebuild the revision's idle policy from the observed policy and verify the
@@ -1256,6 +1257,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         baseline,
         routes,
         this.nativeSourceOwner,
+        operation,
       );
     } catch {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -1324,7 +1326,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     ) {
       let policies;
       try {
-        policies = this.repositoryPolicies(context, sandbox, policy, routes);
+        policies = this.repositoryPolicies(context, sandbox, policy, routes, "withdraw");
       } catch (error) {
         if (!(error instanceof OpenShellCredentialDeliveryRefusedError)) {
           throw error;
@@ -1415,12 +1417,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
     const request = { workspace: target.workspace, sandbox: target.name };
     const current = await client.getPolicyStatus(request, context.signal);
-    const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
-      context,
-      target.sandbox,
-      current.policy,
-      routes,
-    );
+    // Reconstruct the saved rules only for withdrawal. Delivery still checks current defaults.
+    const {
+      combined: admitted,
+      deploymentRuleBindings,
+      withdrawalDefaults,
+    } = this.repositoryPolicies(context, target.sandbox, current.policy, routes, "withdraw");
     const admittedNetworks = asRecord(admitted.network_policies);
     const currentNetworks = asRecord(asRecord(current.policy)?.network_policies);
     if (
@@ -1483,7 +1485,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         routes,
       ) ||
       (retained.length > 0 &&
-        !openShellPushedPolicyMatches(observed.policy, effective.policy, retained)) ||
+        !openShellPushedPolicyMatches(
+          observed.policy,
+          effective.policy,
+          retained,
+          withdrawalDefaults,
+        )) ||
       overlapsSelected(effectiveNetworks)
     ) {
       throw new SandboxNetworkPolicyConflictError(

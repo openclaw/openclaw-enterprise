@@ -52,6 +52,7 @@ export function stagedCredentialPolicies(
   snapshot: SandboxPolicySnapshot,
   activeBindingRefs?: ReadonlySet<string>,
   nativeSourceOwner = false,
+  operation?: "withdraw",
 ) {
   const deployment = revision.credentialDeployment;
   if (!deployment) {
@@ -62,6 +63,7 @@ export function stagedCredentialPolicies(
     snapshot.defaults,
     nativeSourceOwner,
     revision,
+    operation,
   );
   const httpDestinations = [...routes, ...publicRoutes];
   const networks = asRecord(policy.network_policies);
@@ -400,6 +402,7 @@ export function stagedCredentialPolicies(
     }
   }
   return {
+    ...(operation === "withdraw" && { withdrawalDefaults: desiredDefaults }),
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,

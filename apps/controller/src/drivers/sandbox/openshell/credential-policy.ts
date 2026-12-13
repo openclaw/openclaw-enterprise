@@ -32,7 +32,11 @@ import {
   PUBLIC_GIT_DESTINATION,
   PUBLIC_GIT_READ_RULE_NAME,
 } from "./git-network-policy.ts";
-import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
+import {
+  openShellHostCovers,
+  openShellHostMayOverlap,
+  openShellNetworkRouteMayOverlap,
+} from "./policy.ts";
 
 export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./policy.ts";
 
@@ -115,6 +119,9 @@ export function openShellCredentialProviderName(binding: DeploymentCredentialBin
   );
 }
 
+/** Only compiler-owned route explanations reach the deployment caller. */
+export class OpenShellCredentialRouteConflict extends OpenShellSandboxConfigurationFailure {}
+
 export function credentialPolicyFailure(): never {
   throw new OpenShellSandboxConfigurationFailure(
     "The staged native credential policy is unsupported.",
@@ -122,7 +129,7 @@ export function credentialPolicyFailure(): never {
 }
 
 /** Only managed Git may share the destination of the public Git read default. */
-export class OpenShellPublicGitReadConflict extends OpenShellSandboxConfigurationFailure {
+export class OpenShellPublicGitReadConflict extends OpenShellCredentialRouteConflict {
   constructor() {
     super(
       "A Source Template destination or request-scoped grant on github.com:443 conflicts with public Git reads. Remove it, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
@@ -369,12 +376,42 @@ function verifyCodexMcpRoutes(
   }
 }
 
+/** A default that names the model host, exactly or by wildcard, and that the render leaves in place. */
+function defaultLeftOnModelRoute(
+  defaults: Readonly<Record<string, unknown>>,
+  route: { readonly host: string; readonly port: number },
+): boolean {
+  return Object.values(defaults).some((value) => {
+    const endpoints = asRecord(value)?.endpoints;
+    return (
+      Array.isArray(endpoints) &&
+      endpoints.some((entry) => {
+        const endpoint = asRecord(entry);
+        if (typeof endpoint?.host !== "string" || !openShellHostCovers(endpoint.host, route.host)) {
+          return false;
+        }
+        const listed: readonly unknown[] = Array.isArray(endpoint.ports) ? endpoint.ports : [];
+        if (listed.includes(route.port)) {
+          // The render strips the listed port of an exactly named host.
+          return endpoint.host.toLowerCase() !== route.host.toLowerCase();
+        }
+        // Without a port list the rule names its singular port, or every port.
+        return (
+          listed.length === 0 &&
+          (typeof endpoint.port !== "number" || endpoint.port <= 0 || endpoint.port === route.port)
+        );
+      })
+    );
+  });
+}
+
 /** Compile admitted credential selectors; the Provider resolver also uses endpoint paths. */
 export function compileOpenShellCredentialPolicy(
   policy: DeploymentPolicy,
   defaultNetworks?: Readonly<Record<string, unknown>>,
   nativeSourceOwner = false,
   revision?: Readonly<AgentRevision>,
+  operation?: "withdraw",
 ): {
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
@@ -398,7 +435,7 @@ export function compileOpenShellCredentialPolicy(
     nativeSourceOwner &&
     new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id)).size !== policy.bindings.length
   ) {
-    throw new OpenShellSandboxConfigurationFailure(
+    throw new OpenShellCredentialRouteConflict(
       "The same native credential Source cannot be bound twice in one Sandbox.",
     );
   }
@@ -547,6 +584,16 @@ export function compileOpenShellCredentialPolicy(
           openShellCredentialPathsOverlap(route.path, path)
         ) {
           // OpenShell's Source resolver distinguishes endpoint paths, but not HTTP methods or executables.
+          // Name direct bindings only by environment variable: an operate-only deployer reads the 409.
+          if (
+            binding.consumer.kind === "credential_source" &&
+            route.binding.consumer.kind === "credential_source" &&
+            route.binding.bindingRef !== binding.bindingRef
+          ) {
+            throw new OpenShellCredentialRouteConflict(
+              `The direct credential Sources bound to ${route.binding.projection.environment} and ${environment} approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.`,
+            );
+          }
           credentialPolicyFailure();
         }
       }
@@ -634,10 +681,23 @@ export function compileOpenShellCredentialPolicy(
             model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
         )
       ) {
+        // Withdrawal must reconstruct the exact policy saved before this admission check.
+        // The reducer compares it with the loaded policy and refuses any remaining access
+        // to the selected route before writing the reduction.
+        if (operation !== "withdraw" && defaultLeftOnModelRoute(defaultNetworks, route)) {
+          throw new OpenShellCredentialRouteConflict(
+            "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+          );
+        }
         continue;
       }
       const shared = usesPublicHost ? [PUBLIC_GIT_READ_RULE_NAME] : [];
       if (openShellNetworkRouteMayOverlap(defaultNetworks, route, shared)) {
+        if ("binding" in route && route.binding.consumer.kind === "credential_source") {
+          throw new OpenShellCredentialRouteConflict(
+            `An Installation default network rule already reaches a destination that the direct credential Source bound to ${route.binding.projection.environment} approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.`,
+          );
+        }
         credentialPolicyFailure();
       }
     }

@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-11"
-last_updated_session: "authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd"
+updated: "2026-12-13"
+last_updated_session: "authoring-run/6b217c7a-664a-4654-bae3-5b2687f4862c"
 ---
 
 # Agent sandbox policy flow
@@ -229,17 +229,22 @@ CLI `--file` sends checked JSON.
 ### 3. Reconcile provider effects
 
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
-same lifecycle owners and rechecks current authority, ceiling, Driver identity,
-and Compute placement. Shared definition and provider admission are rerun before
-provider effects. One pass records the provider CAS version; a later pass
-can mutate with that fixed version and operation ID. Provider reads and effects
-are bounded by the claim lease. A database transaction failure rolls back the pass.
+same owners and rechecks authority, ceiling, Driver identity, placement and
+admission. One pass records the provider CAS version. A later pass writes with that
+version and operation ID. The lease bounds provider calls. Transaction failure
+rolls back the pass.
+
+For [withdrawal](../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent),
+OpenShell reconstructs saved defaults. Repository deployments use
+`withdrawRepositoryDeploymentRoute`. Others use `withdrawStagedCredentialRoute`.
+Stopped Sandbox cleanup verifies the saved baseline and grouped Actions
+download rules before removing them. Observation and application still check
+for conflicts.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
-native status/UpdateConfig RPCs. A full candidate match plus loaded active version
-is required for `applied`. If the current resource version already differs from the
-pinned version and the policy does not match, the worker fails before it sends a write.
+native status/UpdateConfig RPCs. Before writing, the Worker fails if the resource
+version changed and the policy differs from the candidate.
 After a refused write, the worker reads the provider again and confirms its lease.
 A matching policy still loading is deferred within the deadline, `applied` is recorded
 only for a loaded active match, and a changed resource version with a nonmatch fails as
@@ -342,6 +347,8 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
+- 2026-12-13 11:06: Reconstruct a saved model default only for withdrawal. (authoring-run/6b217c7a-664a-4654-bae3-5b2687f4862c - 3f260efa87bdcd4f22003c7c2bfb794dc7f8a47f)
+
 - 2026-12-11 11:12: Trace the shared ceiling lock in deployment admission and Channel policy preview. (authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd - b49a2c7cfb)
 
 - 2026-12-10 13:44: Preserve the saved Installation ceiling alongside Sandbox Driver defaults. (authoring-run/17830cb8-65a9-4feb-8cc5-d5d7a4abaab2 - 27747be511)
@@ -357,6 +364,8 @@ credentialed hosts, ports and paths before persistence.
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
 - 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+- 2026-12-06 04:23: Trace repository withdrawal. (authoring-run/90cba007-06cc-4530-aaea-d020434ca045 - ddfc88a825ed8656c1218147d3b5775ed640422e)
+- 2026-12-06 02:48: Trace withdrawal against older model defaults. (authoring-run/b0663e9d-203e-4d79-800f-6f2815d75711 - 0dc718f746e0de66ea964ea8c5a5cfadb2af1220)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 

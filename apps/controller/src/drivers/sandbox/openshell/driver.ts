@@ -3149,6 +3149,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       snapshot,
       undefined,
       this.nativeSourceOwner,
+      "withdraw",
     );
     const current = await client.getPolicyStatus(request, context.signal);
     if (current.state !== "POLICY_STATUS_LOADED" || current.activeVersion !== current.version) {
@@ -3206,6 +3207,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     sandbox: OpenShellSandboxResponse,
     baseline: Readonly<Record<string, unknown>>,
     snapshot: SandboxPolicySnapshot,
+    operation?: "withdraw",
   ) {
     // A retained Sandbox can still carry the retired middleware. Never extend that policy.
     if (Object.hasOwn(asRecord(baseline.network_middlewares) ?? {}, "oce-plugin-requests")) {
@@ -3228,6 +3230,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       snapshot,
       attached.activeBindingRefs,
       this.nativeSourceOwner,
+      operation,
     );
     return { ...attached, ...policies };
   }

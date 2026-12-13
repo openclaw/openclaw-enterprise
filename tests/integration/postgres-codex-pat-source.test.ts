@@ -205,7 +205,30 @@ test(
         ...(plugins && { plugins }),
       });
       assert.equal(created.statusCode, 201, created.body);
-      return admitRevision(created.json().data.id);
+      const agentId: string = created.json().data.id;
+      if (modelSourceId === sourceId && !plugins) {
+        const installedDefaults: unknown[] = Reflect.get(
+          native.selectedDriver("sandbox"),
+          "options",
+        ).policy.networkPolicies;
+        installedDefaults.push({
+          name: "codex-model-default",
+          binaries: [{ path: "/usr/bin/python3" }],
+          endpoints: [{ host: "chat*.com", ports: [443] }],
+        });
+        try {
+          const refused = await request("POST", `${base}/agents/${agentId}/deploy`);
+          assert.equal(refused.statusCode, 409, refused.body);
+          assert.equal(
+            refused.json().error.message,
+            "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+            refused.body,
+          );
+        } finally {
+          installedDefaults.pop();
+        }
+      }
+      return admitRevision(agentId);
     }
 
     async function admitRevision(agentId: string) {
