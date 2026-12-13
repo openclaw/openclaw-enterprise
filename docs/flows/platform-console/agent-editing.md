@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
 updated: 2026-12-13
-last_updated_session: authoring-run/50c41f09-53bc-4b83-9e24-d4919f91237b
+last_updated_session: authoring-run/b058b388-d140-4936-9566-f1fd1d584f49
 ---
 
 # Console Agent editing and runtime requests
@@ -298,12 +298,17 @@ Direct Save refuses a changed list on reread and asks for **Reload direct API cr
 After PATCH, known members skip grants. Refresh, deletion or session expiry (401) stops further
 requests. The list stays saved and the warning groups Sources by next step.
 
-Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
-`onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
-completion handlers run. The causal receipt and request ID remain; history cannot restore data. Binding preflight uses the same boundary. Retry receipts preserve
-prior saved-binding success and identify the failed read, without names or identifiers.
-No write or grant starts on denied preflight. Transient reads and PATCH refusals keep their
-contextual recovery. Lifecycle polling remains separately owned.
+Authentication and JSON Save preflight `403` responses trigger
+`detail.mts:retireSaveRead`. Binding preflight shares `onProtectedReadDenied`,
+which clears that Agent's drafts and retires its view before callbacks.
+History cannot restore them. The denial and request ID remain.
+Retry reports prior binding success and the failed read without names or IDs.
+No write or grant starts. Transient reads and PATCH refusals retain recovery.
+Lifecycle polling stays separate.
+
+When Installation administration ends, `console.mts` hides Namespace choices.
+Only the latest list restores readable choices, even after draft denial closes
+the editor. **Refresh** retries failed reads.
 
 A missing Source `operate` grant blocks Deploy. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
 names denied Source bindings for callers who can read the Configuration and
@@ -368,6 +373,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-13 16:09: Explain Namespace recovery. (authoring-run/b058b388-d140-4936-9566-f1fd1d584f49 - aaf288fcbd3d3dc47c6a78a2d4bafd4460029454)
 - 2026-12-13 13:30: Explain editor recovery after delivery changes and refused OAuth checks. (authoring-run/50c41f09-53bc-4b83-9e24-d4919f91237b - e31f1a49fdd938506141c8f0d48b2fe26b4a49fd)
 - 2026-12-10 21:35: Check saved bindings and changed default approvers on refocus. (authoring-run/30f58243-5a2c-4e6a-97b3-3d65ee17c249 - 8365faddef581d8214417e66578abeef6ae1c590)
 - 2026-12-09 02:15: Clarify when Source checks block saves and when Plugins discards edits. (authoring-run/a3600c54-9282-4848-8d95-4caaca4ad97e - d2a9335383d831045a2b79255c47ffd646a1d4e5)
