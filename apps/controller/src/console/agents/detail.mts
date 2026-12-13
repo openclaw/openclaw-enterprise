@@ -7741,16 +7741,13 @@ export async function renderAgentDetail(
       applyEnrollmentPending();
       // Ordinary permission changes update controls in place. If the selected delivery profile
       // changes, rebuild the authentication editor from its tracked draft so its options follow
-      // the authoritative hint. Never discard a write-only entry during a background refresh.
+      // the authoritative hint. Removing the old picker also clears its open Source dialog.
       followConfigurationAccess(() => {
         if (!context.isCurrent() || deleting || !form.isConnected) {
           return;
         }
         const changedDelivery =
           JSON.stringify(callerPermissions?.modelDelivery) !== JSON.stringify(modelCapability);
-        const hasCredentialEntry = [
-          ...content.querySelectorAll<HTMLInputElement>('input[type="password"]'),
-        ].some((input) => input.value !== "");
         if (
           changedDelivery &&
           mountedTab &&
@@ -7765,8 +7762,7 @@ export async function renderAgentDetail(
           !directPending &&
           !directOutcomeUnknown &&
           !directReload.disabled &&
-          !credentials?.mutationPending() &&
-          !hasCredentialEntry
+          !credentials?.mutationPending()
         ) {
           const focusedId =
             document.activeElement instanceof HTMLElement ? document.activeElement.id : "";

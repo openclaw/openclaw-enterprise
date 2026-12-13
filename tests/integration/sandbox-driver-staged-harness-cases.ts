@@ -31,8 +31,8 @@ import {
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
-  importedMcpInstall,
-  managedInstalls,
+  mcpInstall,
+  bundledReleases,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -92,7 +92,7 @@ const inbox = "/v1.0/me/mailFolders/inbox/messages";
 async function withSkillRead(model: AgentRevision, path: string) {
   const graph = path === inbox;
   const install = graph
-    ? managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
+    ? bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")
     : managedGoogleInstall;
   assert.ok(install);
   const host = graph ? "graph.microsoft.com" : "gmail.googleapis.com";
@@ -102,7 +102,7 @@ async function withSkillRead(model: AgentRevision, path: string) {
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: install.releaseSha256,
+      releaseSha256: install.digest,
       credentials: { account: source.id },
     },
   };
@@ -1412,22 +1412,26 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     projection: { environment: "OPENAI_API_KEY" },
   };
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
+  const release = {
+    id: "occ-plugin:Inventory@unversioned",
+    name: "Inventory",
+    skills: [],
+    digest: "a".repeat(64),
+    mcpServers: [server],
+  };
   const install = imported
-    ? importedMcpInstall(release, server)
+    ? mcpInstall(release, server)
     : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install);
-  const pluginId = imported ? `occ-import:${release.digest}` : install.id;
+  const pluginId = install.id;
   const slot = install.slotId;
   const pluginSource = { ...model.sourceRef, id: "cs_plugin" };
   const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: install.releaseSha256,
-      ...(imported
-        ? { servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } } }
-        : { credentials: { [slot]: pluginSource.id }, toolNames: [tool] }),
+      releaseSha256: install.digest,
+      servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } },
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
@@ -1653,22 +1657,25 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   // The controlled Gateway represents attachments made by the Proxy before policy apply.
   const modelProvider = openShellCredentialProviderName(model);
   const pluginProvider = openShellCredentialProviderName(pluginBinding);
-  gateway.sandboxes.set(sandbox.name, {
-    ...sandbox,
-    spec: { ...sandbox.spec!, providers: [modelProvider, pluginProvider] },
-    resourceVersion: "2",
-  });
+  const attach = (providers: string[]) =>
+    gateway.sandboxes.set(sandbox.name, {
+      ...sandbox,
+      spec: { ...sandbox.spec!, providers },
+      resourceVersion: "2",
+    });
   gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
     const current = gateway.sandboxes.get(sandbox.name)!;
     assert.equal(expectedResourceVersion, current.resourceVersion);
     gateway.sandboxes.set(sandbox.name, { ...current, spec: { ...current.spec!, policy } });
   };
   const snapshot = revision.sandboxPolicy!;
-  await driver.applyNetworkPolicy(context, {
-    snapshot,
-    expectedProviderVersion: "2",
-    operationId: revision.id,
-  });
+  const application = { snapshot, expectedProviderVersion: "2", operationId: revision.id };
+  // Native custody attaches Sources directly to the idle Sandbox before staging routes.
+  attach([model, pluginBinding].map(({ sourceRef }) => openShellProviderName(sourceRef.id)));
+  await nativeDriver.applyNetworkPolicy(context, application);
+  assert.equal((await nativeDriver.observeNetworkPolicy(context, snapshot)).matches, true);
+  attach([modelProvider, pluginProvider]);
+  await driver.applyNetworkPolicy(context, application);
   assert.equal((await driver.observeNetworkPolicy(context, snapshot)).matches, true);
   const loaded = gateway.sandboxes.get(sandbox.name)!.spec!.policy as {
     network_policies: Record<string, { endpoints: Record<string, unknown>[] }>;

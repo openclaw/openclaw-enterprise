@@ -24,6 +24,16 @@ Stores the single OCC Installation record.
 - `name`
 - `created_at`
 
+### `installation_network_policy_ceiling`
+
+Stores the Installation's versioned [network policy ceiling](../sandbox-policies.md#installation-ceiling).
+
+- `installation_id`
+- `version`
+- `rules`
+- `updated_at`
+- `updated_by`
+
 ### `namespaces`
 
 Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes namespace they use.
@@ -82,7 +92,7 @@ See [per-Agent policies](../sandbox-policies.md).
 
 ### `plugin_releases`
 
-Retains an immutable [imported plugin release](../agent-plugins.md#current-support). The primary key combines `namespace_id` and `digest`. The row records the publishing `actor_id` and the inspected `document`, including the skill files and hosted server definitions.
+Retains an immutable [imported plugin release](../agent-plugins.md#current-support). A null `namespace_id` denotes the Installation. Each scope stores one `document` per `digest` and the original `actor_id`. Clearing `published` hides the entry while preserving files pinned by existing revisions.
 
 ### `agent_revisions`
 
@@ -532,13 +542,45 @@ Records the Namespace capture override and who changed it.
 
 ### `audit_metadata_retention_policy`
 
-Sets the Installation retention period for event metadata.
+Stores the Installation metadata retention period and version. A null period
+means indefinite retention.
 
 - `installation_id`
 - `version`
 - `retention_days`
 - `updated_by`
 - `updated_at`
+
+### `audit_review_withholding`
+
+Keeps conflicting automatic review explanations hidden through expiry and replay.
+An authorized Agent audit purge removes these records.
+
+- `namespace_id`
+- `agent_id`
+- `identity_sha256`
+
+### `audit_otlp_approvals`
+
+Approves [audit export](../../guides/topics/audit-export.md) for one Agent, principal and Collector.
+Columns include `id`, `installation_id`, `namespace_id`, `agent_id`, `principal_id` and `destination_id`.
+
+### `audit_otlp_outbox`
+
+Tracks queued events and leases.
+Columns include `slot`, `event_id`, `approval_id`, `enqueued_at`, `available_at`, `lease_id`, `sending` and `attempts`.
+
+### `audit_otlp_slots`
+
+Each of 4,096 slots (`slot`) is free when `occupied` is null.
+
+### `audit_otlp_pauses`
+
+Workers share `retry_at` by `destination_id`.
+
+### `audit_otlp_health`
+
+The `singleton` tracks `failed_requests`, `rejected_events`, `unconfirmed_events` and `latest_acceptance`.
 
 ### `audit_content_descriptors`
 

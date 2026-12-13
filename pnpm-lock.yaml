@@ -122,6 +122,9 @@ importers:
       ipaddr.js:
         specifier: 2.5.0
         version: 2.5.0
+      marked:
+        specifier: 18.4.0
+        version: 18.4.0
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -1970,6 +1973,11 @@ packages:
 
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
+
+  marked@18.4.0:
+    resolution: {integrity: sha512-evbvoaiBPFO2lk2kSkIbrwjPMuX/HjKyefPdZbtwccsJWY91xlLF/SzB5hRsAOwStztmKC09i+IGsUcTYMt//A==}
+    engines: {node: '>= 20'}
+    hasBin: true
 
   math-intrinsics@1.1.0:
     resolution: {integrity: sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g==}
@@ -3918,6 +3926,8 @@ snapshots:
   lodash.once@4.1.1: {}
 
   long@5.3.2: {}
+
+  marked@18.4.0: {}
 
   math-intrinsics@1.1.0: {}
 

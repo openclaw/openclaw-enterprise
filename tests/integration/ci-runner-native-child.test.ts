@@ -94,15 +94,17 @@ function nativeHistory(prompt: string, task: string, answer: string) {
     phase: "final_answer",
     text: answer,
   };
+  type Item = ReturnType<typeof user> | typeof start | typeof spawn | typeof command | typeof final;
+  const turn = (...items: Item[]) => ({ status: "completed", items });
   return {
     parent: {
       id: "synthetic-parent",
-      turns: [{ status: "completed", items: [user(prompt), start, spawn] }],
+      turns: [turn(user(prompt), start, spawn)],
     },
     child: {
       id: "synthetic-child",
       parentThreadId: "synthetic-parent",
-      turns: [{ status: "completed", items: [user(task), command, final] }],
+      turns: [turn(user(task), command, final)],
     },
     command,
     final,
@@ -302,6 +304,23 @@ if (script.includes('"chat.history"')) {
     ["tool-call-only spawn", undefined],
     ["child history omits its initial user message", undefined],
     ["delayed persisted answer", undefined],
+    ["persisted answer with an opaque item key", undefined],
+    ["opaque key with a final mirror identity", undefined],
+    ["matching final key and mirror identity", undefined],
+    ["unrelated exchange after the answer", undefined],
+    ["command in an earlier parent turn", undefined],
+    ["matching answer only after the next prompt", "history"],
+    ["matching reply followed by a different final answer", "history"],
+    ["only matching commentary has persisted", "history"],
+    ["commentary key paired with a final mirror identity", "history"],
+    ["final key paired with another turn's final mirror identity", "history"],
+    ["final key paired with a commentary mirror identity", "history"],
+    ["second execution with different shell spacing", "child-completion"],
+    ["child spawns a grandchild", "child-completion"],
+    ["child starts a grandchild without a spawn record", "child-completion"],
+    ["parent runs the probe too", "parent-read"],
+    ["parent runs the probe with different shell spacing", "parent-read"],
+    ["parent runs an unrelated command in the selected turn", "parent-read"],
     ["correct HTTP answer with stale-only history", "history"],
     ["wrong current HTTP answer with matching old history", "http"],
     ["missing current HTTP answer with matching old history", "http"],
@@ -378,6 +397,49 @@ if (script.includes('"chat.history"')) {
           case "command only mentions the generator":
             fixture.command.command = `/bin/bash -lc 'echo ${answer}; # crypto.randomUUID()'`;
             break;
+          case "second execution with different shell spacing":
+          case "parent runs the probe with different shell spacing": {
+            const extra = {
+              ...fixture.command,
+              command: fixture.command.command.replace("node -p", "node  -p"),
+              aggregatedOutput: randomUUID() + "\n",
+            };
+            if (scenario === "second execution with different shell spacing") {
+              childTurn.items.splice(2, 0, extra);
+            } else {
+              parentTurn.items.push(extra);
+            }
+            break;
+          }
+          case "child spawns a grandchild":
+            childTurn.items.splice(2, 0, { ...fixture.spawn, receiverThreadIds: ["grandchild"] });
+            break;
+          case "child starts a grandchild without a spawn record":
+            childTurn.items.splice(2, 0, {
+              type: "subAgentActivity",
+              kind: "started",
+              agentThreadId: "grandchild",
+            });
+            break;
+          case "command in an earlier parent turn":
+            fixture.parent.turns.unshift({
+              status: "completed",
+              items: [
+                { type: "userMessage", content: [{ type: "text", text: "earlier task" }] },
+                { ...fixture.command, aggregatedOutput: randomUUID() + "\n" },
+              ],
+            });
+            break;
+          case "parent runs the probe too":
+            parentTurn.items.push(fixture.command);
+            break;
+          case "parent runs an unrelated command in the selected turn":
+            parentTurn.items.push({
+              ...fixture.command,
+              command: "/bin/sh -c 'pwd'",
+              aggregatedOutput: "/tmp\n",
+            });
+            break;
           case "command appears after the final":
             childTurn.items.splice(1, 2, fixture.final, fixture.command);
             break;
@@ -422,26 +484,78 @@ if (script.includes('"chat.history"')) {
             break;
         }
 
-        // The earlier answer matches even in the stale-only case. Only a later
-        // answer from the selected parent proves that the Gateway persisted the relay.
+        // The Gateway can expose the same structured identity in two fields.
+        // A matching UUID must not hide conflicting turn or phase information.
+        let itemKey = "turn:assistant";
+        let mirrorIdentity: string | undefined;
+        switch (scenario) {
+          case "persisted answer with an opaque item key":
+            itemKey = "current";
+            break;
+          case "opaque key with a final mirror identity":
+            itemKey = "current";
+            mirrorIdentity = "turn:assistant";
+            break;
+          case "matching final key and mirror identity":
+            mirrorIdentity = itemKey;
+            break;
+          case "commentary key paired with a final mirror identity":
+            itemKey = "t1:commentary";
+            mirrorIdentity = "t2:assistant";
+            break;
+          case "final key paired with another turn's final mirror identity":
+            mirrorIdentity = "other:assistant";
+            break;
+          case "final key paired with a commentary mirror identity":
+            mirrorIdentity = "turn:commentary:progress";
+            break;
+        }
         const storedReply = {
           role: "assistant",
-          idempotencyKey: "codex-app-server:synthetic-parent:current",
+          idempotencyKey: `codex-app-server:synthetic-parent:${itemKey}`,
+          stopReason: itemKey === "current" ? undefined : "stop",
+          __openclaw: mirrorIdentity ? { mirrorIdentity } : undefined,
           content: ` ${answer}\n`,
         };
+        const draft = {
+          role: "assistant",
+          idempotencyKey: "codex-app-server:synthetic-parent:turn:commentary:progress",
+          content: "still working",
+        };
+        // Even the stale-only history has a matching UUID before the prompt.
         const history = {
           messages: [
-            { ...storedReply, idempotencyKey: "codex-app-server:synthetic-parent:old" },
-            { role: "user", content: prompt },
             {
-              ...storedReply,
-              idempotencyKey: "codex-app-server:synthetic-parent:draft",
-              content: "still working",
+              role: "assistant",
+              idempotencyKey: "codex-app-server:synthetic-parent:old:assistant",
+              content: answer,
             },
+            { role: "user", content: prompt },
+            draft,
           ],
         };
-        if (scenario !== "correct HTTP answer with stale-only history") {
+        const followUp = { role: "user", content: "Another question" };
+        if (scenario === "matching answer only after the next prompt") {
+          history.messages.push(followUp);
+        }
+        if (scenario === "matching reply followed by a different final answer") {
+          history.messages.push({
+            ...storedReply,
+            idempotencyKey: "codex-app-server:synthetic-parent:earlier:assistant",
+          });
+          storedReply.content = randomUUID();
+        }
+        if (scenario === "only matching commentary has persisted") {
+          draft.content = answer;
+        } else if (scenario !== "correct HTTP answer with stale-only history") {
           history.messages.push(storedReply);
+        }
+        if (scenario === "unrelated exchange after the answer") {
+          history.messages.push(followUp, {
+            ...storedReply,
+            idempotencyKey: "codex-app-server:synthetic-parent:later:assistant",
+            content: randomUUID(),
+          });
         }
         // Hide the final during parent selection and the first persistence poll.
         const pendingHistoryReads = scenario === "delayed persisted answer" ? 2 : 0;

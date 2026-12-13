@@ -573,8 +573,9 @@ test(
     for (const installation of selection.installations.filter((value) =>
       selection.cells.some((cell) => cell.installation === value && cell.scenarios.length > 0),
     )) {
+      const sandboxDriver = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none";
       await context.test(
-        `${installation} OCC + Kubernetes compute / Sandbox ${process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none"}`,
+        `${installation} OCC + Kubernetes compute / Sandbox ${sandboxDriver}`,
         { timeout: 7_000_000 },
         async (installationContext) => {
           const f = await stage(
@@ -587,6 +588,7 @@ test(
                 installation,
                 artifacts,
                 {
+                  sandboxDriver,
                   repositoryInputs: selection.repository,
                   disableNativeAdmin: selection.cells
                     .filter((cell) => cell.installation === installation)
@@ -742,7 +744,7 @@ test(
                   scenarios.push([
                     "model-ui",
                     async (agent, step) => {
-                      const dedicated = f.sandbox === "openshell";
+                      const dedicated = sandboxDriver === "openshell";
                       // Retain the exact revision's redacted cause before ordinary Agent cleanup.
                       const modelStep = (title, action) =>
                         step(title, () => agent.native.withRuntimeFailureLogs(agent, action));

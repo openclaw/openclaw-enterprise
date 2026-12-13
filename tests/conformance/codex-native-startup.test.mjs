@@ -13,6 +13,7 @@ import {
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
+import { workspaceSetupVerifier } from "../../apps/controller/src/drivers/compute/workspace-setup-runtime.ts";
 import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
@@ -100,6 +101,38 @@ test("staged Codex account launch fits the native command limit with a workspace
     [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(stagedHarnessSupervisor(launch))],
     [],
     true,
+    "api_key",
+    undefined,
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
+});
+
+test("staged local Codex plugins fit the OpenShell command limit with workspace setup and Node", () => {
+  const setup = {
+    id: "wks_45af12694dee471d92712910cfc50d74",
+    namespaceId: "ns_b9ec26bf69674b39a9bc941c62294ec9",
+    agentId: "ag_353002cbd1694c5193bc661b6db4ec76",
+    defaultsId: "wd_be08fb6c185e4a93b65f38f92627e5e7",
+  };
+  // Account auth produces the largest supported native plugin launch command.
+  const child =
+    workspaceSetupVerifier(setup, { environment: "OPENCLAW_WORKSPACE_DIR" }) +
+    codexLaunchEntrypoint({
+      nativePlugins: true,
+      providerOwned: true,
+      protected: false,
+      openShellProgram: "account",
+      withNode: true,
+      workspaceSetup: true,
+      directCredentialShellEnv: true,
+    });
+  const wrap = (source) => [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(source)];
+  const launch = sandboxCommand(wrap(child), [], false, "chatgptAuthTokens", setup);
+  assert.ok(Buffer.byteLength(JSON.stringify(launch)) <= 65_536);
+  const staged = sandboxCommand(
+    wrap(stagedHarnessSupervisor(launch, undefined, "codex")),
+    [],
+    false,
     "api_key",
     undefined,
   );

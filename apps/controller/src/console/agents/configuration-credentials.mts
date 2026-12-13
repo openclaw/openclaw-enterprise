@@ -9,7 +9,7 @@ import type {
 import type { Static } from "typebox";
 import { sameValue } from "../carry.mjs";
 import { button, element, field } from "../dom.mjs";
-import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
+import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 import type { ConsolePageContext } from "../page-context.mjs";
 import { isAllowedSecretBindingDestination } from "../secret-bindings.mjs";
 import { askForGrant, CONFIGURATION_UPDATE_DENIED } from "./access-reasons.mjs";
@@ -224,8 +224,8 @@ export function channelBindingAccess(
   };
 }
 
-type PickerContext = Parameters<typeof createInlineStaticCredentialSourcePicker>[0];
-type SourcePicker = ReturnType<typeof createInlineStaticCredentialSourcePicker>;
+type PickerContext = Parameters<typeof createStaticCredentialSourcePicker>[0];
+type SourcePicker = ReturnType<typeof createStaticCredentialSourcePicker>;
 type BindingRow = {
   node: HTMLElement;
   picker: SourcePicker;
@@ -309,11 +309,10 @@ export function createConfigurationCredentialBindings(
 
   function createRow(key: string, initial: CredentialSourceReference | null) {
     const node = element("div", { className: "form-field" });
-    const picker = createInlineStaticCredentialSourcePicker(context, node, {
+    const picker = createStaticCredentialSourcePicker(context, node, {
       id: `configuration-credential-${key}`,
       label: `Credential Source for ${key}`,
       initial,
-      inputClassName: "form-field",
       deliveryHint: "Save Configuration and deploy a new version to apply this credential.",
       loadOnFocus: true,
       onChange(source) {

@@ -302,11 +302,11 @@ export function registerStartupAdmission(): void {
     assert.equal(required(result.error).diagnostic, undefined);
   });
 
-  test("compute rejects plugin selections that target the wrong native runtime", async () => {
-    await assert.rejects(async () => {
-      const state = openClawPluginState();
-      pluginRuntimeSpecForRevision(revision({ plugins: state }));
-    }, /require an OpenClaw Harness/);
+  test("compute rejects an OpenClaw extension on Codex", () => {
+    assert.throws(
+      () => pluginRuntimeSpecForRevision(revision({ plugins: openClawPluginState() })),
+      { name: "ConfigurationHarnessError", message: /occ-plugin:diffs/ },
+    );
   });
 
   test("compute fails closed when Codex plugin selections are malformed", () => {

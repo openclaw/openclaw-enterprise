@@ -79,6 +79,7 @@ export async function fixture(options: ControllerOptions = {}) {
   const configurationDriver = createTestConfigurationDriver();
   const state = new InMemoryPlatformState();
   const controller = new OpenClawController(installation, { state, ...options });
+  await controller.initializeSandboxNetworkPolicyCeiling(administrator);
   registerAndSelectDrivers(controller, [iam, compute, configurationDriver]);
   const namespace = await controller.createNamespace(administrator, {
     name: "Configuration conformance tenant",

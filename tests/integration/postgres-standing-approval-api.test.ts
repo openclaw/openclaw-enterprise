@@ -194,6 +194,8 @@ test(
         controller.registerDriver(d);
         controller.selectDriver(d.capability, d.id);
       }
+      // Direct fixture composition must initialize persisted limits before admitting deployment.
+      await controller.initializeSandboxNetworkPolicyCeiling();
       await ensureStaticTokenService(controller, state, secrets.id);
       app = createFastifyApp({
         controller,
@@ -1134,7 +1136,7 @@ test(
           locked.rows[0].pid,
           "the HTTP request to wait on our Namespace lock",
           {
-            queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+            queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%",
             timeoutMs: 10_000,
           },
         );

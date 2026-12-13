@@ -167,7 +167,7 @@ export function registerManagedPluginPolicyCases(): void {
           [managedGoogleInstall.id]: {
             enabled: true,
             driverPolicy: {
-              releaseSha256: managedGoogleInstall.releaseSha256,
+              releaseSha256: managedGoogleInstall.digest,
               credentials: { account: sourceId },
             },
           },
@@ -250,9 +250,10 @@ export function registerManagedPluginPolicyCases(): void {
     const selection = {
       enabled: true,
       driverPolicy: {
-        releaseSha256: managedSlackInstall.releaseSha256,
-        credentials: { account: sourceId },
-        toolNames: ["slack_search_public", "slack_search_emojis"],
+        releaseSha256: managedSlackInstall.digest,
+        servers: {
+          account: { sourceId, toolNames: ["slack_search_public", "slack_search_emojis"] },
+        },
       },
     };
     revision.plugins = {

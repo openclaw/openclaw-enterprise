@@ -91,13 +91,18 @@ Configuration JSON. See the [Configuration reference](../../reference/configurat
 
 ## Plugins tab
 
-For dedicated OpenClaw, [import and select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent) to add skills or hosted MCP servers. Check for workspace skills with the same name before deploying.
+On dedicated OpenClaw or Codex, [select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-agent)
+to add skills, remote MCP servers or both. With a model API key, Codex can use
+bundled and imported plugins through `occ-plugin`. Choose an account or
+**Public (no credentials)** when offered. To deploy an MCP-only release,
+enable at least one tool across its servers. On OpenClaw, check for workspace skills with the
+same name before deploying.
 
 In **Open draft** → **Plugins**, edit the Agent's existing selections and
 tool policies with **Configure plugins** or **Plugin selections JSON**. For dedicated Codex, you need
 `read` and `update` on the active Agent and a Driver that offers a catalog.
 
-To browse Codex plugins, sign in with ChatGPT or use a Codex service account
+To browse hosted Codex plugins, sign in with ChatGPT or use a Codex service account
 token. The tab preloads the first page with the draft’s bound
 [Credential Source](../../reference/drivers/plugin.md#iam). You and the Agent
 need `operate` on that Source. The browser never receives the token.
@@ -105,6 +110,13 @@ need `operate` on that Source. The browser never receives the token.
 The draft credential can differ from the running version’s. Browsing does not grant app access. Search and tool
 lookups show loading indicators. You can still edit saved selections and
 **Plugin selections JSON** when browsing is unavailable.
+
+In **Configure plugins**, **Enable all** and **Disable all** change the listed
+tools for the selected plugin or MCP server. Use **Filter tools** to limit
+**Enable matching** and **Disable matching** to the results. These actions set
+individual tool overrides and keep the plugin defaults. Check for tools that
+can write data before you enable all. Disabling a managed MCP tool clears its
+approval setting.
 
 If **Plugin selections JSON** contains a number too large in magnitude to save,
 such as `1e400`, the Console keeps the draft and asks you to correct it before

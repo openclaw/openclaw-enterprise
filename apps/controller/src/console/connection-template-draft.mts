@@ -5,6 +5,7 @@ import type {
 import type { Static } from "typebox";
 
 export type TemplateDraft = Static<typeof CreateConnectionTemplateBody>;
+export type SharedMcpDraft = Extract<TemplateDraft, { mcpServers: unknown }>;
 export const STANDARD_HTTP_METHODS: readonly StandardHttpMethod[] = [
   "GET",
   "POST",
@@ -65,13 +66,45 @@ function destination(value: unknown, isStatic: boolean) {
   );
 }
 
-export function templateDraftProblem(value: unknown) {
+export function templateDraftProblem(value: unknown): string | undefined {
   if (!record(value)) {
     return "Provide a JSON object.";
   }
   const { displayName, mode, destinations, scopes, authorizationParameters } = value;
   if (mode !== "manual" && mode !== "mcp_discovery" && mode !== "static") {
     return "Set mode to manual, mcp_discovery or static.";
+  }
+  if (mode === "mcp_discovery" && "mcpServers" in value) {
+    const { mcpServers, ...common } = value;
+    if (
+      !Array.isArray(mcpServers) ||
+      mcpServers.length < 2 ||
+      Object.keys(common).some(
+        (key) => !["displayName", "mode", "issuer", "authorizationParameters"].includes(key),
+      )
+    ) {
+      return "Use an MCP template with at least two servers and no extra fields.";
+    }
+    const seen = new Set<string>();
+    for (const row of mcpServers) {
+      if (
+        !record(row) ||
+        Object.keys(row).some((key) => key !== "serverUrl" && key !== "scopes") ||
+        typeof row.serverUrl !== "string" ||
+        seen.has(row.serverUrl) ||
+        !Array.isArray(row.scopes) ||
+        !row.scopes.length ||
+        new Set(row.scopes).size !== row.scopes.length
+      ) {
+        return "Use a different serverUrl for each row. List each scope once per row.";
+      }
+      seen.add(row.serverUrl);
+      const problem = templateDraftProblem({ ...common, ...row });
+      if (problem) {
+        return problem;
+      }
+    }
+    return;
   }
   const fields = ["displayName", "mode"];
   if (mode !== "static") {

@@ -1,11 +1,19 @@
 # Inspect model configuration and save a Credential Source
 
-Open **Pages/Create Agent → Codex with model Credential Source**. The story fills a
-dummy OpenAI API key in a masked field after selecting **Add new credential…** under
-**Model credential**. Select **Create Agent**. Confirm that the request log shows
-`POST …/credential-sources` before the Agent draft save.
-The draft uses the returned Credential Source ID. The response does not contain
-the entered key. Deploying this draft is a separate action.
+Open **Pages/Create Agent → Create a model credential in a dialog**. The
+**Create Credential Source** dialog opens with **OpenAI API key** selected.
+Enter a dummy key and press Escape. Check that focus returns to
+**Model credential** and **Research model** is still selected.
+
+Choose **Add new credential…** again. Check that the value is empty. Enter
+a Source name and dummy key, then select **Create Source**. Check that the
+dialog closes and the form selects the new Source. The Agent name and model
+stay the same. The request log shows one simulated `POST …/credential-sources`.
+The Source remains available even if you cancel the Agent draft.
+
+In **Codex with model Credential Source**, the form already selects a new
+Source. Save the Agent and check that it uses the returned Source ID without
+submitting the credential a second time.
 
 Also inspect these changed states.
 
@@ -19,9 +27,10 @@ Also inspect these changed states.
 Open **Pages/Create Agent → Embedded OpenClaw with a Credential Source**. Select the saved
 static Template Source, then select **Add new credential…** and enter a dummy key. Check the
 notice that Embedded is a testing mode and that the Gateway and its tools can read and use
-the key directly. Create the draft and inspect its **Credentials** tab. Updating the Source
-requires a managed redeploy; this story does not deploy the Agent. **Embedded Preset with a
-saved Credential Source** shows the same notice when a Preset fixes the Source.
+the key directly. Select **Create Source**, save the draft and inspect its **Credentials**
+tab. Updating the Source requires a managed redeploy. This story does not deploy the Agent.
+**Embedded Preset with a saved Credential Source** shows the same notice when a Preset
+fixes the Source.
 
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
@@ -37,6 +46,34 @@ Open **Import template JSON**. Remove the last brace and select **Use JSON**.
 Check the error and restore the brace. Select **Use JSON** again and inspect
 the Reports settings. Cancel and confirm the list stays empty. Repeat with a
 sample JSON file that contains no credentials.
+
+Open **Import Google Workspace**. Choose the
+[Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
+and select **Use JSON**. Check that all three servers and six scopes are selected.
+Clear the Gmail server. Under Drive, clear `drive` and keep `drive.readonly`.
+Choose **Create template**. Reopen it and check that only `drive.readonly`
+and both Calendar scopes are selected. Storybook simulates discovery and saving.
+
+Open **Edit Google Workspace servers and scopes**. Leave only `gmail.modify`
+under Gmail and `drive.readonly` under Drive. Clear the Calendar server.
+Choose **Save new version** and reopen **Team Workspace**. Check that the two
+scopes are still selected and that the other options remain available.
+Clear the Drive server and save again. Choose **Add MCP servers** on
+**Team Workspace**. Only Gmail and `gmail.modify` should be selected.
+Expand **OAuth settings**. Check that `hd` still has the value `example.com`.
+
+Open **Google Workspace scopes**. Check that the Credential Source form lists
+six selected scopes and the three servers that can receive the same token.
+Choose **Unselect all**. Check that the server list is empty and **Continue to
+sign in** is disabled. Select only `drive.readonly`. Check that only Drive
+appears and you can continue. Choose **Select all** to restore all three
+servers. Stop before sign-in.
+
+Open **Shared MCP scope**. In this simulation, Gmail and Drive both advertise
+`userinfo.email`. Check that one checkbox lists both server URLs. Choose
+**Unselect all**, then select only `userinfo.email`. Check that the recipient
+list shows only Gmail and Drive and that **Continue to sign in** becomes
+available. Stop before sign-in.
 
 ## Limit OAuth methods
 
