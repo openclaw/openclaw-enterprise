@@ -524,8 +524,10 @@ export function createHarnessAuthFields(
     update();
   });
   update();
+  const methodUnavailable = () => method.selectedIndex < 0 || method.value === "unavailable";
   return {
     section,
+    methodUnavailable,
     capture: (): HarnessAuthDraft => ({
       method: method.value,
       credentialSource: selectedCredentialSource,
@@ -546,7 +548,7 @@ export function createHarnessAuthFields(
       oauthLogin.setDisabled(value || delivery !== "proxy");
     },
     async readBinding(): Promise<HarnessAuthBinding | null> {
-      if (method.selectedIndex < 0 || method.value === "unavailable") {
+      if (methodUnavailable()) {
         throw new Error("Choose another authentication source or reload the saved binding.");
       }
       if (!method.value) {

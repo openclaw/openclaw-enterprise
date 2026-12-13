@@ -7190,10 +7190,12 @@ export async function renderAgentDetail(
       // The saved notice describes the saved source. Once the selection differs, the picker's
       // "staged" hint is the card's one status, not both at once (finding D748).
       const shownSavedNotice = savedNotice;
+      let showingUnavailableMethod = false;
       // Progress stays a quiet hint; a refusal is a danger block that takes focus, and a save
       // whose Credential Source access is unconfirmed a warning (finding 1966).
       const say = (text: string, tone: "danger" | "warning" | null = null) => {
         // The tone first: a refusal or warning is written into an alert (finding 2010).
+        showingUnavailableMethod = false;
         setStatusTone(feedback, tone);
         feedback.textContent = text;
         if (tone) {
@@ -7274,6 +7276,9 @@ export async function renderAgentDetail(
         }
       }
       syncUnsavedAuthentication = () => {
+        if (showingUnavailableMethod && !auth.methodUnavailable()) {
+          say("");
+        }
         const changed = bindingFields(auth.capture()) !== bindingFields(originalFields);
         // Pending and saved states already gate deployment with their own messages.
         data.setAuthenticationUnsaved(
@@ -7372,6 +7377,7 @@ export async function renderAgentDetail(
         } catch (error) {
           // Incomplete fields (no Source, unfinished ChatGPT sign-in) say what to do next.
           say(error instanceof Error ? error.message : message(error), "danger");
+          showingUnavailableMethod = auth.methodUnavailable();
           return;
         }
         // Re-check after awaiting readBinding in case another credential card began saving.

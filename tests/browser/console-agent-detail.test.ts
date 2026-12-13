@@ -449,6 +449,10 @@ for (const [staged, initial, changed, scenario] of [
       await page.clock.fastForward(5_000);
       await page.getByRole("button", { name: "Retry login check" }).waitFor();
     }
+    const unavailable = page.getByText(
+      "Choose another authentication source or reload the saved binding.",
+      { exact: true },
+    );
     const writesBeforeRefresh = nonAuthWriteRequests(requests);
     assert.deepEqual(
       writesBeforeRefresh.map((write) => [write.method, write.path]),
@@ -482,16 +486,13 @@ for (const [staged, initial, changed, scenario] of [
       await settlePageRequests(page);
       assert.deepEqual(nonAuthWriteRequests(requests), writesBeforeRefresh);
       assert.equal(await method.inputValue(), "unavailable");
-      await page
-        .getByText("Choose another authentication source or reload the saved binding.", {
-          exact: true,
-        })
-        .waitFor();
+      await unavailable.waitFor();
       assert.deepEqual((await fixture.request("GET", path)).data.harnessAuth, binding);
     }
 
     if (scenario) {
       await method.selectOption(staged);
+      assert.equal(await unavailable.count(), 0);
       await page.clock.fastForward(6_000);
       await settlePageRequests(page);
       await waitForIdleFetches(page);
@@ -501,6 +502,7 @@ for (const [staged, initial, changed, scenario] of [
 
     // Only an explicit None may remove the model binding.
     await method.selectOption("");
+    assert.equal(await unavailable.count(), 0);
     const saving = responseTo(page, "PATCH", fixture.origin + path);
     await save.click();
     assert.equal((await saving).status(), 200);
