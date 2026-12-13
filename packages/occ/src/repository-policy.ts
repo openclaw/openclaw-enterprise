@@ -1,3 +1,4 @@
+import type { SandboxDeploymentNetworkGrant } from "@openclaw-enterprise/contracts";
 import type { ManagedCredentialSources } from "./managed-credential-sources.ts";
 import {
   onlyRemovesRepositories,
@@ -129,10 +130,12 @@ export type StagedRepositoryCredentialAdmission = (input: {
   readonly grants: readonly RepositoryNetworkGrant[];
   readonly ceiling: RepositoryNetworkPolicyCeiling;
   readonly sandbox?: SandboxDriver | undefined;
+  readonly enforceAdmissionOptOut?: boolean;
 }) =>
   | {
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly deploymentNetworkGrants?: readonly SandboxDeploymentNetworkGrant[];
     }
   | undefined;
 
@@ -1124,7 +1127,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       (updatedBindings.length !== 1 ||
         activeApprovals.some((a) => !includesBinding(updatedBindings, a.binding)))
     ) {
-      // The caller holds update on the Agent. Like SecretReferencedError, the text says what
+      // The caller holds update on the Agent. The text says what
       // blocks without naming it: no approval ID, which only Agent administer reads.
       throw new ResourceStateConflictError(STANDING_APPROVAL_REFUSALS.bindingLocked);
     }

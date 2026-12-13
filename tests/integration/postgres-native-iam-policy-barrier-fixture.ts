@@ -8,6 +8,7 @@ import type {
   PlatformUnitOfWork,
   PostgresWorkQueue,
 } from "../../packages/occ/src/index.ts";
+import { callbackGate } from "../helpers/wait-for.ts";
 
 const tables = [
   "iam_identities",
@@ -131,7 +132,14 @@ export async function createBarrierFixture(
   if (!reusable) {
     assert.equal(existingInstallations.length, 0);
   }
-  const state = new PostgresPlatformState(app);
+  const auditWaiters = new Map<string, (outcome: string) => void>();
+  const state = new PostgresPlatformState(app, {
+    auditDelivery: {
+      onDisposition(event, outcome) {
+        auditWaiters.get(event.id)?.(outcome);
+      },
+    },
+  });
   const installation = reusable
     ? existingInstallation
     : await state.transact((unit) =>
@@ -210,5 +218,10 @@ export async function createBarrierFixture(
     namespaceWork,
     enqueueNamespace,
     effects,
+    observeAudit(id: string) {
+      const gate = callbackGate<string>(`audit disposition for ${id}`);
+      auditWaiters.set(id, gate.resolve);
+      return gate.reached;
+    },
   };
 }

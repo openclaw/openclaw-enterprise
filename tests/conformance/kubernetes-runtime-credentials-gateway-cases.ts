@@ -1,10 +1,13 @@
+import {
+  embeddedAuth,
+  authContext as modelContext,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
   LOGGING_LEVELS,
   type AgentRevision,
-  type ComputeRevisionContext,
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
@@ -25,6 +28,7 @@ export function registerGatewayPasswordProjection(): void {
       id: "revision-password-projection",
       namespaceId: namespace.id,
       agentId,
+      development: true,
       revision: 1,
       backendId: null,
       executionAdmission: { version: 2, mode: "unprotected" },
@@ -44,22 +48,13 @@ export function registerGatewayPasswordProjection(): void {
         overrides: {},
         configuration: {},
       },
-      harnessAuth: {
-        method: "api_key",
-        source: { kind: "secret", namespaceId: namespace.id, id: "secret-model" },
-        secretDriverId: "kubernetes-secret",
-      },
+      harnessAuth: embeddedAuth,
       compute: { id: driver.id, implementation: driver.implementation },
       servicePrincipalId: "service-principal-password-projection",
       createdAt: namespace.createdAt,
     } satisfies AgentRevision;
     const target: NamespaceTarget = { name: namespaceName, plane: "execution" };
-    const authContext: ComputeRevisionContext = {
-      harnessAuth: {
-        ...revision.harnessAuth,
-        backendRef: { namespaceName, name: "occ-secret-model", key: "value", uid: "model-uid" },
-      },
-    };
+    const authContext = modelContext(revision);
     const gatewayEnvironment = (configuration: OpenClawConfigurationDocument) => {
       const configured = {
         ...revision,

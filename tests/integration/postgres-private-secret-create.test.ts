@@ -76,6 +76,8 @@ before(async () => {
     controller.selectDriver("iam", iam.id);
     // The normal first controller transaction persists the server-owned Installation and IAM seed.
     await controller.createNamespace(seed.principal.id, { name: "Default" });
+    // Direct bootstrap must initialize the ceiling with its administrator before API startup.
+    await controller.initializeSandboxNetworkPolicyCeiling(seed.principal.id);
     assert.equal((await state.loadInstallation())?.id, installation.id);
     const role = await pool.query(
       "SELECT current_user AS role, rolsuper FROM pg_roles WHERE rolname=current_user",
@@ -346,6 +348,7 @@ test(
       "delete-403",
       "delete-503",
       "delete-dropped",
+      "delete-held",
       "same-name-absent",
       "alternate-name-absent",
       "create-request-failed",
@@ -371,6 +374,11 @@ test(
             assert.ok(stored);
             stored.immutable = true;
             result.immutable = true;
+            // A finalizer can keep a refused value readable after Kubernetes accepts DELETE.
+            if (scenario === "delete-held") {
+              stored.metadata.finalizers = ["example.test/hold"];
+              result.metadata.finalizers = [...stored.metadata.finalizers];
+            }
             if (scenario === "missing-uid") {
               delete result.metadata.uid;
             }
@@ -475,6 +483,13 @@ test(
         }
         assert.equal(f.core.calls.createNamespacedSecret, 1);
         assert.equal(f.core.calls.deleteNamespacedSecret, calls);
+        if (scenario === "delete-held") {
+          assert.ok(f.core.secrets.get(key)?.metadata.deletionTimestamp);
+          f.core.secrets.delete(key); // Kubernetes completes deletion after the finalizer clears.
+          await f.due(input.clientId);
+          await f.recovered.cleanupCredentialClients();
+          assert.equal(await f.row(input.clientId), undefined);
+        }
       });
     }
   },

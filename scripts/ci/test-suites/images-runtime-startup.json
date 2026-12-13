@@ -77,7 +77,8 @@
     {
       "path": "tests/integration/codex-plugin-stdio-real.test.ts",
       "expectedTests": [
-        "native stdio plugin preparation survives WebSocket replacement and drains failed installation"
+        "native stdio plugin preparation survives WebSocket replacement and drains failed installation",
+        "imported Codex skills and granted MCP tools survive replacement in API-key mode"
       ]
     }
   ]

@@ -186,8 +186,8 @@ test("withdrawing legacy repository grants keeps deny-all until the operator res
   const reset = dialog.getByRole("button", { name: "Reset legacy repository policy" });
   await dialog.getByRole("button", { name: "Withdraw saved repository grants" }).click();
   assert.equal(await reset.count(), 0);
-  await dialog.getByRole("button", { name: "Save deny-all policy" }).click();
-  await page.getByText("Repository policy v3 saved as deny all.", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Save empty policy" }).click();
+  await page.getByText("Repository policy v3 saved with no grants.", { exact: true }).waitFor();
   const { policy: withdrawn } = (await fixture.request("GET", base)).data;
   assert.deepEqual(withdrawn.repositoryNetworkPolicy, []);
   assert.deepEqual(pathRequests(requests, "PUT", base)[0]?.body, {

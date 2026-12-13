@@ -329,21 +329,22 @@ withdrawal of a Git binding.
 **Enforcement.** The revision has one `NetworkAccessPolicy` and a `CredentialInjectionPolicy` per
 Proxy binding.
 
-**OpenShell selection.** An operator can select [OpenShell TokenService](../../../docs/reference/credential-sources/openshell.md)
-in either Installation mode. Both require Kubernetes Compute, the paired OpenShell Sandbox and
-Credential Proxy, and one fixed, authenticated TLS Gateway. OCC needs
-[exclusive control of its Workspaces](client-custody-receipts.md#who-can-write-to-an-openshell-workspace).
-The Gateway still accepts some writes by name. Another administrator could replace a resource
-after OCC checks its identity. Only select this configuration where you can enforce exclusive
-ownership. Production configuration validation cannot verify that guarantee.
+**OpenShell selection.** The [custody amendment](openshell-custody.md) proposes selecting
+OpenShell TokenService without a Sandbox for static Gateway delivery. Native Provider attachment
+still requires the matching OpenShell Sandbox and Credential Proxy. In either Installation mode,
+keep Kubernetes Compute, one fixed, authenticated TLS Gateway and
+[exclusive Workspace ownership](client-custody-receipts.md#who-can-write-to-an-openshell-workspace).
+The Gateway accepts some writes by name. Another administrator could replace a resource after
+OCC checks its identity.
 
 **Delivery.** With OCC TokenService, the Proxy retires its copies after the last binding detaches.
 With OpenShell TokenService, the Proxy attaches the
 [existing Provider](../../../docs/reference/credential-sources/openshell.md),
 which stays until Source deletion. Shared Git delivery can pause until a withdrawal finishes. A
 [dedicated Kubernetes Gateway](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
-can receive ready static Sources from OCC TokenService. Independent Proxy selection and fetching
-credentials on each request remain future work.
+can receive ready static Sources from either TokenService with the required read access.
+The Installation [selects the Proxy explicitly](worker-credential-configuration.md#amendment-configure-credential-proxy-explicitly).
+Fetching credentials on each request remains future work.
 
 **History.** This RFC consolidates changes to
 [RFC-0023](../0023-egress-proxy-credential-lifecycle/index.md) and

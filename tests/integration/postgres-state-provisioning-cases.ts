@@ -305,6 +305,7 @@ export async function completeProvisioning(context: TestContext): Promise<void> 
       id: revisionId,
       namespaceId,
       agentId,
+      development: true,
       revision: 1,
       backendId: null,
       gatewayManagedMode: agent.gatewayManagedMode,

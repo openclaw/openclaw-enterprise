@@ -23,14 +23,6 @@ export const AGENT_CREATE_DENIED =
 export const AGENT_CREATE_PERMISSIONS_UNREAD =
   "Your permissions in this Namespace could not be checked, and Installation-wide capabilities are not readable with your access. Retry the permission check before creating an Agent.";
 
-// The Secret dialog's disabled Replace value and Delete Secret, from the Secret read's answer
-// (finding D761).
-export const SECRET_UPDATE_DENIED = notIncluded(
-  "replacing this Secret's value",
-  "Secret update on it",
-);
-export const SECRET_DELETE_DENIED = notIncluded("deleting this Secret", "Secret delete on it");
-
 // A Namespace the reader cannot read, deleted or not shared, in one sentence (finding D753).
 export const NAMESPACE_UNAVAILABLE = "This Namespace is missing or your access does not include it";
 
@@ -72,39 +64,16 @@ export const RUNTIME_STATUS_OPERATE_DENIED =
 export const RUNTIME_STATUS_VERSION_UNREADABLE =
   "You cannot read this version, so its runtime status is not shown. Ask an Installation administrator for AgentRevision read on it.";
 
-// Create Agent's Create new Secret choice and typed model key, for a caller whose Secret operate
-// covers only some Secrets: a new Secret gets no operate grant of its own (finding 2492).
-export const NEW_SECRET_OPERATE_DENIED =
-  "Your access includes Secret operate on only some Secrets in this Namespace, so an Agent cannot use a new Secret you create here.";
-// What an administrator can grant instead: Secret operate on one exact Secret (finding 2507).
-export const NEW_SECRET_OPERATE_REMEDY =
-  "To use a new Secret, create it on the Secrets page, then ask an Installation administrator for Secret operate on it.";
-
 // What an Installation administrator's own refused request says: asking one would not help.
 export const ADMINISTRATOR_ACCESS_DENIED = "Your access does not include this action.";
 export const CONSOLE_ACCESS_DENIED =
   "Your access does not include this action. Ask an Installation administrator to check your access.";
-export const secretOperateRefused = (name: string): string =>
-  `Save was refused: your access does not include Secret operate on ${name}, which each save needs on every Secret it binds. Choose another Secret, or ask an Installation administrator for Secret operate on it.`;
 
 // The heading wherever a caller reads no Namespace, on every page alike (finding D755).
 export const NO_READABLE_NAMESPACES = "No readable Namespaces";
 
 export const PLUGINS_READ_ONLY =
   "These are the version draft's plugin selections, read-only with your access. The next deployment uses them as saved.";
-
-// A bound Secret whose metadata read was refused to a caller who may still administer the
-// Installation, such as one a Restriction on Secret read covers (finding 2549).
-export const BOUND_SECRET_READ_REFUSED = `A Secret is bound. Its name is hidden because your access does not include reading it. ${askForGrant("Secret read on it")}`;
-// Finding D761. A link to a Secret the readable list leaves out: missing and unreadable alike.
-export const SECRET_LINK_UNLISTED = `This Secret is not in your readable list: it may not exist, or your access does not include reading it. ${askForGrant("Secret read on it")}`;
-// The same link for an Installation administrator, with no ask (finding D769). `shown` is
-// "Secret <id>" for a well-formed linked ID, otherwise "such Secret".
-export const secretLinkUnlistedAdministrator = (shown: string): string =>
-  `No ${shown} is in your readable list for this Namespace.`;
-// A disabled Secret field's hint for a bound Secret the caller may read (finding 2646: a check
-// that it is absent must use this text, not a pasted fragment).
-export const BOUND_SECRET_METADATA = "Secret metadata is bound. Values are never shown.";
 
 export const BACKENDS_DENIED = `Your account does not have access to Backends. Backends apply to the whole Installation, so choosing another Namespace would not change this. ${askForGrant("access")}`;
 // A write the console names after the API refused it, where it was tried (errcopy-console-1026b).
@@ -124,9 +93,9 @@ export const WORKSPACE_SAVE_REFUSED = actionRefused(
   "saving this Agent's workspace files",
   "Agent operate on it",
 );
-// A refused Configuration save can require checking Configuration create or Secret operate.
+// A refused Configuration save can require Configuration create or Source operate.
 export const CONFIGURATION_CREATE_REFUSED =
-  "Creating this Agent's Configuration requires Configuration create in this Namespace and Secret operate on each Secret it binds. Check your access and whether an IAM Restriction applies.";
+  "Creating this Agent's Configuration requires Configuration create in this Namespace and Credential Source operate on each Source it binds. Check your access and whether an IAM Restriction applies.";
 // Repository choices for an Agent (Agent update) and for a new Agent (Agent create).
 export const REPOSITORY_CHOICES_AGENT_DENIED = notIncluded(
   "loading repository choices for this Agent",

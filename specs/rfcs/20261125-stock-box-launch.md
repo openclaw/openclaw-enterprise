@@ -8,10 +8,9 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-12-06
-- **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106)
-- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721)
-- **Proposed EKS implementation:** [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)
+- **Last updated:** 2026-12-09
+- **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106), [Managed extension #8402](https://github.com/openclaw/openclaw-enterprise/pull/8402)
+- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721), [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)
 - **Implementation plan:** [Strands Box](../plans/20261118-strands-box.md) ([#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505))
 
 ## Summary
@@ -27,6 +26,9 @@ with one exception. Only the trusted Box launcher may start with an unmasked
 
 Users get chat access. Every Agent process may use the approved inference
 route. None may read the dedicated OpenAI key.
+
+The [managed inference and Git extension](#proposed-extension-for-managed-inference-and-git)
+needs a separate decision. The pilot below keeps its dedicated key.
 
 ## Motivation
 
@@ -254,3 +256,105 @@ in-memory transport. Repeat AC-1–4 on **0.3.3** for each target architecture
 path. For the guarded EKS path, verify admission on every serving API server,
 run a saved Agent against the intended provider and confirm rollback to
 Restricted. Record production upgrades and additional node images separately.
+
+## Proposed extension for managed inference and Git
+
+Allow authorized Agents in the guarded Namespace to use [managed inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
+and optional [Git](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
+[RFC-20261208-strands-deployment-policy](20261208-strands-deployment-policy.md)
+([#8459](https://github.com/openclaw/openclaw-enterprise/pull/8459), [#8467](https://github.com/openclaw/openclaw-enterprise/pull/8467))
+removes `stockLauncher.agentGrants`, authorizes revisions in OCC and renews per
+Box. The pilot, its installer
+([#8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)) and unbound
+defaults stay independent.
+
+### What guarded Namespace admission adds
+
+Replace only `resolveStockKubernetesNamespace`’s refusal of managed Proxy
+delivery, keeping Namespace and workload checks. Pin an independent SHA-256
+digest of the approved startup file outside mounted inputs. API, Worker and
+Installation check verify parsed bytes on start, refusing missing, stale or
+mismatched digests, `agentGrants`, altered settings, pilot replay or another
+Namespace.
+
+- **Pilot.** Refuse managed Proxy delivery; clearing Proxy or pin never selects
+  pilot implicitly (reversal needs verified retirement).
+- **Managed guarded Namespace.** Pin Installation, guarded Namespace
+  (`namespaceId`, name, UID, Pod Security labels), paired Box Sandbox, Credential
+  Proxy, OCC TokenService and guarded policy bounds—not an Agent, Source, model
+  profile or Git grant. Adding or retiring Agents needs no startup edit or
+  restart; never substitute a dedicated key.
+- **Inference alone (first step).** OCC authorizes deployer, Agent and Source per
+  revision for `api.openai.com:443` Responses only; refuse repositories, refresh
+  mounts, extra destinations and bindings without hardcoding another model
+  profile.
+- **Git (separate step).** Require guarded opt-in and repository, GitHub App and
+  Namespace approvals across token repos. Add HTTPS `github.com:443` and optional
+  `api.github.com:443` (public metadata, approved PRs). Any Box process may use
+  approved routes. Reject direct API Sources, plugins, mixed credentials,
+  executable-only and issue-capable grants.
+
+Keep both guards, writer restrictions and node profiles. Recheck Namespace
+identity, pinned Pod UID and listener binding before sensitive writes (staging,
+material, refresh, release). Only the launcher mounts Pod UID-bound read-only
+material, release and refresh projections; reject extra mounts, identities and
+drift. Admission cannot authorize revisions.
+
+### Mode changes and recovery
+
+Pinning Installation and guarded Namespace—not per-Agent grants—keeps approval
+valid across restarts, Agent changes and recovery, including retired revisions
+needing the original Proxy. Pilot replay, altered settings or another Namespace
+ID, name or UID fails startup or writes.
+
+Keep pins until qualification; fence empty pilot commissioning. Fresh tenants
+need new identities; retain identities only with verified commissioning and
+installed state:
+
+1. Keep an independent fence across restarts blocking submissions, enrollment,
+   delivery, queued/recoverable work, competing writers and auto-restoration.
+   Permit retirement under original registrations; withdraw, Stop and confirm
+   copy removal (including refresh material) before changing registrations.
+   Preserve Sources and Clients.
+2. Stage OCC TokenService under this fence. Pilot permits only operator saves of
+   stopped Agents and Sources (no temporary key).
+3. Stop writers; verify predecessor, Namespace UID, pins and guards on every API
+   server. Start successor API alone under the digest; verify mounts and
+   identity. For Git, configure Client, approvals and stopped Agent selections,
+   checking permissions. Recheck guards, fence, queues, leases and producers
+   before Worker start.
+4. Verify Worker and mounts; exclude stale work before lifting the fence. Keep
+   guards, fence and recovery inputs on uncertainty. Keep Agents stopped on
+   reversal; restore Restricted before unbinding. Rehearse recovery; keep
+   predecessor if retired revisions block start.
+
+### Additional acceptance criteria
+
+- Retest pilot and unbound setups. All three startup checks accept the digest and
+  refuse missing, stale or mismatched digests, `agentGrants`, altered settings,
+  wrong modes, pilot replay and implicit reversal; verify explicit reversal. Keep
+  queued and recoverable work blocked across interrupted transitions and recovery.
+- Without startup edits or restart, deploy two authorized Agents in the guarded
+  Namespace on inference alone. Verify separate release approvals (Agent B’s
+  cannot release Agent A); stopping or withdrawing one leaves the other serving.
+  Refuse unsupported routes and bindings without hardcoding another model profile.
+- Repeat AC-1–4 for managed routes via API and Worker, checking guards on the
+  rendered Pod and a denied mount. Verify Namespace identity and actual Pod UID
+  before sensitive writes (drift, reread disappearance, replacement Pod).
+  Restart under the same digest with retired model-only history and redeploy
+  without Git.
+- For Git, apply [AC-5](20261118-strands-box/index.md#ac-5) with reduced
+  replacement rights. With and without `api.github.com`, verify inference,
+  one-revision native push, remote refs, denied repos, renewal without restart,
+  withdrawal, Stop and offline inference. Without `api.github.com`, publication
+  stays unavailable; require draft PR publication and readback only when enabled
+  and authorized, denying unauthorized calls.
+- With `api.github.com`, publish on a writable PR-only Console selection, retire
+  it, enable [issue creation](../../docs/reference/repository-credentials/access-levels.md#issue-creation)
+  (App/Source Issues write, token repos Write reapproved) and refuse for issue
+  authority before delivery or release.
+- Require [held launch](20261118-strands-box/strands-box-held-launch.md). Delay
+  material, release and spawn across Stop and withdrawal; if retirement wins,
+  block delivery, renewal and launch. Block replacement on uncertainty; issued
+  tokens survive until expiry or revocation. Separate simulated, server-admission
+  and installed evidence.

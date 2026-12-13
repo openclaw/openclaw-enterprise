@@ -78,6 +78,7 @@ export function revision(
     id: `${agentId}-rev-${number}`,
     namespaceId: tenant.id,
     agentId,
+    development: true,
     revision: number,
     gatewayManagedMode: false,
     backendId: null,

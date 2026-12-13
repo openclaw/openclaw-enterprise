@@ -9,7 +9,6 @@ import {
 import type {
   AgentRevision,
   ComputeRevisionContext,
-  ResolvedHarnessAuth,
   RuntimeFailureEvidence,
   SandboxHarnessStatus,
   SandboxHarnessStatusContext,
@@ -182,19 +181,12 @@ export async function checkProviderActivationBeforeRouting() {
     ...authContext(fixture.revision),
   };
   const resolved = context.harnessAuth;
-  assert.ok("backendRef" in resolved && resolved.backendRef !== undefined);
+  assert.ok(resolved.method === "credential_source" && resolved.tokenServiceInstanceId);
   const invalidContexts: (ComputeRevisionContext | undefined)[] = [
     undefined,
-    { ...context, harnessAuth: { ...resolved, source: { ...resolved.source, id: "sec_other" } } },
-    { ...context, harnessAuth: { ...resolved, secretDriverId: "another-secret-driver" } },
-    {
-      ...context,
-      harnessAuth: {
-        ...resolved,
-        backendRef: { ...resolved.backendRef, namespaceName: "another-tenant" },
-      },
-    },
-    { ...context, harnessAuth: { ...resolved, backendRef: { ...resolved.backendRef, uid: "" } } },
+    { harnessAuth: resolved },
+    { ...context, harnessAuth: { ...resolved, sourceId: "cs_other" } },
+    { ...context, harnessAuth: { ...resolved, tokenServiceInstanceId: "another-owner" } },
   ];
   for (const invalidContext of invalidContexts) {
     await assert.rejects(
@@ -542,13 +534,6 @@ export const invalidProviderEvidence: readonly { name: string; runtimeFailure: u
   { name: "invalid timestamp", runtimeFailure: { ...heldFailure, checkedAt: "yesterday" } },
 ];
 
-function assertResolvedAuth(
-  value: unknown,
-  expected: ResolvedHarnessAuth,
-): asserts value is ResolvedHarnessAuth {
-  assert.deepEqual(value, expected);
-}
-
 export async function checkProviderEndpointRequirements(
   factory: EndpointFactory,
   preparedEndpoint: PreparedEndpoint,
@@ -591,22 +576,8 @@ export async function checkProviderEndpointRequirements(
   driver["validateWorkspaceSetup"](revision.harness, revision.configuration, fixture.sandbox.id);
   assert.equal(workspaceValidated, true);
   workspaceValidated = false;
-  const auth = revision.harnessAuth;
-  assert.ok(auth.method === "api_key" && auth.source.kind === "secret");
-  const expectedAuth: ResolvedHarnessAuth = {
-    ...auth,
-    backendRef: {
-      namespaceName: fixture.gatewayNamespace,
-      name: "occ-model-key",
-      key: "value",
-      uid: "model-secret-uid",
-    },
-  };
-  const authEnvelope: unknown = authContext(revision);
-  const resolvedAuth = resourceRecord(authEnvelope, "resolved auth context").harnessAuth;
-  assertResolvedAuth(resolvedAuth, expectedAuth);
   const context = {
-    harnessAuth: resolvedAuth,
+    ...authContext(revision),
     workspaceSetup: {
       id: "provider-workspace-setup",
       namespaceId: revision.namespaceId,
@@ -1145,25 +1116,8 @@ function providerObservationFixture(factory: unknown): ProviderReadinessFixture 
     pod: fixture.pod,
     setObservation: fixture.setObservation,
     ready: fixture.ready,
-    activate: () => {
-      const auth = fixture.revision.harnessAuth;
-      assert.ok(auth.method === "api_key" && auth.source.kind === "secret");
-      const expected: ResolvedHarnessAuth = {
-        ...auth,
-        backendRef: {
-          namespaceName: fixture.namespace,
-          name: "occ-model-key",
-          key: "value",
-          uid: "model-secret-uid",
-        },
-      };
-      const envelope: unknown = authContext(fixture.revision);
-      const resolved = resourceRecord(envelope, "resolved auth context").harnessAuth;
-      assertResolvedAuth(resolved, expected);
-      return fixture.driver.activateRevision(fixture.revision, {
-        harnessAuth: resolved,
-      });
-    },
+    activate: () =>
+      fixture.driver.activateRevision(fixture.revision, authContext(fixture.revision)),
   };
 }
 

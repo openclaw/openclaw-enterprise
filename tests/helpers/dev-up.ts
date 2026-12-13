@@ -121,7 +121,7 @@ type FakeState = {
   podmanSocket: string;
 };
 type Invocation = Omit<CommandRequest, "io">;
-type EngineOutput = Pick<Parameters<typeof projectOccCommand>[2], "stdout" | "exit">;
+type EngineOutput = Pick<Parameters<typeof projectOccCommand>[2], "stdout" | "stderr" | "exit">;
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 const fakes = new WeakMap<
   Fixture,
@@ -712,6 +712,7 @@ function lifecycleCommand(
       state,
       save,
       output,
+      stderr: io.stderr,
       fail,
     });
   }
@@ -760,6 +761,7 @@ async function createFixture(t: TestContext, options: FixtureOptions = {}) {
     "compose.podman.yaml",
     "compose.native-admin.yaml",
     "compose.postgres.yaml",
+    "compose.postgres.service.yaml",
     "compose.kubernetes.yaml",
     "migrations",
   ]) {
@@ -919,12 +921,6 @@ async function prepareLifecycleCommands(
 ) {
   const engine = options.engine ?? "docker";
   const bin = join(fixture.directory, "bin");
-  // Isolate the launcher contract; real sandbox enforcement is covered by the
-  // real-cluster lifecycle suite, not this external-command fixture.
-  await writeFile(
-    join(fixture.fixtureRepository, "scripts", "prepare-development-codex-seccomp.ts"),
-    'process.stdout.write(JSON.stringify({ mode: "RuntimeDefault", profileName: "" }));\n',
-  );
   fixture.env.SAFETY_LOG = join(fixture.directory, "lifecycle.log");
   fixture.env.DEV_UP_RESOURCE_STATE = join(fixture.directory, "resources.json");
   fixture.env.DEV_UP_LIFECYCLE_SCENARIO = scenario;
@@ -935,13 +931,10 @@ async function prepareLifecycleCommands(
   fixture.env.OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS = "1";
   fixture.env.DOCKER_HOST = "unix:///fixture/owned-docker.sock";
   const openShellChart = join(fixture.directory, "openshell-chart.tgz");
-  const openShellWorkspaceChart = join(fixture.directory, "openshell-workspace-chart.tgz");
   const agentSandboxManifest = join(fixture.directory, "agent-sandbox.yaml");
   await writeFile(openShellChart, "fixture OpenShell chart\n", { mode: 0o600 });
-  await writeFile(openShellWorkspaceChart, "fixture OpenShell workspace chart\n", { mode: 0o600 });
   await writeFile(agentSandboxManifest, "fixture Agent Sandbox manifest\n", { mode: 0o600 });
   fixture.env.OCC_DEVELOPMENT_OPENSHELL_HELM_CHART = openShellChart;
-  fixture.env.OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART = openShellWorkspaceChart;
   fixture.env.OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST = agentSandboxManifest;
   delete fixture.env.DOCKER_CONTEXT;
   await writeFile(

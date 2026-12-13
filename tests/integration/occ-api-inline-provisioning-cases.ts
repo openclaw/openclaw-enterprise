@@ -11,10 +11,8 @@ import {
   ConfigurationResponse,
   ErrorResponse,
   PresetResponse,
-  SecretResponse,
   type ComputeDriver,
   type CredentialSourceReference,
-  type SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -22,10 +20,8 @@ import { assertApiError } from "../helpers/api-error.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { requireLogRecord } from "../helpers/json-lines.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import {
   referenceFormRefusal,
-  SERVICE_ACCOUNT_CROSS_NAMESPACE,
   unboundReferenceRefusal,
   unsubstitutedReferenceRefusal,
   unsupportedChannelRefusal,
@@ -65,7 +61,6 @@ interface InlineProvisioningState {
   provision: (body: unknown) => Promise<Reply>;
   requestBody: (overrides?: ProvisioningOverrides) => ProvisioningBody;
   invalidPlans: readonly InvalidPlan[];
-  foreignNamespaceId: string;
   linearPluginId: string;
   diffsPluginId: string;
   pluginPolicy: () => Record<string, unknown>;
@@ -81,18 +76,24 @@ function checkedProvision(state: Pick<InlineProvisioningState, "provision">) {
 }
 
 export async function createHarnessKey(controller: Controller, namespaceId: string) {
-  const result = await controller.request("POST", `/namespaces/${namespaceId}/secrets`, {
-    body: { name: "model-api-key", value: "synthetic-model" },
-  });
-  return checkedInjectedBody(result, 201, SecretResponse).data.ref;
+  return (
+    await enrollStaticSource(
+      controller.fixture,
+      namespaceId,
+      "model-api-key",
+      "synthetic-model",
+      "openai",
+    )
+  ).source.ref;
 }
 
 export function provisioningRequestBody(
-  modelRef: SecretReference,
+  modelRef: CredentialSourceReference,
   configuration: object,
   overrides: Record<string, unknown> = {},
 ): ProvisioningBody {
   return {
+    development: true,
     requestId: `req_${randomUUID()}`,
     name: `Provisioned Agent ${randomUUID().slice(0, 8)}`,
     executionMode: "dedicated",
@@ -101,14 +102,13 @@ export function provisioningRequestBody(
       values: createHarnessConfiguration("codex", "gpt-6-astra"),
       ...configuration,
     },
-    harnessAuth: { method: "api_key", source: modelRef },
+    harnessAuth: { method: "credential_source", sourceId: modelRef.id },
     ...overrides,
   };
 }
 
 export function invalidInlinePlans(
   requestBody: (overrides?: ProvisioningOverrides) => ProvisioningBody,
-  modelRef: SecretReference,
   toolRef: CredentialSourceReference,
   foreignNamespaceId: string,
 ): readonly InvalidPlan[] {
@@ -140,33 +140,6 @@ export function invalidInlinePlans(
         "The request does not match the operation contract: body /configuration/secretBindings/TOOL_API_KEY/source/namespaceId is required.",
     },
     {
-      description: "request-local Harness Secret source",
-      body: requestBody({
-        harnessAuth: {
-          method: "api_key",
-          source: { kind: "provisioning-secret", name: "model-api-key" },
-        },
-      }),
-      message:
-        "The request does not match the operation contract: body /harnessAuth/source/namespaceId is required.",
-    },
-    {
-      // Only the source kind is wrong, so the api_key shape fits and the other Harness
-      // authentication shapes' fields are not listed.
-      description: "Harness Secret source of another kind",
-      body: requestBody({
-        harnessAuth: {
-          method: "api_key",
-          source: {
-            ...modelRef,
-            kind: "provisioning-secret",
-          },
-        },
-      }),
-      message:
-        'The request does not match the operation contract: body /harnessAuth/source/kind has an unsupported value (expected "secret").',
-    },
-    {
       // A string fits neither a Harness authentication shape nor null: one wrong-type problem
       // names both, not one per union level.
       description: "Harness authentication of the wrong type",
@@ -176,13 +149,11 @@ export function invalidInlinePlans(
       details: [{ path: "/harnessAuth", code: "INVALID_TYPE" }],
     },
     {
-      // The method selects the api_key shape, so only its missing source is reported, not
-      // the fields of the other methods' shapes or the runtime method's literal.
       description: "Harness authentication method without its source",
-      body: requestBody({ harnessAuth: { method: "api_key" } }),
+      body: requestBody({ harnessAuth: { method: "credential_source" } }),
       message:
-        "The request does not match the operation contract: body /harnessAuth/source is required.",
-      details: [{ path: "/harnessAuth/source", code: "REQUIRED" }],
+        "The request does not match the operation contract: body /harnessAuth/sourceId is required.",
+      details: [{ path: "/harnessAuth/sourceId", code: "REQUIRED" }],
     },
     {
       description: "too many binding destinations",
@@ -285,7 +256,7 @@ export async function verifyInlineConfigurationRefusals(state: InlineProvisionin
   // without its value, so the caller can fix it.
   const kubernetes = createTestKubernetesComputeDriver("compute-provisioning-validation");
   computeDriver.validateAgentProvisioning = (input) => kubernetes.validateAgentProvisioning(input);
-  const model = { agents: { defaults: { model: "codex/gpt-6-astra" } } };
+  const model = createHarnessConfiguration("codex", "gpt-6-astra");
   for (const [gateway, message] of [
     [
       { auth: { mode: "token" } },
@@ -321,11 +292,11 @@ export async function verifyInlineConfigurationRefusals(state: InlineProvisionin
       },
     }),
   );
-  assert.equal(untrustedPolicy.status, 409, JSON.stringify(untrustedPolicy.body));
+  assert.equal(untrustedPolicy.status, 400, JSON.stringify(untrustedPolicy.body));
   assert.deepEqual(
     { code: untrustedPolicy.body.error.code, message: untrustedPolicy.body.error.message },
     {
-      code: "RESOURCE_CONFLICT",
+      code: "INVALID_REQUEST",
       message:
         'Configuration setting plugins.entries.codex.config.appServer.approvalPolicy must not be "untrusted", which the OpenClaw runtime retired: use "on-request".',
     },
@@ -424,7 +395,10 @@ export async function verifyInlineConfigurationRefusals(state: InlineProvisionin
   delete computeDriver.validateConfiguration;
 }
 
-export async function verifyInlineProvisioningRecovery(state: InlineProvisioningState) {
+export async function verifyInlineProvisioningRecovery(
+  state: InlineProvisioningState,
+  install: (controller: NonNullable<InlineProvisioningState["fixture"]["controller"]>) => void,
+) {
   const {
     fixture,
     controller,
@@ -435,7 +409,6 @@ export async function verifyInlineProvisioningRecovery(state: InlineProvisioning
     provisionPath,
     requestBody,
     invalidPlans,
-    foreignNamespaceId,
     linearPluginId,
     diffsPluginId,
     pluginPolicy,
@@ -533,17 +506,7 @@ export async function verifyInlineProvisioningRecovery(state: InlineProvisioning
   const openClawDriver = new OCCPluginDriver();
   fixture.controller.registerDriver(openClawDriver);
   fixture.controller.selectDriver("plugin", openClawDriver.id);
-  const sandbox = {
-    id: "provisioning-openclaw-sandbox",
-    capability: "sandbox" as const,
-    implementation: "test-native-sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"] as const,
-    async provisionHarness() {},
-    async cleanup() {},
-  };
-  fixture.controller.registerDriver(sandbox);
-  fixture.controller.selectDriver("sandbox", sandbox.id);
+  install(fixture.controller);
   const deniedTools = requestBody({
     plugins: { [diffsPluginId]: pluginPolicy() },
   });
@@ -600,48 +563,6 @@ export async function verifyInlineProvisioningRecovery(state: InlineProvisioning
     namespace.id,
     "in-memory admission must stop before creating an Agent",
   );
-
-  // A managed ServiceAccount PAT source is admitted only for the exact account in the route
-  // Namespace that the caller may read. Every refusal comes before the durable-state step,
-  // which an accepted plan reaches (503 here).
-  assert(fixture.platformState, "Bootstrap must create the platform state.");
-  const account = await fixture.platformState.transact((unit) =>
-    unit.serviceAccounts.createServiceAccount({
-      id: `sa_${randomUUID()}`,
-      namespaceId: namespace.id,
-      name: `provisioning-account-${randomUUID().slice(0, 8)}`,
-    }),
-  );
-  const managedSource = { kind: "service_account", namespaceId: namespace.id, id: account.id };
-  const provisionWithAccount = (source: typeof managedSource) =>
-    provision(
-      requestBody({
-        harnessAuth: { method: "codex_pat", source },
-      }),
-    );
-  fixture.state.restrictions.push({
-    id: "deny-provisioning-account-read",
-    namespaceId: namespace.id,
-    resourceKind: "service_account",
-    resourceId: account.id,
-    action: "read",
-    effect: "deny",
-  });
-  const unreadableAccount = await provisionWithAccount(managedSource);
-  fixture.state.restrictions.pop();
-  assertApiError(unreadableAccount, 403, "FORBIDDEN");
-  // Another Namespace is a rule about the request, named before any lookup (finding 2536); a
-  // missing account in the route Namespace stays a 404.
-  const foreignAccount = await provisionWithAccount({
-    ...managedSource,
-    namespaceId: foreignNamespaceId,
-  });
-  assertApiError(foreignAccount, 400, "INVALID_REQUEST", "another Namespace");
-  assert.equal(foreignAccount.body.error.message, SERVICE_ACCOUNT_CROSS_NAMESPACE);
-  const missingAccount = await provisionWithAccount({ ...managedSource, id: `sa_${randomUUID()}` });
-  assertApiError(missingAccount, 404, "NOT_FOUND", "a missing account");
-  assertNeedsDurableStorage(await provisionWithAccount(managedSource));
-
   const rawBody = JSON.stringify(
     requestBody({
       configuration: { values: { payload: "x".repeat(448 * 1024) } },
@@ -663,13 +584,13 @@ export async function createSlackValidationFixture(controller: Controller, names
   const namespace = await createReadyNamespace(controller, namespaceName);
   const base = `/namespaces/${namespace.id}`;
   const { source: app } = await enrollStaticSource(
-    controller,
+    controller.fixture,
     namespace.id,
     "app",
     "xapp-synthetic-app",
   );
   const { source: bot } = await enrollStaticSource(
-    controller,
+    controller.fixture,
     namespace.id,
     "bot",
     "xoxb-synthetic-bot",
@@ -774,7 +695,9 @@ export async function runChannelReferenceRefusals(
       values: { ...values, channels: { slack: { ...values.channels.slack, botToken } } },
     });
     const refused = checkedErrorReply(
-      await controller.request("POST", `${base}/agents/${agent.id}/deploy`),
+      await controller.request("POST", `${base}/agents/${agent.id}/deploy`, {
+        body: { development: true },
+      }),
     );
     assertApiError(refused, 400, "INVALID_REQUEST");
     assert.equal(refused.body.error.message, message, botToken);

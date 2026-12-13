@@ -1,0 +1,197 @@
+---
+created: "2026-11-20"
+updated: "2026-12-09 00:40"
+last_updated_session: "authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6"
+---
+
+# SCIM provisioning flow
+
+## Overview
+
+An administrator enables directory provisioning. The directory changes
+accounts and group memberships. Native IAM evaluates the resulting policy.
+This flow stops at the SCIM response or the proof handed to the
+[human session transaction](local-password-authentication.md).
+
+## Entry Points
+
+- Trigger: Console directory settings, administrator requests to
+  `/api/auth/scim`, bearer requests under `/scim/v2`, or an OIDC callback.
+- Source: `apps/controller/src/index.ts:createFastifyApp`,
+  `apps/controller/src/auth/scim.ts:registerScim` and
+  `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.snapshotExternal`.
+- Assumptions: PostgreSQL State, native IAM, one configured OIDC provider,
+  recovery-only password sign-in and a designated local administrator outside SCIM.
+
+## Flow
+
+```mermaid
+graph TD
+  A["Administrator selects action"] --> B["Check authority and version"]
+  B --> C["Commit settings and audit"]
+  C --> D["Return status and any new token"]
+  P["Directory write"] --> T{"Current token?"}
+  T -->|No| R["Refuse with 401"]
+  T -->|Yes| K{"Requested resource"}
+  K -->|User| U["Check profile and identity"]
+  K -->|Group sync off| X["Return 404"]
+  K -->|Group sync on| G["Match native group and check members"]
+  U --> M["Commit account or memberships with audit"]
+  G --> M
+  M --> N["Return SCIM response"]
+  O["Verify OIDC identity and admission"] --> E{"SCIM enabled or identity reserved?"}
+  E -->|Yes| I{"Identity bound to active account?"}
+  E -->|No| F["Apply configured enrollment rules"]
+  F --> I
+  I -->|No| J["Refuse sign-in"]
+  I -->|Yes| L["Recheck method at session issuance"]
+```
+
+## Execution Trace
+
+### 1. Read and change configuration
+
+`apps/controller/src/auth/index.ts:createPostgresControllerAuth` selects the
+source, provider and advertised HTTPS endpoint. Resource links use that
+endpoint independently of forwarded headers. `apps/controller/src/http/auth-routes.ts:registerAuthRoutes`
+registers no-store administrator routes. Human mutations require a trusted
+Origin. A service key must be Installation-scoped and belong to a non-Agent
+ServicePrincipal. A grant of `installation.administer` scoped to this
+Installation ID suffices for either caller.
+
+`packages/occ/src/state/scim-configuration.ts:PostgresScimConfiguration.change`
+holds the recovery and source locks, checks native authority and compares
+`expectedVersion`. Enabling SCIM or Groups and issuing or rotating a token
+also require a matching provider and a working recovery account.
+
+The first enable creates the source at version 1. OIDC
+enrollment stops creating accounts or changing memberships. Groups remain
+off. The recovery administrator cannot transfer the designation until SCIM
+is disabled. The disable confirmation uses the provider's resolved
+enrollment settings to show which rules will resume.
+
+### 2. Issue or retire a token
+
+`migrations/0135_scim_directory.sql:change_scim_source` generates the
+bearer in PostgreSQL. The application can read status but cannot select or
+write the digest. Issue, rotation, revocation and disablement change admission
+in the same transaction as the administrator audit. Rotation replaces the
+token immediately. Disablement clears the digest and turns off group sync.
+
+`apps/controller/src/console/scim-settings.mts:renderScimSettings` shows a new
+token only in the issuance dialog. After an uncertain write, it checks
+persisted status and the audited operation for that version before offering
+another action. A committed token lost in transit requires rotation.
+`scripts/scim-source.mjs:manageScimSource` provides the
+[operator utility](../guides/deploy/scim-users.md#provision-rotate-and-revoke-the-directory-bearer)
+for migration-owner access.
+
+### 3. Admit a provisioning request
+
+`apps/controller/src/auth/scim.ts:registerScim` enforces a shared request limit
+on all provisioning and discovery routes. Excess requests return `429` with
+`Retry-After`. Otherwise, the controller checks the credential before body
+parsing and returns `401` for a revoked token. `PostgresScimConfiguration.authorized`
+rechecks it inside the resource transaction. A shared source lock serializes
+admitted work with configuration changes. The source supplies the Installation,
+provider and Group capability. Disabled Group schemas, resource type and
+routes return `404`.
+
+### 4. Persist or withdraw a User
+
+`packages/occ/src/state/scim-users.ts:PostgresScimUsers.create` checks the
+profile, then matches the initial `externalId` under a provider and subject
+lock. An eligible existing local account retains its Principal. A new account
+receives locally managed default groups. Later profile edits preserve the
+original sign-in anchor.
+
+`PostgresScimUsers.change` locks the target account. Only a recovery match
+blocks withdrawal. Deactivation ends sessions and preserves grants and
+ownership. DELETE retires the User ID and disables the account permanently.
+The controller withdraws sessions and methods. At commit,
+`migrations/0135_scim_directory.sql:retire_scim_user` checks withdrawal
+and removes memberships and direct grants other than Owner bindings.
+User, Group and configuration changes use `PostgresPlatformState.appendAuditReceipt`.
+If that receipt cannot be written, the change rolls back.
+Reprovisioning creates a new account and Principal. Ownership stays with
+the retired Principal. Retirement and OIDC method association use READ
+COMMITTED so each write sees reservations and grants committed while it waited.
+
+### 5. Associate a directory identity
+
+`apps/controller/src/auth/oidc.ts:exchangeOidcSubject` verifies the signed
+subject or tenant-specific Entra object ID. A configured admission claim
+still applies. `PostgresHumanAuthentication.snapshotExternal` looks up
+the provider and subject. An email match cannot create a binding.
+
+`PostgresHumanAuthentication.enrollExternal` checks `blocksEnrollment`
+under the shared recovery lock. While SCIM is enabled for this provider,
+sign-in cannot create accounts or add group memberships. Disabling SCIM
+resumes the configured rules for identities outside the directory.
+Directory accounts and retired identities remain excluded.
+
+`packages/occ/src/state/human-authentication.ts:directoryMethodAllowed`
+excludes alternate methods for directory accounts. Session issuance and
+subsequent requests recheck the method and active account. The directory
+does not issue a human session.
+
+### 6. Synchronize native Groups
+
+`apps/controller/src/auth/scim-group-profile.ts:scimGroupPatch` builds the
+final member set and records intermediate additions for validation.
+`packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
+with User deletion and requires current SCIM IDs from the same source.
+
+`migrations/0135_scim_directory.sql:link_scim_group` matches the normalized
+name on first sync. It creates a native group if none matches and rejects
+ambiguity. Later renames use the saved ID. Statement triggers mirror direct
+memberships to native IAM and update resource timestamps. The group keeps
+its role bindings.
+
+`migrations/0136_scim_group_ownership.sql:lock_scim_group_ownership`
+coordinates the first sync with local membership changes. If a local grant
+starts first, the sync waits for it to finish before replacing memberships.
+If the sync starts first, the local writer sees the directory link and cannot
+add a grant. PostgreSQL rejects writes that use a fixed transaction snapshot.
+
+`packages/occ/src/state/postgres-native-iam.ts:addLocalGroupMemberships`
+skips directory-managed Groups. When an administrator creates an account,
+the audit event lists only the Groups the account joined.
+
+Deleting a directory Group detaches the native group before clearing SCIM
+edges. This preserves membership and access. Deleting a User removes even
+memberships retained by earlier Group deletions. The directory owns retries
+and reconciliation after re-enablement.
+
+## Debugging and Verification
+
+- Check the configuration version, token generation and `lastOperation`.
+  Status omits the bearer and digest. Check prerequisites before enabling.
+- An invalid profile or member returns `400`. A conflicting identity,
+  group name or recovery target returns `409`. After an uncertain response,
+  inspect the resource and audit before retrying. Keep tokens, filters and
+  profiles out of diagnostics.
+- In the prepared `postgres-auth` lane, the
+  [User](../../tests/integration/postgres-scim-users.test.ts),
+  [Group](../../tests/integration/postgres-scim-groups.test.ts) and
+  [Console](../../tests/integration/postgres-scim-console.test.ts) scenarios
+  exercise provisioning, access changes and deletion races. To verify delivery
+  from an external provider, compare its receipts with the account and audit records.
+
+## Related docs
+
+- [Provision users and groups with SCIM](../guides/deploy/scim-users.md)
+- [Bootstrap and human authentication flow](local-password-authentication.md)
+- [External sign-in and account controls](../reference/authentication/external-sign-in.md)
+- [PostgreSQL testing](../testing/postgresql.md)
+
+## Manual Notes
+
+[keep this for the user to add notes. do not change between edits]
+
+## Changelog
+
+- 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
+- 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)
+- 2026-12-08 10:44: Document permanent account retirement, ownership and transactional SCIM receipts. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - e44cd0896119d802a3d8c24a8cc48089539beb9b)
+- 2026-12-02 22:19: Document SCIM request limits, account provisioning and group access. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - 8282a54584409d47bd59a1fd49d595c624e923dc)

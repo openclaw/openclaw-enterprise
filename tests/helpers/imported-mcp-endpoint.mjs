@@ -22,14 +22,15 @@ function serve(recordCall) {
       cert: fs.readFileSync("/tls/tls.crt"),
     },
     async (request, response) => {
+      const authDigest = createHash("sha256")
+        .update(request.headers.authorization ?? "")
+        .digest("hex");
+      receipts.push({ method: request.method, path: request.url, authDigest });
       if (request.method !== "POST" || request.url !== "/mcp") {
         response.writeHead(405).end();
         return;
       }
-      const authorized =
-        createHash("sha256")
-          .update(request.headers.authorization ?? "")
-          .digest("hex") === process.env.BEARER_DIGEST;
+      const authorized = JSON.parse(process.env.BEARER_DIGESTS).includes(authDigest);
       const chunks = [];
       for await (const chunk of request) {
         chunks.push(chunk);
@@ -37,6 +38,9 @@ function serve(recordCall) {
       const rpc = JSON.parse(Buffer.concat(chunks).toString());
       const toolResult =
         rpc.method === "tools/call" ? recordCall(receipts, rpc, authorized) : undefined;
+      if (rpc.method === "tools/call") {
+        Object.assign(receipts.at(-1), { path: request.url, authDigest });
+      }
       if (!authorized) {
         response.writeHead(401).end();
         return;
@@ -95,6 +99,7 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
   // resolves publicly, while this release's proxy connects only to the in-Pod receiver.
   const host = "example.com";
   const token = ["fixture-user", "fixture-grant", randomUUID()].join(":");
+  const replacementToken = ["fixture-user", "fixture-grant", randomUUID()].join(":");
   const directory = await mkdtemp(join(tmpdir(), "oce-import-mcp-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const { caPem } = await issueServingCertificate(directory, host);
@@ -128,10 +133,14 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
           env: [
             { name: "PROVIDER_HOST", value: host },
             {
-              name: "BEARER_DIGEST",
-              value: createHash("sha256")
-                .update("Bearer " + token)
-                .digest("hex"),
+              name: "BEARER_DIGESTS",
+              value: JSON.stringify(
+                [token, replacementToken].map((value) =>
+                  createHash("sha256")
+                    .update("Bearer " + value)
+                    .digest("hex"),
+                ),
+              ),
             },
           ],
           volumeMounts: [{ name: "tls", mountPath: "/tls", readOnly: true }],
@@ -149,6 +158,7 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
   return {
     url: `https://${host}/mcp`,
     token,
+    replacementToken,
     upstreamProxy: {
       url: `http://mcp.${namespace}.svc.cluster.local:8080`,
       caPem,
@@ -188,8 +198,8 @@ async function probe(url, environment, nonce, nodeConfigPath) {
   if (!marker?.startsWith("openshell:resolve:env:") || !marker.endsWith("_" + environment)) {
     throw new Error("The selected native MCP account has no issued placeholder in the worker.");
   }
-  async function call(name, id) {
-    const response = await fetch(url, {
+  async function call(name, id, target = url) {
+    const response = await fetch(target, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -217,12 +227,20 @@ async function probe(url, environment, nonce, nodeConfigPath) {
   }
   const allowed = await call("get_allowed", nonce + "-control");
   const denied = await call("get_denied", nonce + "-excluded");
-  if (allowed !== 200 || denied !== 403) {
+  const offRoute = await call("get_allowed", nonce + "-off-route", new URL("/off-route", url));
+  if (allowed !== 200 || denied !== 403 || offRoute !== 403) {
     throw new Error(
-      "Unexpected inspected MCP responses: control=" + allowed + " excluded=" + denied,
+      "Unexpected inspected MCP responses: control=" +
+        allowed +
+        " excluded=" +
+        denied +
+        " off-route=" +
+        offRoute,
     );
   }
-  process.stdout.write(nonce + "_MCP_CONTROL_" + allowed + "_EXCLUDED_" + denied);
+  process.stdout.write(
+    nonce + "_MCP_CONTROL_" + allowed + "_EXCLUDED_" + denied + "_OFF_ROUTE_" + offRoute,
+  );
 }
 
 export function importedMcpProbeScript(url, environment, nonce, nodeConfigPath) {

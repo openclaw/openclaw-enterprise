@@ -30,6 +30,26 @@ A deletion failure may carry a sanitized reason like a setup failure. Hooks cann
 change resource state. The worker retains original-actor authorization and
 records sanitized participant outcomes and the skip source with its lifecycle evidence.
 
+## Remember the cleanup owner
+
+A participant with a deletion hook can supply `cleanupIdentity(context)`.
+Return a stable, nonempty string that identifies the store and placement.
+This lookup must have no side effects. Exclude credentials and settings that
+can rotate in place. For a permanent refusal, return `failure: "permanent"`
+and a sanitized `reason`. OCC retries a failed lookup that throws.
+
+Before participants run, OCC saves a private fingerprint of the registration
+IDs and identities of participants that supply this hook. If an owner is
+missing, its identity changes or Compute loses its claim, cleanup stays pending.
+Retry with the recorded owner and placement. Neither cleanup exception above
+can release a Namespace with an outstanding recorded owner.
+
+For example, an OpenShell Workspace can outlive its last Source. With OpenShell
+TokenService, OCC checks the Gateway store ID during
+[Workspace cleanup](../credential-sources/openshell.md#workspace-cleanup).
+A Sandbox-only Backend can start its Gateway during setup, so OCC records the
+endpoint instead. That check cannot detect a different store at the same endpoint.
+
 ## Interrupted Credential Client registration
 
 A TokenService with external object identities supplies `prepareClientSecret`

@@ -103,7 +103,11 @@ export function providerStartFailure(cause: unknown, label: string, recoveryOnly
   );
 }
 
-export function passwordSignInFailure(cause: unknown, recoveryOnly: boolean): string {
+export function passwordSignInFailure(
+  cause: unknown,
+  recoveryOnly: boolean,
+  restart = false,
+): string {
   const failure = requestFailure(cause);
   const refusal = requestRefusalMessage(failure);
   if (refusal !== undefined) {
@@ -117,6 +121,9 @@ export function passwordSignInFailure(cause: unknown, recoveryOnly: boolean): st
       : "Could not sign in. Check your email and password.";
   }
   if (status === undefined) {
+    if (restart) {
+      return "Could not confirm whether sign-in completed. Start sign-in again in this tab.";
+    }
     return "Could not confirm whether sign-in completed. Reload the page to check your session before trying your password again.";
   }
   return status >= 500
