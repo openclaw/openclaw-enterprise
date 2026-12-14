@@ -133,6 +133,28 @@ export async function runAuthMaintenanceLifecycle(
     },
   );
 
+  await context.test("status lists an application client until it disconnects", async () => {
+    const replica = new pg.Client({ connectionString: databaseUrl });
+    await replica.connect();
+    try {
+      const { rows } = await replica.query<{ pid: unknown }>("SELECT pg_backend_pid() AS pid");
+      const pid = rows[0]?.pid;
+      assert.equal(typeof pid, "number");
+      const connected = await maintain(["status"]);
+      assert.equal(connected.code, 0, connected.stderr);
+      const clients = readRecords(
+        requiredOutput(connected).otherBackends,
+        "Expected connected clients in maintenance status",
+      );
+      assert.ok(clients.some((client) => client.pid === pid && client.user === "occ_app"));
+    } finally {
+      await replica.end();
+    }
+    const disconnected = await maintain(["status"]);
+    assert.equal(disconnected.code, 0, disconnected.stderr);
+    assert.deepEqual(requiredOutput(disconnected).otherBackends, []);
+  });
+
   await context.test("activation refuses while another client is connected", async () => {
     // A connected occ_app client stands in for a running API replica.
     const replica = new pg.Client({ connectionString: databaseUrl });

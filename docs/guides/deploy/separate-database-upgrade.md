@@ -22,6 +22,27 @@ If guarded preflight reports `MIGRATION_HISTORY_UNSUPPORTED`, preserve the
 database and choose an image verified against its current history. A previous
 release may no longer support the database after a migration.
 
+## Check for unfinished writes
+
+If a write timed out or returned HTTP 503 during shutdown, keep writers stopped
+and ask the database operator to confirm the original transaction has ended.
+For example, an Agent creation request can commit after the API exits. A backup
+taken too early can restore with the expected Installation ID and complete
+migration history but omit the queued work.
+
+To identify connected clients, an authorized operator can run the installed
+release’s read-only [`auth:maintain status`](auth-maintenance.md#run-the-command)
+against the original database.
+Keep the output private. Check `installationId` and inspect `otherBackends`
+even when the command exits zero. Investigate unexpected connections. An empty
+list only describes that moment.
+
+Once the transaction settles, [check the original write](upgrade-checklist.md#stop-and-recover-safely).
+If its outcome remains unknown, keep writers stopped and do not retry.
+If a backup missed committed work, take a
+[fresh backup](upgrade-baseline.md#record-the-database) while writes remain
+paused and verify the restore.
+
 ## Apply and verify the prepared migration
 
 After exit **3**, keep the maintenance window active. Use the same profile,
