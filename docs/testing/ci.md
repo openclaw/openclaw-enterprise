@@ -86,6 +86,8 @@ workflows have their own triggers.
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
   You can [select a topic or scenario](#select-qa-advisory-by-feature) on `main`.
+  The [Advisory test map](../../specs/rfcs/20261130-integration-test-strategy/advisory.md)
+  records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
