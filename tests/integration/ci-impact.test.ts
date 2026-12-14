@@ -3314,6 +3314,14 @@ test("a test-only change selects the lanes that list its files", async (t) => {
       ],
       [editTest("tests/integration/postgres-a.test.mjs"), ["postgres"]],
       [
+        ({ put }) =>
+          put(
+            "tests/integration/postgres-a.test.mjs",
+            'import { createSecretKey } from "node:crypto";\ncreateSecretKey(Buffer.alloc(16)).export ();\n',
+          ),
+        ["postgres"],
+      ],
+      [
         withEdit("tests/integration/postgres-b.test.mjs", ({ put }) =>
           put("docs/testing.md", "Notes on tests/integration/postgres-b.test.mjs.\n"),
         ),
@@ -3715,7 +3723,7 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   const firstAgentSmokeRunner = present(
     present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"])["runs-on"],
   );
-  assert.equal(firstAgentSmokeRunner, "blacksmith-8vcpu-ubuntu-2404");
+  assert.equal(firstAgentSmokeRunner, "blacksmith-4vcpu-ubuntu-2404");
   assert.ok(selfHostedLabels.includes(firstAgentSmokeRunner));
   for (const row of table) {
     assert.deepEqual(Object.keys(row), ["lane", "title", "profile", "timeout", "runner"]);

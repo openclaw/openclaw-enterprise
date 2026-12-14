@@ -244,6 +244,8 @@ func TestExternalOpenShellInstallationAuthenticatesWithOidc(t *testing.T) {
 
 	var installation struct {
 		Backend []struct {
+			Type          string            `yaml:"type"`
+			Drivers       map[string]string `yaml:"drivers"`
 			Configuration struct {
 				Auth map[string]any `yaml:"auth"`
 			} `yaml:"configuration"`
@@ -261,7 +263,10 @@ func TestExternalOpenShellInstallationAuthenticatesWithOidc(t *testing.T) {
 	if err := yaml.Unmarshal(data, &installation); err != nil {
 		t.Fatal(err)
 	}
-	if len(installation.Backend) != 1 || !reflect.DeepEqual(installation.Backend[0].Configuration.Auth, map[string]any{
+	if len(installation.Backend) != 2 || installation.Backend[1].Type != "github" || installation.Backend[1].Drivers["repo"] != "repository-credentials" {
+		t.Fatalf("expected GitHub repository access through the authenticated Gateway: %#v", installation.Backend)
+	}
+	if installation.Backend[0].Type != "openshell" || !reflect.DeepEqual(installation.Backend[0].Configuration.Auth, map[string]any{
 		"mode":             "oidcClientCredentials",
 		"tokenUrl":         "https://idp.example.com/realms/openshell/protocol/openid-connect/token",
 		"clientId":         "occ-openshell",

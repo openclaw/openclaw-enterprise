@@ -66,20 +66,22 @@ drivers:
         process:
           runAsUser: "1000"
           runAsGroup: "1000"
-        networkPolicies:
-          - name: source-control
-            binaries:
-              - path: /usr/bin/git
-            endpoints:
-              - host: github.com
-                ports: [443]
-                protocol: tcp
-                tls: skip
+        networkPolicies: []
 ```
 
-Set `policy.filesystem.readWrite` to include `/sandbox`. Explicit filesystem
-policies replace defaults. Include `/opt/devtools` in `policy.filesystem.readOnly`
-for packaged native tools. Deploy a new revision to change launch policy.
+The default OpenShell filesystem policy lets both Codex and OpenClaw read
+and execute files throughout `/opt`. The runtime image keeps Yarn root-owned
+at `/opt/yarn-v<version>` and optional tools under `/opt/devtools`.
+
+**Keep secrets outside `/opt` in custom images and mounts.** The read grant
+adds no write permissions. Managed OpenShell keeps its existing write grant
+for `/opt/oce/managed`, including the Harness home at `/opt/oce/managed/private/home`.
+Workers share the Harness user's access to that directory.
+
+An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
+`readWrite` and the required tool directories in `readOnly`. A symlink on
+`PATH` does not grant access to its target. A retained managed Sandbox has
+a fixed filesystem policy. Changing it requires a new Sandbox.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
 `spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request
@@ -94,6 +96,14 @@ The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
 
 Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
+
+### Public Git reads
+
+New revisions allow [public GitHub reads](../repository-credentials/public-git-reads.md)
+even with `networkPolicies: []`. Remove overlaps before saving or deploying,
+or disable optional rules with [`sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission).
+Before downgrading, retire affected revisions, restore nonempty `networkPolicies`
+and remove `sandboxNetworkPolicyDefaults`.
 
 ### Codex Plugin artifact rules
 

@@ -136,7 +136,7 @@ test(
     timeout: 90_000,
   },
   async (t) => {
-    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0")!;
+    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1")!;
     const {
       issuer,
       mcp: { resource },

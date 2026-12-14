@@ -7,10 +7,11 @@ import type {
   SandboxDriver,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
-import { HARNESS_EXECUTION_MODES } from "@openclaw-enterprise/contracts";
+import { HARNESS_EXECUTION_MODES, PLUGIN_CATALOG_HARNESSES } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
+import { supportsCatalogDiscovery } from "./driver-registry.ts";
 import { ConfigurationHarnessError, DependencyUnavailableError } from "./errors.ts";
 import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
@@ -75,16 +76,33 @@ async function readInstallationCapabilities(
   const nativeWorkers = openclaw.executionModes.includes("dedicated")
     ? nativeWorkerSupport
     : undefined;
-  const catalogs = dependencies.enabledPluginDrivers().map((driver) => ({
-    harnessId: driver.harnessId,
-    pluginPolicies: {
-      driver: { id: driver.id, implementation: driver.implementation },
-      ...driver.policyCapabilities,
-    },
-    ...(driver.discoverCatalog && driver.getCatalogPlugin
-      ? { pluginDiscovery: { credential: driver.discoveryCredential ?? "required" } }
-      : {}),
-  }));
+  // Keep the default Driver first for clients that show a single catalog.
+  const drivers = dependencies.enabledPluginDrivers();
+  const catalogs = PLUGIN_CATALOG_HARNESSES.flatMap((harnessId) =>
+    [...drivers]
+      .sort((a, b) => Number(b.harnessId === harnessId) - Number(a.harnessId === harnessId))
+      .flatMap((driver) => {
+        const support = driver.catalogForHarness?.({ id: harnessId, mode: "dedicated" });
+        if (!support && driver.harnessId !== harnessId) {
+          return [];
+        }
+        return [
+          {
+            harnessId,
+            pluginPolicies: {
+              driver: { id: driver.id, implementation: driver.implementation },
+              ...(support?.policyCapabilities ?? driver.policyCapabilities),
+            },
+            ...(supportsCatalogDiscovery(driver) && {
+              pluginDiscovery: {
+                catalog: driver.catalogKind ?? ("default" as const),
+                credential: driver.discoveryCredential ?? ("required" as const),
+              },
+            }),
+          },
+        ];
+      }),
+  );
   const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {
     ...declared,

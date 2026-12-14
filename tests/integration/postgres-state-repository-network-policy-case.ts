@@ -959,6 +959,10 @@ export async function rejectStaleRepositoryPolicySave(
         );
         return rows[0]!.count;
       };
+      await waitUntil(
+        "prior sandbox policy audit delivery",
+        () => fixture.state.auditDelivery.health().queuedEvents === 0,
+      );
       const beforeAudit = await auditCount();
       const writer = await pool.connect();
       let pending: ReturnType<typeof save> | undefined;
@@ -1213,7 +1217,9 @@ export async function verifyChannelPolicyHandoff(t: TestContext, fixture: Policy
       sourceResolved &&
       !revocation &&
       typeof statement === "string" &&
-      /FROM occ\.namespaces\s+WHERE id = \$1 AND deleted_at IS NULL\s+FOR UPDATE/.test(statement) &&
+      /FROM occ\.namespaces\s+WHERE id = \$1 AND deleted_at IS NULL\s+FOR NO KEY UPDATE/.test(
+        statement,
+      ) &&
       Array.isArray(values) &&
       values[0] === namespace.id &&
       result instanceof Promise

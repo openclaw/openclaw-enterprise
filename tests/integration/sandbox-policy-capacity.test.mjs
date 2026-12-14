@@ -131,6 +131,9 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
   assert.deepEqual(saved.data.additions, additions);
   const read = await fixture.request("GET", path, { timeout: 30_000 });
   assert.deepEqual(read.data.policy.additions, additions);
+  // The public Git default remains available alongside a full ceiling and all 16,384 additions.
+  assert.equal(read.data.ceiling.length, additions.length);
+  assert.equal(read.data.defaults["oce-public-git-reads"].endpoints[0].host, "github.com");
   const excess = [...additions, { ...additions[0], id: "one-too-many" }];
   const invalid = await fixture.request("PUT", path, {
     timeout: 30_000,

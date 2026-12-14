@@ -1,11 +1,15 @@
 import {
   ConfigurationValidationError,
+  parseSandboxNetworkPolicyDefaults,
   requireConfiguration,
   validateSandboxNetworkGrants,
 } from "../packages/contracts/src/index.ts";
+import { asRecord } from "../packages/utils/src/index.ts";
 import {
+  type OpenShellSandboxDriverOptions,
   configurationSchema,
   validateConfiguration,
+  validateOpenShellSandboxNetworkPolicyDefaults,
 } from "../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 
 try {
@@ -13,11 +17,19 @@ try {
   for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
     chunks.push(chunk);
   }
-  const configuration: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const input: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (process.argv[2] === "--ceiling") {
-    validateSandboxNetworkGrants(configuration, "/grants");
+    validateSandboxNetworkGrants(input, "/grants");
   } else {
-    requireConfiguration({ configurationSchema, validateConfiguration }, configuration);
+    const installation = asRecord(input);
+    const options = requireConfiguration<OpenShellSandboxDriverOptions>(
+      { configurationSchema, validateConfiguration },
+      installation?.configuration,
+    );
+    validateOpenShellSandboxNetworkPolicyDefaults(
+      options,
+      parseSandboxNetworkPolicyDefaults(installation?.sandboxNetworkPolicyDefaults),
+    );
   }
 } catch (error) {
   process.stderr.write(

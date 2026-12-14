@@ -54,10 +54,10 @@ design resolves it and the user approves.
    Update affected current references, guides, and navigation. Preserve historical
    specs and user-owned Manual Notes. Do not create a second source of truth.
 5. Use $enterprise-testing to select proportional checks and satisfy repository
-   integration requirements for new functionality. Follow
-   [Add integration tests](#add-integration-tests) when adding coverage. For instruction-only changes,
-   check docs, links, skill resources, and any bundled executable; do not run
-   product runtime suites solely for prose. Never run `npm run precommit`.
+   integration requirements for new functionality. [Name and group every new test](#name-and-group-tests).
+   For integration coverage, also follow [Add integration tests](#add-integration-tests).
+   For instruction-only changes, check docs, links, skill resources and bundled
+   executables. Do not run product tests for prose. Never run `npm run precommit`.
    When changing a default image version, source pin, or bundled runtime version,
    always complete [image version verification](./references/image-version-verification.md)
    before merging. A green ordinary PR check does not replace this workflow.
@@ -76,14 +76,39 @@ design resolves it and the user approves.
    checks run, and remaining verification gaps. Do not equate a structural doc
    check with proof of runtime behavior.
 
+## Name and group tests
+
+1. Choose one owner for each new test from the [scenario catalog](../../../scripts/ci/qa-scenarios.json).
+   Follow the [OCE capability map](../../../specs/rfcs/20261130-integration-test-strategy/capabilities.md#how-to-choose-a-path).
+   Use QA Matrix for a feature such as `agent/chat`. Use End2End for a complete
+   use case across features, such as `first-agent/console`.
+2. Name the scenario `{topic}+/{scenario}`. Use one or more feature segments
+   and one final scenario name. Separate them with `/`. Each segment must match
+   `[a-z0-9]+(?:-[a-z0-9]+)*`. A path cannot name both a topic and a scenario.
+   Use `drivers/sandbox/openshell/git-access` for OpenShell Git behavior.
+   Chat on OpenShell stays `agent/chat`. Keep environment choices separate.
+   Name a client only when the procedure itself is under test.
+3. Extend a scenario when the caller expects the same result. Give each test
+   a descriptive title. Keep unit, denial, retry and cleanup checks with their
+   flow. Add a scenario only for an independent result that a caller can observe.
+   Helpers can serve several scenarios. A supporting check alone cannot prove a flow.
+4. [Register the test](../../../docs/testing/ci.md#register-a-test-under-a-scenario)
+   in its existing lane. Map new titles in `ownership.cases`. Use
+   `ownership.scenario` outside Advisory only for a file with one result.
+   Run both registration checks in the linked guide against the target branch.
+   Assigning a path does not authorize changes to selectors, jobs, triggers or credentials.
+
+Preserve existing shared setup and teardown. Register cleanup on acquisition,
+including during partial setup. Keep mutable state per test and incompatible
+configurations separate. One fixture owner starts shared teardown once after
+all users stop, even on failure. Preserve existing cleanup retries and recovery.
+Report both test and cleanup failures.
+
 ## Add integration tests
 
-Choose a [catalog path](../../../scripts/ci/qa-scenarios.json) such as `agent/chat`.
-[Register the test](../../../docs/testing/ci.md#register-a-test-under-a-scenario)
-in its existing lane. Map new titles in `ownership.cases`. Use
-`ownership.scenario` outside Advisory only for a file with one result.
-Keep use cases with their authorized callers. Run both registration checks
-in the linked guide against the target branch.
+Extend existing coverage first. Register new `*.test.ts` integration files in
+their CI lane. Keep each use case with its authorized caller until it moves.
+Use the QA matrix for new feature integration scenarios.
 
 1. Extend the supported Agent workflow in
    `tests/integration/qa-matrix-real.test.mjs`. Exercise real callers and dependencies,
@@ -92,12 +117,13 @@ in the linked guide against the target branch.
    `tests/helpers/qa-selection.mjs`. Update
    [QA manifest](../../../scripts/ci/test-suites/qa-matrix.json) for new inputs, files, or preparation;
    update [hosted credential setup](../../../scripts/ci/qa-matrix-credentials.mjs) when credentials change.
-3. Record each selector in `ownership.selectors`. Match hosted outcomes to
-   [verification stages](../../../scripts/ci/qa-matrix-stages.ts). Keep opt-in
-   cases opt-in. Reuse the [planner's installation](../../../scripts/ci/qa-advisory.mjs),
-   catalogs and cleanup. Explain required isolation in `ownership.isolationReason`.
-   Preview the selection and verify one shared teardown after all users stop,
-   including after failure. Preserve trusted-PR eligibility and credential scope.
+3. Keep opt-in cases opt-in. Record each selector and its configurations in
+   `ownership.selectors`. Match hosted outcomes to [verification stages](../../../scripts/ci/qa-matrix-stages.ts).
+   Reuse the [planner's installation](../../../scripts/ci/qa-advisory.mjs), catalogs
+   and cleanup. Explain required isolation in `ownership.isolationReason`.
+   [Preview the selection](../../../docs/testing/ci.md#select-qa-advisory-by-feature)
+   and verify shared setup and teardown. Preserve eligibility on `main` and
+   trusted PRs labeled `full-qa`. Scope credentials to the job's environment.
 4. Update the [QA scenarios and advisory coverage](../../../docs/testing/ci.md#qa-matrix).
    Follow the [fixture conventions](../../../docs/testing/fixtures-and-scenarios.md)
    and run the selected scenario with its required prerequisites. Verify passing

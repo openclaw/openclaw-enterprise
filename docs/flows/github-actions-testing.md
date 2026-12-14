@@ -75,8 +75,9 @@ retain full CI. Filenames retain leading UTF-8 BOMs.
 and `specs/rfcs/**/*.png`. Generated API references, other images, executables and
 symlinks require full CI.
 
-Registered test edits may include docs and corresponding manifest entries. Either
-version’s `export` selects full CI because consumers can compute import paths.
+Registered test edits may include docs and corresponding manifest entries. A possible
+export declaration in either version selects full CI because consumers can compute
+import paths. Method calls such as `.export()` remain eligible.
 Otherwise eligible tests run both trees’ owning lanes, plus `checks-baseline-2` for
 TypeScript or `checks-baseline-1` for fixture-only coverage. Other changes, test-only
 main pushes and remaining events require full CI. Unverifiable inputs fail closed.

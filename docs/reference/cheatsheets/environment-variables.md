@@ -119,6 +119,7 @@ the API. It does not use API listener or session-authentication settings. See
 - `OCC_WORKER_DATABASE_TIMEOUT_MS` — Client-side bound on each worker database query; default: `60000` ms; at most `2147483647`.
 - `OCC_WORKER_READINESS_PATH` — Optional absolute path for the readiness marker; packaged probes require it.
 - `OCC_WORKER_LIVENESS_PATH` — Optional absolute path for the run-loop progress marker; the packaged liveness probe checks its age.
+- `OCC_AUDIT_OTLP_ENDPOINT`, `OCC_AUDIT_OTLP_CERT_SHA256`, `OCC_AUDIT_OTLP_TOKEN_FILE`, `OCC_AUDIT_OTLP_CA_FILE` — Worker settings for [Agent audit export](../../guides/topics/audit-export.md). Off by default; not exposed by the stock Helm chart.
 
 ## Local development and Compute
 

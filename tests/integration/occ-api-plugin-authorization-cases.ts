@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -121,6 +122,12 @@ export function registerPluginAuthorizationCase(configuredController: Configured
     selectPluginDriver(controller, new OCCPluginDriver());
     const { auditSink } = controller.fixture;
     assert(auditSink instanceof InMemoryAuditSink);
+    // Let the committed startup events finish before checking malformed requests.
+    assert.ok(controller.fixture.platformState);
+    const committed = await controller.fixture.platformState.transact((view) => view.audit.list());
+    await waitUntil("bootstrap audit delivery", async () =>
+      committed.every(({ id }) => auditSink.events.some((event) => event.id === id)),
+    );
     const auditCount = auditSink.events.length;
     const policy = diffsSelection[diffsPluginId];
 

@@ -823,7 +823,8 @@
       "path": "tests/conformance/module-policy.test.ts",
       "expectedTests": [
         "repository source obeys its dependency policy with exact current exceptions",
-        "repository policy allows a public root and rejects a new HTTP Driver import"
+        "repository policy allows a public root and rejects a new HTTP Driver import",
+        "repository policy keeps Gateway client imports in the controller gateway directory"
       ]
     },
     {
