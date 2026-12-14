@@ -1529,12 +1529,8 @@ export function createPluginFields({
         const loadHint =
           !selected.enabled &&
           !knownEntries.includes(entry) &&
-          (catalog?.checkingCapabilities || catalog?.canLoad)
-            ? element(
-                "span",
-                { className: "hint" },
-                "Load this plugin in the catalog to enable it.",
-              )
+          (catalog?.checkingCapabilities || catalog?.status === "loading")
+            ? element("span", { className: "hint" }, "Loading plugin details…")
             : null;
         setUnavailable(enabled, Boolean(loadHint), loadHint);
         enabled.addEventListener("change", () =>
