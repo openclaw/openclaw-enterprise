@@ -191,9 +191,10 @@ the documented Helm workflow and ordinary install permissions.
 ## Delivery and verification
 
 The candidate at `87ec3bd3d1` on `feat/restricted-pod-admission` connects the
-renderer, Helm, and Compute. Its plan (`specs/plans/20261211-openshift-restricted-v2.md`)
-records the test setup, image digests, and results. The implementation is not
-on this RFC branch or on `main`.
+renderer, Helm, and Compute. The
+[implementation plan](../plans/20261211-openshift-restricted-v2.md) records the
+test setup, image digests, and results. The implementation is not on this RFC
+branch or on `main`.
 
 - **OpenShift:** The initialization Job completed migration and bootstrap,
   and the API and worker became Ready under stock `restricted-v2` without
