@@ -60,12 +60,12 @@ function checkMatrix(tests: Row[], podman: boolean, failures: Set<string>) {
     return;
   }
 
+  const recorded = rows(report.outcomes);
+  const deployment = "preset deployment and supported authentication";
   const cleanup = "ordinary Agent cleanup";
   const gateway = "Source authorization, native Gateway delivery and revision cleanup";
-  // Chat drains both the caller and its peer. The Gateway cases stop their Agent
-  // and verify Secret removal inside the feature stage.
+  // Gateway cases stop their Agent and verify Secret removal inside the feature stage.
   const features = new Map([
-    ["http-chat", ["human and service HTTP turns and isolated conversations", cleanup, cleanup]],
     ["agent-audit", ["authorized Agent reads and linked deployment audit records", cleanup]],
     [
       "console-secrets",
@@ -99,12 +99,36 @@ function checkMatrix(tests: Row[], podman: boolean, failures: Set<string>) {
     expected.push({ cell: cell.installation, stage: "authenticated console login" });
   }
   for (const scenario of selection.scenarios) {
+    if (scenario === "http-chat") {
+      // Link deployment and both cleanups to the actual conversation. Two
+      // passes for the same Agent cannot prove that its peer stopped.
+      const chat = { cell: cell.cell, scenario, path: "agent/chat" };
+      const stage = "human and service HTTP turns and isolated conversations";
+      const ids = recorded.find(
+        (row) => row.scenario === scenario && row.stage === stage,
+      )?.agentIds;
+      if (
+        !Array.isArray(ids) ||
+        ids.length !== 2 ||
+        ids[0] === ids[1] ||
+        ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id))
+      ) {
+        failures.add("HTTP chat did not identify two distinct Agents.");
+        continue;
+      }
+      expected.push(
+        { ...chat, stage: deployment, agentIds: [ids[0]] },
+        { ...chat, stage, agentIds: ids },
+        ...ids.map((id) => ({ ...chat, stage: cleanup, agentIds: [id] })),
+      );
+      continue;
+    }
     const stages = features.get(scenario);
     if (!stages) {
       failures.add("The selected matrix case has no verification stages.");
       continue;
     }
-    for (const stage of ["preset deployment and supported authentication", ...stages]) {
+    for (const stage of [deployment, ...stages]) {
       expected.push({ cell: cell.cell, scenario, stage });
     }
   }
@@ -112,8 +136,11 @@ function checkMatrix(tests: Row[], podman: boolean, failures: Set<string>) {
   // Workers finish in any order. A passing setup or a sibling's stage cannot
   // replace a missing feature stage, even if the parent test passed.
   const keys = (entries: Row[]) =>
-    entries.map(({ cell, scenario, stage }) => JSON.stringify([cell, scenario, stage])).sort();
-  const recorded = rows(report.outcomes);
+    entries
+      .map(({ cell, scenario, path, stage, agentIds }) =>
+        JSON.stringify([cell, scenario, path, stage, agentIds]),
+      )
+      .sort();
   if (
     recorded.some((row) => row.outcome !== "passed") ||
     !isDeepStrictEqual(keys(recorded), keys(expected))

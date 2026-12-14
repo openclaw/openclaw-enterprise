@@ -550,8 +550,15 @@ export function registerAdvisoryCases(repo: string) {
       assert.equal(selected.outputs.paths, paths);
       assert.equal(selected.outputs.podman, "false");
     }
+    const chat = await pathSelection("agent/chat");
     const agent = await pathSelection("agent");
     assert.deepEqual(await pathSelection("agent,agent/chat"), agent);
+    // Both requests run HTTP chat once per cell. Only the wider topic can
+    // claim the provider change that shares a browser with the chat reply.
+    assert.equal(chat.outputs.paths, "agent/chat");
+    assert.ok(agent.outputs.paths?.split(",").includes("agent/switch-model"));
+    assert.deepEqual(chat.podman, agent.podman);
+    assert.deepEqual(chat.qa, agent.qa);
     assert.deepEqual(agent.podman, { lane: ["qa-matrix"] });
     assert.deepEqual(agent.qa, [
       qaRow("compose", "Codex", "http-chat", false),
