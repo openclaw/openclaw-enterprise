@@ -141,12 +141,10 @@ It does not establish CI test coverage or staging installation readiness.
 
 ### Register a test under a scenario
 
-Choose the caller's expected result in the [scenario catalog](../../scripts/ci/qa-scenarios.json).
-Use `agent/chat` for chat on any supported installation. Use
-`drivers/sandbox/openshell/git-access` for Git policy in OpenShell.
-Keep presets, installations and selectors separate from the scenario path.
-Add a path only for a new result. Use lowercase words and digits, hyphens
-within segments and slashes between segments. A topic cannot also be a scenario.
+Find the caller's expected result in the [scenario taxonomy](scenario-taxonomy.md).
+Use the same path across Presets and installations. If the result needs a
+[new scenario](scenario-taxonomy.md#add-or-change-a-scenario), update the taxonomy
+and [`qa-scenarios.json`](../../scripts/ci/qa-scenarios.json) together.
 
 In the [owning lane](../../scripts/ci/test-suites.json), add the test title
 to the file's `ownership.cases`. For example, both checks below use one flow.

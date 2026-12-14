@@ -78,8 +78,8 @@ design resolves it and the user approves.
 
 ## Name and group tests
 
-1. Choose one owner for each new test from the [scenario catalog](../../../scripts/ci/qa-scenarios.json).
-   Follow the [OCE capability map](../../../specs/rfcs/20261130-integration-test-strategy/capabilities.md#how-to-choose-a-path).
+1. Choose one owner for each new test from the [scenario taxonomy](../../../docs/testing/scenario-taxonomy.md).
+   Update it with the [scenario catalog](../../../scripts/ci/qa-scenarios.json) when a path changes.
    Use QA Matrix for a feature such as `agent/chat`. Use End2End for a complete
    use case across features, such as `first-agent/console`.
 2. Name the scenario `{topic}+/{scenario}`. Use one or more feature segments
