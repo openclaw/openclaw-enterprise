@@ -34,8 +34,14 @@ export function createEmbeddedReplacementKubernetesFixture(
   let replacementDeploymentPatched = false;
 
   const key = (kind: string, name: string) => `${kind}:${name}`;
-  const save = (object: FixtureObject) =>
-    objects.set(key(object.kind, object.metadata.name), structuredClone(object));
+  const save = (object: FixtureObject) => {
+    const value = structuredClone(object);
+    if (value.kind === "Deployment" || value.kind === "Service") {
+      value.metadata.uid ??= `${value.metadata.name}-uid`;
+      value.metadata.resourceVersion ??= "1";
+    }
+    objects.set(key(object.kind, object.metadata.name), value);
+  };
   const missing = (name: string) =>
     Object.assign(new Error(`${name} not found`), { statusCode: 404 });
 
@@ -121,6 +127,10 @@ export function createEmbeddedReplacementKubernetesFixture(
       async patchNamespacedService({ body }: WriteRequest) {
         patchObject(body);
       },
+      async createNamespacedService({ body }: WriteRequest) {
+        patchObject(body);
+        return readObject(body.kind, body.metadata.name);
+      },
       async readNamespacedPersistentVolumeClaim({ name }: NamespacedName) {
         return readObject("PersistentVolumeClaim", name);
       },
@@ -129,6 +139,10 @@ export function createEmbeddedReplacementKubernetesFixture(
       },
     },
     apps: {
+      async createNamespacedDeployment({ body }: WriteRequest) {
+        patchObject(body);
+        return readObject(body.kind, body.metadata.name);
+      },
       async readNamespacedDeployment({ name }: NamespacedName) {
         const observed = readObject("Deployment", name);
         // Readiness is an explicit transport observation, never inferred from a successful write.
