@@ -493,13 +493,10 @@ const serverTools = Type.Optional(
 const access = { toolNames: Type.Array(Type.String()), tools: serverTools };
 const mcpBindings = Type.Record(
   Type.String(),
-  Type.Union([
-    Type.Object(
-      { sourceId: Type.String({ pattern: "^cs_" }), ...access },
-      { additionalProperties: false },
-    ),
-    Type.Object({ public: Type.Literal(true), ...access }, { additionalProperties: false }),
-  ]),
+  Type.Object(
+    { sourceId: Type.Union([Type.String({ pattern: "^cs_" }), Type.Null()]), ...access },
+    { additionalProperties: false },
+  ),
   { additionalProperties: false },
 );
 
@@ -558,7 +555,7 @@ export function selectedBindings({ selection }: { selection: PluginDesiredSelect
     bindings[slot] = { default: sourceId };
   }
   for (const [slot, binding] of Object.entries(servers ?? {})) {
-    if ("sourceId" in binding) {
+    if (binding.sourceId !== null) {
       bindings[slot] = { default: binding.sourceId };
     }
   }
@@ -604,7 +601,7 @@ export function resolvePlugin(release: PluginRelease, selection: PluginDesiredSe
       return [];
     }
     const install = mcpInstall(release, server);
-    const sourceId = "sourceId" in binding ? binding.sourceId : undefined;
+    const sourceId = binding.sourceId ?? undefined;
     if (!sourceId && !install.publicAccess) {
       throw new ConfigurationHarnessError(
         "An MCP server that declares a bearer credential requires a Source.",

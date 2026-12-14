@@ -708,7 +708,7 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
   // Switching one sibling to public access must preserve the other's credential routes.
   const mixed = mcpSelection(release.digest, {
     local: servers.local,
-    remote: { public: true, toolNames: ["read"], tools: servers.local.tools },
+    remote: { sourceId: null, toolNames: ["read"], tools: servers.local.tools },
   });
   driver.validatePolicies({ [id]: mixed }, undefined, releases);
   assert.deepEqual(driver.credentials.selectedBindings({ pluginId: id, selection: mixed }), {

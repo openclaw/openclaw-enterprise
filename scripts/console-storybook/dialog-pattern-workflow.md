@@ -63,7 +63,7 @@ simulated data.
    disappears. Choose **Load tools**. After the simulated delay, check that
    **search_docs** and **read_page** are both off. Enable only **search_docs**.
    Choose **Done** and verify that **Plugin selections JSON** contains
-   `"public": true` and only `search_docs`, with no Credential Source. On Agent
+   `"sourceId": null` and only `search_docs`, with no Credential Source. On Agent
    detail, choose **Save plugin selections** and reopen the picker to confirm
    that only **search_docs** is enabled.
    In **Public MCP requires an account**, repeat the public lookup. Check that

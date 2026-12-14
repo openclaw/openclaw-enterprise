@@ -503,7 +503,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
       : [search];
     const servers = {
       ...(useInventory && { inventory: { sourceId: pluginSourceId, toolNames } }),
-      docs: { public: true, toolNames: ["search"] },
+      docs: { sourceId: null, toolNames: ["search"] },
     };
     const pin = release?.plugins({
       enabled: true,
@@ -622,13 +622,13 @@ async function checkImportedSelection(
       releaseSha256: digest,
       servers: {
         [inventory.name]: {
-          ...(publicOnly ? { public: true } : { sourceId: pluginSourceId }),
+          sourceId: publicOnly ? null : pluginSourceId,
           toolNames: tools,
           ...(!publicOnly && { tools: { "inventory.read": { approval: "all_actions" } } }),
         },
         ...(access === "both" && {
           docs: {
-            public: true,
+            sourceId: null,
             toolNames: ["search"],
             tools: { search: { approval: "all_actions" } },
           },

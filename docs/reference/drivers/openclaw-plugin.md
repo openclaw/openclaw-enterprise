@@ -116,7 +116,7 @@ Managed package settings use a separate scope:
 | `driverPolicy.servers.<slot>.toolNames`             | string array | Required    | For each connected MCP server, list exact upstream tool names. Globs are rejected.                                            |
 | `plugins.<id>.driverPolicy`                         | object       | Optional    | Omit to install without an account. Include the current `releaseSha256` when binding a credential or server.                  |
 | `driverPolicy.credentials.account`                  | string       | Optional    | The Source ID for a skill that calls an API directly or through a CLI.                                                        |
-| `driverPolicy.servers.<slot>`                       | object       | Optional    | Each connected MCP server has a `sourceId` or, where supported, `public: true`. Slack uses the `account` slot.                |
+| `driverPolicy.servers.<slot>`                       | object       | Optional    | Each connected MCP server requires `sourceId`. Use null for public access where supported. Slack uses the `account` slot.     |
 | `driverPolicy.servers.<slot>.tools.<name>.approval` | string       | Optional    | On OpenClaw, `all_actions` requests approval on each Gateway call. Use `none` or omit it to skip approval.                    |
 | `pluginApprovers`                                   | array        | Optional    | Agent-wide Slack reviewers for plugin approval prompts; see [Slack approver users](../agent-plugins.md#slack-approver-users). |
 

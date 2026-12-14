@@ -127,7 +127,7 @@ The Gateway registers the read-only skills directory in `skills.load.extraDirs`.
 
 Choose one access method per server. Each has a fixed HTTPS URL. Omit disconnected servers. Without selected tools, the account stays in the draft and the revision omits the server and credential. Skills deploy independently. MCP-only plugins require at least one tool.
 
-- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"public": true, "toolNames": ["search_docs"]}`. A server can still require authentication.
+- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"sourceId": null, "toolNames": ["search_docs"]}`. A server can still require authentication.
 - **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
 
 Public servers use existing network permissions without a credential proxy. To prevent credential leakage, OCC rejects host and port overlaps with credential routes. Model keys grant no MCP access.

@@ -992,7 +992,7 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
             enabled: true,
             driverPolicy: {
               releaseSha256: digest,
-              servers: { [serverName]: { public: true, toolNames: ["read_notes"] } },
+              servers: { [serverName]: { sourceId: null, toolNames: ["read_notes"] } },
             },
           },
         },
@@ -1753,7 +1753,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(publicTools.status, 200, JSON.stringify(publicTools.body));
   assert.deepEqual(publicTools.data.tools, toolNames);
   assert.deepEqual(tools(await detailsFor(pluginId, connection)), toolNames);
-  const publicTool = { public: true, toolNames };
+  const publicTool = { sourceId: null, toolNames };
   const approval = { ...publicTool, tools: { "read.note": { approval: "all_actions" } } };
   const slots = (listing) =>
     listing.data.credentialSlots.filter((slot) => slot.pluginId === pluginId);
@@ -1778,7 +1778,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const deploy = (id) => post(agents + "/" + id + "/deploy", { development: true });
   const openClaw = importedMcp(pluginId, digest, "notes", approval);
   // An empty public slot on the model origin creates no route. An active one below must conflict.
-  openClaw[pluginId].driverPolicy.servers["idle.docs v2"] = { public: true, toolNames: [] };
+  openClaw[pluginId].driverPolicy.servers["idle.docs v2"] = { sourceId: null, toolNames: [] };
   const remoteId = "occ-plugin:remote-only@unversioned";
   for (const [harness, plugins] of [
     ["openclaw", openClaw],
@@ -1802,8 +1802,8 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         "INVALID_REQUEST",
       );
     await reject(publicTool, "private");
-    await reject({ ...publicTool, sourceId: "cs_" + randomUUID() });
-    await reject({ public: true, toolNames: ["*"] });
+    await reject({ toolNames });
+    await reject({ sourceId: null, toolNames: ["*"] });
     const resolve = t.mock.method(
       fixture.controller.selectedDriver("token_service"),
       "resolveCredential",
@@ -1838,7 +1838,6 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       assert.ok(revision.sandboxPolicy.defaults["model-egress"]);
       assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule), false);
       await reject(approval);
-      await reject({ toolNames });
       assert.equal((await update({ [pluginId]: { enabled: false } })).status, 200);
       const disabled = await deploy(agent.id);
       assert.equal(disabled.status, 202);
@@ -1847,7 +1846,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       );
       assert.equal(next.plugins.importedReleases, undefined);
     }
-    const empty = importedMcp(remoteId, remoteDigest, "remote", { public: true, toolNames: [] });
+    const empty = importedMcp(remoteId, remoteDigest, "remote", { sourceId: null, toolNames: [] });
     assert.equal((await update(empty)).status, 200);
     const missingTool = await deploy(agent.id);
     assertApiError(missingTool, 409, "RESOURCE_CONFLICT");
@@ -2029,7 +2028,7 @@ test("an Installation-wide public MCP-only release deploys on standalone API-key
   });
   assert.equal(published.status, 200);
   const plugins = importedMcp("occ-plugin:import-probe@1.0.0", digest, "probe", {
-    public: true,
+    sourceId: null,
     toolNames: ["search_books"],
   });
   const values = createHarnessConfiguration("codex", "gpt-5.1");
