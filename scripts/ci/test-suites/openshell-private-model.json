@@ -15,30 +15,42 @@
     ],
     "selfProvisionedFiles": []
   },
+  "requiredEnv": [
+    "OCC_TEST_KUBERNETES_KUBECONFIG",
+    "OCC_TEST_KUBERNETES_CONTEXT",
+    "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+    "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+    "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+    "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+    "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
+    "OCC_TEST_OPENSHELL_HELM",
+    "OCC_TEST_OPENSHELL_HELM_CHART",
+    "OCC_TEST_GATEWAY_CA_CERT_PATH",
+    "OCC_TEST_GATEWAY_CA_KEY_PATH"
+  ],
+  "fileConcurrency": 2,
+  "parallelFiles": [
+    "tests/integration/openshell-private-model-codex-real.test.ts",
+    "tests/integration/openshell-private-model-openclaw-real.test.ts"
+  ],
   "files": [
     {
-      "path": "tests/integration/openshell-private-model-real.test.ts",
+      "path": "tests/integration/openshell-private-model-codex-real.test.ts",
       "needsBrowser": false,
-      "expectedTests": [
-        "OpenShell reaches a private model and verifies its tool result through a Dedicated Harness"
-      ],
-      "requiredEnv": [
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_GATEWAY_CA_CERT_PATH",
-        "OCC_TEST_GATEWAY_CA_KEY_PATH"
-      ],
-      "optionalEnv": ["OCC_TEST_OPENSHELL_HARNESS"],
+      "expectedTests": ["OpenShell codex reaches a private model by IP and Service DNS"],
       "ownership": {
         "cases": {
-          "OpenShell reaches a private model and verifies its tool result through a Dedicated Harness": "drivers/sandbox/openshell/enforce-policy"
+          "OpenShell codex reaches a private model by IP and Service DNS": "drivers/sandbox/openshell/enforce-policy"
+        }
+      }
+    },
+    {
+      "path": "tests/integration/openshell-private-model-openclaw-real.test.ts",
+      "needsBrowser": false,
+      "expectedTests": ["OpenShell openclaw reaches a private model by IP and Service DNS"],
+      "ownership": {
+        "cases": {
+          "OpenShell openclaw reaches a private model by IP and Service DNS": "drivers/sandbox/openshell/enforce-policy"
         }
       }
     }

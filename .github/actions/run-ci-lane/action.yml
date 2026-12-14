@@ -70,7 +70,7 @@ runs:
       env:
         JOB_TIMEOUT_MINUTES: ${{ inputs.job-timeout-minutes }}
         QA_TIMING: ${{ inputs.lane == 'qa-matrix' }}
-        OPENSHELL_TIMING: ${{ (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers') }}
+        OPENSHELL_TIMING: ${{ (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') }}
         STARTUP_TIMING: >-
           ${{ inputs.lane == 'images-runtime-startup' && github.repository == 'openclaw/openclaw-enterprise' &&
               github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -364,7 +364,7 @@ runs:
         merge-multiple: true
     - name: Mark OpenShell preparation start
       id: openshell-prepare-start
-      if: (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
+      if: (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/openshell-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -399,7 +399,7 @@ runs:
         node scripts/ci/prepare.ts --lane "${{ inputs.lane }}" --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --github-env "$GITHUB_ENV" "${selection[@]}"
     - name: Mark OpenShell preparation end
       id: openshell-prepare-end
-      if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers') && steps.openshell-prepare-start.outputs.uptime != ''
+      if: always() && (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') && steps.openshell-prepare-start.outputs.uptime != ''
       continue-on-error: true
       shell: bash
       run: node scripts/ci/openshell-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -429,7 +429,7 @@ runs:
       run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
     - name: Mark OpenShell run start
       id: openshell-run-start
-      if: (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
+      if: (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/openshell-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -493,7 +493,7 @@ runs:
       run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
     - name: Mark OpenShell cleanup start
       id: openshell-cleanup-start
-      if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
+      if: always() && (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/openshell-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -521,7 +521,7 @@ runs:
       run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
     - name: Mark OpenShell cleanup end
       id: openshell-cleanup-end
-      if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
+      if: always() && (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/openshell-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -637,7 +637,7 @@ runs:
       run: node scripts/ci/qa-phase-timing.ts summarize 2>/dev/null
     - name: Summarize OpenShell phase timing
       id: openshell-phase-timing
-      if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
+      if: always() && (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration')
       continue-on-error: true
       shell: bash
       env:

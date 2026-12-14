@@ -75,10 +75,11 @@ for requirement/grant comparisons, fallback-source observations and proof limits
 
 ## Private inference
 
-The [private model test](../../tests/integration/openshell-private-model-real.test.ts)
-runs a Dedicated Harness against a controlled HTTPS Responses server. Use the
+Run [Dedicated Codex and OpenClaw](../../scripts/ci/test-suites/openshell-private-model.json)
+in parallel against controlled HTTPS Responses servers. Each test has its
+own database and namespaces in the same disposable cluster. Use the
 [OpenShell test prerequisites](openshell.md#openshell) with a local controller
-build. This lane creates a synthetic key and needs no provider account.
+build. Each test creates a synthetic key and needs no provider account.
 
 ```sh
 (
@@ -86,18 +87,16 @@ build. This lane creates a synthetic key and needs no provider account.
   run=$(mktemp -d)
   trap 'node scripts/ci/cleanup.ts --state "$run/state.json"' EXIT
   node scripts/ci/prepare.ts --lane openshell-private-model --state "$run/state.json"
-  for harness in codex openclaw; do
-    OCC_TEST_OPENSHELL_HARNESS="$harness" node scripts/ci/run-tests.ts run openshell-private-model \
-      --file tests/integration/openshell-private-model-real.test.ts \
-      --state "$run/state.json" --results "$run/$harness.json"
-  done
+  node scripts/ci/run-tests.ts run openshell-private-model \
+    --state "$run/state.json" --results "$run/results.json"
 )
 ```
 
 The server checks the injected key and a tool result over the Service’s
-private IPv4 address and DNS name on port 8443. The test verifies that a
-closed port and a certificate name mismatch each prevent startup. It does
-not check model quality or enforce TLS for arbitrary Sandbox clients.
+private IPv4 address and DNS name on port 8443. Between those turns, a closed
+port blocks Codex startup and a certificate name mismatch blocks OpenClaw
+startup. Both must recover with the valid Service name. These tests do not
+check model quality or enforce TLS for arbitrary Sandbox clients.
 
 ## Outages
 

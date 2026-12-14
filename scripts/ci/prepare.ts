@@ -1967,6 +1967,8 @@ async function prepareLane({
       break;
     }
     case "openshell-private-model":
+    case "openshell-private-model-codex":
+    case "openshell-private-model-openclaw":
     case "openshell-installers":
     case "openshell-policy":
     case "openshell": {
@@ -2041,7 +2043,7 @@ async function prepareLane({
         source: agentSandbox.sourceImage!,
         reference: agentSandbox.reference!,
       });
-      if (name === "openshell-private-model") {
+      if (name.startsWith("openshell-private-model")) {
         break;
       }
       // The OAuth2 refresh proof's Keycloak: pulled here with pullImage's retry and
