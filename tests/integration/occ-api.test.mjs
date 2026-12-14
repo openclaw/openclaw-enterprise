@@ -2483,9 +2483,25 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     },
   });
   assert.equal(disabled.status, 200, JSON.stringify(disabled.body));
+  // A skill without any account still needs the exact release the owner selected.
+  const agentPath = `${nsPath}/agents/${agent.data.id}`;
+  for (const pin of [{}, { releaseSha256: "0".repeat(64) }]) {
+    const refused = await controller.request("PATCH", agentPath, {
+      body: {
+        configurationId: agent.data.configurationId,
+        plugins: { [pluginId]: { enabled: true, ...pin } },
+      },
+    });
+    assertApiError(refused, 400, "INVALID_REQUEST");
+    assert.match(refused.body.error.message, /changed or is missing its digest/);
+    assert.deepEqual(
+      (await controller.request("GET", agentPath)).data.plugins,
+      disabled.data.plugins,
+    );
+  }
   assert.equal(
     (
-      await controller.request("PATCH", nsPath + "/agents/" + agent.data.id, {
+      await controller.request("PATCH", agentPath, {
         body: { configurationId: agent.data.configurationId, plugins },
       })
     ).status,

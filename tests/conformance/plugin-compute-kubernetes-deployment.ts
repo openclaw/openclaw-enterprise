@@ -145,7 +145,7 @@ export function registerKubernetesDeployment(): void {
       harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
       plugins: {
         driver: openClawPluginState().driver,
-        plugins: { [id]: { enabled: true } },
+        plugins: { [id]: { enabled: true, releaseSha256: release.digest } },
         importedReleases: { [id]: pluginReleaseSummary(release) },
       },
     });
@@ -281,7 +281,7 @@ export function registerKubernetesDeployment(): void {
       harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
       plugins: {
         driver: openClawPluginState().driver,
-        plugins: { [id]: { enabled: true } },
+        plugins: { [id]: { enabled: true, releaseSha256: release.digest } },
         importedReleases: {
           [id]: pluginReleaseSummary(release),
         },

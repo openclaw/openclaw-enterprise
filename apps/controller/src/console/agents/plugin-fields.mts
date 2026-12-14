@@ -1529,6 +1529,14 @@ export function createPluginFields({
           checked: selected.enabled,
           "aria-label": `Enable ${entry.name}`,
         });
+        // Configured can show a saved ID before the catalog supplies its release pin.
+        const needsRelease =
+          !selected.enabled &&
+          !entry.releaseSha256 &&
+          (catalog?.checkingCapabilities ||
+            capabilities?.catalog === "combined" ||
+            capabilities?.catalog === "namespace");
+        enabled.dataset.policyUnsupported = String(needsRelease);
         enabled.addEventListener("change", () =>
           updateSelection(entry.id, (selection) => {
             selection.enabled = enabled.checked;
@@ -1548,6 +1556,13 @@ export function createPluginFields({
             "div",
             { className: "plugin-controls" },
             element("label", { className: "plugin-toggle" }, enabled, "Enable plugin"),
+            needsRelease
+              ? element(
+                  "span",
+                  { className: "hint" },
+                  "Load this plugin in the catalog to enable it.",
+                )
+              : null,
             element(
               "button",
               {

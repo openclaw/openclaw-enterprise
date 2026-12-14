@@ -698,7 +698,19 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await enabled.uncheck();
   await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
+  // A saved ID can be disabled immediately. Enabling it needs the current release digest.
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: id, exact: true }).click();
+  assert.equal(await enabled.isDisabled(), true);
   catalog.release();
+  const loaded = dialog.getByLabel("Enable Google Workspace", { exact: true });
+  await loaded.check();
+  await save(true);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  await loaded.uncheck();
+  await save(false);
 
   // The Installation plugin is shared, but usage excludes the disabled selection and
   // Agents outside the selected Namespace.

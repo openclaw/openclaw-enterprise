@@ -143,7 +143,7 @@ all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
 For API clients, copy the plugin ID from the catalog and use the server name from the manifest. Replace the example digest, Source ID and tool names with the actual
-values. A release with only skills needs only `enabled: true`.
+values. For skills alone, set `enabled: true` and `releaseSha256`. Omit `driverPolicy`.
 
 ```json
 {
