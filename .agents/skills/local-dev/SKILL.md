@@ -93,9 +93,8 @@ design resolves it and the user approves.
    Helpers can serve several scenarios. A supporting check alone cannot prove a flow.
 4. Record the path with the test file, selector and configurations in the owning
    registration. Until it accepts paths, include that mapping in the PR evidence.
-   For example, the [proposed path](../../../specs/rfcs/20261130-integration-test-strategy/index.md#contract)
-   `agent/chat` maps to `http-chat` on Compose with Codex. Assigning a path
-   does not authorize changes to selectors, jobs, triggers or credentials.
+   For example, `agent/chat` maps to `http-chat` on Compose with Codex.
+   Assigning a path does not authorize changes to selectors, jobs, triggers or credentials.
 
 Preserve existing shared setup and teardown. Register cleanup on acquisition,
 including during partial setup. Keep mutable state per test and incompatible
@@ -116,11 +115,12 @@ Use the QA matrix for new feature integration scenarios.
    `tests/helpers/qa-selection.mjs`. Update
    [QA manifest](../../../scripts/ci/test-suites/qa-matrix.json) for new inputs, files, or preparation;
    update [hosted credential setup](../../../scripts/ci/qa-matrix-credentials.mjs) when credentials change.
-3. Keep opt-in cases opt-in. For new selectors in hosted QA, update
-   `.github/workflows/qa-advisory.yml`. Add the selector to `OCC_TEST_QA_SCENARIOS`
-   in the existing job for its preset and installation. Add a separate job
-   only for required isolation. Preserve eligibility on `main` and trusted
-   PRs labeled `full-qa`. Scope credentials to the job's environment.
+3. Keep opt-in cases opt-in. For a new hosted selector, record its owner and
+   configurations in `ownership.selectors` in the QA manifest. Reuse the job for
+   its preset and installation in the [Advisory planner](../../../scripts/ci/qa-advisory.mjs).
+   Add a job only for required isolation. [Preview the selection](../../../docs/testing/ci.md#select-qa-advisory-by-feature)
+   and check shared setup and teardown. Preserve eligibility on `main` and
+   trusted PRs labeled `full-qa`. Scope credentials to the job's environment.
 4. Update the [QA scenarios and advisory coverage](../../../docs/testing/ci.md#qa-matrix).
    Follow the [fixture conventions](../../../docs/testing/fixtures-and-scenarios.md)
    and run the selected scenario with its required prerequisites. Verify passing
