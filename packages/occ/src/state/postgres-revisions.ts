@@ -549,7 +549,7 @@ export function postgresRevisions(
         ...(found.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),
       });
     },
-    createRevision: async (input, firstDeploymentDigest, selectedPluginBindings) => {
+    createRevision: async (input, firstDeploymentDigest, selected, revisionSelections) => {
       const revision = immutableCopy(input);
       await requireInitialized();
       try {
@@ -661,7 +661,7 @@ export function postgresRevisions(
         revision.gatewayManagedMode !== owner.gatewayManagedMode ||
         !isDeepStrictEqual(revision.networkProxy, owner.networkProxy) ||
         !harnessAuthMatches(owner.harnessAuth, revision.harnessAuth) ||
-        !credentialSourcesMatch(owner, revision, selectedPluginBindings)
+        !credentialSourcesMatch(owner, revision, selected, revisionSelections)
       ) {
         throw new ScopeViolationError("The AgentRevision belongs to an unavailable Agent.");
       }

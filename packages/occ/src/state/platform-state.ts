@@ -120,6 +120,7 @@ import type {
   Identity,
   Installation,
   PluginDesiredState,
+  PluginDriver,
   PluginDriverIdentity,
   PluginApprovers,
   Preset,
@@ -484,6 +485,7 @@ export function credentialSourcesMatch(
   owner: Readonly<Agent>,
   revision: Readonly<AgentRevision>,
   selected: readonly SelectedPluginBinding[] = [],
+  revisionSelections?: PluginDriver["revisionSelections"],
 ): boolean {
   const explicit = (owner.credentialSources ?? []).map(({ sourceId }) => sourceId);
   const frozen = (revision.credentialSources ?? []).map(({ sourceId }) => sourceId);
@@ -521,12 +523,15 @@ export function credentialSourcesMatch(
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );
-  if (
-    (selected.length > 0 || bindings.length > 0) &&
-    (!isDeepStrictEqual(revision.plugins?.plugins, owner.plugins) ||
-      !isDeepStrictEqual(revision.plugins?.driver, owner.pluginDriver))
-  ) {
-    return false;
+  if (selected.length > 0 || bindings.length > 0) {
+    if (!owner.plugins || !isDeepStrictEqual(revision.plugins?.driver, owner.pluginDriver)) {
+      return false;
+    }
+    // The locked draft may include accounts kept only for discovery.
+    const expected = revisionSelections?.(owner.plugins) ?? owner.plugins;
+    if (!isDeepStrictEqual(revision.plugins?.plugins, expected)) {
+      return false;
+    }
   }
   const expectedBindings = new Map<string, string>();
   const expectedSources = new Set(explicit);
@@ -4159,7 +4164,7 @@ function repositories(
         ...(older.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),
       });
     },
-    createRevision: async (input, firstDeploymentDigest, selectedPluginBindings) => {
+    createRevision: async (input, firstDeploymentDigest, selected, revisionSelections) => {
       const revision = immutableCopy(input);
       const admission = revision.compute?.networkProxyAdmission;
       if (
@@ -4178,7 +4183,7 @@ function repositories(
         revision.gatewayManagedMode !== owner.gatewayManagedMode ||
         !isDeepStrictEqual(revision.networkProxy, owner.networkProxy) ||
         !harnessAuthMatches(owner.harnessAuth, revision.harnessAuth) ||
-        !credentialSourcesMatch(owner, revision, selectedPluginBindings)
+        !credentialSourcesMatch(owner, revision, selected, revisionSelections)
       ) {
         throw new ScopeViolationError("The AgentRevision belongs to an unavailable Agent.");
       }
