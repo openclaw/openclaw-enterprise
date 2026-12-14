@@ -1,0 +1,16 @@
+{
+  "env": {
+    "OCC_TEST_SANDBOX_ACTIONS_REAL": "1"
+  },
+  "requiredEnv": ["OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE"],
+  "prepare": {},
+  "files": [
+    {
+      "path": "tests/integration/sandbox-github-actions-real.test.ts",
+      "expectedTests": [
+        "OpenShell Agent downloads GitHub Actions logs and artifacts",
+        "Strands Box Agent downloads GitHub Actions logs and artifacts"
+      ]
+    }
+  ]
+}

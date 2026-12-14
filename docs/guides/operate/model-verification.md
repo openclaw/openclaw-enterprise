@@ -7,9 +7,53 @@ over a Kubernetes port-forward bound to your machine's loopback address. For
 an interactive check with the same loopback password, use the
 [OpenClaw TUI](../deploy/production-tui.md).
 
+## The startup model check failed
+
+`RUNTIME_MODEL_PROBE_FAILED` means the runtime could not complete its model check.
+It does not establish whether the credential works. Use the **failed** revision ID,
+even if an earlier version is still serving.
+
+```bash
+occ --namespace NAMESPACE_ID agent deployment-status AGENT_ID REVISION_ID
+```
+
+A timeout can leave an earlier failure in `failed-deployment.json`. To check
+the file offline, use the same Kubernetes quickstart shell and replace
+`REVISION_ID` with the ID from the deployment message or Console URL.
+`deploy_and_wait` also saves that ID in `$RUN_DIR/requested-revision`.
+`wait_deployment` alone leaves that file unchanged.
+
+```bash
+if ! jq -es --arg ns "${namespace:?}" --arg agent "${agent:?}" --arg revision 'REVISION_ID' '
+  select(length == 1) | .[0].data
+  | select(.namespaceId == $ns and .agentId == $agent and .deploymentId == $revision)
+  | select(.status == "failed" and .error.code == "RUNTIME_MODEL_PROBE_FAILED")
+  | .error | {code, cause: (.data.runtimeFailure.cause | {kind, detail})}
+' "${RUN_DIR:?}/failed-deployment.json"; then
+  echo 'No matching saved model failure. Run the deployment-status command above.' >&2
+fi
+```
+
+| Saved cause                                         | What to check                                                                                                                                                                                                                  |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `model_not_found` or `no_model`                     | Check the [model ID](../topics/agent-troubleshoot.md#the-configured-model-is-unavailable) and the account’s access to it.                                                                                                      |
+| `rate_limit` or `billing`                           | Check quota, rate limits and billing with the provider.                                                                                                                                                                        |
+| `format`, `turn-failed` or `error-event`            | Compare the failed revision’s [provider and protocol](../../reference/drivers/kubernetes-compute/model-provider.md) with the endpoint. Check TLS and egress from the runtime. These codes alone cannot identify an HTTP error. |
+| `PROCESS_EXIT`, `INVALID_OUTPUT` or `WRAPPER_ERROR` | Ask an operator to inspect the runtime image and startup logs for that revision. The provider may never have received a request.                                                                                               |
+
+The suffix `-attempt2` identifies a failed retry. If the
+[recorded cause](../../reference/agents/deployment.md#model-check-failure-cause)
+is missing or inconclusive, check the failed revision’s model probe event for a
+provider status or error code. Keep full logs and the deployment file private.
+
 ## Choose a model for dedicated Codex
 
-Use the same credential that the Agent will use. If you use an existing credential source and only have its registered name, ask its owner for a Codex model ID that works with it.
+**Custom gateway** — Get a Responses-compatible model ID from the gateway
+administrator or its approved catalog. Skip the public discovery commands
+below. They send credentials directly from your shell, outside the Agent’s
+Credential Proxy and its destination checks.
+
+For public services, use each command only with a credential issued for its destination. If you use an existing credential source and only have its registered name, ask its owner for a Codex model ID that works with it.
 
 **ChatGPT service account token.** From the operator’s Bash shell, use the private token file to look up its workspace account, then list the model IDs in that account’s Codex catalog. Set `credential_file` to the token file you selected in the quickstart.
 
@@ -58,6 +102,19 @@ Choose a text model that supports Codex. The API-key catalog can also include mo
 Run the checks needed for your task. A model response does not establish tool,
 plugin, repository, sandbox, or workspace-file behavior; verify those operations
 separately. The console reports persisted deployment state, not live gateway health.
+
+## Qualify a custom Codex provider
+
+Before relying on a custom Responses endpoint for an installation or upgrade, use the deployed Codex Agent and its actual configured endpoint, model, credential, and runtime version:
+
+1. Open a saved chat with the Agent, for example through the [OpenClaw TUI](../deploy/production-tui.md).
+2. Ask the Agent to complete a harmless task that requires a real local tool, such as reading a trial-owned workspace file. Confirm the tool ran and the Agent returned the result.
+3. Send a second message in the same chat and confirm that the Agent can use the earlier result. Save the chat before upgrading. If you use the TUI, save its `TUI_SESSION` value.
+4. After cutover, reopen the same chat and repeat the tool check. If you use the TUI, select the replacement Agent revision's Gateway and pass the saved value to `--session` in place of the newly generated session key. Confirm the Agent can still use the result from before the upgrade.
+
+The startup model probe asks for a text-only reply and fails if Codex uses a tool. The request can still advertise tools. A direct Responses request with a `function` tool checks only that tool type.
+
+If the first chat fails with HTTP 400 after a successful deployment, inspect the provider error without recording credentials or chat content. A provider error that rejects tool type `custom` identifies a request-schema mismatch. In that case, select an endpoint and model that accept the installed runtime's tool types, then repeat the saved-chat check.
 
 ## Prepare the Agent
 

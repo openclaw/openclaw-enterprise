@@ -11,7 +11,7 @@ import { checkBrokerCapability } from "../../scripts/upgrade-repository-image-pr
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const execute = promisify(execFile);
 const script = fileURLToPath(new URL("../../scripts/upgrade-node-platform.py", import.meta.url));
@@ -560,4 +560,49 @@ test("deployed identity requires the qualified images on a ready, owned worker P
   }
   await refuses(unknownComponent, { component: hostile });
   await refuses(() => {}, { release: "other" });
+});
+
+test("completion distinguishes rollout changes from Deployment status updates", async (t) => {
+  const root = await temporaryDirectory(t, "occ-final-deployments-");
+  const deployment = (component: string, uid: string, generation: number) => ({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: {
+      namespace: "system",
+      name: `openclaw-enterprise-${component}`,
+      labels: {
+        "app.kubernetes.io/instance": "oce",
+        "app.kubernetes.io/component": component,
+      },
+      uid,
+      generation,
+      resourceVersion: "10",
+    },
+    spec: { replicas: 1 },
+    status: {
+      observedGeneration: generation,
+      replicas: 1,
+      updatedReplicas: 1,
+      availableReplicas: 1,
+    },
+  });
+  const api = deployment("api", "api-uid", 3);
+  const worker = deployment("worker", "worker-uid", 4);
+  await writeFile(join(root, "after-api-deployment.json"), JSON.stringify(api));
+  await writeFile(join(root, "after-worker-deployment.json"), JSON.stringify(worker));
+
+  // Each final Deployment reports a complete rollout. Only the first one still
+  // identifies the API whose image and configuration the upgrade checked.
+  const verify = async (uid: string, generation: number) => {
+    const current = deployment("api", uid, generation);
+    current.metadata.resourceVersion = "11";
+    await writeFile(
+      join(root, "after-workloads.json"),
+      JSON.stringify({ items: [worker, current] }),
+    );
+    return execute("python3", [deployedScript, "completion", root, "system", "oce"]);
+  };
+  await verify("api-uid", 3);
+  await assert.rejects(verify("replacement-uid", 3), /openclaw-enterprise-api/u);
+  await assert.rejects(verify("api-uid", 4), /openclaw-enterprise-api/u);
 });

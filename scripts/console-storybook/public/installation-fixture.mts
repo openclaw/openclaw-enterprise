@@ -13,20 +13,23 @@ type DriverConfigurationsScenario = {
 };
 
 type InstallationScenario = {
+  group?: string;
   nativeAdminSetup?: boolean;
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
   openclawExecutionModes?: NonNullable<InstallationCapabilities["openclaw"]>["executionModes"];
+  embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
-  credentialSourceTypes?: NonNullable<InstallationCapabilities["credentialSources"]>["types"];
+  deviceAuthorization?: true;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
+  modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
     InstallationCapabilities["pluginCatalogs"]
   >[number]["pluginPolicies"] & {
     credentialSlots?: readonly AgentPluginCredentialSlot[];
   };
-  pluginDiscoveryCredential?: "required" | "none";
 };
 
 export function installationDriverConfigurations(scenario: DriverConfigurationsScenario): {
@@ -115,33 +118,6 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ] satisfies DriverConfigurationDescriptor[])
         : []),
       {
-        capability: "credential_gateway",
-        driverId: "credential-gateway-openshell",
-        implementation: "openshell",
-        scope: "installation",
-        key: "startup",
-        binding: "installation-startup",
-        configurationSchema: {
-          type: "object",
-          ...(scenario.installationValuesUnavailable ? { writeOnly: true } : {}),
-          required: ["binaries"],
-          additionalProperties: false,
-          properties: {
-            binaries: { type: "array", items: { type: "string" }, minItems: 1 },
-            toolBinaries: { type: "array", items: { type: "string" }, minItems: 1 },
-          },
-        },
-        ...(scenario.installationValuesUnavailable
-          ? {}
-          : {
-              startupConfiguration: {
-                binaries: ["/usr/bin/git", "/usr/bin/curl"],
-                toolBinaries: ["/usr/bin/python3"],
-              },
-            }),
-        actions: {},
-      },
-      {
         capability: "sandbox",
         driverId: "sandbox-openshell",
         implementation: "openshell",
@@ -156,8 +132,20 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
             gateway: {
               type: "object",
               properties: {
-                workspaceMode: { type: "string" },
-                operatorWorkspaceResources: { type: "array", writeOnly: true },
+                managedPluginMiddleware: { type: "string", pattern: "^https://" },
+              },
+            },
+            kubernetes: {
+              type: "object",
+              properties: {
+                sandboxDataMount: {
+                  type: "object",
+                  properties: {
+                    mountPath: { type: "string" },
+                    subPath: { type: "string" },
+                    readOnly: { type: "boolean" },
+                  },
+                },
               },
             },
           },
@@ -166,12 +154,31 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ? {}
           : {
               startupConfiguration: {
-                gateway: {
-                  workspaceMode: "operator",
-                  operatorWorkspaceResources: "[redacted]",
+                gateway: {},
+                kubernetes: {
+                  sandboxDataMount: {
+                    mountPath: "/sandbox/oce/workspace",
+                    subPath: "workspace",
+                    readOnly: false,
+                  },
                 },
               },
             }),
+        actions: {},
+      },
+      {
+        capability: "credential_proxy",
+        driverId: "openshell-proxy",
+        implementation: "openshell",
+        scope: "installation",
+        key: "startup",
+        binding: "installation-startup",
+        configurationSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {},
+        },
+        startupConfiguration: {},
         actions: {},
       },
       {
@@ -194,17 +201,58 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-function installationPluginPolicies({
-  credentialSlots,
-  ...policies
-}: NonNullable<InstallationScenario["pluginCapabilities"]>) {
-  return policies;
+export function installationPluginCatalogs({
+  pluginCapabilities,
+}: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
+  if (!pluginCapabilities) {
+    return [];
+  }
+  const { credentialSlots, ...pluginPolicies } = pluginCapabilities;
+  if (pluginPolicies.driver.implementation === "occ/openclaw-plugin") {
+    const noOverrides = { enabled: false, approval: [], reviewer: [] };
+    return [
+      {
+        harnessId: "openclaw",
+        pluginPolicies,
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+      {
+        harnessId: "codex",
+        pluginPolicies: {
+          driver: pluginPolicies.driver,
+          driverPolicySchema: pluginPolicies.driverPolicySchema,
+          approvers: { agent: true, plugin: false, tools: false },
+          toolDefaults: noOverrides,
+          tools: noOverrides,
+          managedMcp: { approval: [] },
+        },
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+    ];
+  }
+  return [
+    {
+      harnessId: "codex",
+      pluginPolicies,
+      pluginDiscovery: { credential: "required", catalog: "default" },
+    },
+  ];
 }
 
 export function installationFixture(
   scenario: InstallationScenario,
   createdAt: Installation["createdAt"],
 ): Installation {
+  const {
+    dedicatedModelDelivery = scenario.group === "Pages/Create Agent" ||
+    scenario.group === "Components/Credentials" ||
+    scenario.group === "Pages/Agent detail"
+      ? "proxy"
+      : undefined,
+  } = scenario;
+  const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
+    scenario.modelCredentialSourcePresets ??
+    (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);
   return {
     id: "ins_00000000-0000-4000-8000-000000000001",
     name: "Demo installation",
@@ -222,29 +270,17 @@ export function installationFixture(
         : {
             openclaw: {
               executionModes: scenario.openclawExecutionModes,
+              ...(scenario.embeddedModelSources ? { embeddedModelSources: true } : {}),
               ...(scenario.openclawSettingRefusal
                 ? { settingRefusals: { dedicated: scenario.openclawSettingRefusal } }
                 : {}),
               ...(scenario.sandboxDriverUnavailable ? { sandboxDriverUnavailable: true } : {}),
             },
           }),
-      ...(scenario.credentialSourceTypes !== undefined
-        ? { credentialSources: { types: scenario.credentialSourceTypes } }
-        : {}),
-      pluginCatalogs:
-        scenario.pluginCatalogs ??
-        (scenario.pluginCapabilities
-          ? [
-              {
-                harnessId:
-                  scenario.pluginCapabilities.driver.implementation === "occ/openclaw-plugin"
-                    ? "openclaw"
-                    : "codex",
-                pluginPolicies: installationPluginPolicies(scenario.pluginCapabilities),
-                pluginDiscovery: { credential: scenario.pluginDiscoveryCredential ?? "required" },
-              },
-            ]
-          : []),
+      ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
+      ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
+      ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
+      pluginCatalogs: scenario.pluginCatalogs ?? installationPluginCatalogs(scenario),
     },
   };
 }

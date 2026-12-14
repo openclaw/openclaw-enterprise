@@ -385,6 +385,23 @@ enabled = false
       { ...current, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforeApprovalPolicy },
       { ...current, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforePluginDefaults },
     ]);
+    // A stored disabled-only revision has the original selected-plugin feature switches.
+    // A new deployment writes all three switches off before native startup.
+    const disabled = required(
+      pluginRuntimeSpecForRevision(
+        revision({ plugins: codexLinearPluginState({ enabled: false }) }),
+      ),
+    );
+    const disabledCurrent = pluginRuntimeConfigMapData(disabled);
+    assert.match(required(disabledCurrent[PLUGIN_RUNTIME_CODEX_CONFIG]), /remote_plugin = false/);
+    assert.deepEqual(pluginRuntimeEarlierConfigMapData(disabled), [
+      {
+        ...disabledCurrent,
+        [PLUGIN_RUNTIME_CODEX_CONFIG]: required(current[PLUGIN_RUNTIME_CODEX_CONFIG]),
+      },
+      { ...disabledCurrent, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforeApprovalPolicy },
+      { ...disabledCurrent, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforePluginDefaults },
+    ]);
     // OpenClaw plugin runtimes never had a Codex config, so nothing earlier is accepted.
     const openClaw = revision({
       harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },

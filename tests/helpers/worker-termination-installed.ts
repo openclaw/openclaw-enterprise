@@ -3,9 +3,11 @@ import { execFile, spawn } from "node:child_process";
 import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { availablePort } from "./available-port.ts";
+import { kubectlForwardPortParser } from "./kubectl-forward-port.ts";
 import {
   decodeOtlpLogs,
   type ReadObservabilityLogs,
@@ -171,12 +173,30 @@ service:
   return config;
 }
 
+export function workerForwardReadiness(stdout: Readable, expectedPort: number) {
+  const readPort = kubectlForwardPortParser();
+  let port: number | undefined;
+  stdout.on("data", (chunk: unknown) => {
+    if (Buffer.isBuffer(chunk)) {
+      port ??= readPort(chunk);
+    }
+  });
+  return () => {
+    if (port === undefined) {
+      return false;
+    }
+    assert.ok(port === expectedPort, "Unexpected local port");
+    return true;
+  };
+}
+
 // Run the operator's actual observer and private-file Collector against the
 // installed API and OTLP receiver. No Pod status or observer output is manufactured.
 async function observeInstalledWorker(
   f: InstalledWorkerFixture,
   readLogs: ReadObservabilityLogs,
   children: Shutdown[],
+  getCollectorBinary: () => Promise<string>,
 ) {
   const directory = join(f.directory, "worker-observer");
   await mkdir(directory, { mode: 0o700 });
@@ -187,20 +207,14 @@ async function observeInstalledWorker(
   if (process.env.OCC_KUBECTL_BIN) {
     await symlink(process.env.OCC_KUBECTL_BIN, join(directory, "kubectl"));
   }
-  const collectorBinary = await workerObserverCollectorBinary(directory);
+  const collectorBinary = await getCollectorBinary();
   const start = (command: string, args: string[], env: NodeJS.ProcessEnv = {}) => {
     const child = spawn(command, args, {
       env: { PATH: process.env.PATH, HOME: directory, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let ready = false;
     let finished = false;
     // Keep diagnostics fixed. kubectl and Collector errors can contain private inputs.
-    child.stdout.on("data", (chunk: unknown) => {
-      if (Buffer.isBuffer(chunk) && chunk.toString().includes("Forwarding from 127.0.0.1:")) {
-        ready = true;
-      }
-    });
     child.stderr.resume();
     child.on("error", () => {});
     const closed = new Promise<void>((resolve) =>
@@ -222,7 +236,7 @@ async function observeInstalledWorker(
       }
     });
     return {
-      ready: () => ready,
+      stdout: child.stdout,
       check: () => assert.ok(!finished, `${command} stopped before verification`),
     };
   };
@@ -239,9 +253,10 @@ async function observeInstalledWorker(
     "service/otlp-receiver",
     `${port}:4318`,
   ]);
+  const ready = workerForwardReadiness(forwarding.stdout, port);
   await f.waitFor("worker observation receiver forwarding", async () => {
     forwarding.check();
-    return forwarding.ready();
+    return ready();
   });
   const config = await writeWorkerObserverExporter(directory, port);
   const collector = start(
@@ -257,6 +272,7 @@ async function observeInstalledWorker(
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `http://127.0.0.1:${port}/v1/logs`,
     },
   );
+  collector.stdout.resume();
   // Use the operator's documented Pod list/watch permissions. Keep the fixture's
   // credentials for Helm, port forwarding and exec out of the observer.
   const name = "worker-observer";
@@ -309,6 +325,7 @@ async function observeInstalledWorker(
       PATH: `${directory}:${process.env.PATH}`,
     },
   );
+  observer.stdout.resume();
   const records = async () => {
     forwarding.check();
     observer.check();
@@ -344,10 +361,16 @@ export async function verifyInstalledWorkerRestarts(
   f: InstalledWorkerFixture,
   readLogs: ReadObservabilityLogs,
   kind: WorkerKind,
+  getCollectorBinary: () => Promise<string>,
 ) {
   const children: Shutdown[] = [];
   try {
-    const { records, pod } = await observeInstalledWorker(f, readLogs, children);
+    const { records, pod } = await observeInstalledWorker(
+      f,
+      readLogs,
+      children,
+      getCollectorBinary,
+    );
     let running = workerStatus(pod, kind);
     const initial = running.restartCount;
     if (kind === "restartable-init") {

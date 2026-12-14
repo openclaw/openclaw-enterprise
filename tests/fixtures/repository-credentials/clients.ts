@@ -4,7 +4,6 @@ import { constants } from "node:fs";
 import { access, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import type { JsonValue } from "../../../apps/controller/src/drivers/repo/access/json-value.ts";
 import type { RepositoryCredentialSessionResult } from "../../../apps/controller/src/drivers/repo/access/service-contracts.ts";
 import type { RuntimeRepositoryBinding } from "../../../apps/controller/src/drivers/repo/github/access/client/manifest.ts";
 import { appRoot, appExtension, appModule, credentialClientPath } from "./runtime.ts";
@@ -71,8 +70,7 @@ export async function createNativeClientMaterial(
     if (opened) {
       await writeClientConfiguration(opened, directory, publicCa);
     } else {
-      // Preserve the established clientDirectory-only fixture consumer, including
-      // live qualification, without loading its bearer into the fixture process.
+      // Copy the configuration without reading its bearer into the fixture process.
       await cp(clientDirectory, directory, { recursive: true, errorOnExist: true, force: false });
     }
     bindings.push({
@@ -138,14 +136,12 @@ export async function createNativeClientMaterial(
   return { root, manifest, config, helper, hooks };
 }
 
-/** Execute stock Git with a real native include; gh retains its private session configuration. */
-export async function runPinnedClients(
+/** Execute stock Git with the native include and installed hooks. */
+export async function runNativeGit(
   t: TestContext,
   fixture: Pick<CredentialClientFixture, "clientDirectory">,
-  { signal = t.signal }: { signal?: AbortSignal } = {},
 ) {
   const directory = await temporaryDirectory(t, "repository-credentials-client-work-");
-  const launcher = join(appRoot, `drivers/repo/github/access/client/launch.${appExtension}`);
   const material = await createNativeClientMaterial(t, [
     { clientDirectory: fixture.clientDirectory, repositoryRef: "fixture" },
   ]);
@@ -155,23 +151,9 @@ export async function runPinnedClients(
     GIT_CONFIG_SYSTEM: join(material.root, "gitconfig"),
   });
   delete env.GIT_CONFIG_NOSYSTEM;
-  const invoke = (client: "git" | "gh", args: string[], options: ClientCommandOptions = {}) =>
-    run(
-      client === "git" ? "/usr/bin/git" : process.execPath,
-      client === "git" ? args : [launcher, fixture.clientDirectory, "gh", ...args],
-      { env, cwd: directory, signal, ...options },
-    );
-  const version = await run("gh", ["--version"], { env, signal });
-  assert.match(version.stdout, /^gh version 2\.103\.2\b/);
   return {
     directory,
-    material,
-    git: (args: string[], options?: ClientCommandOptions) => invoke("git", args, options),
-    gh: (args: string[], options?: ClientCommandOptions) => invoke("gh", args, options),
-    async json(name: string, value: JsonValue) {
-      const path = join(directory, name);
-      await writeFile(path, JSON.stringify(value));
-      return path;
-    },
+    git: (args: string[], options: ClientCommandOptions = {}) =>
+      run("/usr/bin/git", args, { env, cwd: directory, signal: t.signal, ...options }),
   };
 }

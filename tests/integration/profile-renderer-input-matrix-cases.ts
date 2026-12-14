@@ -37,6 +37,16 @@ export function registerInputMatrixCases(): void {
   // a fresh input(), and a string message is the refusal text after it.
   for (const { name, profile = "openclaw", input = baseInput, cases } of [
     {
+      name: "profiles reject the retired bootstrap password claim setting",
+      cases: [
+        [
+          "controlPlane.bootstrapPasswordClaimName",
+          ["retired-bootstrap-claim"],
+          "is not supported by installation profiles",
+        ],
+      ],
+    },
+    {
       name: "profiles refuse ChatGPT workspace IDs the controller refuses",
       profile: "codex",
       input: managedCodexInput,
@@ -297,17 +307,6 @@ export function registerInputMatrixCases(): void {
           [["999.999.999.999/32"]],
           /controlPlane\.databaseCidrs\[0\] must be an IPv4 \/32 CIDR/,
         ],
-        [
-          "codex.managedServiceAccounts",
-          [
-            {
-              workspaceId: "11111111-1111-4111-8111-111111111111",
-              adminSecretName: "occ-chatgpt-admin",
-              providerCidr: "999.999.999.999/32",
-            },
-          ],
-          /codex\.managedServiceAccounts\.providerCidr must be an IPv4 \/32 CIDR/,
-        ],
       ],
     },
     {
@@ -315,6 +314,11 @@ export function registerInputMatrixCases(): void {
       profile: "codex",
       input: codexInput,
       cases: [
+        [
+          "presets.includeDefaults",
+          ["false", null, 0],
+          /presets\.includeDefaults must be a boolean/,
+        ],
         ["presets.files", ["presets/custom.json", [""], [42]], /presets\.files/],
         ["presets.unknown", [true], /presets\.unknown/],
       ],

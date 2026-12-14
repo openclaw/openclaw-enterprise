@@ -173,8 +173,23 @@ export function createEmbeddedReplacementKubernetesFixture(
       },
     },
     objects: {
-      async read({ metadata }: Pick<FixtureObject, "metadata">) {
-        return readObject("HTTPRoute", metadata.name);
+      async read({ kind, metadata }: Pick<FixtureObject, "kind" | "metadata">) {
+        return readObject(kind, metadata.name);
+      },
+      async delete(
+        { kind, metadata }: Pick<FixtureObject, "kind" | "metadata">,
+        _pretty: unknown,
+        _dryRun: unknown,
+        _grace: unknown,
+        _orphan: unknown,
+        _propagation: unknown,
+        body: { preconditions: { uid: string; resourceVersion: string } },
+      ) {
+        assert.equal(
+          readObject(kind, metadata.name).metadata.resourceVersion,
+          body.preconditions.resourceVersion,
+        );
+        deleteObject(kind, { name: metadata.name, body });
       },
       async patch(body: FixtureObject) {
         recordPatch(body);

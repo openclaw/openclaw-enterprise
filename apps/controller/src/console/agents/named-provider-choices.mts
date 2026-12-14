@@ -1,88 +1,93 @@
-import type { CredentialSourceMetadata, ModelProvider } from "@openclaw-enterprise/contracts";
-import { element, field } from "../dom.mjs";
+import type { ModelProvider } from "@openclaw-enterprise/contracts";
 import { requestFailure } from "../api-client.mjs";
+import { element } from "../dom.mjs";
+import {
+  hasOpenClawMetadata,
+  providerSupportsCodex,
+  providerSupportsOpenClaw,
+} from "../model-provider-options.mjs";
 import type { CreateAgentContext } from "./create.mjs";
 import { namespacePath } from "./list.mjs";
 
-const option = (value: string, text: string) => element("option", { value }, text);
+export async function usableProviders(
+  context: Pick<CreateAgentContext, "request" | "namespaceId">,
+) {
+  return (await context.request(
+    namespacePath(context.namespaceId) + "/model-providers",
+  )) as ModelProvider[];
+}
 
-export function namedProviderChoices(context: CreateAgentContext, picker: HTMLSelectElement) {
-  let providers: ModelProvider[] = [];
-  let requestNumber = 0;
-  const status = element("p", { className: "hint", role: "status" });
-  const credential = element("select", { id: "provider-key-credential" });
-  const credentialField = field({ label: "Inference credential", control: credential });
-  const help = element("p", { className: "hint", role: "status" });
-  const section = element("div", { className: "form-field", hidden: true }, credentialField, help);
-  const selected = () => providers.find((p) => p.id === picker.value);
-  const named = () => picker.value !== "openai" && picker.value !== "anthropic";
-  const ns = namespacePath(context.namespaceId);
-
-  async function loadCredentials(id = "") {
-    const request = ++requestNumber;
-    const provider = selected();
-    credential.replaceChildren(option("", "Choose a saved credential"));
-    help.textContent = "";
-    if (!provider) {
-      return;
-    }
-    help.textContent = "Loading credentials…";
-    try {
-      const eligible = (await context.request(
-        ns + "/credential-sources?modelProviderId=" + encodeURIComponent(provider.id),
-      )) as CredentialSourceMetadata[];
-      if (!context.isCurrent() || request !== requestNumber || picker.value !== provider.id) {
-        return;
-      }
-      credential.append(...eligible.map((source) => option(source.id, source.name)));
-      credential.value = eligible.some((source) => source.id === id) ? id : "";
-      if (id && !credential.value) {
-        help.textContent =
-          "The selected credential is no longer available for this provider. Choose an approved credential or register a key for its current connection template in Credentials.";
-      } else if (!eligible.length) {
-        help.textContent =
-          "Register a key for this provider’s current connection template in Credentials.";
-      } else {
-        help.textContent = "";
-      }
-    } catch (error) {
-      if (context.isCurrent() && request === requestNumber) {
-        help.textContent =
-          requestFailure(error).serverMessage ||
-          "Could not load inference credentials. Refresh to try again.";
-      }
-    }
+// Keep the saved provider identity separate from the Harness's codex/ or openai/ model reference.
+export function namedProviderChoices(
+  context: CreateAgentContext,
+  picker: HTMLSelectElement,
+  restoredId: string | undefined,
+) {
+  const providers = new Map<string, ModelProvider>();
+  const status = element("p", { className: "hint", role: "status", hidden: true });
+  const named = () => picker.value.startsWith("mpr_");
+  const selected = () => providers.get(picker.value);
+  const group = element("optgroup", { label: "Saved providers" });
+  // A restored draft must never fall back to OpenAI while the catalog is loading.
+  if (restoredId?.startsWith("mpr_")) {
+    group.append(element("option", { value: restoredId }, "Loading saved provider…"));
+    picker.append(group);
   }
-  async function load(restoreCredential: string | undefined, then: () => void) {
+  async function load(dedicatedOpenClaw: boolean, onRestore: () => void) {
+    status.hidden = false;
+    status.textContent = "Loading saved providers…";
     try {
-      providers = (await context.request(ns + "/model-providers")) as ModelProvider[];
-      if (!context.isCurrent()) {
+      const list = await usableProviders(context);
+      if (!context.isCurrent() || !picker.isConnected) {
         return;
       }
-      for (const provider of providers) {
-        const prior = [...picker.options].find((entry) => entry.value === provider.id);
-        if (prior) {
-          prior.textContent = provider.displayName;
-        } else {
-          picker.append(option(provider.id, provider.displayName));
-        }
+      const current = picker.value;
+      group.replaceChildren();
+      for (const provider of list) {
+        providers.set(provider.id, provider);
+        const supported =
+          providerSupportsCodex(provider) ||
+          (dedicatedOpenClaw && providerSupportsOpenClaw(provider));
+        group.append(
+          element(
+            "option",
+            { value: provider.id, disabled: !supported },
+            supported ? provider.displayName : provider.displayName + " · No compatible Harness",
+          ),
+        );
       }
+      if (current.startsWith("mpr_") && !providers.has(current)) {
+        group.append(
+          element("option", { value: current, disabled: true }, "Saved provider unavailable"),
+        );
+      }
+      if (group.childElementCount) {
+        picker.append(group);
+        picker.value = current;
+      }
+      status.hidden = true;
       if (named()) {
-        status.textContent = selected()
-          ? ""
-          : "The saved provider is unavailable. Choose a provider.";
-        await loadCredentials(restoreCredential);
-      }
-      if (context.isCurrent()) {
-        then();
+        onRestore();
       }
     } catch (error) {
-      if (context.isCurrent()) {
-        status.textContent =
-          requestFailure(error).serverMessage ||
-          "Could not load saved providers. Refresh to try again.";
+      if (!context.isCurrent() || !picker.isConnected) {
+        return;
+      }
+      if (requestFailure(error).status === 401) {
+        context.onExpired();
+        return;
+      }
+      status.textContent = "Saved providers are unavailable. Refresh the page to try again.";
+      if (group.firstElementChild) {
+        group.firstElementChild.textContent = "Saved provider unavailable";
       }
     }
   }
-  return { selected, named, section, status, credential, load, loadCredentials };
+
+  function offered(harness: string) {
+    const models = selected()?.models ?? [];
+    return harness === "openclaw" ? models.filter(hasOpenClawMetadata) : models;
+  }
+
+  return { status, load, named, selected, offered };
 }

@@ -7,7 +7,6 @@ import type { IncomingHttpHeaders } from "node:http";
 import type { TestContext } from "node:test";
 import {
   AgentResponse,
-  SecretResponse,
   type ComputeDriver,
   type PermissionAction,
   type ConfigurationDriver,
@@ -32,30 +31,21 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { createFixtureResponse } from "./console-fixture-response.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
-import { createTestSecretDriver } from "./secret-driver.mjs";
-import { cookieHeaderFromSetCookie } from "./auth-session.mjs";
-import { injectJson } from "./inject-json.mjs";
+import { createTestSecretDriver } from "./secret-driver.ts";
+import { cookieHeaderFromSetCookie } from "./auth-session.ts";
+import { injectJson as inject } from "./inject-json.ts";
 import {
   ensureDevelopmentBootstrap,
   privateBootstrapDirectory,
 } from "./bootstrap-installation.mjs";
-import { createHarnessConfiguration, withNativeAdminGateway } from "./harness-configuration.mjs";
-import { createReadyComputeDriver } from "./development.mjs";
+import { createHarnessConfiguration, withNativeAdminGateway } from "./harness-configuration.ts";
+import { createReadyComputeDriver } from "./development.ts";
 import { selfSigned } from "./certificates.ts";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import { fixtureOidcIssuer } from "./production-sign-in.mjs";
 import { temporaryDirectory } from "./temporary-directory.mjs";
 import { waitUntil } from "./wait-for.ts";
 
 type NativeApp = ReturnType<typeof createFastifyApp>;
-
-// The JavaScript helper does not infer its optional body and session properties.
-const inject: (
-  app: NativeApp,
-  method: "GET" | "POST" | "PATCH",
-  url: string,
-  options: { body?: unknown; session?: NativeSession; headers?: Record<string, string> },
-) => ReturnType<NativeApp["inject"]> = injectJson;
 
 interface NativeSession {
   origin: string;
@@ -74,6 +64,7 @@ interface NativeApiOptions {
   origin?: string;
   exchange?: boolean;
   nativeAdminEnabled?: boolean;
+  poolOptions?: Pick<pg.PoolConfig, "max" | "connectionTimeoutMillis">;
   auditSink?: (sink: PostgresPlatformState["auditSink"]) => PostgresPlatformState["auditSink"];
 }
 type NativeApi = Awaited<ReturnType<typeof createApi>>;
@@ -119,10 +110,16 @@ function nativeComputeDriver(upstreamPort: number): ComputeDriver {
     {
       implementation: "native-admin-postgres-test-upstream",
       validateHarnessAuth() {},
-      getGatewayChatEndpoint(
-        revision: Parameters<NonNullable<ComputeDriver["getGatewayChatEndpoint"]>>[0],
-      ) {
-        return `wss://localhost:${upstreamPort}/native-chat/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`;
+      async getGatewayBrowserRequest(revision, { principalId, mode }) {
+        return {
+          endpoint: `wss://localhost:${upstreamPort}/native-browser/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`,
+          subject: `test:${principalId}`,
+          headers: {
+            "x-occ-identity": `test:${principalId}`,
+            "x-occ-browser-key": "server-browser-credential",
+            "x-openclaw-scopes": mode === "admin" ? "operator.admin" : "operator.sessions.write",
+          },
+        };
       },
       getGatewayEndpoint(
         revision: Parameters<NonNullable<ComputeDriver["getGatewayEndpoint"]>>[0],
@@ -224,7 +221,11 @@ export async function createApi(
   upstreamPort: number,
   options: NativeApiOptions = {},
 ) {
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max: 6,
+    ...options.poolOptions,
+  });
   let closed = false;
   t.after(async () => {
     if (!closed) {
@@ -286,6 +287,8 @@ export async function createApi(
     controller.registerDriver(driver);
     controller.selectDriver(driver.capability, driver.id);
   }
+  // This direct fixture performs trusted API initialization before admitting an Agent.
+  await controller.initializeSandboxNetworkPolicyCeiling();
   const app = createFastifyApp({
     controller,
     iamDriver,
@@ -377,27 +380,14 @@ export async function createNativeAgent(
   assert.equal(configurationResponse.statusCode, 201, configurationResponse.body);
   const configuration = configurationResponse.json().data;
 
-  const secretResponse = await inject(api.app, "POST", `/namespaces/${namespace.id}/secrets`, {
-    session,
-    body: {
-      name: `Native admin harness ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
-    },
-  });
   const fixtureResponse = createFixtureResponse(api.app.getSchemas());
-  const { data: secret } = fixtureResponse(
-    { status: secretResponse.statusCode, body: secretResponse.json<unknown>() },
-    201,
-    SecretResponse,
-    "create native admin harness Secret",
-  );
 
   const agentResponse = await inject(api.app, "POST", `/namespaces/${namespace.id}/agents`, {
     session,
     body: {
       name: `Native admin Agent ${randomUUID()}`,
       configurationId: configuration.id,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
       gatewayManagedMode: false,
     },
   });
@@ -428,11 +418,10 @@ export async function createNativeAgent(
     },
   );
   assert.equal(compatibleConfiguration.statusCode, 200, compatibleConfiguration.body);
-  await grantAgentSecretOperate(api.pool, agent, secret.ref.id);
 
   const revision = await api.controller.deployAgent(
     principal.id,
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedHarness,
   );
   await api.state.transact((unit) =>

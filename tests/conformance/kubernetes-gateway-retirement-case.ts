@@ -3,17 +3,11 @@ import {
   createKubernetesComputeDriver,
   kubernetesNamespaceName,
   type KubernetesComputeDriver,
-  type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
-import {
-  digest,
-  options,
-  routedOptions,
-  routedRevision,
-  tenant,
-} from "../helpers/kubernetes-routed-scenarios.mjs";
+import { options, routedOptions } from "../helpers/kubernetes-routed-options.ts";
+import { digest, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { agent as credentialAgent } from "./kubernetes-runtime-credentials-fixture.ts";
 
 type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfiguration>>["sdk"];
@@ -86,6 +80,7 @@ function retirementFixture(
   const { resources, observe, read, readNamespaced } = observedResources();
   const deletions: Deletion[] = [];
   let failServiceDelete = false;
+  let failNodePolicyCreate = false;
 
   function reset(...snapshot: ObservedResource[]) {
     resources.clear();
@@ -164,6 +159,12 @@ function retirementFixture(
         async read({ kind, metadata }: Parameters<Clients["objects"]["read"]>[0]) {
           return read(kind, metadata.namespace, metadata.name);
         },
+        async create(body: Parameters<Clients["objects"]["create"]>[0]) {
+          if (body.kind === "SecurityPolicy" && failNodePolicyCreate) {
+            throw Object.assign(new Error("policy create interrupted"), { statusCode: 503 });
+          }
+          return this.patch(body);
+        },
         async patch(body: Parameters<Clients["objects"]["patch"]>[0]) {
           const { kind, metadata } = body;
           assert.ok(metadata?.name);
@@ -201,6 +202,8 @@ function retirementFixture(
           const { kind } = spec;
           assert.ok(kind === "HTTPRoute" || kind === "SecurityPolicy" || kind === "NetworkPolicy");
           deletions.push([kind, { spec, body }]);
+          assert.ok(spec.metadata?.name);
+          resources.delete(resourceKey(kind, spec.metadata.namespace, spec.metadata.name));
         },
       },
     }),
@@ -212,6 +215,9 @@ function retirementFixture(
     nodeResources,
     clearNodeResources,
     deletions,
+    setNodePolicyFailure(value: boolean) {
+      failNodePolicyCreate = value;
+    },
     setServiceDeleteFailure(value: boolean) {
       failServiceDelete = value;
     },
@@ -225,7 +231,7 @@ export async function checkGatewayRetirement() {
         transportSecretPrefix: "transport",
         gatewayStorageClassName: "local-path",
       },
-    }) as KubernetesComputeDriverOptions,
+    }),
   );
   const agentId = "agent-revision-storage";
   const ownership = { namespaceId: tenant.id, agentId };
@@ -246,6 +252,7 @@ export async function checkGatewayRetirement() {
 
   const gateway = driver["manifest"]("apps/v1", "Deployment", gatewayName, ownership, target);
   gateway.metadata.uid = "gateway-uid";
+  gateway.metadata.resourceVersion = "gateway-version";
   assert.ok(gateway.metadata.annotations);
   gateway.metadata.annotations["openclaw.dev/agent-revision-id"] = "revision-2";
   const gatewayService = driver["service"](gatewayName, ownership, target, {
@@ -340,10 +347,14 @@ export async function checkGatewayRetirement() {
   fixture.setServiceDeleteFailure(false);
   await driver["removeRetiredGateway"](active, target);
   assert.deepEqual(deletions, [
-    ...gatewayDeletes,
+    ...gatewayDeletes.slice(1),
     [
       "Deployment",
-      { name: gatewayName, namespace, body: { preconditions: { uid: "gateway-uid" } } },
+      {
+        name: gatewayName,
+        namespace,
+        body: { preconditions: { uid: "gateway-uid", resourceVersion: "gateway-version" } },
+      },
     ],
     ...harnessDeletes,
   ]);
@@ -370,6 +381,9 @@ export async function checkGatewayRetirement() {
     },
   });
   await driver["removeRetiredGateway"](active, target);
+  // A pre-migration Service has no revision annotation. The surviving
+  // route must also protect it when an older stop retries without a Deployment.
+  await driver["removeStoppedGateway"](active, target);
   assert.equal(deletions.length, 0);
 
   function observeGateway(revision: Pick<typeof active, "id" | "revision">) {
@@ -418,8 +432,31 @@ export async function checkGatewayRetirement() {
   // Preparing its successor must create one under the serving revision, or
   // node readiness would wait for activation while activation waits for it.
   fixture.clearNodeResources();
+  fixture.setNodePolicyFailure(true);
+  await assert.rejects(
+    driver["reconcileGatewayRoute"](candidate, ownership, target),
+    /policy create interrupted/,
+  );
+  const interrupted = fixture.nodeResources();
+  assert.equal(interrupted.size, 1);
+  const enrollment = interrupted.get("HTTPRoute");
+  assert.ok(enrollment);
+  assert.equal(enrollment.metadata.annotations?.["openclaw.dev/agent-revision-id"], active.id);
+  assert.doesNotMatch(JSON.stringify(enrollment), /__openclaw__\/native-hook/);
+
+  // Retry must repair the missing grant without adding the candidate's hook.
+  fixture.setNodePolicyFailure(false);
   await driver["reconcileGatewayRoute"](candidate, ownership, target);
-  assert.deepEqual(fixture.nodeResources(), activeNodeResources);
+  const repaired = fixture.nodeResources();
+  assert.deepEqual(repaired.get("HTTPRoute"), enrollment);
+  assert.equal(
+    repaired.get("SecurityPolicy")?.metadata.ownerReferences?.[0]?.uid,
+    enrollment.metadata.uid,
+  );
+  assert.equal(
+    repaired.get("SecurityPolicy")?.metadata.annotations?.["openclaw.dev/agent-revision-id"],
+    active.id,
+  );
   await driver["removeRetiredGateway"](candidate, target);
   expectChatRetirement(candidate);
 
@@ -427,6 +464,13 @@ export async function checkGatewayRetirement() {
   // revision. Retiring the predecessor must leave it usable by the new node.
   observeGateway(candidate);
   await driver["reconcileGatewayRoute"](candidate, ownership, target);
+  // Cutover withdraws the old route before its policy, then creates a new
+  // route. A non-forced apply cannot take over the POST writer's fields.
+  assert.deepEqual(
+    deletions.map(([kind]) => kind),
+    ["HTTPRoute", "SecurityPolicy"],
+  );
+  deletions.length = 0;
   const candidateNodes = fixture.nodeResources();
   for (const resource of candidateNodes.values()) {
     assert.equal(resource.metadata.annotations?.["openclaw.dev/agent-revision-id"], candidate.id);
@@ -490,9 +534,8 @@ export async function checkEmbeddedGatewayRetirement() {
       runtime: {
         transportSecretPrefix: "transport",
         gatewayStorageClassName: "local-path",
-        channels: { proxyUrl: "http://192.0.2.10:3128" },
       },
-    }) as KubernetesComputeDriverOptions,
+    }),
   );
   const revision: AgentRevision = routedRevision(driver, {
     id: "revision-embedded-deletion",
@@ -542,6 +585,7 @@ export async function checkEmbeddedGatewayRetirement() {
   );
   assert.ok(gateway.metadata.annotations);
   gateway.metadata.annotations["openclaw.dev/agent-revision-id"] = revision.id;
+  gateway.metadata.resourceVersion = "1";
   save(gateway);
   save(
     driver["service"](gatewayName, gatewayOwnership, target, {
@@ -556,10 +600,7 @@ export async function checkEmbeddedGatewayRetirement() {
     revision,
     target,
   );
-  const policies: ObservedResource[] = [
-    ...agentPolicies.map(({ resource }) => resource),
-    driver["channelNetworkPolicy"](revision, [], target),
-  ];
+  const policies: ObservedResource[] = [...agentPolicies.map(({ resource }) => resource)];
   for (const policy of policies) {
     save(policy);
   }

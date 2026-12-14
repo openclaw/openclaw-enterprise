@@ -23,6 +23,7 @@ type PresetScenario = {
   presetTrustedProxyVariable?: boolean;
   presetModelKeyVariable?: boolean;
   noDefaultPreset?: boolean;
+  nativePluginSettings?: OpenClawConfigurationDocument;
 };
 
 // These fields are mutable draft projections, not an admitted Agent or a
@@ -35,7 +36,6 @@ type FixturePresetAgent = {
   harnessAuth?: {
     method: string;
     source?: Extract<HarnessAuthBinding, { source: object }>["source"];
-    secret?: string;
     sourceId?: string;
   };
   plugins?: OpenClawConfigurationDocument;
@@ -105,11 +105,7 @@ function variables(preset: FixturePreset): Record<string, PresetVariable> {
   }
   return preset.template.variables;
 }
-export function createPresetFixtures(
-  scenario: PresetScenario,
-  namespaceId: string,
-  auth: HarnessAuthBinding,
-) {
+export function createPresetFixtures(scenario: PresetScenario, namespaceId: string) {
   const preset: FixturePreset = {
     id: scenario.swePreset ? "pre_swe_codex" : "pre_00000000-0000-4000-8000-000000000001",
     namespaceId,
@@ -126,7 +122,7 @@ export function createPresetFixtures(
       agent: {
         name: "{{ vars.name }}",
         executionMode: "dedicated",
-        harnessAuth: { ...auth, method: scenario.presetAuth ?? auth.method },
+        harnessAuth: { method: scenario.presetAuth ?? "api_key" },
       },
       configuration: {
         values: { ...configurationValues({}), agents: { defaults: { model: "{{ vars.model }}" } } },
@@ -144,6 +140,9 @@ export function createPresetFixtures(
             : standardCodexPreset,
       ),
     );
+  }
+  if (scenario.nativePluginSettings) {
+    preset.template.configuration.values.plugins = structuredClone(scenario.nativePluginSettings);
   }
   if (scenario.modelFallbackSelection) {
     const ids = ["primary-model", "fallback-one", "fallback-two"];

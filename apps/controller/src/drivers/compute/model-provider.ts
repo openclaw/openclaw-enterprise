@@ -2,7 +2,6 @@ import { modelSelections } from "./kubernetes/configuration-rules.ts";
 import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
 import type {
   ModelProvider,
-  CredentialSource,
   OpenClawConfigurationDocument,
   RevisionHarnessDescriptor,
 } from "@openclaw-enterprise/contracts";
@@ -10,7 +9,6 @@ import {
   ConfigurationHarnessError,
   keyedSettingPath,
   StoredCredentialSourceConfigError,
-  ResourceStateConflictError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 import { normalizeOpenAiBaseUrl, openAiBaseUrlRewritesIpv4 } from "../openai-endpoint.ts";
@@ -185,16 +183,7 @@ export function modelProviderBaseUrl(provider?: ModelProviderConfiguration): str
 export function requireModelSourceDestination(
   config: Readonly<Record<string, string>>,
   provider?: ModelProviderConfiguration,
-  grant?: CredentialSource["staticKeyGrant"],
 ): void {
-  if (
-    grant &&
-    (grant.baseUrl !== modelProviderBaseUrl(provider) || grant.protocol !== provider?.protocol)
-  ) {
-    throw new ResourceStateConflictError(
-      "The static key grant does not authorize the resolved provider and API format.",
-    );
-  }
   if (config.base_url !== undefined) {
     throw new StoredCredentialSourceConfigError("base_url");
   }

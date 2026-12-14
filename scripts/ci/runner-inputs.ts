@@ -5,7 +5,7 @@ import { availableParallelism } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { openShellHarnessError } from "./openshell-model-inputs.mjs";
+import { openShellHarnessError } from "./openshell-model-inputs.ts";
 import { loadTestSuites } from "./test-suites.ts";
 import { isRecord } from "./records.ts";
 
@@ -74,6 +74,9 @@ export function parseArgs(argv: readonly string[]) {
       throw new Error(
         "--test-name-pattern is unsupported; use --test-name with one literal case name.",
       );
+    }
+    if (token === "--file" && Object.hasOwn(options, "file")) {
+      throw new Error("--file may only be specified once. Run each file separately.");
     }
     if (
       (token === "--test-name" || token.startsWith("--test-name=")) &&
@@ -546,6 +549,9 @@ function shouldRemoveInheritedEnv(name: string) {
     name === "NODE_TEST_CONTEXT" ||
     name === "NODE_TEST_WORKER_ID" ||
     name === "OPENCLAW_CI_COMPLETE_PHASE" ||
+    name === "OCC_MIGRATION_HISTORY_DATABASE_URL" ||
+    name === "OCC_MIGRATION_HISTORY_CONTAINER" ||
+    name === "OCC_MIGRATION_HISTORY_DATABASE_PREFIX" ||
     name.startsWith("OCC_TEST_") ||
     name.startsWith("OCC_PROBE_") ||
     name.endsWith("_KEEP") ||

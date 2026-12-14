@@ -1,39 +1,48 @@
 import type {
   ConnectionTemplate,
-  CredentialSourceMetadata,
-  ModelProvider,
+  InferenceProtocol,
+  ModelProviderModel,
+  ModelProviderSettings,
   ModelProviderView,
-  SecretMetadata,
 } from "@openclaw-enterprise/contracts";
-import { button, element, field } from "./dom.mjs";
-import { requestFailure, responseFields } from "./api-client.mjs";
+
+import {
+  INSTALLATION_ADMINISTRATION,
+  requestFailure,
+  refusedAsNonAdministrator,
+} from "./api-client.mjs";
+import { connectionTemplates, openConnectionTemplateEditor } from "./connection-templates.mjs";
+import { button, element, field, setText, validateFields, validateOnSubmit } from "./dom.mjs";
+import {
+  inferenceKeyDestination,
+  modelProviderRequestApproved,
+  normalizeInferenceBaseUrl,
+} from "./model-provider-contract.mjs";
+import {
+  hasOpenClawMetadata,
+  providerSupportsCodex,
+  providerSupportsOpenClaw,
+} from "./model-provider-options.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
+import { oauthFailure } from "./oauth-client-registration.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
-type CatalogModel = ModelProvider["models"][number];
-
-const administration = { installationAdministration: "required" as const };
 const option = (value: string, label: string) => element("option", { value }, label);
+const formats = {
+  "openai-responses": "OpenAI Responses",
+  "openai-completions": "OpenAI Chat Completions",
+};
 
-function failure(cause: unknown, fallback: string) {
-  return requestFailure(cause).serverMessage || fallback;
-}
-
-function route(baseUrl: string, protocol: string) {
-  return (
-    baseUrl.replace(/\/$/, "") +
-    (protocol === "openai-responses" ? "/responses" : "/chat/completions")
-  );
-}
-
-function modelRow(initial: CatalogModel | undefined, remove: () => void) {
+function modelRow(initial: ModelProviderModel | undefined, remove: () => void) {
   const modelId = element("input", {
     required: true,
+    maxLength: 256,
+    "data-trim": "",
     value: initial?.id ?? "",
-    placeholder: "Model ID",
+    placeholder: "e.g. qwen3-8b",
   });
-  const name = element("input", { value: initial?.name ?? "" });
+  const name = element("input", { maxLength: 200, value: initial?.name ?? "" });
   function number(value?: number, min = 1) {
     return element("input", {
       type: "number",
@@ -50,28 +59,46 @@ function modelRow(initial: CatalogModel | undefined, remove: () => void) {
   const advanced = element(
     "details",
     {},
-    element("summary", {}, "Model metadata"),
-    field({ label: "Display name", control: name }),
-    field({ label: "Context window (tokens)", control: contextWindow }),
-    field({ label: "Maximum output tokens", control: maxTokens }),
+    element("summary", {}, "Token limits and costs for Dedicated OpenClaw"),
     element(
-      "fieldset",
-      {},
-      element("legend", {}, "Cost per million tokens"),
+      "div",
+      { className: "provider-fields" },
+      field({ label: "Context window (tokens)", control: contextWindow }),
+      field({ label: "Maximum output tokens", control: maxTokens }),
+    ),
+    element(
+      "p",
+      { className: "hint" },
+      "Enter all four costs in USD per million tokens. Use 0 for free usage.",
+    ),
+    element(
+      "div",
+      { className: "provider-fields" },
       ...costs.map((input, i) => field({ label: costLabels[i]!, control: input })),
     ),
   );
+  advanced.addEventListener("input", () => {
+    const someCosts = costs.some((input) => input.value !== "");
+    for (const input of costs) {
+      input.required = someCosts;
+    }
+  });
   const node = element(
     "fieldset",
-    { className: "connection-template-fields" },
-    field({ label: "Model ID", control: modelId }),
+    { className: "connection-template-fields provider-model" },
+    element(
+      "div",
+      { className: "provider-fields" },
+      field({ label: "Model ID", control: modelId }),
+      field({ label: "Display name (optional)", control: name }),
+      button("Remove model", remove, { size: "sm" }),
+    ),
     advanced,
-    button("Remove model", remove, { size: "sm" }),
   );
   return {
     node,
     modelId,
-    read(): CatalogModel {
+    read(): ModelProviderModel {
       return {
         id: modelId.value.trim(),
         ...(name.value.trim() ? { name: name.value.trim() } : {}),
@@ -89,10 +116,46 @@ function modelRow(initial: CatalogModel | undefined, remove: () => void) {
           : {}),
       };
     },
-    complete() {
-      return !costs.some((input) => input.value) || costs.every((input) => input.value !== "");
-    },
   };
+}
+
+function confirmsProvider(saved: ModelProviderView, expected: ModelProviderSettings, id?: string) {
+  return (
+    saved.id &&
+    (!id || saved.id === id) &&
+    saved.settingsFingerprint &&
+    saved.displayName === expected.displayName &&
+    saved.baseUrl === expected.baseUrl &&
+    saved.protocol === expected.protocol &&
+    saved.connectionTemplateId === expected.connectionTemplateId &&
+    saved.defaultModelId === expected.defaultModelId &&
+    saved.models.length === expected.models.length &&
+    saved.models.every((model, i) => {
+      const row = expected.models[i]!;
+      return (
+        model.id === row.id &&
+        model.name === row.name &&
+        model.contextWindow === row.contextWindow &&
+        model.maxTokens === row.maxTokens &&
+        model.cost?.input === row.cost?.input &&
+        model.cost?.output === row.cost?.output &&
+        model.cost?.cacheRead === row.cost?.cacheRead &&
+        model.cost?.cacheWrite === row.cost?.cacheWrite
+      );
+    })
+  );
+}
+
+function formatLink(path: string, text: string) {
+  return element(
+    "a",
+    {
+      href: "https://developers.openai.com/api/reference/resources/" + path + "/methods/create",
+      target: "_blank",
+      rel: "noopener noreferrer",
+    },
+    text,
+  );
 }
 
 export function renderModelProviders(context: Context) {
@@ -100,24 +163,34 @@ export function renderModelProviders(context: Context) {
   const add = button("Add model provider", () => edit(), { tone: "primary", size: "sm" });
   const { section, list, notice, showRows } = oauthCatalog("Model providers", add, "Provider", [
     "Endpoint",
+    "API format",
     "Models",
   ]);
   async function load(saved = "") {
     add.disabled = true;
+    list.replaceChildren();
     notice.textContent = "Loading model providers…";
     try {
       const [providers, available] = await Promise.all([
-        context.request("/model-providers", administration) as Promise<ModelProviderView[]>,
-        context.request("/connection-templates", administration) as Promise<ConnectionTemplate[]>,
+        context.request("/model-providers", INSTALLATION_ADMINISTRATION) as Promise<
+          ModelProviderView[]
+        >,
+        connectionTemplates(context),
       ]);
       if (!context.isCurrent()) {
         return;
       }
-      templates = available;
+      templates = available.filter((t) => !t.namespaceId && t.current.mode === "static");
       showRows(
         providers.map((provider) => ({
           name: provider.displayName,
-          details: [provider.baseUrl, provider.models.map((model) => model.id).join(", ")],
+          details: [
+            provider.baseUrl,
+            formats[provider.protocol],
+            provider.models
+              .map((m) => (m.id === provider.defaultModelId ? m.id + " (default)" : m.id))
+              .join(", "),
+          ],
           actions: [
             button("Edit", () => edit(provider), {
               size: "sm",
@@ -126,62 +199,119 @@ export function renderModelProviders(context: Context) {
           ],
         })),
       );
-      notice.textContent = saved || (providers.length ? "" : "No model providers configured.");
+      notice.textContent =
+        saved ||
+        (providers.length
+          ? ""
+          : "Add a provider to share a model catalog and endpoint across Namespaces. Each team supplies its own credential.");
       add.disabled = false;
     } catch (error) {
-      if (!context.isCurrent()) {
+      if (!context.isCurrent() || refusedAsNonAdministrator(error)) {
         return;
       }
-      notice.textContent = failure(error, "Could not load model providers.");
-      list.replaceChildren(button("Retry", () => void load()));
+      notice.textContent = oauthFailure(error, "the model provider list");
+      list.replaceChildren(button("Reload model providers", () => void load()));
     }
   }
 
   function edit(provider?: ModelProviderView) {
     const dialog = element("dialog", {
-      className: "dialog dialog--framed connection-template-dialog",
+      className: "dialog dialog--framed connection-template-dialog model-provider-dialog",
       "aria-labelledby": "provider-editor-title",
     });
-    const name = element("input", { required: true, value: provider?.displayName ?? "" });
+    const name = element("input", {
+      required: true,
+      "data-trim": "",
+      maxLength: 200,
+      value: provider?.displayName ?? "",
+    });
     const baseUrl = element("input", {
       type: "url",
       required: true,
+      maxLength: 2048,
       placeholder: "https://inference.example.com/v1",
       value: provider?.baseUrl ?? "",
     });
     const protocol = element(
       "select",
       {},
-      option("openai-responses", "OpenAI Responses"),
-      option("openai-completions", "OpenAI Chat Completions"),
+      ...Object.entries(formats).map(([id, label]) => option(id, label)),
     );
     protocol.value = provider?.protocol ?? "openai-responses";
-    const models = element("div", { className: "form-fields" });
+    const route = () => ({
+      baseUrl: normalizeInferenceBaseUrl(baseUrl.value.trim()),
+      protocol: protocol.value as InferenceProtocol,
+    });
+    const models = element("div");
     const rows: ReturnType<typeof modelRow>[] = [];
     const defaultModel = element("select");
-    let selectedDefault = provider?.defaultModelId ?? "";
-    defaultModel.addEventListener("change", () => {
-      selectedDefault = defaultModel.value;
-    });
+    const template = element("select", { required: true });
+    const preview = element("span");
+    const approvals = element("div");
+    const compatibility = element("p", { className: "hint", role: "status" });
+    const status = element("p", { className: "hint", role: "status" });
+    let templateId = provider?.connectionTemplateId ?? "";
+
+    function showCompatibility() {
+      if (!baseUrl.value || !baseUrl.validity.valid) {
+        setText(compatibility, "");
+        return;
+      }
+      const current = { ...route(), models: rows.map((row) => row.read()) };
+      const endpoint = new URL(current.baseUrl);
+      const summary = [];
+      if (/^[0-9.]+$/.test(endpoint.hostname)) {
+        summary.push(
+          "OCE’s OpenShell integration currently checks for a DNS hostname. Use a DNS name for a private address.",
+        );
+      }
+      if (!providerSupportsCodex(current)) {
+        summary.push("Dedicated Codex requires Responses.");
+      }
+      if (endpoint.port) {
+        summary.push("OCE currently requires HTTPS port 443 for Dedicated OpenClaw.");
+      } else if (!providerSupportsOpenClaw(current) || !current.models.every(hasOpenClawMetadata)) {
+        summary.push(
+          "OCE currently requires token limits and all four costs for each model used with Dedicated OpenClaw.",
+        );
+      }
+      setText(
+        compatibility,
+        summary.join(" ") ||
+          "This format and model catalog support Dedicated Codex and Dedicated OpenClaw.",
+      );
+    }
+
     function syncModels() {
+      const seen = new Set<string>();
+      for (const { modelId } of rows) {
+        const id = modelId.value.trim();
+        modelId.setCustomValidity(id && seen.has(id) ? "Each model ID must be unique." : "");
+        if (id) {
+          seen.add(id);
+        }
+      }
+      const previous = defaultModel.value;
       defaultModel.replaceChildren(
         option("", "No default"),
-        ...rows
-          .filter((row) => row.modelId.value.trim())
-          .map((row) => option(row.modelId.value.trim(), row.modelId.value.trim())),
+        ...Array.from(seen, (id) => option(id, id)),
       );
-      defaultModel.value = selectedDefault;
+      if (seen.has(previous)) {
+        defaultModel.value = previous;
+      }
     }
-    function addModel(initial?: CatalogModel) {
+
+    function addModel(initial?: ModelProviderModel) {
       const row = modelRow(initial, () => {
         rows.splice(rows.indexOf(row), 1);
         row.node.remove();
         syncModels();
+        showCompatibility();
       });
       row.modelId.addEventListener("input", syncModels);
       rows.push(row);
       models.append(row.node);
-      syncModels();
+      return row.modelId;
     }
     for (const model of provider?.models ?? []) {
       addModel(model);
@@ -189,39 +319,101 @@ export function renderModelProviders(context: Context) {
     if (!rows.length) {
       addModel();
     }
-    const template = element("select", { required: true });
-    const templateName = element("input", { required: true });
-    const newName = field({ label: "New static-key template name", control: templateName });
-    const destination = element("p", { className: "hint" });
-    function refreshDestination() {
-      const creating = template.value === "new";
-      newName.hidden = templateName.disabled = !creating;
-      destination.textContent = baseUrl.value.trim()
-        ? "Allowed request: POST " + route(baseUrl.value.trim(), protocol.value)
-        : "";
+    models.addEventListener("input", showCompatibility);
+    syncModels();
+    defaultModel.value = provider?.defaultModelId ?? "";
+
+    function showApprovals() {
+      approvals.replaceChildren();
+      const selected = templates.find((t) => t.id === template.value)?.current;
+      if (
+        selected?.mode === "static" &&
+        (selected.destinations.length > 1 || selected.destinations[0]?.path.endsWith("/**"))
+      ) {
+        approvals.append(
+          element(
+            "details",
+            {},
+            element("summary", {}, "This template approves additional requests"),
+            ...selected.destinations.map((d) =>
+              element("p", { className: "hint" }, d.method + " " + d.host + ":" + d.port + d.path),
+            ),
+          ),
+        );
+      }
     }
-    function syncTemplates(preferred = template.value) {
-      const matching = templates.filter(
-        (t) =>
-          !t.namespaceId &&
-          t.current.mode === "static_bearer" &&
-          t.current.protocol === protocol.value &&
-          t.current.baseUrl === baseUrl.value.trim().replace(/\/$/, ""),
-      );
+    function syncTemplates() {
+      const matching: ConnectionTemplate[] = [];
+      baseUrl.setCustomValidity("");
+      preview.textContent = "Enter the HTTPS endpoint ending in /v1.";
+      if (baseUrl.value) {
+        try {
+          const current = route();
+          const destination = inferenceKeyDestination(current.baseUrl, current.protocol);
+          preview.replaceChildren(
+            element(
+              "code",
+              {},
+              destination.method + " " + new URL(current.baseUrl).origin + destination.path,
+            ),
+          );
+          matching.push(
+            ...templates.filter((t) => modelProviderRequestApproved(current, t.current)),
+          );
+        } catch {
+          baseUrl.setCustomValidity("Enter an exact HTTPS base URL ending in /v1.");
+        }
+      }
       template.replaceChildren(
+        option("", matching.length ? "Choose a static template" : "No matching static template"),
         ...matching.map((t) => option(t.id, t.displayName)),
-        option("new", "Create a static-key template"),
       );
-      template.value = matching.some((t) => t.id === preferred)
-        ? preferred
-        : (matching[0]?.id ?? "new");
-      refreshDestination();
+      if (matching.some((t) => t.id === templateId)) {
+        template.value = templateId;
+      }
+      showApprovals();
+      showCompatibility();
     }
-    baseUrl.addEventListener("input", () => syncTemplates());
-    protocol.addEventListener("change", () => syncTemplates());
-    template.addEventListener("change", refreshDestination);
-    syncTemplates(provider?.connectionTemplateId);
-    const status = element("p", { role: "status", className: "hint" });
+    baseUrl.addEventListener("input", syncTemplates);
+    protocol.addEventListener("change", syncTemplates);
+    template.addEventListener("change", () => {
+      templateId = template.value;
+      showApprovals();
+    });
+    syncTemplates();
+
+    function createTemplate() {
+      if (!validateFields([baseUrl])) {
+        return;
+      }
+      const current = route();
+      openConnectionTemplateEditor(context, {
+        parent: dialog,
+        namespaces: [],
+        currentNamespace: null,
+        initialAvailability: null,
+        lockAvailability: true,
+        example: {
+          displayName: name.value.trim(),
+          mode: "static",
+          destinations: [inferenceKeyDestination(current.baseUrl, current.protocol)],
+        },
+        onSaved(saved) {
+          templates.push(saved);
+          templateId = saved.id;
+          syncTemplates();
+          status.textContent = template.value
+            ? ""
+            : "Template saved. Its destinations do not include this request.";
+          template.focus();
+        },
+        onUnconfirmed() {
+          status.textContent =
+            "Reload the provider list to check whether the template was created.";
+          reload.hidden = false;
+        },
+      });
+    }
     const cancel = button("Cancel", () => dialog.close());
     const reload = button("Reload provider list", () => {
       dialog.close();
@@ -230,93 +422,117 @@ export function renderModelProviders(context: Context) {
     reload.hidden = true;
     const save = element(
       "button",
-      { type: "submit", className: "button button--primary" },
+      { type: "submit", form: "provider-editor", className: "button button--primary" },
       "Save provider",
     );
     const fields = element(
       "fieldset",
       { className: "connection-template-fields" },
-      field({ label: "Provider name", control: name }),
-      field({ label: "Inference base URL", control: baseUrl }),
-      field({ label: "Inference API format", control: protocol }),
+      provider
+        ? element(
+            "p",
+            { className: "hint" },
+            "Agents use changes on their next deployment. Running revisions keep their current settings.",
+          )
+        : null,
+      element(
+        "div",
+        { className: "provider-fields" },
+        field({ label: "Provider name", control: name }),
+        field({ label: "API format", control: protocol }),
+      ),
+      element(
+        "p",
+        { className: "hint" },
+        "Check the server’s request examples. ",
+        formatLink("responses", "Responses"),
+        " uses ",
+        element("code", {}, "input"),
+        ". ",
+        formatLink("chat/subresources/completions", "Chat Completions"),
+        " uses ",
+        element("code", {}, "messages"),
+        ".",
+      ),
+      field({
+        label: "Inference base URL",
+        control: baseUrl,
+        help: preview,
+      }),
+      element(
+        "div",
+        { className: "provider-template" },
+        field({ label: "Connection template", control: template }),
+        button("Create connection template", createTemplate, { size: "sm" }),
+      ),
+      element(
+        "p",
+        { className: "hint" },
+        "Only Installation-wide static templates that approve this request are listed. Teams supply their own keys.",
+      ),
+      approvals,
       element("h3", {}, "Models offered by this provider"),
+      compatibility,
       models,
-      button("Add model", () => addModel(), { size: "sm" }),
+      button(
+        "Add model",
+        () => {
+          addModel().focus();
+          showCompatibility();
+        },
+        { size: "sm" },
+      ),
       field({ label: "Default model", control: defaultModel }),
-      field({ label: "Static-key connection template", control: template }),
-      newName,
-      destination,
     );
     const form = element(
       "form",
-      {},
-      element("div", { className: "dialog-body" }, fields, status),
-      element("div", { className: "dialog-actions" }, cancel, reload, save),
+      { id: "provider-editor", className: "dialog-body" },
+      fields,
+      status,
     );
+    validateOnSubmit(form);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (save.disabled) {
         return;
       }
-      if (!rows.length || rows.some((row) => !row.complete())) {
-        status.textContent =
-          "Add at least one model. For model pricing, enter all four costs or leave them empty.";
+      if (!rows.length) {
+        status.textContent = "Add at least one model.";
         return;
       }
+      const body = {
+        displayName: name.value.trim(),
+        ...route(),
+        models: rows.map((row) => row.read()),
+        ...(defaultModel.value ? { defaultModelId: defaultModel.value } : {}),
+        connectionTemplateId: template.value,
+      };
       fields.disabled = save.disabled = cancel.disabled = true;
+      status.textContent = "Saving provider…";
       try {
-        let connectionTemplateId = template.value;
-        if (connectionTemplateId === "new") {
-          const created = (await context.request("/connection-templates", {
-            ...administration,
-            method: "POST",
-            body: {
-              mode: "static_bearer",
-              displayName: templateName.value.trim(),
-              baseUrl: baseUrl.value.trim(),
-              protocol: protocol.value,
-            },
-          })) as ConnectionTemplate;
-          if (!context.isCurrent()) {
-            return;
-          }
-          templates.push(created);
-          syncTemplates(created.id);
-          connectionTemplateId = created.id;
-        }
-        const body = {
-          displayName: name.value.trim(),
-          baseUrl: baseUrl.value.trim(),
-          protocol: protocol.value,
-          models: rows.map((row) => row.read()),
-          ...(defaultModel.value ? { defaultModelId: defaultModel.value } : {}),
-          connectionTemplateId,
-        };
-        await context.request(
+        const result = (await context.request(
           provider ? "/model-providers/" + encodeURIComponent(provider.id) : "/model-providers",
           {
-            ...administration,
             method: provider ? "PUT" : "POST",
+            expectedStatus: provider ? 200 : 201,
             body: provider
               ? { ...body, expectedSettingsFingerprint: provider.settingsFingerprint }
               : body,
           },
-        );
-        if (!context.isCurrent()) {
+        )) as ModelProviderView;
+        if (!context.isCurrent() || !dialog.open) {
           return;
+        }
+        if (!confirmsProvider(result, body, provider?.id)) {
+          throw Error("Unconfirmed provider");
         }
         dialog.close();
         await load("Saved " + body.displayName + ".");
       } catch (error) {
-        status.textContent = failure(error, "Could not confirm that the provider was saved.");
-        const paths = responseFields(error).detailPaths;
-        if (
-          requestFailure(error).status === 409 &&
-          Array.isArray(paths) &&
-          paths.includes("/expectedSettingsFingerprint")
-        ) {
-          reload.hidden = false;
-        }
+        const { status: code } = requestFailure(error);
+        status.textContent = oauthFailure(error, "the provider change");
+        reload.hidden = !(code === 409 || code === 408 || code === undefined || code >= 500);
+        status.scrollIntoView({ block: "nearest" });
       } finally {
         fields.disabled = cancel.disabled = false;
         save.disabled = !reload.hidden;
@@ -330,149 +546,20 @@ export function renderModelProviders(context: Context) {
     dialog.addEventListener("close", () => dialog.remove(), { once: true });
     dialog.append(
       element(
-        "h2",
-        { id: "provider-editor-title" },
-        provider ? "Edit model provider" : "Add model provider",
+        "header",
+        { className: "dialog-header" },
+        element(
+          "h2",
+          { id: "provider-editor-title" },
+          provider ? "Edit model provider" : "Add model provider",
+        ),
       ),
       form,
+      element("div", { className: "dialog-actions" }, cancel, reload, save),
     );
     section.append(dialog);
     dialog.showModal();
   }
   void load();
-  return section;
-}
-
-export function renderInferenceCredential(
-  context: Context,
-  namespaceId: string,
-  readSecrets: () => readonly Pick<SecretMetadata, "id" | "name">[],
-) {
-  const section = element(
-    "details",
-    { className: "section" },
-    element("summary", {}, "Register an inference credential"),
-  );
-  const contents = element("div", { className: "form-fields" });
-  section.append(contents);
-  const root = "/namespaces/" + encodeURIComponent(namespaceId);
-  async function load() {
-    contents.textContent = "Loading static-key templates…";
-    try {
-      const templates = (await context.request(
-        root + "/connection-templates",
-      )) as ConnectionTemplate[];
-      if (!context.isCurrent()) {
-        return;
-      }
-      const secrets = readSecrets();
-      const available = templates.filter((t) => t.current.mode === "static_bearer");
-      if (!available.length || !secrets.length) {
-        contents.textContent = !available.length
-          ? "An Installation administrator must configure a static-key connection template first."
-          : "Create a Secret for the inference key first.";
-        return;
-      }
-      const name = element("input", { required: true });
-      const template = element("select", {}, ...available.map((t) => option(t.id, t.displayName)));
-      const secret = element(
-        "select",
-        { required: true },
-        option("", "Choose a saved Secret"),
-        ...secrets.map((s) => option(s.id, s.name)),
-      );
-      const destination = element("p", { className: "hint" });
-      function showGrant() {
-        const grant = available.find((t) => t.id === template.value)?.current;
-        destination.textContent =
-          grant?.mode === "static_bearer"
-            ? "Approve POST " +
-              route(grant.baseUrl, grant.protocol) +
-              " (template version " +
-              grant.version +
-              ")."
-            : "";
-      }
-      template.addEventListener("change", showGrant);
-      showGrant();
-      const save = element(
-        "button",
-        { type: "submit", className: "button button--primary" },
-        "Approve and register key",
-      );
-      const fields = element(
-        "fieldset",
-        { className: "connection-template-fields" },
-        field({ label: "Credential name", control: name }),
-        field({ label: "Connection template", control: template }),
-        field({ label: "API key Secret", control: secret }),
-        destination,
-        save,
-      );
-      const status = element("p", { role: "status" });
-      const form = element("form", {}, fields, status);
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const approved = available.find((t) => t.id === template.value);
-        const selected = secrets.find((s) => s.id === secret.value);
-        if (
-          fields.disabled ||
-          !selected ||
-          !approved ||
-          approved.current.mode !== "static_bearer"
-        ) {
-          return;
-        }
-        fields.disabled = true;
-        try {
-          const source = (await context.request(root + "/credential-sources", {
-            method: "POST",
-            body: {
-              type: "openai",
-              name: name.value.trim(),
-              secrets: { api_key: { kind: "secret", id: selected.id, namespaceId } },
-              connectionTemplateId: approved.id,
-              connectionTemplateVersion: approved.current.version,
-            },
-          })) as CredentialSourceMetadata;
-          if (!context.isCurrent()) {
-            return;
-          }
-          if (
-            source.state !== "ready" ||
-            source.namespaceId !== namespaceId ||
-            source.staticKeyGrant?.connectionTemplateId !== approved.id ||
-            source.staticKeyGrant.connectionTemplateVersion !== approved.current.version
-          ) {
-            throw new Error("The credential has not confirmed the approved template version.");
-          }
-          status.textContent = "Registered " + source.name + ". Select it in Create Agent.";
-          form.reset();
-          showGrant();
-        } catch (error) {
-          status.textContent = failure(
-            error,
-            "Could not confirm registration. Check the credential before retrying.",
-          );
-        } finally {
-          fields.disabled = false;
-        }
-      });
-      contents.replaceChildren(form);
-    } catch (error) {
-      if (!context.isCurrent()) {
-        return;
-      }
-      contents.replaceChildren(
-        failure(error, "Could not load connection templates."),
-        button("Retry", () => void load()),
-      );
-    }
-  }
-  section.addEventListener("toggle", () => {
-    if (section.open) {
-      void load();
-    }
-  });
   return section;
 }

@@ -57,15 +57,7 @@ async function verifyRevisionOrder(
 
 export async function verifyPlatformStateTransactions(
   store: PlatformStateStore,
-  {
-    installation,
-    namespace,
-    configuration,
-    harnessSecret,
-    agent,
-    revision,
-    audit,
-  }: PlatformStateSeed,
+  { installation, namespace, configuration, agent, revision, audit }: PlatformStateSeed,
 ): Promise<void> {
   for (const admission of ["", "a".repeat(1025), "bad\nvalue"]) {
     await assert.rejects(
@@ -105,14 +97,6 @@ export async function verifyPlatformStateTransactions(
       "malformed runtime inputs must be rejected",
     );
   }
-
-  // The draft binding and the pending deployment both reference the key: one Agent entry.
-  await store.read(async (state) => {
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, harnessSecret.id, 50), {
-      references: [{ kind: "agent", id: agent.id }],
-      truncated: false,
-    });
-  });
 
   // Agent-scoped work exists only to tear an Agent down. Reconciliation still
   // belongs to revisions, so Agent work without the deleted target is refused
@@ -341,8 +325,6 @@ export async function verifyPlatformStateTransactions(
     assert.ok(Object.isFrozen(storedRevision.harness));
     assert.ok(Object.isFrozen(storedRevision.compute));
     assert.ok(Object.isFrozen(storedRevision.harnessAuth));
-    assert.ok(storedRevision.harnessAuth.method === "api_key");
-    assert.ok(Object.isFrozen(storedRevision.harnessAuth.source));
     assert.equal(
       await state.revisions.findRevision(identifier("ns"), agent.id, revision.id),
       undefined,
@@ -520,11 +502,12 @@ export async function verifyPlatformStateTransactions(
     // Revision metadata lists the same revisions, in the same order, without saved settings.
     assert.deepEqual(
       await state.revisions.listRevisionMetadata(namespace.id, agent.id),
-      listed.map(({ id, namespaceId, agentId, revision, backendId, createdAt }) => ({
+      listed.map(({ id, namespaceId, agentId, revision, development, backendId, createdAt }) => ({
         id,
         namespaceId,
         agentId,
         revision,
+        development,
         backendId,
         createdAt,
       })),
@@ -539,6 +522,7 @@ export async function verifyPlatformStateTransactions(
           id: item.id,
           namespaceId: item.namespaceId,
           agentId: item.agentId,
+          development: item.development,
           revision: item.revision,
           backendId: item.backendId,
           configurationId: item.configurationId,
@@ -710,5 +694,36 @@ export async function verifyPlatformStateTransactions(
         ({ resourceId }) => resourceId === rejectedNamespace.id,
       ),
     );
+  });
+
+  // Both storage adapters must retain the private Compute admission for a selected proxy.
+  const proxyConfiguration = { ...configuration, id: identifier("cfg") };
+  const networkProxy = { url: "https://proxy.example:8443" };
+  const proxyAgent = {
+    ...agent,
+    id: identifier("agt"),
+    name: `Proxy owner ${randomUUID()}`,
+    configurationId: proxyConfiguration.id,
+    servicePrincipalId: identifier("service-agent"),
+    networkProxy,
+  };
+  const proxyRevision = {
+    ...revision,
+    id: identifier("rev"),
+    agentId: proxyAgent.id,
+    configurationId: proxyConfiguration.id,
+    servicePrincipalId: proxyAgent.servicePrincipalId,
+    networkProxy,
+    compute: { ...revision.compute, networkProxyAdmission: "private-admission" },
+  };
+  await store.transact(async (transaction) => {
+    await transaction.configurations.createConfiguration(proxyConfiguration);
+    await transaction.agents.createAgent(proxyAgent);
+    await transaction.revisions.createRevision(proxyRevision);
+  });
+  await store.read(async ({ revisions }) => {
+    const saved = await revisions.findRevision(namespace.id, proxyAgent.id, proxyRevision.id);
+    assert.deepEqual(saved?.networkProxy, networkProxy);
+    assert.equal(saved?.compute.networkProxyAdmission, "private-admission");
   });
 }

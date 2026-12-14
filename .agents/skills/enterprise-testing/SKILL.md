@@ -5,10 +5,11 @@ description: Select proportional Enterprise validation and diagnose exact CI run
 
 # Enterprise Testing
 
-Prove the changed contract with the smallest meaningful check, complete required
-checks, then stop. Broaden or repeat for new changes, failures, or unresolved
-risks. Use [test-audit](../test-audit/SKILL.md) when authoring or reviewing tests;
-do not create tests that merely mirror a reversible documentation or style edit.
+Identify the changed contract and the outcomes that distinguish it from a
+partial fix. Choose the least costly checks that show those outcomes through
+the real caller, including consequential failures. Complete required checks.
+Broaden or repeat for new changes, failures or unresolved risks. Use
+[test-audit](../test-audit/SKILL.md) when authoring or reviewing tests.
 
 Read the touched scope's `AGENTS.md` and the selected
 [testing guide](../../../docs/testing/README.md). Run commands from the repository
@@ -18,17 +19,17 @@ their own scope. Never run `npm run precommit`.
 
 ## Select proof
 
-| Changed contract                         | Starting proof and owner                                                                                                                                         |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Domain or Driver behavior                | `node --test tests/conformance/<name>.test.mjs`; broaden to `pnpm test:conformance` when relevant.                                                               |
-| API or controller behavior               | `node --test tests/integration/<name>.test.mjs`; broaden to `pnpm test:integration`. See [local checks](../../../docs/testing/local.md).                         |
-| PostgreSQL persistence                   | `pnpm test:postgres` after the [database prerequisites](../../../docs/testing/postgresql.md); use the actual database for persisted invariants.                  |
-| Docker runtime                           | `pnpm docker:test` with explicit selectors, images, and credentials from [Docker testing](../../../docs/testing/docker.md).                                      |
-| Kubernetes                               | Select the exact fixture or runtime file from [Kubernetes testing](../../../docs/testing/kubernetes.md), with its disposable cluster and database prerequisites. |
-| Console UI                               | `pnpm test:console-browser` with the prepared browser described in [browser testing](../../../docs/testing/local.md#console-browser-checks).                     |
-| Types, package boundaries, generated API | `pnpm typecheck` (builds packages and checks test types); `pnpm openapi:check` for API changes.                                                                  |
-| Documentation or skills                  | `pnpm docs:check`, relevant links, and `git diff --check`; no runtime tests solely for prose changes.                                                            |
-| CI or test selection                     | `node scripts/ci/run-tests.ts audit`; inspect [CI ownership](../../../docs/testing/ci.md), and use `actionlint` for workflow edits when available.              |
+| Changed contract                         | Starting proof and owner                                                                                                                                                                  |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Domain or Driver behavior                | `node --test tests/conformance/<name>.test.ts` (use `.test.mjs` for an existing JavaScript test); broaden to `pnpm test:conformance` when relevant.                                       |
+| API or controller behavior               | `node --test tests/integration/<name>.test.ts` (use `.test.mjs` for an existing JavaScript test); broaden to `pnpm test:integration`. See [local checks](../../../docs/testing/local.md). |
+| PostgreSQL persistence                   | `pnpm test:postgres` after the [database prerequisites](../../../docs/testing/postgresql.md); use the actual database for persisted invariants.                                           |
+| Docker runtime                           | `pnpm docker:test` with explicit selectors, images, and credentials from [Docker testing](../../../docs/testing/docker.md).                                                               |
+| Kubernetes                               | Select the exact fixture or runtime file from [Kubernetes testing](../../../docs/testing/kubernetes.md), with its disposable cluster and database prerequisites.                          |
+| Console UI                               | `pnpm test:console-browser` with the prepared browser described in [browser testing](../../../docs/testing/local.md#console-browser-checks).                                              |
+| Types, package boundaries, generated API | `pnpm typecheck` (builds packages and checks test types); `pnpm openapi:check` for API changes.                                                                                           |
+| Documentation or skills                  | `pnpm docs:check`, relevant links, and `git diff --check`; no runtime tests solely for prose changes.                                                                                     |
+| CI or test selection                     | `node scripts/ci/run-tests.ts audit`; inspect [CI ownership](../../../docs/testing/ci.md), and use `actionlint` for workflow edits when available.                                        |
 
 Run `pnpm check:workspace` and applicable `pnpm format:check` with the installed
 graph. The root formatter does not include `.agents/skills/**/*.md`; inspect

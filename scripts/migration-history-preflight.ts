@@ -273,7 +273,7 @@ export async function preflight(
   client: MigrationSession,
   manifest: MigrationManifest,
   classifyReceipts: (receipts: MigrationReceipt[], manifest: MigrationManifest) => MigrationHistory,
-): Promise<MigrationHistory> {
+): Promise<{ history: MigrationHistory; installedCount: number }> {
   await requireMigrationRoles(client);
   const ledger = catalogDigest(await migrationCatalog(client, "drizzle"));
   let receipts: MigrationReceipt[] = [];
@@ -303,5 +303,24 @@ export async function preflight(
   if (shape === "providerCompleted" || shape === "backendCompleted") {
     await requireUnambiguousTerminologyData(client);
   }
-  return shape;
+  return { history: shape, installedCount: receipts.length };
+}
+
+export async function requireMigrationReady(
+  client: MigrationSession,
+  guard: string,
+  refusal: { code: string; message: string },
+): Promise<void> {
+  // Run the same verified guard as the migration, with writes disabled.
+  await client.query("BEGIN READ ONLY");
+  try {
+    await client.query(guard);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "55000") {
+      throw Object.assign(new Error(refusal.message), { code: refusal.code });
+    }
+    throw error;
+  } finally {
+    await client.query("ROLLBACK");
+  }
 }

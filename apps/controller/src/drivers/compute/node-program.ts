@@ -20,10 +20,13 @@ const NODE_PROGRAM_LOADER =
  * U+2028 or U+2029) anywhere, such a line cannot sit inside a string or a block comment,
  * so only comments go; any other program is returned unchanged.
  */
-export function withoutLineComments(program: string): string {
-  return /[`\r\u2028\u2029]|\/\*|\\\n/.test(program)
-    ? program
-    : program.replace(/^[ \t]*\/\/.*\n/gm, "");
+export function withoutLineComments(program: string, stripIndent = false): string {
+  if (/[`\r\u2028\u2029]|\/\*|\\\n/.test(program)) {
+    return program;
+  }
+  const code = program.replace(/^[ \t]*\/\/.*\n/gm, "");
+  // The same guard keeps leading spaces in multiline strings intact.
+  return stripIndent ? code.replace(/^[ \t]+/gm, "") : code;
 }
 
 /**
@@ -43,7 +46,7 @@ export function nodeProgramArguments(program: string): string[] {
   ];
 }
 
-/** Pack only the static Codex child inside a workspace node supervisor. */
+/** Use Brotli where a rendered launch must fit a smaller command budget. */
 export function compactNodeChildArguments(program: string): string[] {
   const packed = brotliCompressSync(withoutLineComments(program), {
     params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
@@ -64,11 +67,17 @@ function programPieces(program: Buffer): string[] {
 }
 
 /** Re-encode a provider prelude with the canonical, already-rendered Node program. */
-export function prependNodeProgramArguments(prelude: string, args: readonly string[]): string[] {
+export function prependNodeProgramArguments(
+  prelude: string,
+  args: readonly string[],
+  compact: boolean,
+): string[] {
   const [loader, ...pieces] = args;
   if (loader !== NODE_PROGRAM_LOADER) {
     throw new Error("Expected the canonical Node program loader.");
   }
   const program = inflateRawSync(Buffer.from(pieces.join(""), "base64")).toString("utf8");
-  return nodeProgramArguments(prelude + program);
+  return compact
+    ? compactNodeChildArguments(prelude + program)
+    : nodeProgramArguments(prelude + program);
 }

@@ -18,20 +18,15 @@ import { createCredentialService } from "../fixtures/repository-credentials/serv
 import { startListeners } from "../../apps/controller/src/drivers/repo/access/server.ts";
 import type { DispatchGate } from "../../apps/controller/src/drivers/repo/access/internal-contracts.ts";
 import { within } from "../helpers/wait-for.ts";
-import type { GitHubStaticTokenOwner } from "../../apps/controller/src/drivers/repo/github/access/types.ts";
-import { githubTokenConfigurationData } from "../fixtures/repository-credentials/builders.ts";
+import { createAlternateDriverFactory } from "../fixtures/repository-credentials/alternate.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import { createTestResourceScope } from "../fixtures/repository-credentials/resources.ts";
-import { appFunction } from "../fixtures/repository-credentials/app-functions.ts";
 import {
   createLoopbackServiceConfiguration,
   gatewayRequest,
 } from "../fixtures/repository-credentials/service-fixture.ts";
-import {
-  createGitHubTokenServiceFactory,
-  startServiceListeners,
-} from "../fixtures/repository-credentials/service-resources.ts";
+import { startServiceListeners } from "../fixtures/repository-credentials/service-resources.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -43,8 +38,7 @@ test(
     const clock = createControlledClock();
     const config = await createLoopbackServiceConfiguration(resources, { credentialMarginMs: 100 });
     const tls = await createTlsMaterial(resources);
-    const tokens = [`github_pat_${"a".repeat(36)}`, `github_pat_${"b".repeat(36)}`];
-    const expected = tokens.map((token) => digest(`Bearer ${token}`));
+    const accepted = new Map<string, number>();
     const observed: string[] = [];
     const replacementEntered = Promise.withResolvers<void>();
     const releaseReplacement = Promise.withResolvers<void>();
@@ -52,9 +46,13 @@ test(
     const origin = await listen(
       resources,
       createServer(tls, async (request, response) => {
-        const authorization = digest(request.headers.authorization ?? "");
+        const authorization = digest(String(request.headers["x-repository-key"] ?? ""));
+        if (!accepted.has(authorization)) {
+          response.writeHead(401).end();
+          return;
+        }
         observed.push(authorization);
-        if (authorization === expected[1]) {
+        if (observed.length === 2) {
           replacementEntered.resolve();
           await within(releaseReplacement.promise, "releaseReplacement");
         }
@@ -62,32 +60,16 @@ test(
         response.end(JSON.stringify({ id: 73, full_name: "fixture/repository" }));
       }),
     );
-    const [createGitHubDriverFactory, createGitHubStaticTokenOwner, validateGitHubConfiguration] =
-      await Promise.all([
-        appFunction("drivers/repo/github/access/factory", "createGitHubDriverFactory"),
-        appFunction("drivers/repo/github/access/static-token", "createGitHubStaticTokenOwner"),
-        appFunction("drivers/repo/github/access/config", "validateGitHubConfiguration"),
-      ]);
-    const owners: GitHubStaticTokenOwner[] = tokens.map((token) =>
-      createGitHubStaticTokenOwner({ token: Buffer.from(token) }),
-    );
-    resources.after(() => owners.forEach((owner) => owner.close()));
-    let selected = owners[0]!;
-    const authority: GitHubStaticTokenOwner = {
-      kind: "github-token",
-      tokenClass: selected.tokenClass,
-      withToken: (consume) => selected.withToken(consume),
-      close: () => owners.forEach((owner) => owner.close()),
-    };
-    const realFactory: RepositoryBackendFactory = createGitHubDriverFactory({
-      configuration: validateGitHubConfiguration(
-        githubTokenConfigurationData({ leaseSeconds: 900 }),
-      ),
-      authority,
+    // This Backend keeps the old key valid until retirement. The service must
+    // send the paused exchange with the lease it already holds.
+    const realFactory = createAlternateDriverFactory({
+      origin,
       gatewayOrigin: config.gateway.publicOrigin,
-      limits: config.limits,
       clock,
-      trustedEndpoints: { apiOrigin: origin, gitOrigin: origin, ca: tls.ca },
+      accepted,
+      lifetimeMs: 900_000,
+      operationMs: config.limits.exchangeMs,
+      controls: { replacement: "overlap" },
     });
     const refs: CredentialRef[] = [];
     const copies: Uint8Array[] = [];
@@ -136,16 +118,15 @@ test(
       resumeOriginal.resolve();
       releaseReplacement.resolve();
     });
-    const opened = service.open({ durationSeconds: 3600, profile: "git-read" });
+    const opened = service.open({ durationSeconds: 3600, profile: "git-write" });
     const fixture = { config, opened, listeners, tls };
-    const request = () => gatewayRequest(fixture, "/repos/fixture/repository");
+    const request = () => gatewayRequest(fixture, "/team/nested/project");
     assert.equal((await request()).status, 200);
     await clock.advance(599_850);
     pauseNextAuthentication = true;
     const original = request();
     void original.catch(() => {});
     await within(originalPaused.promise, "originalPaused");
-    selected = owners[1]!;
     await clock.advance(100);
     const replacement = request();
     void replacement.catch(() => {});
@@ -169,7 +150,9 @@ test(
     assert.equal((await replacement).status, 200);
     resumeOriginal.resolve();
     assert.equal((await original).status, 200);
-    assert.deepEqual(observed, [expected[0], expected[1], expected[0]]);
+    assert.equal(observed.length, 3);
+    assert.notEqual(observed[0], observed[1]);
+    assert.equal(observed[2], observed[0]);
     assert.equal(copies.length, 3);
     assert.ok(copies.every((copy) => copy.every((byte) => byte === 0)));
     t.diagnostic(
@@ -235,15 +218,13 @@ for (const { name, mode } of firstWriteCases) {
     };
     created.subscribe(observe);
     resources.after(() => created.unsubscribe(observe));
-    const backendFactory: RepositoryBackendFactory = await createGitHubTokenServiceFactory(
-      resources,
-      {
-        config,
-        clock,
-        token: `github_pat_${"c".repeat(36)}`,
-        trustedEndpoints: { apiOrigin: origin, gitOrigin: origin, ca: tls.ca },
-      },
-    );
+    const backendFactory = createAlternateDriverFactory({
+      origin,
+      gatewayOrigin: config.gateway.publicOrigin,
+      clock,
+      lifetimeMs: 900_000,
+      operationMs: config.limits.exchangeMs,
+    });
     let cleanupActions = 0;
     const factory: RepositoryBackendFactory = {
       ...backendFactory,
@@ -335,11 +316,8 @@ for (const { name, mode } of firstWriteCases) {
     resources.after(() => resume.resolve());
     let disposals = 0;
     service.observeDisposal(() => disposals++);
-    const opened = service.open({ durationSeconds: 3600, profile: "git-read" });
-    const response = gatewayRequest(
-      { config, opened, listeners, tls },
-      "/repos/fixture/repository",
-    );
+    const opened = service.open({ durationSeconds: 3600, profile: "git-write" });
+    const response = gatewayRequest({ config, opened, listeners, tls }, "/team/nested/project");
     void response.catch(() => {});
     await within(paused.promise, "paused");
     const socket = await within(connected.promise, "connected");
