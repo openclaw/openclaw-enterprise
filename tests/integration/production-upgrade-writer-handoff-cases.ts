@@ -2253,6 +2253,30 @@ with open(sys.argv[1]) as marker:
         );
       });
     }
+    // Scheduling and image pulls can spend 25s of a 30s Job before identity starts.
+    // Only the advisory may be skipped, even if the identity query returns immediately.
+    const lateApi = () =>
+      f.runIdentityCheck("api", "job", undefined, undefined, Date.now() - 25_000);
+    answer = { rows: [{ id: "ins_test" }] };
+    const previousSessions: number = f.databaseSessions.length;
+    const late = await lateApi();
+    assert.equal(late.phase, "Succeeded");
+    assert.ok(typeof late.log === "string");
+    assert.match(late.log, /^workspace-defaults-unavailable$/m);
+    assert.match(late.log, /^installation-startup-ready$/m);
+    const session = f.databaseSessions[previousSessions];
+    assert.ok(session);
+    assert.ok(session.queries.includes("SELECT id FROM occ.installation LIMIT 2"));
+    assert.equal(
+      session.queries.some((query) => query.includes("occ.workspace_setups")),
+      false,
+    );
+    answer = { rows: [{ id: "ins_other" }] };
+    const mismatch = await lateApi();
+    assert.equal(mismatch.phase, "Failed");
+    assert.ok(typeof mismatch.log === "string");
+    assert.match(mismatch.log, /does not identify the incumbent Installation/);
+    assert.doesNotMatch(mismatch.log, /workspace-defaults-|installation-startup-ready/);
     // A missing table on an older release cannot invalidate the verified Installation.
     answer = { rows: [{ id: "ins_test" }] };
     for (const [response, expected] of [

@@ -42,11 +42,15 @@ const secretLimitBytes = 1024 * 1024;
 // A stopped Agent may still need first setup. Only a full API Job loads the
 // selected image's contracts. A matching on-disk marker can make a stale pin
 // harmless, so report it separately from the mandatory Installation check.
-const workspaceCheck = `
+const workspaceCheck = (timeoutSeconds: number) => `
   if (process.env.${componentVariable} === "api") {
     let result = "unavailable";
     const expected = contracts.WORKSPACE_DEFAULTS_ID;
+    // With synchronized clocks, generation precedes both Job and Pod start.
+    // Allow 5s for four queries and another 5s for clock skew, exit and Job completion.
+    const jobAgeMs = Date.now() - ${Date.now()};
     if (typeof expected === "string" && /^[a-f0-9]{64}$/.test(expected) &&
+        jobAgeMs >= 0 && jobAgeMs + 10000 < ${timeoutSeconds * 1000} &&
         performance.now() - identityStart < 8000) {
       // The mandatory read and rollback succeeded. Bound each of the four
       // optional round trips locally too: a server timeout cannot detect a lost reply.
@@ -145,7 +149,7 @@ clearTimeout(identityDeadline);
 // preflight, which reads the Kubernetes version and Namespaces with the Pod's
 // service account; it refuses, for example, single-cluster split-layout storage.
 // Other Compute Drivers keep the load-only check.
-const startupCheck = `
+const startupCheck = (timeoutSeconds: number) => `
 if (process.env.${componentVariable} === "api") {
   try {
     const { humanLoginConfiguration } = await import("/app/apps/controller/src/auth/index.ts");
@@ -334,7 +338,7 @@ if (process.env.${draftsVariable} !== undefined) {
   }
 }
 const identityStart = performance.now();
-${identityCheck(workspaceCheck)}
+${identityCheck(workspaceCheck(timeoutSeconds))}
 process.stdout.write("installation-startup-ready\\n");
 `;
 
@@ -1073,7 +1077,7 @@ function job(
     storedInstallationPath,
     withDrafts,
   ]: JobArguments,
-  check = startupCheck,
+  check = startupCheck(timeoutSeconds),
 ): JobManifest {
   if (component === "migration") {
     return migrationJob(renderedPath, name, namespace, release, image, timeoutSeconds);

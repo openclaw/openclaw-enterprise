@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-11
-last_updated_session: authoring-run/98e6f9ea-1e95-48a8-8df7-55a5f79486fa
+updated: 2026-12-14
+last_updated_session: authoring-run/5274d7f1-d958-470e-ab98-4aeae0040f7d
 ---
 
 # Production image upgrade flow
@@ -185,8 +185,10 @@ Read-only transactions share each Pod's `OCC_DATABASE_URL` connection
 1. Installation IDs must match OCC and the Secret (5s per statement or lock).
 2. After rollback, API `scripts/upgrade-startup-preflight.ts:workspaceCheck` compares pending setups and admitted
    provisioning requests against the candidate workspace defaults ID
-   (1s per statement, 1.25s per query). Mismatch or unavailability
-   only warns before Stop. SQL cannot verify completion markers.
+   (1s per statement, 1.25s per query). The API estimates Job and Pod
+   deadlines from manifest generation, assuming synchronized clocks. It skips
+   the comparison if its clock shows an earlier time or at most 10s remain.
+   Mismatch or unavailability only warns before Stop. SQL cannot verify completion markers.
 
 `preflight_resume` rechecks history and writer identities before shutdown or Helm,
 skipping OIDC comparison, sign-in and workspace checks. Completed releases skip these Jobs.
@@ -396,6 +398,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 09:59: Reserve time for API preflight completion. (authoring-run/5274d7f1-d958-470e-ab98-4aeae0040f7d - 5e6de3db56a2457fdc65c2d5dbd11cec1de10f8d)
 
 - 2026-12-11 06:39: Warn about pending workspace defaults before Stop. (authoring-run/98e6f9ea-1e95-48a8-8df7-55a5f79486fa - 8e4005687d16a78c2f6fdddec61717762a195318)
 

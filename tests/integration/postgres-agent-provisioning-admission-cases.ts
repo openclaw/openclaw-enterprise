@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { promisify } from "node:util";
+import Type from "typebox";
+import { Check } from "typebox/value";
+import { WORKSPACE_DEFAULTS_ID, type Installation } from "../../packages/contracts/src/index.ts";
 import {
   AgentDeploymentStatusResponse,
   AgentProvisioningResponse,
@@ -12,7 +19,9 @@ import { handedOff, required } from "./postgres-agent-provisioning-setup.ts";
 
 import { provisioningProgress } from "../../packages/occ/src/agent-provisioning.ts";
 import { assertApiError } from "../helpers/api-error.ts";
-import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
@@ -289,6 +298,91 @@ export function registerAdmissionCases() {
       }
     },
   );
+}
+
+// The PostgreSQL lane supplies no cluster. Use SSH Compute's load-only startup path
+// and the API Deployment fields the production Job generator consumes.
+async function workspacePreflight(context: TestContext, installation: Installation) {
+  const directory = await temporaryDirectory(context, "occ-workspace-preflight-");
+  const config = join(directory, "installation.json");
+  const stored = join(directory, "stored.json");
+  const rendered = join(directory, "rendered.jsonl");
+  const { occ, drivers } = createInstallationDriverConfiguration();
+  const compute = {
+    id: "compute-ssh",
+    configuration: {
+      ssh: { identityFile: "/unused/id", knownHostsFile: "/unused/known_hosts" },
+      hosts: { stable: { address: "192.0.2.1", user: "root" } },
+      runtime: {
+        nodePath: "/usr/bin/node",
+        openclawPath: "/opt/openclaw/index.js",
+        user: "openclaw",
+        root: "/var/lib/openclaw",
+      },
+      network: { gatewayPortRange: { start: 18800, end: 18899 } },
+    },
+  };
+  await writeFile(config, JSON.stringify({ occ, drivers: { ...drivers, compute } }));
+  await writeFile(stored, JSON.stringify(installation));
+  const api = {
+    name: "api",
+    image: "controller",
+    args: ["apps/controller/src/server.mjs"],
+    volumeMounts: [{ name: "installation", mountPath: "/etc/openclaw/installation" }],
+  };
+  const spec = {
+    containers: [api],
+    volumes: [{ name: "installation", secret: { secretName: "startup" } }],
+  };
+  await writeFile(
+    rendered,
+    JSON.stringify({
+      kind: "Deployment",
+      metadata: { name: "openclaw-enterprise-api" },
+      spec: { template: { spec } },
+    }),
+  );
+  const execute = promisify(execFile);
+  const { stdout } = await execute(process.execPath, [
+    "scripts/upgrade-startup-preflight.ts",
+    "job",
+    rendered,
+    "api",
+    "preflight",
+    "system",
+    "oce",
+    "startup",
+    "candidate",
+    api.image,
+    "120",
+    stored,
+    "none",
+  ]);
+  const container = Type.Object({
+    args: Type.Array(Type.String()),
+    env: Type.Array(Type.Object({ name: Type.String(), value: Type.String() })),
+  });
+  const pod = Type.Object({ spec: Type.Object({ containers: Type.Tuple([container]) }) });
+  const job: unknown = JSON.parse(stdout);
+  assert.ok(Check(Type.Object({ spec: Type.Object({ template: pod }) }), job));
+  const [command] = job.spec.template.spec.containers;
+  // Resolve the image's absolute imports from the checkout. Run the complete
+  // generated command with the same limited app connection as the fixture.
+  const args = command.args.map((arg) => arg.replaceAll("/app/", "./"));
+  const env = {
+    ...Object.fromEntries(command.env.map(({ name, value }) => [name, value])),
+    OCC_CONFIG_PATH: config,
+    OCC_DATABASE_URL: databaseUrl,
+    PGOPTIONS: "-c default_transaction_read_only=on",
+  };
+  return async (expected: "clear" | "mismatch") => {
+    const result = await execute(process.execPath, args, { env, timeout: 30000 });
+    assert.deepEqual(result.stdout.trim().split("\n"), [
+      `workspace-defaults-${expected}`,
+      "installation-startup-ready",
+    ]);
+    assert.doesNotMatch(result.stderr, /private provisioning input/);
+  };
 }
 
 export function registerHandoffAdmissionCases() {
@@ -619,7 +713,11 @@ export function registerHandoffAdmissionCases() {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
       const sourceId = await createModelSource(fixture, namespace.id);
-      const body = provisioningBody(sourceId);
+      const body = {
+        ...provisioningBody(sourceId),
+        initialWorkspaceFiles: { "USER.md": "private provisioning input" },
+        workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
+      };
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -634,12 +732,15 @@ export function registerHandoffAdmissionCases() {
         "The admission check ends before a Worker claims this request.",
       );
       const resources = await fixture.pool.query<{
+        role: string;
+        setups: number;
         agents: number;
         configurations: number;
         revisions: number;
         sources: number;
       }>(
-        `SELECT
+        `SELECT current_user AS role,
+         (SELECT count(*)::integer FROM occ.workspace_setups WHERE namespace_id = $1) AS setups,
          (SELECT count(*)::integer FROM occ.agents WHERE namespace_id = $1) AS agents,
          (SELECT count(*)::integer FROM occ.configurations WHERE namespace_id = $1) AS configurations,
          (SELECT count(*)::integer FROM occ.agent_revisions WHERE namespace_id = $1) AS revisions,
@@ -647,6 +748,8 @@ export function registerHandoffAdmissionCases() {
         [namespace.id],
       );
       assert.deepEqual(resources.rows[0], {
+        role: "occ_app",
+        setups: 0,
         agents: 0,
         configurations: 0,
         revisions: 0,
@@ -666,6 +769,42 @@ export function registerHandoffAdmissionCases() {
         [namespace.id, admitted.data.provisioning.workId],
       );
       assert.deepEqual(work.rows, [{ state: "queued" }]);
+
+      const accepted = required(
+        await fixture.state.read((view) =>
+          view.provisioning.findByWorkId(admitted.data.provisioning.workId),
+        ),
+      );
+      assert.equal(accepted.completedPhase, "admitted");
+      assert.deepEqual(accepted.plan.initialWorkspaceFiles, body.initialWorkspaceFiles);
+      assert.equal(accepted.plan.workspaceDefaultsId, WORKSPACE_DEFAULTS_ID);
+      const check = await workspacePreflight(
+        context,
+        required(await fixture.state.loadInstallation()),
+      );
+      await check("clear");
+
+      // Today's API refuses stale pins. Persist a second immutable queued plan
+      // as admitted by 2026.11.10, before any Agent or setup exists for it.
+      const { record } = await fixture.state.transact((unit) =>
+        unit.provisioning.create({
+          namespaceId: namespace.id,
+          actorId: accepted.actorId,
+          workId: `agent-provisioning:${randomUUID().replaceAll("-", "")}`,
+          requestId: requestId(),
+          requestFingerprint: "0".repeat(64),
+          plan: {
+            ...accepted.plan,
+            name: "Earlier workspace defaults",
+            workspaceDefaultsId: "bd94dcafd93db4500bf1c427c5a91131cb27a6947e3a33af3daa86df97f38da9",
+          },
+        }),
+      );
+      fixture.cancelQueuedWorkAtTeardown(record.workId, "Finished the preflight check.");
+      assert.equal(record.agentId, undefined);
+      assert.equal(record.completedPhase, "admitted");
+      assert.equal(record.status, "queued");
+      await check("mismatch");
     },
   );
 }
