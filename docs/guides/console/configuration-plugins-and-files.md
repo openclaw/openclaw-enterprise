@@ -111,6 +111,13 @@ The draft credential can differ from the running version’s. Browsing does not 
 lookups show loading indicators. You can still edit saved selections and
 **Plugin selections JSON** when browsing is unavailable.
 
+In **Configure plugins**, **Enable all** and **Disable all** change the listed
+tools for the selected plugin or MCP server. Use **Filter tools** to limit
+**Enable matching** and **Disable matching** to the results. These actions set
+individual tool overrides and keep the plugin defaults. Check for tools that
+can write data before you enable all. Disabling a managed MCP tool clears its
+approval setting.
+
 If **Plugin selections JSON** contains a number too large in magnitude to save,
 such as `1e400`, the Console keeps the draft and asks you to correct it before
 saving or editing it in the picker. You can still browse the catalog if it is

@@ -176,10 +176,15 @@ export interface ModelCredentialPreset {
   readonly projection: DeploymentCredentialBinding["projection"];
 }
 
+// Guided setup checks these fields before there is a saved Agent.
+type ModelGrantSubject = Readonly<
+  Pick<Agent, "namespaceId" | "harnessAuth" | "plugins" | "networkProxy">
+>;
+
 /** Installation approval for one model request by every process of this Agent. */
 export type AgentModelGrant = (input: {
   readonly sandbox: SandboxDriver | undefined;
-  readonly agent: Readonly<Agent>;
+  readonly agent: ModelGrantSubject;
   readonly source: Readonly<CredentialSource> | undefined;
   readonly harness: RevisionHarnessDescriptor;
 }) => Extract<DeploymentRequestMatch, { subject: "agent" }> | undefined;
@@ -285,7 +290,7 @@ export interface DeploymentAdmissionDependencies {
   readonly nextIdentifier: (kind: ResourceKind) => string;
   readonly selectedCredentialDeliveryOwner: () => InstalledDriver;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly sandboxNetworkPolicyCeiling: readonly SandboxNetworkGrant[];
+  readonly sandboxNetworkPolicyCeiling: () => Promise<readonly SandboxNetworkGrant[]>;
   readonly modelCredentialPreset:
     ((input: ModelCredentialPresetInput) => ModelCredentialPreset | undefined) | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
@@ -472,14 +477,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   }
 
   function prepareModelCredentialDeployment(
-    agent: Readonly<Agent> | undefined,
+    agent: ModelGrantSubject,
     source: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
     sandbox: SandboxDriver | undefined,
   ): PreparedModelCredentialDeployment | undefined {
-    const agentGrant = agent && dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
+    const agentGrant = dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
     if (!source || !authority) {
       return undefined;
     }
@@ -517,7 +522,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     sandbox: SandboxDriver | undefined,
     modelSource: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
-    agent?: Readonly<Agent>,
+    agent: ModelGrantSubject,
   ) {
     const presetId = authority?.kind === "preset" ? authority.presetId : undefined;
     const revisionHarness = immutableCopy({
@@ -564,6 +569,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
   async function validateProvisioningModel(
     state: PlatformUnitOfWork,
+    subject: ModelGrantSubject,
     modelSource: Readonly<CredentialSource>,
     auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
@@ -583,6 +589,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       sandbox,
       source,
       source && (await resolveModelCredentialAuthority(state, source)),
+      subject,
     );
     validateAgentHarnessAuth(
       compute,
@@ -598,7 +605,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       secretBindings,
     );
     if (stagedModel) {
-      admitCredentialPolicy(stagedModel, stagedModel, new Map(), new Map(), []);
+      admitCredentialPolicy(
+        stagedModel,
+        stagedModel,
+        new Map(),
+        new Map(),
+        [],
+        await dependencies.sandboxNetworkPolicyCeiling(),
+      );
     }
   }
 
@@ -676,6 +690,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     descriptions: ReadonlyMap<string, PluginDeploymentDescription>,
     templates: ReadonlyMap<string, ConnectionTemplateVersion>,
     additions: readonly SandboxNetworkGrant[],
+    ceiling: readonly SandboxNetworkGrant[],
     repository?: {
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
       readonly credentialRequests: readonly CredentialInjectionRule[];
@@ -826,7 +841,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const publicRepositoryRequests = wholeAgent
         ? repository.publicNetworkRequests
         : repository.publicNetworkRequests.filter((request) =>
-            sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
+            sandboxNetworkGrantsWithinCeiling([request], ceiling),
           );
       addPublicRequests("repository", publicRepositoryRequests);
       if (wholeAgent) {
@@ -970,7 +985,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           wholeAgent
             ? allowedNetwork
             : network.filter((request) => !anyExecutableNetwork.has(request)),
-          wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
+          wholeAgent ? agentCeiling : ceiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
           sandbox: delivery.sandbox,
@@ -1349,6 +1364,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         namespaceId: input.namespaceId,
       };
       await dependencies.authority.authorize(principalId, "deploy", target);
+      // The Channel handoff already holds the shared lock for its nested policy preview.
+      if (!preview) {
+        await state.installations.holdSandboxNetworkPolicyCeiling("shared");
+      }
       const namespace = await lockNamespace(state, input.namespaceId);
       if (repository?.live) {
         await dependencies.repositoryPolicy.lockLiveReview(
@@ -1792,7 +1811,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           lockedAgent.id,
           resolvedRepositoryCredentials,
         );
-      let stagedRepository: Parameters<typeof admitCredentialPolicy>[5];
+      let stagedRepository: Parameters<typeof admitCredentialPolicy>[6];
       if (stagedRepositorySource) {
         if (
           !admittedRepository?.stagedAdmission ||
@@ -1871,6 +1890,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               admittedSources.descriptions,
               admittedSources.templates,
               policy?.additions ?? [],
+              await dependencies.sandboxNetworkPolicyCeiling(),
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,

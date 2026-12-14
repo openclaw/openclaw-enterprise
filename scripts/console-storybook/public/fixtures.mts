@@ -1,3 +1,4 @@
+import { createCeilingFixture } from "./ceiling-fixture.mts";
 import { createConnectionTemplateFixture } from "./connection-template-fixture.mts";
 import { createScimFixture } from "./scim-fixture.mts";
 import { createNetworkPolicyFixture } from "./network-policy-fixture.mts";
@@ -16,6 +17,8 @@ import type {
   AgentRuntimeHarnessStatus,
   AgentRuntimeEvent,
   HarnessAuthBinding,
+  IAMAccessBindingSchema,
+  IAMRoleSchema,
   OpenClawConfigurationDocument,
   InspectPluginPackageBody,
   PluginDirectory,
@@ -44,7 +47,8 @@ import {
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
-type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
+type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
+  Parameters<typeof createConfigurationStore>[0] &
   Parameters<typeof createScimFixture>[0] &
   Parameters<typeof createAgentLifecycle>[0] &
   Parameters<typeof configurationValues>[0] &
@@ -95,6 +99,11 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     diagnosticsState?: string;
     rules?: Parameters<typeof createFixtureFetch>[0];
     automations?: "empty" | "populated";
+    accessPolicy?: {
+      roles: readonly Static<typeof IAMRoleSchema>[];
+      bindings: readonly Static<typeof IAMAccessBindingSchema>[];
+      displayNames?: readonly { principalId: string; displayName: string }[];
+    };
     signedOut?: boolean;
     pendingSignIn?: PendingSignIn;
     expiredSession?: boolean;
@@ -307,8 +316,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const deviceLogins = new Map<string, DeviceLogin>();
   const cancelledDeviceLogins = new Set<string>();
   let deniedDeviceSourceCreate = false;
-  const roles: StoredIdentity[] = [];
-  const bindings: StoredIdentity[] = [];
+  const roles: StoredIdentity[] = scenario.accessPolicy?.roles.map(storedIdentity) ?? [];
+  const bindings: StoredIdentity[] = scenario.accessPolicy?.bindings.map(storedIdentity) ?? [];
   const session = {
     authenticated: true,
     sessionKey: "s".repeat(43),
@@ -483,8 +492,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     candidateRevisionId,
     seedAgent: () => lifecycle.seedAgent(),
   });
+  const ceiling = createCeilingFixture(scenario, createdAt);
   const answer = async (url: URL, method: string, body: unknown): Promise<Response> => {
     const path = url.pathname;
+    const ceilingResponse = ceiling(path, method, body);
+    if (ceilingResponse) {
+      return ceilingResponse;
+    }
     if (path === "/api/auth/providers" && method === "GET") {
       const named = scenario.oidcProviders;
       const legacy =
@@ -851,6 +865,14 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (match) {
       const [, ns, resource = ""] = match;
       if (
+        scenario.group === "Pages/Plugins" &&
+        ns !== namespaceId &&
+        resource === "agents" &&
+        method === "GET"
+      ) {
+        return response([]);
+      }
+      if (
         scenario.navigationAgentLookupMismatch &&
         ns === lookupSiblingNamespaceId &&
         method === "GET" &&
@@ -1201,6 +1223,25 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           };
           automations.set(automationId, updated);
           return response(updated);
+        }
+        if (suffix === "/access-display-names" && method === "GET") {
+          return response(
+            (scenario.accessPolicy?.displayNames ?? []).filter(({ principalId }) =>
+              bindings.some(({ response: policy }) => {
+                if (!("subjectKind" in policy) || policy.subjectKind !== "identity") {
+                  return false;
+                }
+                return (
+                  "subjectId" in policy &&
+                  policy.subjectId === principalId &&
+                  "resourceKind" in policy &&
+                  policy.resourceKind === "agent" &&
+                  "resourceId" in policy &&
+                  policy.resourceId === id
+                );
+              }),
+            ),
+          );
         }
         const policyReply = networkPolicy.serve(id, suffix, method, body, url);
         if (policyReply !== undefined) {

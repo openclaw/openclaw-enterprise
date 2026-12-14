@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import pg from "pg";
 import { Check } from "typebox/value";
 
@@ -19,7 +19,10 @@ import { disclosureChecks } from "./postgres-agent-audit-disclosure-case.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
-import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
+import {
+  checkAuditCapturePolicy,
+  checkAuditMetadataRetention,
+} from "./postgres-audit-policy-case.ts";
 import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
 import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
@@ -582,6 +585,7 @@ test(
           fixture,
           peerPath,
           auditGatewayKey,
+          verifiedMigrationUrl,
           checkDisclosure,
           async () =>
             (await inject("DELETE", `${iamPath}/access-bindings/${peerGrant}`)).statusCode,
@@ -727,5 +731,191 @@ test(
     assert.deepEqual(matches(requestId), []);
     assert.deepEqual(matches(accepted.meta.requestId), [accepted.data.id]);
     assert.deepEqual(matches(read.response.json().meta.requestId), []);
+  },
+);
+
+const retentionPath = "/installation/audit-retention-policy";
+const retentionTest = {
+  skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+  timeout: 60_000,
+};
+
+function retentionFixture(t: TestContext, { requestAudit = false } = {}) {
+  const ownerUrl = disposableMigrationUrl(
+    migrationUrl,
+    /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
+  );
+  const connect = (cap?: number) =>
+    createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      requestAudit,
+      appOptions: { agentAuditCursorSecret: authSecret },
+      poolOptions:
+        cap === undefined ? {} : { options: `-c occ.control_plane_audit_max_bytes=${cap}` },
+    });
+  return { connect, ownerUrl };
+}
+
+test(
+  "Metadata retention requires authority, a current version and a committed receipt",
+  { ...retentionTest, timeout: 90_000 },
+  async (t) => {
+    const { connect, ownerUrl } = retentionFixture(t, { requestAudit: true });
+    const fixture = await connect();
+    const target = await fixture.deployAgent("Metadata retention");
+    await checkAuditMetadataRetention(fixture, target, ownerUrl);
+  },
+);
+
+test(
+  "A restarted controller resumes expiry and warns before the OpenShell writer reaches its tier",
+  retentionTest,
+  async (t) => {
+    const { connect, ownerUrl } = retentionFixture(t);
+    try {
+      const fixture = await connect();
+      const before = await fixture.inject("GET", retentionPath);
+      const policy = await fixture.inject("PUT", retentionPath, {
+        expectedVersion: before.json().data.metadata.version,
+        confirmHistoryExpiry: true,
+        retentionDays: 1,
+      });
+      assert.equal(policy.statusCode, 200, policy.body);
+      await fixture.app.close();
+
+      // The stopped controller cannot clean up the historic event. Seed enough recent
+      // rows after it so the 5% warning band comfortably exceeds several heap pages.
+      const expired = `aud_${randomUUID()}`;
+      await fixture.pool.query(
+        `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome)
+         VALUES($1,now()-interval '2 days','mutation',$2,'audit.retention.restart','installation',$3,'success')`,
+        [expired, fixture.principal.id, fixture.controller.installation.id],
+      );
+      await fixture.pool.query(
+        `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome)
+         SELECT 'aud_'||gen_random_uuid(),now(),'mutation',$1,'audit.retention.padding','installation',$2,'success'
+         FROM generate_series(1,6000)`,
+        [fixture.principal.id, fixture.controller.installation.id],
+      );
+      await withPool(ownerUrl, (owner) =>
+        owner.query("VACUUM occ.audit_events, occ.audit_content_descriptors"),
+      );
+      const measured = await fixture.pool.query("SELECT occ.audit_metadata_used_bytes() AS bytes");
+      const cap = Math.ceil(Number(measured.rows[0].bytes) / 0.7);
+      const limited = await connect(cap);
+      const saved = await limited.inject("GET", retentionPath);
+      assert.equal(saved.statusCode, 200, saved.body);
+      assert.deepEqual(saved.json().data.metadata, policy.json().data.metadata);
+      await waitUntil(
+        "the restarted controller expires metadata using the saved policy",
+        async () =>
+          (await fixture.pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [expired]))
+            .rowCount === 0,
+      );
+      const response = await limited.inject("GET", "/installation/audit-storage-status");
+      assert.equal(response.statusCode, 200, response.body);
+      const { metadata } = response.json().data;
+      assert.equal(metadata.maxBytes, cap);
+      assert.equal(metadata.maxBytesSource, "configured");
+      assert.equal(metadata.writerThresholdStatus.openShell.state, "approaching");
+      assert.equal(metadata.writerThresholdStatus.allEvents.state, "available");
+      assert.ok(metadata.writerThresholdStatus.openShell.remainingBytes > 0);
+    } finally {
+      await withPool(ownerUrl, (owner) =>
+        owner.query("UPDATE occ.audit_metadata_retention_policy SET retention_days = NULL"),
+      );
+    }
+  },
+);
+
+test(
+  "Only a committed retention change can use the reserved audit budget",
+  retentionTest,
+  async (t) => {
+    const { connect, ownerUrl } = retentionFixture(t);
+    try {
+      const normal = await connect();
+      const current = (await normal.inject("GET", retentionPath)).json().data.metadata;
+      const configured = await normal.inject("PUT", retentionPath, {
+        expectedVersion: current.version,
+        retentionDays: 30,
+        confirmHistoryExpiry: true,
+      });
+      assert.equal(configured.statusCode, 200, configured.body);
+      const version = configured.json().data.metadata.version;
+      // Make the reserve large enough for multiple PostgreSQL page allocations.
+      await normal.pool.query(
+        `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome)
+         SELECT 'aud_'||gen_random_uuid(),now(),'mutation',$1,'ordinary.write','installation',$2,'success'
+         FROM generate_series(1,20000)`,
+        [normal.principal.id, normal.controller.installation.id],
+      );
+      const used = async () =>
+        Number(
+          (await normal.pool.query("SELECT occ.audit_metadata_used_bytes() AS bytes")).rows[0]
+            .bytes,
+        );
+      const limited = await connect(Math.ceil((await used()) / 0.99));
+      const status = await limited.inject("GET", "/installation/audit-storage-status");
+      assert.equal(status.statusCode, 200, status.body);
+      const { writerThresholdStatus } = status.json().data.metadata;
+      assert.equal(writerThresholdStatus.ordinaryEvents.state, "reached");
+      assert.ok(writerThresholdStatus.allEvents.remainingBytes > 0);
+
+      // Ordinary bulk writes and a replay with the policy's real actor and values
+      // cannot use the reserve, even when sent concurrently.
+      await Promise.all(
+        ["ordinary.write", "audit.retention_policy.updated"].map((action) =>
+          assert.rejects(
+            limited.pool.query(
+              `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome,details)
+               SELECT 'aud_'||gen_random_uuid(),now(),'mutation',updated_by,$1,'installation',installation_id,
+                 'success',jsonb_build_object('metadataRetentionVersion',version,'metadataRetentionDays',retention_days)
+               FROM occ.audit_metadata_retention_policy CROSS JOIN generate_series(1,10)`,
+              [action],
+            ),
+            { code: "53400", constraint: "control_plane_audit_capacity" },
+          ),
+        ),
+      );
+      const shorten = { expectedVersion: version, retentionDays: 1, confirmHistoryExpiry: true };
+      const shortened = await limited.inject("PUT", retentionPath, shorten);
+      assert.equal(shortened.statusCode, 200, shortened.body);
+      const restore = {
+        expectedVersion: shortened.json().data.metadata.version,
+        retentionDays: null,
+      };
+      const restored = await limited.inject("PUT", retentionPath, restore);
+      assert.equal(restored.statusCode, 200, restored.body);
+      const saved = restored.json().data.metadata;
+      assert.equal(saved.retentionDays, null);
+      assert.equal(
+        (
+          await normal.pool.query(
+            "SELECT 1 FROM occ.audit_events WHERE action='audit.retention_policy.updated' AND id=ANY($1)",
+            [[`aud_${restore.expectedVersion}`, `aud_${saved.version}`]],
+          )
+        ).rowCount,
+        2,
+      );
+
+      const exhausted = await connect(320 * 1024);
+      const small = await exhausted.inject("GET", "/installation/audit-storage-status");
+      assert.equal(small.json().data.metadata.writerThresholdPercent.ordinaryEvents, 90);
+      assert.equal(small.json().data.metadata.writerThresholdStatus.allEvents.state, "reached");
+      const retry = { ...shorten, expectedVersion: saved.version };
+      const denied = await exhausted.inject("PUT", retentionPath, retry);
+      assert.equal(denied.statusCode, 503, denied.body);
+      assert.equal(denied.json().error.code, "AUDIT_CAPACITY_EXCEEDED");
+      assert.deepEqual((await exhausted.inject("GET", retentionPath)).json().data.metadata, saved);
+      // A connection with a larger verified budget can retry the unchanged version.
+      const recovered = await normal.inject("PUT", retentionPath, retry);
+      assert.equal(recovered.statusCode, 200, recovered.body);
+    } finally {
+      await withPool(ownerUrl, (owner) =>
+        owner.query("UPDATE occ.audit_metadata_retention_policy SET retention_days = NULL"),
+      );
+    }
   },
 );

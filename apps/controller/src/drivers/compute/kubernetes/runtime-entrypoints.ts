@@ -337,6 +337,10 @@ function managedInstallHelpers(role: "gateway" | "harness", inlineMcp: boolean):
   const invalidId = inlineMcp
     ? 'typeof id !== "string"'
     : 'id !== undefined && id !== "occ-import:" + releaseSha256';
+  const invalidName = inlineMcp
+    ? "!manifestName.trim() || manifestName.length > 128"
+    : "!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName)";
+  const bindingUrl = inlineMcp ? 'url.split("?", 1)[0]' : "url";
   const credential = '"PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN"';
   const invalidAccess = inlineMcp
     ? `(anonymous === true
@@ -377,15 +381,15 @@ function validateManagedMcpTools(server, toolNames, approvalToolNames) {
 
 function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [], manifestName, server, url, environment${inlineMcp ? ", public: anonymous" : ""} }) {
   if (kind === "imported-mcp") {
-    const suffix = require("node:crypto").createHash("sha256").update(${inlineMcp ? "id" : "releaseSha256"} + ":" + manifestName + ":" + url).digest("hex").slice(0, 24);
+    const suffix = require("node:crypto").createHash("sha256").update(${inlineMcp ? "id" : "releaseSha256"} + ":" + manifestName + ":" + ${bindingUrl}).digest("hex").slice(0, 24);
     const endpoint = require("node:url").URL.parse(url);
     if (typeof releaseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(releaseSha256) ||
         (${invalidId}) ||
-        typeof manifestName !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName) || Object.hasOwn(Object.prototype, manifestName) ||
+        typeof manifestName !== "string" || ${invalidName} || Object.hasOwn(Object.prototype, manifestName) ||
         server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
         ${invalidAccess} ||
         !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
-        endpoint.search || endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
+        ${inlineMcp ? "" : "endpoint.search || "}endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
     validateManagedMcpTools(server, toolNames, approvalToolNames);
     return { id, imported: true,${role === "gateway" ? " releaseSha256," : ""}
       mcp: { server, localServer: "oce_mcp_" + server, url, ${delivery}, toolNames, approvalToolNames } };

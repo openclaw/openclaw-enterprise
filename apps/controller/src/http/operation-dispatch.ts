@@ -142,7 +142,9 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
       throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
     }
 
-    if (await installationHandlers.handle({ controller, operation, context, request, reply })) {
+    if (
+      await installationHandlers.handle({ controller, operation, context, request, reply, body })
+    ) {
       return;
     }
 

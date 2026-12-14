@@ -54,6 +54,7 @@
 
 ### Authentication
 
+- [`listAgentAccountDisplayNames`](../api.md#get-namespacesnamespaceidagentsagentidaccessdisplaynames): Read human account display names for direct bindings to one Agent.
 - [`completeGoogleSignIn`](../api.md#get-apiauthprovidersgooglecallback): Complete an enrolled Google sign-in.
 - [`completeNamedOidcSignIn`](../api.md#get-apiauthprovidersoidcproviderkeycallback): Complete an enrolled named OIDC sign-in.
 - [`completeOidcSignIn`](../api.md#get-apiauthprovidersoidccallback): Complete an enrolled OIDC sign-in.
@@ -83,21 +84,25 @@
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
 - [`getInstallation`](../api.md#get-installation): Get the singleton Installation.
 - [`getInstallationAuditCapturePolicy`](../api.md#get-installationauditcapturepolicy): Get the Installation audit capture policy.
-- [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer health.
+- [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer and cleanup health.
 - [`getInstallationAuditRetentionPolicy`](../api.md#get-installationauditretentionpolicy): Get configured audit retention without changing evidence.
 - [`getInstallationAuditStorageStatus`](../api.md#get-installationauditstoragestatus): Get current audit storage usage and effective writer thresholds.
 - [`getInstallationDeploymentInventory`](../api.md#get-installationdeploymentinventory): Get the complete authorized Agent deployment inventory.
 - [`getInstallationPluginReleaseDetails`](../api.md#get-pluginreleasesdetails): Read a published plugin’s artwork, skill instructions and MCP endpoints.
+- [`getInstallationSandboxNetworkPolicyCeiling`](../api.md#get-installationsandboxnetworkpolicyceiling): Get the Installation network policy ceiling.
 - [`getModelProvider`](../api.md#get-modelprovidersmodelproviderid): Read a model provider.
 - [`getObservability`](../api.md#get-observability): Get the configured external observability destination.
 - [`bootstrapInstallation`](../api.md#post-installationbootstrap): Bootstrap the singleton Installation.
 - [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
 - [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
+- [`updateInstallationAuditRetentionPolicy`](../api.md#put-installationauditretentionpolicy): Set version-checked audit metadata retention.
+- [`updateInstallationSandboxNetworkPolicyCeiling`](../api.md#put-installationsandboxnetworkpolicyceiling): Update the Installation network policy ceiling.
 - [`updateModelProvider`](../api.md#put-modelprovidersmodelproviderid): Replace model provider settings if the saved fingerprint matches.
 - [`discoverInstallationPluginReleaseTools`](../api.md#post-pluginreleasestools): List public MCP tools at a published plugin endpoint without sending credentials.
 - [`listInstallationPluginMarketplace`](../api.md#post-pluginreleasesmarketplace): List plugins in an uploaded archive or public GitHub repository.
 - [`previewInstallationPluginRelease`](../api.md#post-pluginreleasespreview): Preview an upload, public GitHub plugin or remote MCP URL.
 - [`publishInstallationPluginRelease`](../api.md#post-pluginreleases): Publish a reviewed plugin release for every Namespace.
+- [`validateInstallationSandboxNetworkPolicyCeiling`](../api.md#post-installationsandboxnetworkpolicyceilingvalidate): Validate proposed Installation network policy ceiling rules.
 - [`unpublishInstallationPluginRelease`](../api.md#delete-pluginreleasesdigest): Unpublish an Installation plugin release.
 
 ### Namespaces

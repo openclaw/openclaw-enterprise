@@ -97,6 +97,7 @@ import {
   validateTrustedDevelopmentCidrs,
   validAuthorizationEvidence,
   writesSandboxPolicy,
+  writesInstallationCeiling,
   type DevelopmentAdmission,
 } from "./http/request-admission.ts";
 import { createRequestAudit } from "./http/request-audit.ts";
@@ -235,7 +236,7 @@ function routeBodyLimit(
   operation: OccApiRoute,
   maxBodyBytes: number | undefined,
 ): number | undefined {
-  if (writesSandboxPolicy(operation)) {
+  if (writesSandboxPolicy(operation) || writesInstallationCeiling(operation)) {
     return maxBodyBytes ?? SANDBOX_POLICY_BODY_LIMIT;
   }
   if (isPluginReleaseUpload(operation)) {
@@ -504,7 +505,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openShellRuntimeAudit: options.openShellRuntimeAudit,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     setAuditReadTarget: requestAudit.setAuditReadTarget,
-    createPolicyEvent: (operation, request, context, target, kind, details, decision) =>
+    logRequestAuditFailure: requestAudit.logRequestAuditFailure,
+    createPolicyEvent: (operation, request, context, target, kind, details, decision, id) =>
       requestAudit.event(
         operation,
         request,
@@ -512,7 +514,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         kind,
         context,
         undefined,
-        { outcome: "success", details },
+        { ...(id === undefined ? {} : { id }), outcome: "success", details },
         undefined,
         decision,
       ),
