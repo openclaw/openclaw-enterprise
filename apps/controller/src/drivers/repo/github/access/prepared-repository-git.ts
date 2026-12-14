@@ -68,10 +68,8 @@ export interface PreparedRepositorySession {
   readonly binding: RepositoryRevisionState["bindings"][number];
 }
 
-/** The broker session requires its active generation and an unexpired receipt.
- * Unsettled tokens from other senders block Git for this Agent across revisions.
- * Standing sessions also wait for earlier broker tokens on the same revision. */
-function sessionQuery(): string {
+/** An otherwise live session keeps its family while earlier tokens settle. */
+function liveSessionQuery(): string {
   return `SELECT jsonb_build_object(
   'namespaceId',s.namespace_id, 'agentId',s.agent_id, 'revisionId',s.live_revision_id,
   'installationId',i.id, 'admissionId',s.admission_id, 'sessionId',s.session_id,
@@ -103,6 +101,14 @@ function sessionQuery(): string {
   AND occ.repository_standing_approval_is_current(rev.admitted_spec->'repository_credentials',s.namespace_id,s.agent_id)
   AND NOT EXISTS (SELECT FROM occ.repository_standing_executions e WHERE e.revision_id=s.revision_id AND e.closed)
   AND (s.predecessor_admission_id IS NULL OR occ.repository_standing_execution_is_current(rev.admitted_spec->'repository_credentials',s.namespace_id,s.agent_id,s.revision_id))
+  AND rev.admitted_spec #> '{repository_credentials,driver}'=s.cleanup_context->'driver'
+  AND rev.admitted_spec #> '{repository_credentials,bindings}' @> jsonb_build_array(s.cleanup_context->'binding')`;
+}
+
+/** Unsettled tokens from other senders block Git for this Agent across revisions.
+ * Standing sessions also wait for earlier broker tokens on the same revision. */
+function eligibleSessionQuery(): string {
+  return `${liveSessionQuery()}
   AND NOT EXISTS (
     SELECT FROM occ.prepared_github_families prior JOIN occ.prepared_github_attempts attempt ON attempt.source_id=prior.source_id
     WHERE prior.source#>>'{session,namespaceId}'=s.namespace_id AND prior.source#>>'{session,agentId}'=s.agent_id
@@ -110,9 +116,7 @@ function sessionQuery(): string {
       AND NOT ${preparedAttemptSettled("attempt")}
       AND (prior.source->>'adoption' IS DISTINCT FROM '${brokerAdoption}'
         OR (rev.admitted_spec->'repository_credentials' ? 'standingApprovalId'
-          AND prior.source#>>'{session,revisionId}'=s.revision_id)))
-  AND rev.admitted_spec #> '{repository_credentials,driver}'=s.cleanup_context->'driver'
-  AND rev.admitted_spec #> '{repository_credentials,bindings}' @> jsonb_build_array(s.cleanup_context->'binding')`;
+          AND prior.source#>>'{session,revisionId}'=s.revision_id)))`;
 }
 
 const active = (sessions: string) =>
@@ -163,7 +167,7 @@ async function lockLiveSession(c: PostgresClient, id: string): Promise<LockedSes
     return;
   }
   const current = await c.query(
-    `${sessionQuery()} AND (s.namespace_id,s.agent_id,s.live_revision_id,s.admission_id)=($1,$2,$3,$4)
+    `${eligibleSessionQuery()} AND (s.namespace_id,s.agent_id,s.live_revision_id,s.admission_id)=($1,$2,$3,$4)
     AND s.session_id=$5`,
     [...target, admission_id, id],
   );
@@ -224,7 +228,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     }
     const nativeBroker = custody.kind === "native-broker";
     super(pool, key, authority, {
-      active: nativeBroker ? active(sessionQuery()) : "false",
+      active: nativeBroker ? active(eligibleSessionQuery()) : "false",
       // Fence an issuance intent against a concurrently replaced active revision. After the
       // Agent lock is acquired, store() checks live authority at a new READ COMMITTED snapshot.
       lockIssuance: lockRepositoryGitIssuance,
@@ -257,8 +261,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     if (!this.nativeBroker) {
       return [];
     }
-    const sessions = sessionQuery();
-    const ended = `NOT ${active(sessions)}`;
+    const ended = `NOT ${active(liveSessionQuery())}`;
     const { sources, foreign } = await this.transaction(async (c) => {
       // Denial doesn't depend on this cleanup. Keep attempts, including unknown issuance, for recovery.
       // Queue an old issuer's obligation too, but never send its material to the new issuer.
@@ -273,7 +276,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         FROM stopped s JOIN moved m USING (source_id) WHERE s.foreign`,
         [[brokerAdoption], this.authority],
       );
-      const { rows } = await c.query(sessions);
+      const { rows } = await c.query(eligibleSessionQuery());
       const discovered: PreparedRepositoryGitSource[] = [];
       for (const { session } of rows as { session: PreparedRepositorySession }[]) {
         const source = this.policy(session);
@@ -304,7 +307,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     if (!this.nativeBroker) {
       return;
     }
-    const sessions = sessionQuery();
+    const sessions = eligibleSessionQuery();
     const live = active(sessions);
     const familyId = source.key.source.id;
     const admission: GitHubPreparationAdmission = {
