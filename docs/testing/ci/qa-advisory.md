@@ -81,7 +81,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Withdraw Slack in `openshell-optional-plugin-withdrawal`.                                                      | Slack routes disappear. Model and Google routes, independent policy and Source custody persist.               | [Withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) |
 | Prompt the Agent, replace the key and withdraw access in `openshell-token-service-agent`.                      | The Provider version advances and withdrawal detaches it without replacing the Sandbox.                       | [TokenService](../../../tests/integration/openshell-token-service-agent-real.test.ts)      |
 
-[HTTP chat verification](../agent-http-chat.md).
+[HTTP chat verification](../agent-http-chat.md) and [`agent/chat` results](../ci.md#select-qa-advisory-by-feature).
 
 ### Scenario details
 
@@ -232,7 +232,7 @@ group/other permissions. See hosted
 | Git             | `OCC_TEST_QA_REPOSITORY_AUTHORIZED=1`, `OCC_TEST_QA_REPOSITORY_INPUT_DIRECTORY`; `OCC_TEST_QA_GITHUB_OBSERVER_TOKEN_FILE`, absolute managed `OCC_TEST_QA_GITHUB_OBSERVER_BINARY` or App |
 | Slack           | `OCC_TEST_QA_SLACK_APP_TOKEN_FILE`, `OCC_TEST_QA_SLACK_BOT_TOKEN_FILE`, `OCC_TEST_QA_SLACK_SENDER_TOKEN_FILE`, `OCC_TEST_QA_SLACK_CHANNEL_ID`                                           |
 
-Codex `http-chat` uses `OCC_TEST_QA_OPENAI_KEY_FILE`.
+Both Presets require `OCC_TEST_QA_OPENAI_KEY_FILE` before `http-chat` setup.
 
 Use distinct Slack sender and gateway bot channel members. Grant the sender
 post/history/reply access and reserve the Socket Mode app for this run.

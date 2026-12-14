@@ -148,6 +148,11 @@ your checkout. It starts no jobs and needs no credentials.
 node scripts/ci/qa-advisory.mjs --paths agent,agent/chat
 ```
 
+Use `agent/chat` for chat or `agent` for all Agent scenarios. Either selection
+runs [HTTP chat](agent-http-chat.md) once per Preset (Codex and OpenClaw) on
+each installation (Compose and Kubernetes). Selecting both adds no jobs.
+The preview also lists the shared browser, routing and OpenShell checks.
+
 To run the selection on protected `main`, use the [Advisory workflow](ci/qa-advisory.md#trigger).
 The workflow reads the manifests at the selected commit. The job environments,
 permissions and approval rules still apply.
@@ -174,6 +179,11 @@ Check **Selected QA Advisory evidence** in each job summary. Match the commit,
 run, attempt and configuration. A failed sibling or missing cleanup fails the job.
 Only requested checks count. A passing job cannot establish an entire scenario
 across other jobs. The [existing merge and release checks](#checks) still apply.
+
+For HTTP chat, check the `http-chat` rows in each cell's [`matrix.json`](ci/qa-advisory.md#results-and-limits).
+The first ID in the conversation's `agentIds` must match the deployed Agent.
+The second ID identifies the peer used to check isolation. Each Agent must
+have one successful cleanup. The job summary omits these IDs.
 
 ### Native Podman advisory
 
