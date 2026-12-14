@@ -21,8 +21,8 @@ export async function createReadyConsoleNamespace<Options extends object>(
   const fixture: Omit<Awaited<ReturnType<typeof createConsoleAppFixture>>, "controller"> & {
     readonly controller: unknown;
   } = await createConsoleAppFixture(t, options);
-  await fixture.bootstrap();
+  const installation = await fixture.bootstrap();
   assertReadyController(fixture);
   const namespace = await fixture.createNamespace(name, { ready: true });
-  return { fixture, namespace };
+  return { fixture, namespace, installation };
 }

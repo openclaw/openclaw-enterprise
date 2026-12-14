@@ -17,6 +17,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import type {
+  AgentDeploymentStatusResponse,
+  AgentResponse,
+  AgentRevisionResponse,
+  CreateIAMRoleBody,
+  IAMRoleResponse,
+} from "@openclaw-enterprise/contracts";
 import { commandCalls, commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
@@ -135,6 +142,67 @@ test("quickstart requires successful lookups before cleanup, Pod use or deployme
   const teardown = fileURLToPath(new URL("scripts/ci/k3d-quickstart/teardown.sh", repo));
   const snippets = new URL("docs/snippets/openshell-quickstart/", repo);
 
+  const namespaceId = `ns_${randomUUID()}`;
+  const agentId = `agt_${randomUUID()}`;
+  const revisionId = `rev_${randomUUID()}`;
+  const previousId = `rev_${randomUUID()}`;
+  const sourceId = `cs_${randomUUID()}`;
+  const role = {
+    name: "example",
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
+  } satisfies CreateIAMRoleBody;
+  const settings = {
+    namespaceId,
+    configurationId: `cfg_${randomUUID()}`,
+    backendId: null,
+    gatewayManagedMode: true,
+    harnessAuth: { method: "credential_source" as const, sourceId },
+    credentialSources: [{ sourceId }],
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const agent: AgentResponse["data"] = {
+    ...settings,
+    id: agentId,
+    name: "fred",
+    servicePrincipalId: `principal_${randomUUID()}`,
+    executionMode: "dedicated",
+    desiredRuntimeState: "running",
+    status: "active",
+    activeRevisionId: revisionId,
+  };
+  const requested: AgentRevisionResponse["data"] = {
+    ...settings,
+    id: revisionId,
+    agentId,
+    revision: 2,
+    development: false,
+    configurationKind: "agent",
+    configurationGeneration: 1,
+    configuration: {},
+    harness: {
+      id: "openclaw",
+      version: "1",
+      mode: "dedicated",
+      overrides: {},
+      configuration: {},
+    },
+    compute: { id: "kubernetes", implementation: "kubernetes" },
+    sandboxDriverId: "openshell",
+  };
+  const deployment: AgentDeploymentStatusResponse["data"] = {
+    deploymentId: revisionId,
+    namespaceId,
+    agentId,
+    status: "succeeded",
+    cleanup: null,
+    progress: null,
+    error: null,
+    warnings: [],
+  };
+  const createdRole: IAMRoleResponse["data"] = { ...role, id: `role_${randomUUID()}`, namespaceId };
+  const reply = (data: object) =>
+    JSON.stringify({ data, meta: { requestId: `req_${randomUUID()}` } });
+
   // Stop at the remote execution boundary. Record operations only, never the request.
   // Each lookup can print a convincing result and then fail.
   await writeCommand(
@@ -160,21 +228,24 @@ case " $* " in
     emit pods '{"items":[{"metadata":{"name":"api"},"status":{"podIP":"127.0.0.1","containerStatuses":[{"name":"api","ready":true}]}}]}' ;;
   *" exec -i api -c api -- env "*) emit turn "" ;;
   *" exec -i api -c api -- node "*)
-    route=$(jq -er 'select(.ip=="127.0.0.1") |
-      if .path=="/namespaces/demo/iam/roles" and .method=="POST" and .body.name=="example" then "post"
+    route=$(jq -er --argjson role '${JSON.stringify(role)}' 'select(.ip=="127.0.0.1") |
+      if .path=="/namespaces/${namespaceId}/iam/roles" and .method=="POST" and
+        .responseMode=="body" and .body==$role then "post"
       else [.method, .path, .responseMode] | join(" ") end') ||
       { emit unexpected ""; exit 2; }
-    agent=/namespaces/demo/agents/example
+    agent=/namespaces/${namespaceId}/agents/${agentId}
     case "$route" in
       "GET $agent status")
         if [ -f "$RUN_DIR/deleted" ]; then emit poll 404; else emit get "$INITIAL"; fi ;;
-      "DELETE $agent body") touch "$RUN_DIR/deleted"; emit delete "" ;;
-      post) emit post "" ;;
-      "POST $agent/deploy body") emit deploy '{"data":{"id":"r1"}}' ;;
-      "GET $agent/deployments/r1 body") emit status '{"data":{"status":"succeeded"}}' ;;
+      "DELETE $agent body")
+        touch "$RUN_DIR/deleted"
+        emit delete '${reply({ ...agent, status: "deleting" })}' ;;
+      post) emit post '${reply(createdRole)}' ;;
+      "POST $agent/deploy body") emit deploy '${reply(requested)}' ;;
+      "GET $agent/deployments/${revisionId} body") emit status '${reply(deployment)}' ;;
       "GET $agent body")
-        if [ "$FAIL" = mismatch ]; then emit active '{"data":{"activeRevisionId":"r0"}}'
-        else emit active '{"data":{"activeRevisionId":"r1"}}'; fi ;;
+        if [ "$FAIL" = mismatch ]; then emit active '${reply({ ...agent, activeRevisionId: previousId })}'
+        else emit active '${reply(agent)}'; fi ;;
       *) emit unexpected ""; exit 2 ;;
     esac ;;
   *) emit unexpected ""; exit 2 ;;
@@ -246,9 +317,9 @@ CONTEXT=k3d-demo
 PLATFORM_NS=system
 RELEASE=demo
 OCC_SERVICE_KEY_FILE=$RUN_DIR/key
-namespace=demo
+namespace=${namespaceId}
 base=/namespaces/$namespace
-agent=example
+agent=${agentId}
 source "$RUN_DIR/operator-session.sh"
 `,
       );
@@ -262,8 +333,7 @@ source "$RUN_DIR/operator-session.sh"
           FAIL: fail,
           INITIAL: initial,
         },
-        input:
-          '{"name":"example","permissions":[{"action":"operate","resourceKind":"credential_source"}]}',
+        input: JSON.stringify(role),
         timeout: 10_000,
       });
       assert.ifError(result.error);
@@ -275,7 +345,7 @@ source "$RUN_DIR/operator-session.sh"
         if (fail === "deploy") {
           await assert.rejects(access(revision), { code: "ENOENT" });
         } else {
-          assert.equal(await readFile(revision, "utf8"), "r1\n");
+          assert.equal(await readFile(revision, "utf8"), `${revisionId}\n`);
         }
       }
     });

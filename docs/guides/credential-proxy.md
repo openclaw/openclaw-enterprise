@@ -89,8 +89,12 @@ If the Worker retires the runtime, confirm shutdown. If the same version keeps
 running, ask the OpenShell operator to [verify removal](../flows/openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution).
 Check that the Sandbox loaded the policy without the binding's rules and
 detached the Git Provider. If that Sandbox could read a private repository
-through the binding, repeat the same HTTPS Git read. Match the refusal to a
-new Sandbox policy denial. Verify a fresh model reply from the same version.
+through the binding, repeat the same HTTPS Git read. Verify that the
+read fails without another credential. Check the Sandbox policy logs. A
+public route can reach GitHub without the managed credential, so GitHub
+may refuse the read.
+[Public Git reads](../reference/repository-credentials/public-git-reads.md)
+can still succeed. Verify a fresh model reply from the same version.
 
 Restoring managed Git access, even for reads, requires a new version. The
 old version cannot regain its withdrawn binding.

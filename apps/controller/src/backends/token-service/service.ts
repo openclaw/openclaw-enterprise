@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   EgressRef,
-  PreparedTokenRegistration,
   PreparedTokenRef,
   PreparedTokenSelection,
   TokenResolveOptions,
@@ -93,22 +92,6 @@ export class TokenService implements TokenServiceContract {
   issuer(provider: EgressRef): PreparedTokenIssuer | undefined {
     const issuer = this.issuers.get(`provider/${provider.id}`)?.issuer;
     return issuer && isDeepStrictEqual(issuer.provider, provider) ? issuer : undefined;
-  }
-
-  async register(
-    registration: PreparedTokenRegistration,
-    signal: AbortSignal,
-  ): Promise<PreparedTokenRef> {
-    const { kind, source, secret } = registration;
-    if (!source?.key?.provider || !secret) {
-      throw new Error("Prepared token registration requires a source and issuer Secret.");
-    }
-    const issuer = this.issuer(source.key.provider);
-    if (!issuer || issuer.tokenKind !== kind) {
-      throw new Error("The registered provider does not support this token kind.");
-    }
-    await issuer.configure(source, secret, signal);
-    return { kind, key: source.key };
   }
 
   async resolve(

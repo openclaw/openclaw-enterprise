@@ -84,6 +84,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     const target = {
       namespaceId: input.namespaceId,
       agentId: input.agentId,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     };
     const capturedIntent = intent && {
@@ -119,6 +120,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
           canonicalProvisioningJson(target.harnessOverrides),
+          ...(target.development ? [true] : []),
         ]),
       )
       .digest("hex");
@@ -227,7 +229,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
         target.namespaceId,
         agent.id,
       );
-      return { metadata };
+      return { agent, metadata };
     });
     if (initial.receipt !== undefined) {
       return initial.receipt;
@@ -235,7 +237,11 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     let preparation: FirstDeploymentGuard["preparation"];
     try {
       preparation = {
-        prepared: await dependencies.channels.prepareDeploymentChannels(initial.metadata),
+        prepared: await dependencies.channels.prepareDeploymentChannels(
+          initial.agent,
+          initial.metadata,
+          target.development,
+        ),
       };
     } catch (error) {
       // A concurrent matching admission wins over a fresh-only preparation failure.
@@ -275,6 +281,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     const captured = immutableCopy({
       ...input,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     });
     return dependencies.admitDeployment(principalId, captured, resolveHarness, auditEvent);

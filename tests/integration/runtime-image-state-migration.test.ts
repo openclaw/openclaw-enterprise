@@ -363,7 +363,8 @@ async function assertReleasedGatewayMigratesOnce(startGateway: StartGateway) {
   );
   // The shared state database (schema 19) and the main agent database (schema 23).
   assert.match(releasedLogs, /from schema 19 to \d+, 23 to \d+ with openclaw doctor --fix/);
-  assert.doesNotMatch(releasedLogs, /uses schema version 23/);
+  // Doctor can report the old schema during inspection. Read the database
+  // from the serving Gateway to prove that the migration actually completed.
   const migrated = await agentDatabaseFacts(released.containerName);
   assert.equal(
     migrated.version,

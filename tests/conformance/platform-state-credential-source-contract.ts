@@ -1,26 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type {
-  Agent,
-  LegacyCredentialSource,
-  Namespace,
-  Secret,
-  StaticCredentialSource,
-} from "@openclaw-enterprise/contracts";
+import type { Agent, Namespace, StaticCredentialSource } from "@openclaw-enterprise/contracts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
-import {
-  identifier,
-  postgresOwnershipViolation,
-  storeRefusal,
-  type PlatformStateSeed,
-} from "./platform-state-contract-fixture.ts";
+import { identifier, type PlatformStateSeed } from "./platform-state-contract-fixture.ts";
 
 export async function verifyCredentialSourceContract(
   store: PlatformStateStore,
-  {
-    installation,
-    namespace: otherNamespace,
-  }: Pick<PlatformStateSeed, "installation" | "namespace">,
+  { namespace: otherNamespace }: Pick<PlatformStateSeed, "namespace">,
   tokenServiceInstanceId: string,
 ): Promise<void> {
   const namespace = {
@@ -150,71 +136,4 @@ export async function verifyCredentialSourceContract(
     );
     assert.equal(await transaction.namespaces.hasCredentialSources(namespace.id), false);
   });
-
-  await verifyProtectedSourceSecretOwnership(store, installation.id, namespace);
-}
-
-async function verifyProtectedSourceSecretOwnership(
-  store: PlatformStateStore,
-  installationId: string,
-  namespace: Pick<Namespace, "id" | "createdAt">,
-): Promise<void> {
-  const secret = {
-    id: identifier("sec"),
-    namespaceId: namespace.id,
-    name: `Protected Source input ${randomUUID()}`,
-    driverId: "protected-source-secret",
-    backendRef: {
-      namespaceName: "protected",
-      name: "source-input",
-      key: "value",
-      uid: randomUUID(),
-    },
-    createdAt: namespace.createdAt,
-  } satisfies Secret;
-  const secretRef = { kind: "secret", namespaceId: namespace.id, id: secret.id } as const;
-  const sourceId = identifier("cs");
-  const proxy = {
-    id: sourceId,
-    namespaceId: namespace.id,
-    name: `Protected Proxy Source ${randomUUID()}`,
-    type: "bearer-token",
-    ownerCapability: "credential_proxy",
-    driverId: "protected-source-provider",
-    config: {},
-    secrets: { token: secretRef },
-    egress: {
-      key: {
-        installationId,
-        namespaceId: namespace.id,
-        source: { id: sourceId, generation: 1 },
-        backend: { id: "protected-source-backend", generation: 1 },
-        provider: { id: "protected-source-provider", generation: 1 },
-      },
-      schemaVersion: 1,
-      adoption: "live",
-      retention: "none",
-      materialRefId: "protected-source-material",
-      secret: secretRef,
-      secretDriver: { id: secret.driverId, generation: 1 },
-      sender: { id: "protected-source-sender", generation: 1 },
-      resolver: { id: "protected-source-resolver", generation: 1 },
-    },
-    state: "ready",
-    createdAt: namespace.createdAt,
-  } satisfies LegacyCredentialSource;
-
-  await store.transact(async (transaction) => {
-    await transaction.secrets.createSecret(secret);
-    assert.deepEqual(await transaction.credentialSources.createCredentialSource(proxy), proxy);
-  });
-  await assert.rejects(
-    store.transact((transaction) => transaction.secrets.deleteSecret(namespace.id, secret.id)),
-    storeRefusal(
-      "ScopeViolationError",
-      "The Secret is referenced by active platform state.",
-      postgresOwnershipViolation,
-    ),
-    "A selected protected Proxy Source retains its exact Secret input.",
-  );
 }

@@ -256,7 +256,7 @@ export function registerExactResourceCases() {
     const traversal = (id: string) => `${id}%2F..%2F..%2Fnamespaces`;
     const configuration = `cfg_${agentA.id.slice(4)}`;
     const unknownAgentId = "agt_5c1e8d2a-6b3f-4d7e-9a2c-1f8e3b6d4a90";
-    const unknownSecretId = "sec_7d2f9e3b-1a4c-4e8d-b6f2-3c9a1e7d5b02";
+    const unknownSourceId = "cs_7d2f9e3b-1a4c-4e8d-b6f2-3c9a1e7d5b02";
     for (const [pathname, parameter, prefix] of [
       [`/namespaces/${traversal(namespaceA.id)}`, "namespaceId", "ns_"],
       [`/namespaces/${namespaceA.id}/agents/${traversal(agentA.id)}`, "agentId", "agt_"],
@@ -272,7 +272,11 @@ export function registerExactResourceCases() {
         "configurationId",
         "cfg_",
       ],
-      [`/namespaces/${namespaceA.id}/secrets/${traversal(unknownSecretId)}`, "secretId", "sec_"],
+      [
+        `/namespaces/${namespaceA.id}/credential-sources/${traversal(unknownSourceId)}`,
+        "credentialSourceId",
+        "cs_",
+      ],
     ] as const) {
       const result = await request(fixture.app, pathname);
       assert.equal(result.response.status, 400, pathname);
@@ -384,14 +388,6 @@ export function registerExactResourceCases() {
         { values: {} },
       ],
       ["DELETE", `configurations/${child("cfg")}`, ["delete", "configuration", child("cfg")]],
-      ["POST", "secrets", ["create", "secret"], { name: "probe", value: "probe-value" }],
-      [
-        "PATCH",
-        `secrets/${child("sec")}`,
-        ["update", "secret", child("sec")],
-        { value: "probe-value" },
-      ],
-      ["DELETE", `secrets/${child("sec")}`, ["delete", "secret", child("sec")]],
       [
         "POST",
         "credential-sources",

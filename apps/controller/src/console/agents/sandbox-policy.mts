@@ -258,11 +258,8 @@ function repositoryPolicySummary({
   }
   return grants.length
     ? "Saved repository policy: Restrict repository access"
-    : "Saved repository policy: Deny all repositories";
+    : "Saved repository policy: No grants";
 }
-
-const REPOSITORY_POLICY_NEW_AGENT =
-  "If this Agent has incompatible deployment history, create a new Agent and save its policy before deploying.";
 
 const REPOSITORY_POLICY_DEPLOY_GUIDANCE = "Deploying this policy requires supporting Drivers.";
 
@@ -479,7 +476,7 @@ function pagination(total: number, page: number, size: number, change: (page: nu
   );
 }
 
-function ruleList(rules: readonly unknown[], actions?: (index: number) => Node) {
+export function ruleList(rules: readonly unknown[], actions?: (index: number) => Node) {
   const root = element("div", { className: "sandbox-rule-collection" });
   let page = 1;
   const search = element("input", {
@@ -559,7 +556,10 @@ function ruleList(rules: readonly unknown[], actions?: (index: number) => Node) 
 
 /** Logs, recommendations, and policy editing keep independent permissions and availability. */
 export function renderAgentSandboxPolicy(
-  context: Pick<NamespacePageContext, "request" | "isCurrent">,
+  context: Pick<NamespacePageContext, "request" | "isCurrent"> & {
+    installationAdmin?: boolean | null;
+    onAdministrationEnded?: (handler: () => void) => void;
+  },
   {
     agent,
     revisionId,
@@ -670,6 +670,11 @@ export function renderAgentSandboxPolicy(
     "aria-labelledby": limitsTitle.id,
   });
   let limitsInvoker: Element | null;
+  let installationAdmin = context.installationAdmin === true;
+  context.onAdministrationEnded?.(() => {
+    installationAdmin = false;
+    limitsBody.querySelector(".ceiling-settings-link")?.remove();
+  });
   limitsDialog.append(
     element(
       "div",
@@ -719,7 +724,7 @@ export function renderAgentSandboxPolicy(
       element(
         "p",
         { className: "hint" },
-        "These limits are set by Installation configuration. Turning policy editing on or off does not change them.",
+        "Installation administrators manage these limits in Settings. Turning policy editing on or off does not change them.",
       ),
       ...(view.ceiling.length
         ? [
@@ -755,6 +760,15 @@ export function renderAgentSandboxPolicy(
         "Policy changes must also meet Agent permissions and execution restrictions.",
       ),
     );
+    if (installationAdmin) {
+      limitsBody.append(
+        element(
+          "a",
+          { className: "ceiling-settings-link", href: "/console/settings#network-policy-ceiling" },
+          "Manage network policy ceiling in Settings",
+        ),
+      );
+    }
     limitsDialog.showModal();
   }
   const suggestions = element("section", { className: "agent-card" });
@@ -1368,8 +1382,7 @@ export function renderAgentSandboxPolicy(
     } else if (view.policy.application?.state === "pending" || mutation) {
       suggestionHelp = "Inspect potential fixes while the current update completes.";
     } else if (protectedExecution()) {
-      suggestionHelp =
-        "Inspect observed requests. Protected execution restricts network additions.";
+      suggestionHelp = "Inspect observed requests. This version uses a fixed network policy.";
     } else if (canReview) {
       suggestionHelp = "Review observed requests before adding network access.";
     }
@@ -1666,7 +1679,7 @@ export function renderAgentSandboxPolicy(
       } else {
         feedback.textContent = grants.length
           ? `Repository policy v${updated.version} saved.`
-          : `Repository policy v${updated.version} saved as deny all.`;
+          : `Repository policy v${updated.version} saved with no grants.`;
       }
       dialog.close();
       await loadPolicy();
@@ -1989,11 +2002,7 @@ export function renderAgentSandboxPolicy(
         configuration?.actions.save?.available &&
         !mutation
       ) {
-        panel.append(
-          hint(
-            `Repository policy saves are unavailable for this Agent. ${REPOSITORY_POLICY_NEW_AGENT}`,
-          ),
-        );
+        panel.append(hint("Repository policy saves are unavailable for this Agent."));
       }
     }
     // A missing Sandbox descriptor leaves authorization to the policy endpoint.
@@ -2036,7 +2045,7 @@ export function renderAgentSandboxPolicy(
     }
 
     const withdrawing = !!saved?.length;
-    let actionLabel = "Deny all repositories";
+    let actionLabel = "Set an empty repository policy";
     if (resetting) {
       actionLabel = "Reset legacy repository policy";
     } else if (withdrawing) {
@@ -2066,8 +2075,8 @@ export function renderAgentSandboxPolicy(
             "p",
             {},
             resetting
-              ? "This removes the saved deny-all policy. To grant access, configure Git on the Agent draft and deploy a new version."
-              : "This saves a deny-all repository policy.",
+              ? "This removes the saved empty repository policy. To grant access, configure Git on the Agent draft and deploy a new version."
+              : "This saves a repository policy with no grants. Network policy may still allow public Git reads.",
           ),
           !resetting && policy.additions.length
             ? element("p", {}, "This also removes the saved ordinary network rules.")
@@ -2083,7 +2092,7 @@ export function renderAgentSandboxPolicy(
             policyPanel.querySelector<HTMLButtonElement>(`#${actionId}`)?.focus();
           }),
           button(
-            resetting ? "Reset policy" : "Save deny-all policy",
+            resetting ? "Reset policy" : "Save empty policy",
             () => {
               if (stillCurrent() && policyPanel.contains(review)) {
                 void mutate(
@@ -2094,7 +2103,7 @@ export function renderAgentSandboxPolicy(
                       error,
                       resetting
                         ? "resetting this Agent’s legacy repository policy"
-                        : "saving this Agent’s deny-all repository policy",
+                        : "saving this Agent’s empty repository policy",
                       POLICY_APPLY_GRANT,
                     ),
                 );
@@ -2579,8 +2588,8 @@ export function renderAgentSandboxPolicy(
               "p",
               { role: "status", className: "sandbox-policy-protected" },
               hasRepositoryForm
-                ? "Protected execution uses Credential Proxy routes. You can remove saved ordinary rules. Saving does not change the running revision."
-                : "Protected execution uses Credential Proxy routes. You can remove saved network rules, but cannot add new ones. Saving does not change the running revision.",
+                ? "This version uses a fixed credential delivery policy. You can remove saved ordinary rules. Saving does not change the running revision."
+                : "This version uses a fixed credential delivery policy. You can remove saved network rules, but cannot add new ones. Saving does not change the running revision.",
             ),
             ...(policy.additions.length > 0 && !editingEnabled
               ? [
@@ -2631,7 +2640,7 @@ export function renderAgentSandboxPolicy(
     "The Console could not confirm the saved repository grants.",
   );
   const unconfirmedWithdrawal = new Error(
-    "The Console could not confirm the deny-all repository policy.",
+    "The Console could not confirm the empty repository policy.",
   );
   const unconfirmedRepositoryReset = new Error(
     "The Console could not confirm the legacy repository policy reset.",
@@ -3226,8 +3235,7 @@ export function renderAgentSandboxPolicy(
         element(
           "p",
           { role: "status" },
-          view.unavailableReason ??
-            `Repository policy is unavailable for this draft. ${REPOSITORY_POLICY_NEW_AGENT}`,
+          view.unavailableReason ?? "Repository policy is unavailable for this draft.",
         ),
       );
       return;

@@ -4,7 +4,9 @@ Open **Pages/Create Agent → Gateway channel proxy**. Enter an HTTP or HTTPS
 endpoint without credentials in the URL. If the proxy requires Basic
 authentication, focus **Proxy credential** to load the Source list. Select
 **Channel proxy credential (simulated)** or choose **Add new credential…** to
-create a static Credential Source. Select **Create Agent**, then inspect the
+open **Create Credential Source**. Check that **Static credential** is selected.
+Enter a name and dummy value, then select **Create Source**. Check that the
+proxy endpoint stays in place and the new Source is selected. Save the Agent and inspect the
 saved endpoint and Source ID on the draft.
 
 At a viewport width of 1440 px, scroll the URL field down behind the sticky

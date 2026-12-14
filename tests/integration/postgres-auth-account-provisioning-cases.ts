@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
@@ -114,8 +115,17 @@ export async function accountProvisioning(
   assert.equal(adminNamespaces.statusCode, 200);
   const deniedNamespaceId = namespaceIds(adminNamespaces.json())[0];
   assert.ok(deniedNamespaceId);
+  const waitForCreated = (id: string) =>
+    waitUntil("delivered account creation", async () => {
+      const rows = await observerPool.query(
+        `SELECT id FROM occ.audit_events WHERE action = 'openclaw.auth.accounts.create'
+         AND outcome = 'success' AND details->>'principalId' = $1`,
+        [id],
+      );
+      return rows.rows.length > 0;
+    });
   const noGrantAuditBefore = await observerPool.query<Record<string, unknown>>(
-    `SELECT id FROM occ.audit_events WHERE action = 'openclaw.auth.accounts.create'`,
+    `SELECT id FROM occ.audit_events WHERE action = 'openclaw.auth.accounts.create' AND outcome = 'success'`,
   );
   const noGrantEmail = `postgres-no-grant-${randomUUID()}@example.com`;
   const noGrantPassword = `generated-password-${randomUUID()}`;
@@ -134,10 +144,11 @@ export async function accountProvisioning(
   });
   assert.equal(noGrantInstallation.statusCode, 403);
   // The zero-grant create is audited exactly once as an administrator mutation.
+  await waitForCreated(noGrantPrincipalId);
   const noGrantAudit = await observerPool.query<Record<string, unknown>>(
     `SELECT id, kind, actor_id, resource_kind, resource_id, outcome, details
        FROM occ.audit_events
-       WHERE action = 'openclaw.auth.accounts.create' AND NOT (id = ANY($1::text[]))`,
+       WHERE action = 'openclaw.auth.accounts.create' AND outcome = 'success' AND NOT (id = ANY($1::text[]))`,
     [noGrantAuditBefore.rows.map(({ id }) => text(id))],
   );
   assert.equal(noGrantAudit.rows.length, 1);
@@ -215,7 +226,7 @@ export async function accountProvisioning(
   const beforeAudit = await observerPool.query<Record<string, unknown>>(
     `SELECT count(*)::integer AS count
        FROM occ.audit_events
-       WHERE action = 'openclaw.auth.accounts.create'`,
+       WHERE action = 'openclaw.auth.accounts.create' AND outcome = 'success'`,
   );
 
   const created = await injectJson(appA, "POST", "/api/auth/accounts", {
@@ -277,15 +288,16 @@ export async function accountProvisioning(
   assert.equal(persistedUser.rows.length, 1);
   assert.ok(first(persistedUser.rows).id === createdAccountId);
   assert.ok(first(persistedUser.rows).email === email, "persisted account email must match");
+  await waitForCreated(principalId);
   const afterAudit = await observerPool.query<Record<string, unknown>>(
     `SELECT count(*)::integer AS count
        FROM occ.audit_events
-       WHERE action = 'openclaw.auth.accounts.create'`,
+       WHERE action = 'openclaw.auth.accounts.create' AND outcome = 'success'`,
   );
   assert.equal(integer(first(afterAudit.rows).count), integer(first(beforeAudit.rows).count) + 1);
   const createdAudit = await observerPool.query<Record<string, unknown>>(
     `SELECT details FROM occ.audit_events
-       WHERE action = 'openclaw.auth.accounts.create' AND details->>'principalId' = $1`,
+       WHERE action = 'openclaw.auth.accounts.create' AND outcome = 'success' AND details->>'principalId' = $1`,
     [principalId],
   );
   assert.equal(createdAudit.rows.length, 1);
@@ -310,7 +322,7 @@ export async function accountProvisioning(
   const namespaceRoleEmail = `postgres-namespace-role-${randomUUID()}@example.com`;
   const auditBeforeNamespaceRole = await observerPool.query<Record<string, unknown>>(
     `SELECT count(*)::integer AS count FROM occ.audit_events
-       WHERE action = 'openclaw.auth.accounts.create'`,
+       WHERE action = 'openclaw.auth.accounts.create' AND outcome = 'success'`,
   );
   const namespaceRoleAccount = await injectJson(appA, "POST", "/api/auth/accounts", {
     session,
@@ -334,7 +346,7 @@ export async function accountProvisioning(
     (
       await observerPool.query<Record<string, unknown>>(
         `SELECT count(*)::integer AS count FROM occ.audit_events
-           WHERE action = 'openclaw.auth.accounts.create'`,
+           WHERE action = 'openclaw.auth.accounts.create' AND outcome = 'success'`,
       )
     ).rows,
     auditBeforeNamespaceRole.rows,

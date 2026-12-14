@@ -42,7 +42,9 @@ Platform-only inputs remain in setup: local `OCC_DEVELOPMENT_STATE_DIRECTORY`; c
 | `select_registry CONFIGMAP read\|write`                 | Check the exact repository/Namespace/permission map, upgrade the existing release, and verify the worker mount.                                                             |
 | `save_session`                                          | Save nonsecret IDs, paths and helper loading to the private `session.sh`.                                                                                                   |
 
-Use the same matching release checkout when running source-dependent setup commands. Retain service-key files, chart files and the private session directory; moving or deleting them breaks the saved session. A timed-out mutation has an unknown outcome. Read the existing resource or saved deployment ID before submitting it again.
+Use the same matching release checkout when running source-dependent setup commands. Retain service-key files, chart files and the private session directory. Moving or deleting them breaks the saved session.
+
+If a mutation times out, check its outcome before retrying. A saved deployment ID can belong to an earlier attempt. See [how to check a submission or a failed lookup](../../flows/quickstart-operator-session.md). Older sessions still use the helpers staged during setup.
 
 ## Update and recover the Installation
 

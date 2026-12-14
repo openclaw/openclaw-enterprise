@@ -3,10 +3,22 @@ import type { KubernetesConfigurationDriverOptions } from "../../apps/controller
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
 import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { KubernetesSecretDriverOptions } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { selection as strandsBoxOptions } from "../fixtures/strands-box.ts";
+import type { StrandsBoxOptions } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 
 const image = `registry.example/agent@sha256:${"a".repeat(64)}`;
+
+export function strandsBoxOptions(namespace?: string, arch = "arm64"): StrandsBoxOptions {
+  return {
+    kubernetes: {
+      ...(namespace !== undefined && { stockLauncher: { namespace } }),
+      seccompProfile: "oce-strands-box-v0.3.1.json",
+      nodeSelector: { "kubernetes.io/arch": arch },
+      controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
+    },
+    policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+  };
+}
 
 function containerResources() {
   return {
@@ -81,6 +93,7 @@ export function createInstallationDriverConfiguration() {
 /** A production-shaped Installation with the bundled OpenShell Sandbox and Credential Proxy. */
 export function createCredentialProxyInstallationConfiguration() {
   const configuration = createInstallationDriverConfiguration();
+  configuration.drivers.compute.configuration.servicePrincipalCredentials.mode = "disabled";
   const backend = [
     {
       id: "openshell",
@@ -97,13 +110,12 @@ export function createCredentialProxyInstallationConfiguration() {
   const sandbox = {
     id: "openshell-sandbox",
     configuration: {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
@@ -164,13 +176,6 @@ export function createStrandsCredentialProxyInstallationConfiguration() {
             ...strands.kubernetes,
             stockLauncher: {
               namespace,
-              agentGrants: [
-                {
-                  profile: "openai-responses",
-                  agentId: "agt_11111111-1111-4111-8111-111111111111",
-                  sourceId: "cs_11111111-1111-4111-8111-111111111111",
-                },
-              ],
             },
           },
         },

@@ -163,7 +163,7 @@ export function registerManagedStartupRenderingCases(): void {
         },
       },
     };
-    configuration.integrationMode = "service";
+
     configuration.gateway = {};
     configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     const driver = new ManagedOpenShellSandbox(configuration, {

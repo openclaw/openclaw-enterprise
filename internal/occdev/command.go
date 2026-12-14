@@ -25,6 +25,7 @@ type Options struct {
 	SandboxNetworkPolicyCeilingFile string
 	ComposeArgs                     []string
 	Volumes                         bool
+	OpenBrowser                     bool
 	Out                             io.Writer
 	Err                             io.Writer
 }

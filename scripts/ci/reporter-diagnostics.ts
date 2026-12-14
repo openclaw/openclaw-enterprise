@@ -363,21 +363,10 @@ function relayNodeDiagnostic(value: unknown) {
   };
 }
 
-const nativeProfileUpgradeStages = [
-  "baseline",
-  "installation-upgrade",
-  "retained-identity",
-  "agent-reactivation",
-  "continuity-and-access",
-  "selective-withdrawal-regrant",
-  "recovery-and-finish",
-] as const;
-export type NativeProfileUpgradeStage = (typeof nativeProfileUpgradeStages)[number];
-
 export function projectFailureDiagnostic(
   error: unknown,
   projectNativeFirstAgentProof: typeof nativeFirstAgentProofDiagnostic,
-  nativeFailure?: "topology-native-child" | "native-profile-upgrade-failure",
+  nativeFailure?: "topology-native-child",
 ) {
   const diagnostic = optionalProperty(error, "openclawCiDiagnostic");
   if (!isRecord(diagnostic)) {
@@ -458,15 +447,16 @@ export function projectFailureDiagnostic(
     }
     return undefined;
   }
-  if (
-    diagnostic.kind === "topology-native-child" ||
-    diagnostic.kind === "native-profile-upgrade-failure"
-  ) {
+  if (diagnostic.kind === "topology-native-child") {
     const { kind, stage } = diagnostic;
-    const stages =
-      kind === "topology-native-child"
-        ? ["connect", "initialize", "parent-read", "child-read", "child-completion", "complete"]
-        : nativeProfileUpgradeStages;
+    const stages = [
+      "connect",
+      "initialize",
+      "parent-read",
+      "child-read",
+      "child-completion",
+      "complete",
+    ] as const;
     const keys = Reflect.ownKeys(diagnostic);
     return kind === nativeFailure &&
       keys.length === 2 &&

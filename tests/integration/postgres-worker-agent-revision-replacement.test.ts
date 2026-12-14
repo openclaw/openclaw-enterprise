@@ -12,6 +12,7 @@ import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
 import {
@@ -59,6 +60,7 @@ type ReplacementFixture = Pick<
   | "currentAgent"
   | "namespace"
   | "observerPool"
+  | "waitForAudit"
   | "PostgresWorkQueue"
   | "productionHarness"
   | "revision"
@@ -292,7 +294,7 @@ revisionTest(
     });
     const third = await fixture.controller.deployAgent(
       fixture.actor.id,
-      { namespaceId: fixture.namespace.id, agentId: owner.id },
+      { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
       resolveApprovedHarness,
     );
     const adopted = await fixture.state.read((view) =>
@@ -826,6 +828,7 @@ test(
       assert.equal(driver.count(replacement), 1, "the refused candidate was stopped");
       assert.deepEqual([...driver.running], []);
       assert.equal(driver.preparations(replacement), 2, "no wait prepared the candidate again");
+      await fixture.waitForAudit();
       const evidence = await fixture.observerPool.query<{
         code: string | null;
         refusal: string | null;
@@ -1107,10 +1110,17 @@ for (const [shape, options] of Object.entries(olderShapes)) {
       assert.deepEqual([...driver.harnesses], []);
       const active = await activeRevisionId(fixture, owner);
       assert.equal(active, null);
-      const superseded = await fixture.observerPool.query<{ successor: string | null }>(
-        `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
-        [older.id],
+      const superseded = await waitForAuditRows(
+        fixture.waitForAudit,
+        "superseded revision audit",
+        async () => {
+          const result = await fixture.observerPool.query<{ successor: string | null }>(
+            `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
+             WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
+            [older.id],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
       );
       assert.deepEqual(superseded.rows, [{ successor: newer.id }]);
       // The Versions list shows the older version superseded (neutral in the console), not a
@@ -1656,7 +1666,7 @@ revisionTest(
     const deploy = () =>
       fixture.controller.deployAgent(
         fixture.actor.id,
-        { namespaceId: fixture.namespace.id, agentId: owner.id },
+        { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
         resolveApprovedHarness,
       );
     const first = await deploy();

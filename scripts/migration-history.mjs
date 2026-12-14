@@ -4,10 +4,12 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { InstallationId } from "../packages/contracts/src/index.ts";
 import {
+  legacyProxyRetirement,
   preflight,
   readManifest,
   receiptsMatchEntries,
   refuse,
+  reportProtectedCleanup,
   requireMigrationReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
@@ -243,6 +245,75 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 121 && completedCount > 121) {
     return "preGitHubAssignmentVersion";
+  }
+  if (count === 122 && completedCount > 122) {
+    return "preStrandsBoxGitHubRepositoryReads";
+  }
+  if (count === 123 && completedCount > 123) {
+    return "preSandboxPolicyCapacity";
+  }
+  if (count === 124 && completedCount > 124) {
+    return "preSandboxDeploymentNetworkGrants";
+  }
+  if (count === 125 && completedCount > 125) {
+    return "preNamespaceCleanupOwner";
+  }
+  if (count === 126 && completedCount > 126) {
+    return "preAgentRevisionDevelopment";
+  }
+  if (count === 127 && completedCount > 127) {
+    return "preHarnessCredentialSources";
+  }
+  if (count === 128 && completedCount > 128) {
+    return "preNamespaceSecretRetirement";
+  }
+  if (count === 129 && completedCount > 129) {
+    return "preAuditMilestone4";
+  }
+  if (count === 130 && completedCount > 130) {
+    return "preSandboxWildcardGrants";
+  }
+  if (count === 131 && completedCount > 131) {
+    return "preGitHubActionsRepositoryReads";
+  }
+  if (count === 132 && completedCount > 132) {
+    return "preScimDirectory";
+  }
+  if (count === 133 && completedCount > 133) {
+    return "preScimGroupOwnership";
+  }
+  if (count === 134 && completedCount > 134) {
+    return "prePullRequestCreationAnyExecutable";
+  }
+  if (count === 135 && completedCount > 135) {
+    return "preGitHubChecksAndStatusesReads";
+  }
+  if (count === 136 && completedCount > 136) {
+    return "preGitHubWriteSubtrees";
+  }
+  if (count === 137 && completedCount > 137) {
+    return "preOptionalGoogleTemplate";
+  }
+  if (count === 138 && completedCount > 138) {
+    return "preMultiServerMcpTemplates";
+  }
+  if (count === 139 && completedCount > 139) {
+    return "preInstallationPluginReleases";
+  }
+  if (count === 140 && completedCount > 140) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 141 && completedCount > 141) {
+    return "preAuditMetadataRetention";
+  }
+  if (count === 142 && completedCount > 142) {
+    return "preAuditOtlpOutbox";
+  }
+  if (count === 143 && completedCount > 143) {
+    return "preNamespaceNoKeyUpdateLocks";
+  }
+  if (count === 144 && completedCount > 144) {
+    return "preRetireProtectedRevisionSettings";
   }
   if (count === completedCount) {
     return "completed";
@@ -650,11 +721,17 @@ async function checkMigration0120(client, installedCount, targetCount) {
 
 /**
  * @param {Pick<import("pg").Pool, "connect">} pool
- * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
+ * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined; reportCleanup?: (line: string) => void }} [options]
  */
 export async function migrateWithHistory(
   pool,
-  { checkOnly = false, expectEmpty = false, requireCurrent = false, installationId } = {},
+  {
+    checkOnly = false,
+    expectEmpty = false,
+    requireCurrent = false,
+    installationId,
+    reportCleanup,
+  } = {},
 ) {
   if (installationId !== undefined && !installationIdPattern?.test(installationId)) {
     refuse("an expected Installation ID is invalid");
@@ -724,22 +801,32 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      const settings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_protected_revision_settings"),
+      );
+      if (installedCount >= 62 && installedCount <= settings) {
+        // Skip the migration lock. Run the guard that reports each affected Agent
+        // before an earlier migration can refuse the same work without details.
+        const guard = migrations[settings]?.sql[1];
+        if (!guard) {
+          refuse("the pending protected revision cleanup has no readiness guard");
+        }
+        if (reportCleanup) {
+          await reportProtectedCleanup(client, reportCleanup);
+        }
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
       const retirement = manifest.entries.findIndex(({ tag }) =>
         tag.endsWith("_retire_legacy_proxy_sources"),
       );
-      // 0060 introduced the Proxy. The first supported history with it is 0062,
-      // which already has both the enrollment and prepared Git tables.
       if (installedCount >= 62 && installedCount <= retirement) {
         const guard = migrations[retirement]?.sql[0];
         if (!guard) {
           refuse("the pending legacy Proxy retirement has no readiness guard");
         }
-        await requireMigrationReady(client, guard, {
-          code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
-          message:
-            "Legacy Proxy retirement requires settlement. " +
-            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
-        });
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
       }
       await checkMigration0120(client, installedCount, migrations.length);
       const bindings = manifest.entries.findIndex(({ tag }) =>
@@ -757,6 +844,38 @@ export async function migrateWithHistory(
             "Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. " +
             "Back up any data you need. Delete an Agent only if a retained revision contains an old binding. " +
             "Deletion permanently removes its workspace and version history.",
+        });
+      }
+      const models = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_harness_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= models) {
+        const guard = migrations[models]?.sql[1];
+        if (!guard) {
+          refuse("the pending Harness binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_HARNESS_BINDINGS",
+          message:
+            "On the installed release, remove Namespace Secret references from Agent drafts and Presets. " +
+            "Retry failed provisioning and let pending work finish. " +
+            "If you abandon a failed request, delete its model Secret only after retiring its other uses. " +
+            "Back up affected workspaces before deleting Agents with old revisions. " +
+            "Deleting an Agent permanently removes its workspace and version history.",
+        });
+      }
+      const secrets = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_namespace_secrets"),
+      );
+      if (installedCount > 0 && installedCount <= secrets) {
+        const guard = migrations[secrets]?.sql[1];
+        if (!guard) {
+          refuse("the pending Namespace Secret retirement has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
+          message:
+            "Remove Namespace Secret references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion.",
         });
       }
     }

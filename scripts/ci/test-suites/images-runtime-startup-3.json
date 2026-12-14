@@ -25,6 +25,7 @@
       "path": "tests/integration/runtime-image-native-worker.test.ts",
       "expectedTests": [
         "the dedicated worker sends only its selected placeholder to fixture Gmail and leaves discovery anonymous",
+        "the dedicated worker verifies the Microsoft Graph skill and supplies its placeholder only through the direct reader",
         "the dedicated worker loads a different CLI package with its declared credential slot",
         "the dedicated Gateway can remove and restore MCP approval with the same Agent state",
         "the native Gateway discovers the Google instructions with Slack selected alongside it",
@@ -73,8 +74,13 @@
     },
     {
       "path": "tests/integration/runtime-image-codex-local-plugins.test.ts",
+      "ownership": {
+        "cases": {
+          "stock Codex empty selection exposes no locally known fixture skills": "agent/install-skill"
+        }
+      },
       "expectedTests": [
-        "protected Codex empty selection exposes no locally known fixture skills",
+        "stock Codex empty selection exposes no locally known fixture skills",
         "stock Codex preparation loads only the selected read-only local package"
       ]
     },

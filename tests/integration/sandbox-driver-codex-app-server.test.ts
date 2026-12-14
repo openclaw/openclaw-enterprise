@@ -1,7 +1,7 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   AgentRevision,
   OpenClawConfigurationValue,
@@ -20,7 +20,7 @@ function openShellDriver() {
   const installation = buildSandboxInstallation();
   const [backend] = installation.backend;
   assert.ok(backend);
-  return new OpenShellSandboxDriver(installation.drivers.sandbox.configuration, {
+  return new ManagedOpenShellSandbox(installation.drivers.sandbox.configuration, {
     id: "openshell-sandbox",
     implementation: "openshell",
     backend: {

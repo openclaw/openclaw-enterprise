@@ -188,14 +188,17 @@ A matching Deployment adds
 `gatewayDeploymentToReplicaSetCreationMs`. Optional timing reads share two
 seconds and omit failed or out-of-order measurements.
 
-Compare `gatewayConfigMapToDeploymentCreationMs` across Agent A's first channel proxy
-deployment (HTTP), move to HTTPS, and redeployment after clearing the upstream
-proxy. A already has a running revision before the first channel proxy deployment.
-When the script reports Deployment offsets for these three cases, it uses the
-remaining time to sample the Worker log for that Agent and revision.
-`channelPrepareMs` is the longest sampled channel preparation. It includes
-`channelWaitInstalledMs` from the same pass when available. The log tail can
-miss a pass. These durations alone cannot explain the gap or measure downtime.
+Compare `gatewayConfigMapToDeploymentCreationMs` as running Agent A adds an
+HTTP proxy, moves to HTTPS, then clears it. After each Deployment sample, the
+script reads that revision's Worker log if time remains. The tail can miss passes.
+`channelPrepareMs` shows the longest sampled preparation and includes
+`channelWaitInstalledMs` from that pass when available.
+
+For the move and clear, PostgreSQL timestamps revision creation and marks
+the predecessor as stopping. `revisionToPredecessorStoppingRecordMs` gives
+the difference when the sample contains one distinct valid stop time and
+no conflicting values. These timings cannot establish Pod removal time or
+workspace downtime.
 
 Only `channel-proxy-move-deploy-a` also samples the Harness workspace-node log.
 
