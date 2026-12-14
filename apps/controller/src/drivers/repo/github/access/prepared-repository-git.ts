@@ -39,9 +39,6 @@ function pullReceipt(row: PullRow, conflict = false): OperationReceipt {
 }
 
 const brokerAdoption = "prepared_repository_git";
-const protectedGitAdoption = "credential_proxy_repository_git";
-const selectedGitAdoption = "credential_proxy_github_repository";
-const installationGitAdoption = "credential_proxy_github_installation";
 
 // The broker owns only its recorded admission, session and generation; the receipt remains after disposal.
 const repositoryGitBrokerOwnerPredicate = `EXISTS (
@@ -72,7 +69,8 @@ export interface PreparedRepositorySession {
 }
 
 /** The broker session requires its active generation and an unexpired receipt.
- * Outstanding obligations from earlier senders still fence replacement. */
+ * Unsettled tokens from other senders block Git for this Agent across revisions.
+ * Standing sessions also wait for earlier broker tokens on the same revision. */
 function sessionQuery(): string {
   return `SELECT jsonb_build_object(
   'namespaceId',s.namespace_id, 'agentId',s.agent_id, 'revisionId',s.live_revision_id,
@@ -110,9 +108,8 @@ function sessionQuery(): string {
     WHERE prior.source#>>'{session,namespaceId}'=s.namespace_id AND prior.source#>>'{session,agentId}'=s.agent_id
       AND prior.source#>>'{session,admissionId}'<>s.admission_id
       AND NOT ${preparedAttemptSettled("attempt")}
-      AND (prior.source->>'adoption' IN ('${installationGitAdoption}','${selectedGitAdoption}')
-        OR (prior.source->>'adoption' IN ('${brokerAdoption}','${protectedGitAdoption}')
-          AND rev.admitted_spec->'repository_credentials' ? 'standingApprovalId'
+      AND (prior.source->>'adoption' IS DISTINCT FROM '${brokerAdoption}'
+        OR (rev.admitted_spec->'repository_credentials' ? 'standingApprovalId'
           AND prior.source#>>'{session,revisionId}'=s.revision_id)))
   AND rev.admitted_spec #> '{repository_credentials,driver}'=s.cleanup_context->'driver'
   AND rev.admitted_spec #> '{repository_credentials,bindings}' @> jsonb_build_array(s.cleanup_context->'binding')`;

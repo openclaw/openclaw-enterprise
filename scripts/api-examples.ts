@@ -1149,7 +1149,6 @@ export const responseExamples = {
     protectedExecution: false,
     ceiling: [],
     repositoryNetworkPolicyCeiling: [],
-    repositoryNetworkPolicySaveSupported: false,
     defaults: null,
     capability: null,
   },
