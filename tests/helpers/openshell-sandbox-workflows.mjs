@@ -4688,80 +4688,72 @@ function privateModelDeployment(baseUrl) {
   return { harnessOverrides: { modelProvider: { baseUrl, protocol: "openai-responses" } } };
 }
 
-export function registerPrivateModelTest() {
-  return test(
-    `OpenShell ${selectedHarness} reaches a private model by IP and Service DNS`,
-    {
-      skip: process.env.OCC_TEST_OPENSHELL_K3D_REAL !== "1" && "requires the OpenShell k3d fixture",
-      timeout: 2_400_000,
-    },
-    async (testContext) => {
-      const teardown = boundedTeardown(testContext, { label: "Private inference teardown" });
-      teardownStarted = () => teardown.started;
-      const controlUiOrigin = "http://127.0.0.1";
-      const topology = await prepareProductionInstallation(teardown.context, {
-        harnessId: selectedHarness,
-        controlUiOrigin,
-        withTokenService: true,
-        withPrivateModel: true,
+export const privateModelTestOptions = {
+  skip: process.env.OCC_TEST_OPENSHELL_K3D_REAL !== "1" && "requires the OpenShell k3d fixture",
+  timeout: 2_400_000,
+};
+
+export async function runPrivateModelTest(testContext) {
+  const teardown = boundedTeardown(testContext, { label: "Private inference teardown" });
+  teardownStarted = () => teardown.started;
+  const controlUiOrigin = "http://127.0.0.1";
+  const topology = await prepareProductionInstallation(teardown.context, {
+    harnessId: selectedHarness,
+    controlUiOrigin,
+    withTokenService: true,
+    withPrivateModel: true,
+  });
+  const { request, agent, agentPath, privateModel } = topology;
+  assert.ok(privateModel);
+  const connect = await createGatewayConnector(teardown.context, topology, controlUiOrigin);
+  const stop = () => stopOpenShellTestAgent(topology, { agent, path: agentPath });
+  async function verifyTurn(baseUrl) {
+    // Use an authenticated Gateway session so the Harness advertises its tools.
+    const client = await connect();
+    try {
+      const sent = await client.request("chat.send", {
+        sessionKey: `agent:main:private-model-${randomUUID()}`,
+        idempotencyKey: randomUUID(),
+        message: privateModel.prompt,
       });
-      const { request, agent, agentPath, privateModel } = topology;
-      assert.ok(privateModel);
-      const connect = await createGatewayConnector(teardown.context, topology, controlUiOrigin);
-      const stop = () => stopOpenShellTestAgent(topology, { agent, path: agentPath });
-      async function verifyTurn(baseUrl) {
-        // Use an authenticated Gateway session so the Harness advertises its tools.
-        const client = await connect();
-        try {
-          const sent = await client.request("chat.send", {
-            sessionKey: `agent:main:private-model-${randomUUID()}`,
-            idempotencyKey: randomUUID(),
-            message: privateModel.prompt,
-          });
-          await waitForRunCompletion(sent.runId, Date.now() + 120_000, client);
-        } finally {
-          await client.stopAndWait();
-        }
-        await privateModel.assertToolRoundTrip(baseUrl);
-      }
+      await waitForRunCompletion(sent.runId, Date.now() + 120_000, client);
+    } finally {
+      await client.stopAndWait();
+    }
+    await privateModel.assertToolRoundTrip(baseUrl);
+  }
 
-      async function deploy(baseUrl) {
-        const pending = await request(
-          "POST",
-          `${agentPath}/deploy`,
-          privateModelDeployment(baseUrl),
-        );
-        assert.equal(pending.status, 202, JSON.stringify(pending.error));
-        await waitForOpenShellRevisionActivation(waitFor, {
-          request,
-          agentPath,
-          revisionId: pending.data.id,
-          requireDeploymentSuccess: true,
-        });
-      }
+  async function deploy(baseUrl) {
+    const pending = await request("POST", `${agentPath}/deploy`, privateModelDeployment(baseUrl));
+    assert.equal(pending.status, 202, JSON.stringify(pending.error));
+    await waitForOpenShellRevisionActivation(waitFor, {
+      request,
+      agentPath,
+      revisionId: pending.data.id,
+      requireDeploymentSuccess: true,
+    });
+  }
 
-      await verifyTurn(privateModel.ipUrl);
-      await stop();
+  await verifyTurn(privateModel.ipUrl);
+  await stop();
 
-      // Both Harnesses use the same OpenShell proxy. Split the failure cases so each
-      // exercises one failed startup and recovery without deploying a fourth revision.
-      const checkCertificate = selectedHarness === "openclaw";
-      await assert.rejects(
-        deploy(checkCertificate ? privateModel.untrustedUrl : privateModel.unreachableUrl),
-        (error) =>
-          error instanceof OpenShellDeploymentFailedError &&
-          /^RUNTIME_MODEL_PROBE_(FAILED|TIMEOUT)$/.test(error.code ?? ""),
-      );
-      if (checkCertificate) {
-        await privateModel.assertRejectedCertificate();
-      }
-
-      // Stop the retained revision before replacing its managed credential route.
-      await stop();
-      await deploy(privateModel.serviceUrl);
-      await verifyTurn(privateModel.serviceUrl);
-    },
+  // Both Harnesses use the same OpenShell proxy. Split the failure cases so each
+  // exercises one failed startup and recovery without deploying a fourth revision.
+  const checkCertificate = selectedHarness === "openclaw";
+  await assert.rejects(
+    deploy(checkCertificate ? privateModel.untrustedUrl : privateModel.unreachableUrl),
+    (error) =>
+      error instanceof OpenShellDeploymentFailedError &&
+      /^RUNTIME_MODEL_PROBE_(FAILED|TIMEOUT)$/.test(error.code ?? ""),
   );
+  if (checkCertificate) {
+    await privateModel.assertRejectedCertificate();
+  }
+
+  // Stop the retained revision before replacing its managed credential route.
+  await stop();
+  await deploy(privateModel.serviceUrl);
+  await verifyTurn(privateModel.serviceUrl);
 }
 
 export function registerGatewayToolPolicyTest() {

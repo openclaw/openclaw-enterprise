@@ -235,8 +235,9 @@ setup, image builds/imports, tests, cleanup, and artifact upload in elapsed time
 Report runner allocation and protected-environment waiting separately, and keep
 failed or canceled runs separate from successful runtime measurements.
 
-The job summary records phase timings for each OpenShell job.
-Use the receipt's lane, source SHA,
+The private inference jobs report file durations in their test results.
+The job summary records phase timings for `openshell`, `openshell-policy`,
+and `openshell-installers`. Use the receipt's lane, source SHA,
 run ID, and attempt to compare matching jobs. The same JSON is retained for seven
 days as `timing-<artifact-prefix>-<lane>-attempt-<attempt>`. Its elapsed time
 covers the lane action through result artifact upload; it excludes earlier checkout and runner or

@@ -39,9 +39,8 @@
       "needsBrowser": false,
       "expectedTests": ["OpenShell codex reaches a private model by IP and Service DNS"],
       "ownership": {
-        "cases": {
-          "OpenShell codex reaches a private model by IP and Service DNS": "drivers/sandbox/openshell/enforce-policy"
-        }
+        "scenario": "drivers/sandbox/openshell/enforce-policy",
+        "isolationReason": "The Harness is selected at process startup. Each test needs its own Installation and database to stop and redeploy its Agent against a synthetic endpoint without live model credentials."
       }
     },
     {
@@ -49,9 +48,8 @@
       "needsBrowser": false,
       "expectedTests": ["OpenShell openclaw reaches a private model by IP and Service DNS"],
       "ownership": {
-        "cases": {
-          "OpenShell openclaw reaches a private model by IP and Service DNS": "drivers/sandbox/openshell/enforce-policy"
-        }
+        "scenario": "drivers/sandbox/openshell/enforce-policy",
+        "isolationReason": "The Harness is selected at process startup. Each test needs its own Installation and database to stop and redeploy its Agent against a synthetic endpoint without live model credentials."
       }
     }
   ]
