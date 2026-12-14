@@ -32,7 +32,7 @@ OpenClaw Enterprise (OCE) can already restrict models in the Agent Configuration
 
 - **G1:** The Source owner sets, changes and removes the list with the existing Source permissions.
 - **G2:** OCC refuses Agent save, provisioning and deployment when the Configuration can select a model outside the list. The refusal comes before credential delivery or any workload change.
-- **G3:** Model selection at run time in OpenClaw (`/model`, session overrides and `--model`) stays inside the list.
+- **G3:** The Configuration that OCC admits limits OpenClaw's model selection (`/model`, session overrides and `--model`) to the list. OCC does not check the running Gateway after deployment.
 - **G4:** The reference states what the list does not enforce.
 
 ## Non-goals
@@ -61,7 +61,7 @@ OCC accepts a change while Agents use the Source, because the change alters no d
 Deployment admission already resolves what the model Source permits and compares it with the saved route ([admission](../../packages/occ/src/agent-deployment-admission.ts)). When the Source has a list, the same step adds two rules:
 
 1. Every model selection in the Configuration must use the Source's provider and name a listed ID. The selections are the ones the [Kubernetes Configuration rules](../../docs/reference/drivers/compute-admission.md#kubernetes-compute) already find: the model settings under `agents.defaults` and each `agents.entries` entry, `models` policy keys, `modelPolicy.allow` entries, and the provider's catalog rows.
-2. `agents.defaults.modelPolicy.allow` must be set, with exact references only. Without it, OpenClaw accepts other models at run time. A wildcard or alias entry is refused.
+2. `agents.defaults.modelPolicy.allow` must be set, with exact references only. Without it, the admitted Configuration leaves `/model`, session overrides and `--model` open to other models. A wildcard or alias entry is refused.
 
 Agent save and provisioning run the same rules, because both already read the Source and the Configuration. Configuration save does not: a Configuration has no Source until an Agent selects both.
 
@@ -73,7 +73,9 @@ A refusal returns `409 RESOURCE_CONFLICT`. The message names the setting and the
 
 Credential Proxy substitutes the key when the caller, destination, operation and header match the saved rule ([contract](../../docs/reference/drivers/credential-proxy.md#interface)). It does not read the request body. On OpenShell and Strands Box, a model route is open to every process in the Sandbox. A tool that the Agent runs can send a request with any model ID to the approved route, and the Proxy adds the key. With Embedded OpenClaw or direct startup delivery, the Agent holds the key itself.
 
-The list therefore limits what OCC configures and what the Harness offers, and does not limit what the key can do. OCC does not add the list to `injectionPolicies`, because Drivers must reject a rule they cannot enforce ([architecture](../../docs/design/credential-proxy-architecture.md)). When the limit must hold against code in the Sandbox, the gateway must restrict the key.
+The list therefore limits the Configuration that OCC admits and deploys. It does not limit what the key can do or spend. OCC does not add the list to `injectionPolicies`, because Drivers must reject a rule they cannot enforce ([architecture](../../docs/design/credential-proxy-architecture.md)). When the limit must hold against code in the Sandbox, the gateway must restrict the key.
+
+The list also does not follow native edits. With [Gateway managed mode](../../docs/reference/agents/gateway-managed-mode.md) off, Kubernetes gives the Gateway a [writable copy](../../docs/reference/drivers/kubernetes-compute/managed-native-configuration.md) of its configuration. An authorized Gateway admin can change the model policy in that copy, and OCC runs no admission check on it. Pod replacement or a new deployment restores the admitted Configuration.
 
 ### Architecture
 
@@ -161,7 +163,7 @@ Each criterion runs through the production API with PostgreSQL and the selected 
 - **AC-1 (G1):** Given a caller with `credential_source:create`, when the caller registers a static Template Source with `allowedModels`, then GET returns the list. A caller with only `operate` gets `403` on a PATCH that changes it.
 - **AC-2 (G2):** Given that Source and a Configuration whose primary, fallback, catalog row or `modelPolicy.allow` entry names an unlisted ID, when a deployer saves or deploys the Agent, then OCC returns `409`, names the setting, admits no revision and delivers no credential.
 - **AC-3 (G2):** Given a Configuration whose selections are all listed, when the deployer deploys, then OCC admits the revision with the same route rules as today.
-- **AC-4 (G3):** Given a Configuration without `agents.defaults.modelPolicy.allow`, or with a wildcard entry, when the deployer deploys with the Source, then OCC returns `409`.
+- **AC-4 (G3):** Given a Configuration without `agents.defaults.modelPolicy.allow`, or with a wildcard entry, when the deployer deploys with the Source, then OCC returns `409`. With an exact list, the Configuration saved in the admitted revision has that list unchanged. This criterion checks the admitted Configuration. No criterion checks model selection in a running Gateway.
 - **AC-5 (G1, G2):** Given a running Agent, when the owner removes its model from the list, then the Agent keeps running, and the next deployment of the same Configuration returns `409`.
 - **AC-6 (G4):** The managed static Source reference states the enforcement limit beside the field. Verify by review. A real-runtime check that an unlisted model request still receives the key is not required.
 
@@ -189,5 +191,5 @@ The key is what the gateway bills and entitles, so the Source that holds the key
 
 - **Is an admission rule worth accepting without request-time enforcement?** The credential design maintainers decide. If the answer is no, the Credential Proxy alternative comes first, and it needs its own Driver contract RFC.
 - **Should a PATCH that narrows the list report the Agents whose current revision uses a removed model?** The Source owner has no other way to find them. Maintainers decide. The rule that running revisions keep their models stays.
-- **Does Dedicated Codex accept a model outside its Configuration at run time?** G3 is checked for OpenClaw only. The implementer must verify Codex before the plan claims G3 for it.
+- **Does `modelPolicy.allow` in the admitted Configuration also limit model selection in Dedicated Codex?** G3 names OpenClaw's selection paths only. The implementer must verify Codex before the plan claims G3 for it.
 - **Do Codex account Sources need a list?** They are out of scope here. Maintainers decide when a caller needs it.
