@@ -2,8 +2,15 @@
 
 ## Saved Model Providers
 
-An Installation administrator can publish a provider in **Settings → Model providers**.
-Choose **Add model provider**, name the endpoint and enter its HTTPS base URL
+Open **Model providers** in the Console sidebar. If you can create Agents in
+the selected Namespace, you can browse saved providers, model names, IDs and
+defaults without a credential. The list includes providers whose Connection
+Template still approves the inference request. Your credential determines
+which models the endpoint lets you use.
+
+Installation administrators see the full catalog, including providers that
+need a Template update. To publish a provider, choose **Add model provider**,
+name the endpoint and enter its HTTPS base URL
 ending in `/v1`. Choose the API format the server accepts.
 
 | Server request                              | API format                                                                            | Dedicated Harness on OpenShell |

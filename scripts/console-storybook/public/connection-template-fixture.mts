@@ -439,20 +439,24 @@ export function createConnectionTemplateFixture(
   }
   const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
-    for (const [suffix, displayName, host, method, ids] of [
+    for (const [suffix, displayName, host, method, models] of [
       [
         "24",
         "Research inference",
         "inference.research.example",
         "responses",
-        ["qwen3-8b", "qwen3-32b", "qwen3-coder"],
+        [
+          { id: "qwen3-8b", name: "Qwen3 8B" },
+          { id: "qwen3-32b" },
+          { id: "qwen3-coder", name: "Qwen3 Coder" },
+        ],
       ],
       [
         "25",
         "Team gateway",
         "gateway.team.example",
         "chat/completions",
-        ["llama-3.3-70b", "mistral-small"],
+        [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
     ] as const) {
       const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
@@ -476,9 +480,9 @@ export function createConnectionTemplateFixture(
         connectionTemplateId,
         baseUrl: "https://" + host + "/v1",
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
-        defaultModelId: ids[0],
-        models: ids.map((model) => ({
-          id: model,
+        defaultModelId: models[0].id,
+        models: models.map((model) => ({
+          ...model,
           contextWindow: 32768,
           maxTokens: 8192,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

@@ -21,7 +21,7 @@ import { createTlsMaterial, listen } from "../fixtures/repository-credentials/pr
 import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
 
 import type { NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
-import { restrict } from "../helpers/iam-grants.ts";
+import { grantRole, restrict } from "../helpers/iam-grants.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
@@ -29,6 +29,7 @@ import {
   fileBrowser,
   hasFocus,
   login,
+  MEMBER_WRITE,
   newPage,
   pathRequests,
 } from "./console-agents-browser-helpers.ts";
@@ -628,13 +629,13 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
   ]);
 });
 
-test("an administrator creates a model provider from Settings and reuses its matching static template", async (t) => {
+test("an administrator publishes a model provider with a matching static template for Agent creators to browse", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const { page } = await newPage(t, fixture, { browser });
-  await login(page, fixture, "/console/settings");
-  await page.getByRole("link", { name: "Model providers" }).click();
+  await login(page, fixture, "/console/model-providers");
   await page.getByRole("button", { name: "Add model provider" }).click();
+  assert.equal(await page.locator("#namespace-selector").count(), 0);
   const editor = dialog(page, "Add model provider");
   await editor.getByLabel("Provider name").fill("Team gateway");
   await editor
@@ -678,6 +679,44 @@ test("an administrator creates a model provider from Settings and reuses its mat
     await edit.getByLabel("Connection template", { exact: true }).inputValue(),
     approved.id,
   );
+
+  // The same member can create Agents in only one of two readable Namespaces.
+  const team = await fixture.createNamespace("Research", { ready: true });
+  const other = await fixture.createNamespace("Operations", { ready: true });
+  const member = await fixture.createNamespaceMember("provider-reader", team.id, MEMBER_WRITE);
+  grantRole(fixture.policy, member.principal.id, {
+    id: "operations-reader",
+    namespaceId: other.id,
+    permissions: { namespace: ["read"], agent: ["read"] },
+  });
+  const { page: reader } = await newPage(t, fixture, { browser });
+  await login(reader, fixture, `/console/agents?namespace=${team.id}`, member.credentials);
+  const requests = apiRequests(reader, fixture.origin);
+  const link = reader
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Model providers" });
+  await link.click();
+  const row = reader.getByRole("row", { name: /Team gateway/ });
+  await row.waitFor();
+  assert.equal(await link.getAttribute("aria-current"), "page");
+  assert.match(await row.innerText(), /qwen3-8b/);
+  assert.match(await row.innerText(), /qwen3-32b \(default\)/);
+  assert.equal(
+    await reader.getByRole("button", { name: /Add model provider|Edit Team gateway/ }).count(),
+    0,
+  );
+  assert.ok(pathRequests(requests, "GET", `/namespaces/${team.id}/model-providers`).length);
+  assert.equal(pathRequests(requests, "GET", "/model-providers").length, 0);
+  assert.equal(pathRequests(requests, "GET", "/connection-templates").length, 0);
+
+  // A denied switch must clear the previous Namespace's rows, even though providers are shared.
+  await reader.locator("#namespace-selector").selectOption(other.id);
+  await reader
+    .getByText(
+      "You need permission to create Agents in this Namespace to view its model providers.",
+    )
+    .waitFor();
+  assert.equal(await row.count(), 0);
 });
 
 test("an administrator configures manual OAuth destination HTTP methods, Plugin-only templates, and sees the GitHub hint", async (t) => {

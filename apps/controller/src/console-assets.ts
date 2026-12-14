@@ -259,13 +259,13 @@ const CONSOLE_SHELL_ROUTES = new Set([
   "/console/login",
   "/console/agents",
   "/console/plugins",
+  "/console/model-providers",
   "/console/backends",
   "/console/namespaces",
   "/console/credentials",
   "/console/credentials/connection-templates",
   "/console/credentials/credential-clients",
   "/console/settings",
-  "/console/settings/model-providers",
 ]);
 
 export const CONSOLE_CONTENT_SECURITY_POLICY = [

@@ -4326,11 +4326,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
 }
-.oauth-catalog-table :is(th, td):last-child {
+.oauth-catalog-table:where(:not([data-read-only])) :is(th, td):last-child {
   text-align: end;
   white-space: nowrap;
 }
-.oauth-catalog-table thead th:last-child {
+.oauth-catalog-table:where(:not([data-read-only])) thead th:last-child {
   width: 6rem;
 }
 .credential-source-catalog .oauth-catalog-table thead th:last-child {
@@ -4402,7 +4402,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
     padding: 0;
     border: 0;
   }
-  .oauth-catalog-table td:last-child {
+  .oauth-catalog-table:where(:not([data-read-only])) td:last-child {
     grid-area: 1 / 2;
     width: auto;
   }

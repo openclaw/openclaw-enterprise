@@ -10,8 +10,7 @@ type SettingsScenario = ScimFixtureScenario &
     actions?: StoryAction[];
     group: "Pages/Settings";
     name: string;
-    path: "/console/settings" | "/console/settings/model-providers";
-    oauthCatalog?: string;
+    path: "/console/settings";
     description: string;
     debugEnabled?: boolean;
     storageUnavailable?: boolean;
@@ -25,47 +24,6 @@ type SettingsScenario = ScimFixtureScenario &
   };
 
 export const settingsScenarios = {
-  modelProviders: {
-    group: "Pages/Settings",
-    name: "Model providers",
-    path: "/console/settings/model-providers",
-    oauthCatalog: "model-providers",
-    description:
-      "An administrator manages two simulated Installation providers. Each uses a different format and static template.",
-    steps: [
-      "Edit Research inference. Change the API format to Chat Completions. Check the request path and the warning for Codex. The previous template no longer matches.",
-      "Cancel and choose Add model provider. Enter a name and https://inference.example.com/api/v1. Choose Create connection template and check the prefilled POST method, host, port and path.",
-      "Save the template. Add two model IDs, select a default and save the provider. Reopen the provider to inspect the selection.",
-    ],
-  },
-  modelProvidersEmpty: {
-    group: "Pages/Settings",
-    name: "Model providers empty",
-    path: "/console/settings/model-providers",
-    description: "No providers have been saved. Add the first provider and its template.",
-  },
-  modelProvidersLoading: {
-    group: "Pages/Settings",
-    name: "Model providers loading",
-    path: "/console/settings/model-providers",
-    rules: [{ path: "/model-providers", hold: true }],
-    description:
-      "The catalog is loading. The editor needs the corresponding templates before it can open.",
-  },
-  modelProvidersUnavailable: {
-    group: "Pages/Settings",
-    name: "Model providers unavailable",
-    path: "/console/settings/model-providers",
-    rules: [{ path: "/model-providers", status: 503, once: true }],
-    description: "The first catalog read fails. Reload the provider list to recover.",
-  },
-  modelProvidersDenied: {
-    group: "Pages/Settings",
-    name: "Model provider access denied",
-    path: "/console/settings/model-providers",
-    readOnlyPermissionSummary: true,
-    description: "A direct link explains the required Installation access to a non-administrator.",
-  },
   settings: {
     group: "Pages/Settings",
     name: "Account",

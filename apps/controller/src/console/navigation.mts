@@ -2,19 +2,31 @@ export const connectionTemplatesPage = "credentials/connection-templates";
 
 export const credentialClientsPage = "credentials/credential-clients";
 
-export const modelProvidersPage = "settings/model-providers";
+export const modelProvidersPage = "model-providers";
 
 export const pages = Object.freeze({
   agents: "Agents",
   plugins: "Plugins",
+  [modelProvidersPage]: "Model providers",
   credentials: "Credentials",
   [connectionTemplatesPage]: "Credentials",
   [credentialClientsPage]: "Credentials",
   backends: "Backends",
   namespaces: "Namespaces",
   settings: "Settings",
-  [modelProvidersPage]: "Settings",
 });
+
+// Administrators manage one Installation catalog. Agent creators browse the selected Namespace.
+export function namespacePage(feature: string, installationAdmin: boolean | null) {
+  if (
+    feature === "agents" ||
+    feature === "credentials" ||
+    (feature === modelProvidersPage && !installationAdmin)
+  ) {
+    return feature;
+  }
+  return null;
+}
 
 interface LoginIntent {
   kind: "console";

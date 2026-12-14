@@ -5,6 +5,7 @@ import {
   connectionTemplatesPage,
   credentialClientsPage,
   modelProvidersPage,
+  namespacePage,
   type createNavigation,
   type pages,
 } from "./navigation.mjs";
@@ -603,7 +604,7 @@ export function createShell({
       return;
     }
     const scope = app.querySelector(".content .scope");
-    if (scope && ["agents", "credentials"].includes(route().feature)) {
+    if (scope && namespacePage(route().feature, false)) {
       scope.textContent = `Namespace · ${readable.find((item) => item.id === namespaceId)?.name ?? "No available selection"}`;
     }
   }
@@ -679,10 +680,17 @@ export function createShell({
       agents:
         "M12 3v3M4 9a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z M9 11v2m6-2v2M2 12v3m20-3v3",
       plugins: "M8 3h8v4a3 3 0 1 1 0 6v4h-4a3 3 0 1 1-6 0H3v-5a3 3 0 1 0 0-6V3z",
+      [modelProvidersPage]: "M4 4h16v6H4zM4 14h16v6H4zM7 7h.01M7 17h.01",
       credentials: "M15 14a6 6 0 1 0-5-5l-7 7v5h5v-3h3v-3l1.5-1.5Q14 14 15 14z M17 7h.01",
       namespaces: "m3 7 9-5 9 5-9 5z M3 12l9 5 9-5M3 17l9 5 9-5",
     };
-    for (const name of ["agents", "plugins", "credentials", "namespaces"] as const) {
+    for (const name of [
+      "agents",
+      "plugins",
+      modelProvidersPage,
+      "credentials",
+      "namespaces",
+    ] as const) {
       const link = element(
         "a",
         {
@@ -756,8 +764,10 @@ export function createShell({
     );
     const main = element("main", { className: "content", id: "main" });
     const selected = namespaces.find((item) => item.id === namespaceId);
+    const providerAdmin = feature === modelProvidersPage && state.installationAdmin;
+    const namespaceScoped = namespacePage(feature, state.installationAdmin) !== null;
     const scope =
-      credentialSection || ["agents", "credentials"].includes(feature)
+      credentialSection || namespaceScoped
         ? `Namespace · ${selected?.name ?? (session && !namespaceAdmissionPending ? "No available selection" : "Checking access")}`
         : feature === "plugins" && selected
           ? "Installation and selected Namespace"
@@ -766,10 +776,9 @@ export function createShell({
             : feature === "backends"
               ? "Installation-wide · Experimental"
               : "Installation-wide";
-    // Settings is about the account, and Namespaces lists them: neither has a Namespace scope.
-    const settingsSection = feature === "settings" || feature === modelProvidersPage;
+
     const scopeSelector =
-      feature === "namespaces" || settingsSection
+      feature === "namespaces" || feature === "settings" || providerAdmin
         ? null
         : namespaceSelector("Namespace", { compact: true });
     // Refresh rebuilds the page: one whose write must finish here stays and says why.
@@ -822,25 +831,16 @@ export function createShell({
         );
     const view = element("div", { "aria-live": "polite", "aria-busy": "true" });
     main.append(header);
-    if (
-      feature === "credentials" ||
-      credentialSection ||
-      (settingsSection && state.installationAdmin)
-    ) {
+    if (feature === "credentials" || credentialSection) {
       const sections = element("nav", {
         className: "credential-tabs",
-        "aria-label": settingsSection ? "Settings sections" : "Credential sections",
+        "aria-label": "Credential sections",
       });
-      const tabs = settingsSection
-        ? ([
-            ["settings", "General"],
-            [modelProvidersPage, "Model providers"],
-          ] as const)
-        : ([
-            ["credentials", "Credentials"],
-            [connectionTemplatesPage, "Connection templates"],
-            [credentialClientsPage, "Credential clients"],
-          ] as const);
+      const tabs = [
+        ["credentials", "Credentials"],
+        [connectionTemplatesPage, "Connection templates"],
+        [credentialClientsPage, "Credential clients"],
+      ] as const;
       for (const [name, label] of tabs) {
         if (
           (name === connectionTemplatesPage || name === credentialClientsPage) &&
@@ -862,13 +862,7 @@ export function createShell({
       }
       main.append(sections);
     }
-    if (
-      recovery &&
-      session &&
-      !["agents", "credentials"].includes(feature) &&
-      namespaceId !== null &&
-      !selected
-    ) {
+    if (recovery && session && !namespaceScoped && namespaceId !== null && !selected) {
       if (feature === "namespaces" && namespaces.length) {
         main.append(
           element(
@@ -1156,9 +1150,6 @@ export function createShell({
     // The shown page learned that the caller does not administer the Installation, whose
     // administrators alone get the link (finding D760).
     dropAdministrationLinks() {
-      app
-        .querySelector(`.credential-tabs [data-nav="${modelProvidersPage}"]`)
-        ?.parentElement?.remove();
       for (const page of [connectionTemplatesPage, credentialClientsPage]) {
         app.querySelector(`.credential-tabs [data-nav="${page}"]`)?.remove();
       }
