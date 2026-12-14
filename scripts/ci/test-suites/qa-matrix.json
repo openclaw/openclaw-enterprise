@@ -233,7 +233,7 @@
             "calls": ["tests/integration/sandbox-github-actions-real.test.ts"]
           },
           "openshift-restricted-v2": {
-            "scenario": "drivers/compute/openshift-admission",
+            "scenario": "bootstrap/k8s",
             "targetWorkflow": "end2end",
             "otherConfigurations": ["openshift/OpenClaw", "openshift/Codex"]
           },

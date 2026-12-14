@@ -258,7 +258,12 @@
       "path": "tests/integration/qa-fixture-results.test.ts"
     },
     {
-      "path": "tests/integration/qa-fixture-inputs.test.ts"
+      "path": "tests/integration/qa-fixture-inputs.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShift QA refuses an inherited model credential override": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/compose-network.test.ts"

@@ -25,8 +25,12 @@ const scenarioPresets = {
   "vault-gateway-startup-credentials": ["Codex"],
 };
 
-// Staging has a separate caller and is never part of the default selection.
-export const qaSelectors = [...Object.keys(scenarioPresets), "scim-staging"];
+// Include explicit targets without adding them to the default selection.
+export const qaSelectors = [
+  ...Object.keys(scenarioPresets),
+  "openshift-restricted-v2",
+  "scim-staging",
+];
 
 // One selection contract serves local execution and hosted credential setup.
 // Dependencies (installation, preset, Agent and cleanup) are always included.
