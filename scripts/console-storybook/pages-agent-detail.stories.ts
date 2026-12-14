@@ -365,11 +365,6 @@ export const DeployAgentPrincipalDenied = {
 };
 export const DeploySandboxPolicyReadDenied = story("deploySandboxPolicyReadDenied");
 
-export const RepositoryPermissionsDraft = story("repositoryPermissionsDraft");
-export const RepositoryPermissions = story("repositoryPermissions");
-export const RepositoryPermissionsLimited = story("repositoryPermissionsLimited");
-export const RepositoryPermissionsDenied = story("repositoryPermissionsDenied");
-export const RepositoryPermissionsLoading = story("repositoryPermissionsLoading");
 export const RepositoryEditor = story("repositoryEditor");
 export const RepositoryCollaborator = story("repositoryCollaborator");
 export const RepositoryCollaboratorSaved = story("repositoryCollaboratorSaved");
@@ -426,11 +421,7 @@ export const BootstrapFailureCleanupPending = story("deploymentBootstrapCleanup"
 export const BootstrapContainerStatusAndLogs = story("runtimeBootstrapContainers");
 
 export const PolicyDenials = story("policyDenials");
-export const PolicyRepositoryRecovery = story("policyRepositoryRecovery");
-export const PolicyRepositoryReset = story("policyRepositoryReset");
 export const PolicyRepositoryLimits = story("policyRepositoryLimits");
-export const PolicyRepositoryEditor = story("policyRepositoryEditor");
-export const PolicyRepositoryEditorConcurrent = story("policyRepositoryEditorConcurrent");
 export const PolicyUnicodeExecutable = story("policyUnicodeExecutable");
 export const PolicyDenialsMany = story("policyDenialsMany");
 export const PolicyRulesPopulated = story("policyRulesPopulated");

@@ -247,7 +247,7 @@ const cases = [
   ],
   [
     "network policy additions refused at save explain how to clear the rules",
-    new ProtectedExecutionNetworkPolicyError("save"),
+    new ProtectedExecutionNetworkPolicyError(),
     {
       status: 409,
       code: "SANDBOX_POLICY_PROTECTED_EXECUTION",

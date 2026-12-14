@@ -1755,9 +1755,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const assignment = await saved;
   assert.equal(assignment.status(), 200, await assignment.text());
   await memberPage.getByText("Repository access saved.").waitFor();
-  // Live selection already fixes the Git grant. A second network editor would
-  // offer conflicting permissions the deployment cannot accept.
-  assert.equal(await memberPage.getByRole("button", { name: "Manage permissions" }).count(), 0);
   const selections = (await assignment.json()).data.repositoryAccess.repositories;
   assert.equal(selections.length, 1);
   const selected = selections[0];

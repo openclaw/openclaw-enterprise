@@ -71,15 +71,10 @@ export function bindPlatformUnitOfWork(
       "save",
       "authorize",
     ]),
-    sandboxPolicies: Object.freeze({
-      ...bindRepository(repositories.sandboxPolicies, lifetime, [
-        ...platformReadMethods.sandboxPolicies,
-        "save",
-      ]),
-      ...(repositories.sandboxPolicies.supportsRepositoryNetworkPolicy === true
-        ? { supportsRepositoryNetworkPolicy: true as const }
-        : {}),
-    }),
+    sandboxPolicies: bindRepository(repositories.sandboxPolicies, lifetime, [
+      ...platformReadMethods.sandboxPolicies,
+      "save",
+    ]),
     installations: bindRepository(repositories.installations, lifetime, [
       ...platformReadMethods.installations,
       "holdSandboxNetworkPolicyCeiling",

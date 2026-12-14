@@ -601,15 +601,15 @@
       "path": "tests/integration/postgres-agent-sandbox-policy.test.mjs",
       "ownership": {
         "cases": {
-          "a saved empty repository policy cannot deploy without a native Repository Source": "agent/deploy"
+          "a saved empty repository policy cannot deploy without a native Repository Source": "agent/deploy",
+          "Agent policy HTTP preserves stored repository grants and rejects retired edits": "agent/deploy"
         }
       },
       "expectedTests": [
         "a saved empty repository policy cannot deploy without a native Repository Source",
-        "PostgreSQL rejects scoped SandboxPolicy saves after IAM revocation during an advisory lock wait",
         "policy admission cannot acquire grants from a Driver snapshot",
         "deployment cannot acquire grants from an empty Driver request",
-        "Agent policy HTTP preserves and withdraws stored repository grants",
+        "Agent policy HTTP preserves stored repository grants and rejects retired edits",
         "Channel credential handoff respects a concurrent Source permission revocation",
         "scoped deployment channel observes IAM revocation after the writer lock",
         "scoped deployment admission observes IAM revocation after the writer lock",

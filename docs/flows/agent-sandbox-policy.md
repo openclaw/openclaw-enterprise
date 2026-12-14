@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-14"
-last_updated_session: "authoring-run/ef12d718-a611-455f-ac60-a0b127205b17"
+last_updated_session: "authoring-run/f647b437-7471-4106-b2f0-5e33b8823187"
 ---
 
 # Agent sandbox policy flow
@@ -28,8 +28,8 @@ graph TD
   Draft --> Preview["Preview draft<br/>without writes"]
   Preview -->|errors| Draft
   Preview -->|valid| U2["Review proposal"]
-  Cfg --> Grants["Choose repository grants<br/>or confirm deny all"]
-  Grants --> A
+  U --> Grants["Select repositories<br/>in the Agent draft"]
+  Grants -->|Check current scope and approval| D
   U2 --> A["OCC save admission<br/>IAM, schema and ceiling"]
   A --> P["PostgreSQL<br/>desired policy version"]
   P --> D["Explicit deployment<br/>immutable snapshot"]
@@ -141,6 +141,8 @@ have separate reference owners.
 additions and version in the save transaction. The only facet is `networking`.
 `TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing` requires
 Installation and Agent administration. New Agents start with editing disabled.
+Enabling editing requires a Driver that supports per-Agent network policy,
+even for an Agent with a saved repository list.
 
 `packages/occ/src/state/postgres-state.ts` versions saves. A trigger creates
 one policy per Agent. Constraints check revision and Agent ownership, document
@@ -149,15 +151,11 @@ of pending applications. The Worker records the expected provider version
 and settles the application as `applied` or `failed`. Deleting the Agent
 removes its policy and exact IAM access.
 
-For the separate Sandbox policy list, omission preserves saved grants. OCC
-checks SandboxPolicy `read` before handling an empty list in a PUT. Withdrawal
-saves the empty list as deny-all. A PUT with `resetLegacyRepositoryPolicy: true`
-removes that list. The Agent must be stopped with no selected revision,
-unfinished deployment, or saved Git access. Its latest Stop must have succeeded
-if one was requested. Reset preserves ordinary additions and historical
-revision policy snapshots. PUT uses Read Committed
-to observe revocations during IAM lock waits. Live application refuses
-explicit lists.
+With Agent and SandboxPolicy `read`, GET returns the repository ceiling and
+any [separately saved list](../reference/sandbox-policies.md#separately-saved-repository-grants).
+The Console displays the list read-only. Agent creation and Sandbox policy PUT
+reject `repositoryNetworkPolicy`. PUT rejects `resetLegacyRepositoryPolicy`
+and preserves any saved list when updating ordinary additions.
 
 For Agents with a `protected` revision, the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
 checks Stop, pending work and repository selections under lock. It withdraws
@@ -346,6 +344,9 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-14 14:48: Trace read-only repository lists and Git selection in the Agent draft. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)
+- Removed manual withdrawal and reset of separately saved repository policies. (NOT_IN_SPEC)
 
 - 2026-12-14 13:32: Trace native Git admission and automatic policy reset. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
