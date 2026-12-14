@@ -148,6 +148,30 @@ test("platform mutations create attributable, scoped, immutable audit evidence",
   assert.deepEqual(sink.events[0], event);
   assert.equal(Object.isFrozen(event), true);
   assert.equal(Object.isFrozen(event.resource), true);
+
+  const explicitId = `aud_${randomUUID()}`;
+  const explicit = await record(sink, {
+    id: explicitId,
+    installationId: "installation-a",
+    namespaceId: "namespace-a",
+    actorId: "principal-admin",
+    action: "agents.create",
+    resource: resource(),
+  });
+  assert.equal(explicit.id, explicitId);
+  for (const invalidId of ["", "not-an-audit-id", "aud_00000000-0000-1000-8000-000000000000"]) {
+    await assert.rejects(
+      record(sink, {
+        id: invalidId,
+        installationId: "installation-a",
+        namespaceId: "namespace-a",
+        actorId: "principal-admin",
+        action: "agents.create",
+        resource: resource(),
+      }),
+      RangeError,
+    );
+  }
 });
 
 test("audit records attribute service principal operations to their platform identities", async () => {

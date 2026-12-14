@@ -23,6 +23,7 @@ import { boxConfigFiles, parseStrandsBoxExcludedCidr } from "./config.ts";
 import {
   compileStockRoutes,
   GITHUB_GIT_ENV,
+  hasStrandsBoxPublicGitReads,
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
   receiverEndpointPermits,
@@ -370,7 +371,35 @@ export function strandsBoxResources(
   }
   const staged = stock?.staged;
   const stagedSources = staged?.sources;
+  const publicGitReads = hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults);
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
+  const hasGit = hasRepository || publicGitReads;
+  // Only revisions with public reads narrow the header scope, so a revision saved
+  // without the default renders the same workload.json as before.
+  const managedGitRepositories =
+    hasRepository && publicGitReads
+      ? [
+          ...new Set(
+            (
+              context.revision.credentialDeployment?.injectionPolicies.find(
+                ({ bindingRef }) =>
+                  bindingRef ===
+                  context.revision.credentialDeployment?.bindings.find(
+                    ({ consumer }) => consumer.kind === "repository",
+                  )?.bindingRef,
+              )?.allowedRequests ?? []
+            ).flatMap((match) => {
+              if (match.host !== "github.com" || match.requestPolicy?.type !== "http") {
+                return [];
+              }
+              const parsed = /^\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\.git\//u.exec(
+                match.requestPolicy.path,
+              );
+              return parsed ? [parsed[1]!] : [];
+            }),
+          ),
+        ].sort()
+      : [];
   const hasDirectApi =
     context.revision.credentialDeployment?.bindings.some(
       ({ consumer }) => consumer.kind === "credential_source",
@@ -628,13 +657,12 @@ export function strandsBoxResources(
     mounts.push({ name: "workload-identity", mountPath: identity.token.mountPath, readOnly: true });
     read.push(identity.token.mountPath);
   }
-  if (hasRepository) {
+  if (hasGit) {
     if (seen.has("GIT_CONFIG_GLOBAL") || seen.has("GIT_TERMINAL_PROMPT")) {
       refuse();
     }
-    // inner.mjs writes /home/node/tmp/gitconfig with a phantom Basic extraHeader
-    // scoped to https://github.com/ so git 2.39+ sends the phantom preemptively
-    // on request #1 without /bin/sh or a credential helper binary.
+    // inner.mjs writes /home/node/tmp/gitconfig with sslVerify/followRedirects
+    // and scopes any phantom Basic extraHeader strictly to selected managed repos.
     environment.GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig";
     environment.GIT_TERMINAL_PROMPT = "0";
     seen.add("GIT_CONFIG_GLOBAL");
@@ -642,6 +670,8 @@ export function strandsBoxResources(
   }
   if (hasRepository) {
     read.push("/usr/local/lib/oce", BOX_SKILLS_DIRECTORY, "/usr/share/git-core");
+  } else if (publicGitReads) {
+    read.push("/usr/share/git-core");
   }
   const workspace = environment.OPENCLAW_WORKSPACE_DIR ?? "/home/node/workspace";
   if (!r.workspaceMounts.some((mount) => mount.mountPath === workspace && !mount.readOnly)) {
@@ -652,6 +682,7 @@ export function strandsBoxResources(
     transportHash,
     ...(stock && { stockTransport: true }),
     ...(staged && { stockStaged: staged }),
+    ...(managedGitRepositories.length > 0 && { managedGitRepositories }),
     // The split workspace node needs Gateway egress, but the nested Agent needs no tunnel.
     ...(gateway && !stock ? { gateway } : {}),
     command: roles ? roles.codex : r.command.slice(workloadStart),
@@ -665,21 +696,22 @@ export function strandsBoxResources(
   };
   data["workload.json"] = JSON.stringify(manifest);
   const stockRoutes =
-    stagedSources && context.revision.credentialDeployment
+    staged && context.revision.credentialDeployment
       ? compileStockRoutes(
           context.revision.credentialDeployment,
           context.revision.credentialSources,
+          publicGitReads,
         ).routes
       : [responsesRoute()];
-  const extraExec = hasRepository
-    ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
-    : hasDirectApi
-      ? ["/usr/bin/curl"]
-      : [];
-  const agentEnv: Record<string, string> | undefined = hasRepository
+  const extraExec = [
+    ...(hasGit ? ["/usr/bin/git", "/usr/lib/git-core"] : []),
+    ...(hasRepository ? ["/usr/local/bin/gh"] : []),
+    ...(hasRepository || hasDirectApi ? ["/usr/bin/curl"] : []),
+  ];
+  const agentEnv: Record<string, string> | undefined = hasGit
     ? {
         TMPDIR: "/home/node/tmp",
-        GH_CONFIG_DIR: "/home/node/tmp/gh",
+        ...(hasRepository && { GH_CONFIG_DIR: "/home/node/tmp/gh" }),
         GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
         GIT_TERMINAL_PROMPT: "0",
       }

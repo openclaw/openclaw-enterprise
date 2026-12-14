@@ -1,7 +1,30 @@
 import { story } from "./story.ts";
 
 export const PluginsOAuthRevision = story("pluginsOAuthRevision");
-export const PluginsApiKeySource = story("pluginsApiKeySource");
+export const PluginsApiKeySource = {
+  ...story("pluginsApiKeySource"),
+  name: "Imported skills with an API key Source",
+};
+export const CodexMixed = {
+  ...story("detailCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("detailCodexMcp"),
+  name: "Remote MCP with an API key",
+};
+export const CodexPublicMcp = {
+  ...story("detailCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
+export const CodexPublicMcpRejected = {
+  ...story("detailCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
+export const OpenClawPublicMcp = {
+  ...story("detailOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
+};
 
 export default { title: "Pages/Agent detail" };
 
@@ -114,6 +137,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");
@@ -121,6 +145,8 @@ export const PluginAccountConsentClientsLoading = story("pluginAccountConsentCli
 export const PluginAccountConsentClientsFailed = story("pluginAccountConsentClientsFailed");
 export const PluginAccountConsentStartFailed = story("pluginAccountConsentStartFailed");
 export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStartDelayed");
+export const PluginAccountTemplateCreate = story("pluginAccountTemplateCreate");
+export const PluginAccountTemplateMember = story("pluginAccountTemplateMember");
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsSetupFocus = story("pluginsSetupFocus");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
@@ -382,6 +408,9 @@ export const PluginsRequiredFields = { ...story("agentPluginsRequiredFields") };
 export const AuthenticationRequiredFields = { ...story("agentAuthenticationRequiredFields") };
 export const WorkspaceRequiredFields = { ...story("agentWorkspaceRequiredFields") };
 export const SharingGranted = { ...story("agentSharingGranted") };
+export const DirectGrantRoster = story("agentDirectGrantRoster");
+export const DirectGrantNamesDenied = story("agentDirectGrantNamesDenied");
+export const DirectGrantRoleUnavailable = story("agentDirectGrantRoleUnavailable");
 export const SharingHoldsNavigation = { ...story("agentSharingHoldsNavigation") };
 export const SharingHoldsAfterDelete = { ...story("agentSharingHoldsAfterDelete") };
 export const SharingRemoved = { ...story("agentSharingRemoved") };

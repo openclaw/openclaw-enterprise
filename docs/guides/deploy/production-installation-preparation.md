@@ -20,6 +20,7 @@ or build these images for your registry:
 | Runtime    | [`deploy/runtime/Dockerfile`](../../../deploy/runtime/Dockerfile), assembling pinned OpenClaw source and Codex | Gateways and Agents (one image serves both) |
 
 Build the runtime and controller. For Git access, see [native Git setup](#build-a-controller-for-native-git).
+For a base other than Debian, see [image bases](image-bases.md).
 Authenticate with `docker login <registry-host>` and approved credentials; for
 private ECR, follow [ECR authentication](eks-openshell-setup.md#authenticate-the-image-builder-to-ecr).
 
@@ -224,11 +225,10 @@ restore exports.
 
 ### Advanced: copy manual YAML examples
 
-Without profiles, this branch refuses overwrites and selects curated discovery;
-Codex profiles use hosted discovery.
-
-Hosted discovery needs API connectivity; OAuth renewal needs refresh-Worker
-connectivity. See [hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
+The command refuses to overwrite existing files. Both the manual example and
+Codex profiles use hosted discovery. The API needs network access to search
+for plugins. The refresh Worker needs network access to renew OAuth tokens.
+See [hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
 
 ```bash
 (
