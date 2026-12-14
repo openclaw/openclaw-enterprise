@@ -1980,6 +1980,162 @@ test("Reads waiting behind a pending administration read end with their page", a
   }
 });
 
+test("Access groups exact Agent grants and removes only the selected binding", async (t) => {
+  const fixture = await createConsoleAppFixture(t, {
+    provisionedPeople: ["roster-user", "roster-reader"],
+  });
+  await fixture.bootstrap();
+  const [person, reader] = fixture.provisionedAccounts;
+  assert.ok(person && reader);
+  const namespace = await fixture.createNamespace("Grant roster", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Roster Agent", nativeValues("roster"));
+  const sibling = await fixture.createAgent(namespace.id, "Other Agent", nativeValues("sibling"));
+  const policyPath = `/namespaces/${namespace.id}/iam`;
+  async function grant(
+    subjectId: string,
+    name: string,
+    permissions: readonly [Permission, ...Permission[]],
+    resourceId: string,
+  ) {
+    const role = await fixture.request("POST", `${policyPath}/roles`, {
+      body: { name, permissions },
+    });
+    assert.equal(role.status, 201);
+    const { id: roleId } = identifiedResource(role.data);
+    const binding = await fixture.request("POST", `${policyPath}/access-bindings`, {
+      body: {
+        subjectKind: "identity",
+        subjectId,
+        roleId,
+        resourceKind: permissions[0].resourceKind,
+        resourceId,
+      },
+    });
+    assert.equal(binding.status, 201);
+    return { roleId, bindingId: identifiedResource(binding.data).id };
+  }
+  const admin = await grant(
+    person.principal.id,
+    "Runtime administration",
+    [{ action: "administer", resourceKind: "agent" }],
+    agent.id,
+  );
+  const chat = await grant(
+    person.principal.id,
+    "Research chat",
+    [{ action: "operate", resourceKind: "agent" }],
+    agent.id,
+  );
+  // A familiar role name and an operate grant on another Agent do not authorize native chat here.
+  await grant(
+    reader.principal.id,
+    "Open chat",
+    [
+      { action: "read", resourceKind: "agent" },
+      { action: "update", resourceKind: "agent" },
+    ],
+    agent.id,
+  );
+  await grant(
+    reader.principal.id,
+    "Other Agent chat",
+    [{ action: "operate", resourceKind: "agent" }],
+    sibling.id,
+  );
+  await grant(
+    person.principal.id,
+    "Discovery",
+    [{ action: "read", resourceKind: "namespace" }],
+    namespace.id,
+  );
+  const service = await fixture.request("POST", `${policyPath}/service-principals`, { body: {} });
+  assert.equal(service.status, 201);
+  const serviceId = identifiedResource(service.data).id;
+  await grant(serviceId, "Automation", [{ action: "operate", resourceKind: "agent" }], agent.id);
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
+  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+  await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
+  const principals = panel.getByRole("list", { name: "Principal grants", exact: true });
+  assert.equal(await principals.locator(":scope > li").count(), 2, "one row per Principal");
+  const summary = principals.locator("summary").filter({ hasText: "Open Agent UI · administer" });
+  assert.equal(await summary.count(), 1);
+  const readerSummary = principals.locator(":scope > li > details > summary").filter({
+    hasText: reader.principal.id,
+  });
+  await readerSummary.getByText("View Agent in OCC", { exact: true }).waitFor();
+  assert.deepEqual(
+    await principals
+      .locator(":scope > li > details > summary [data-principal-label]")
+      .allTextContents(),
+    [person.principal.id, reader.principal.id].sort((left, right) => left.localeCompare(right)),
+  );
+  await readerSummary.click();
+  const readerRow = principals.locator(":scope > li > details[open]");
+  await readerRow.getByText("agent:update", { exact: true }).waitFor();
+  await readerRow.getByText(/Edit Agent/).waitFor();
+  assert.equal(await readerRow.locator(".agent-access-subject-id").isVisible(), false);
+  await readerSummary.click();
+  const otherSubjects = panel.getByRole("list", { name: "Other binding subjects", exact: true });
+  const serviceRow = otherSubjects.locator("summary").filter({ hasText: "Service Principal" });
+  await serviceRow.waitFor();
+  assert.doesNotMatch(await serviceRow.innerText(), /Open chat|Open Agent UI/);
+  await serviceRow.click();
+  await otherSubjects.getByText("Operate Agent", { exact: true }).waitFor();
+
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  const row = principals.locator(":scope > li > details[open]");
+  await summary.getByText(person.principal.id, { exact: true }).waitFor();
+  const bindingRows = row.getByRole("list", { name: "Direct bindings", exact: true });
+  assert.equal(
+    await bindingRows.getByRole("listitem").count(),
+    2,
+    "Namespace discovery is not an Agent binding",
+  );
+  const administration = bindingRows
+    .getByRole("listitem")
+    .filter({ hasText: "Runtime administration" });
+  const researchChat = bindingRows.getByRole("listitem").filter({ hasText: "Research chat" });
+  await administration.getByText("Administer Agent", { exact: true }).waitFor();
+  await researchChat.getByText("Chat access · Stop Agent", { exact: true }).waitFor();
+  assert.equal(await bindingRows.getByText("View Agent in OCC", { exact: true }).count(), 0);
+  // Exact permissions are readable before opening the IDs disclosure.
+  await administration.getByText("agent:administer", { exact: true }).waitFor();
+  await researchChat.getByText("agent:operate", { exact: true }).waitFor();
+  await administration.getByText("Role and binding IDs", { exact: true }).click();
+  await researchChat.getByText("Role and binding IDs", { exact: true }).click();
+  await administration.getByText(admin.roleId, { exact: true }).waitFor();
+  await administration.getByText(admin.bindingId, { exact: true }).waitFor();
+  const actions = administration.getByRole("button", {
+    name: "Actions for Runtime administration",
+  });
+  await actions.click();
+  await administration.getByRole("button", { name: "Remove binding", exact: true }).click();
+  const confirmation = panel.getByRole("dialog", { name: "Remove binding?" });
+  await confirmation.getByText(/Runtime administration/).waitFor();
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(await actions.evaluate((button) => button === document.activeElement), true);
+  await administration.getByText(admin.bindingId, { exact: true }).waitFor();
+
+  await actions.click();
+  await administration.getByRole("button", { name: "Remove binding", exact: true }).click();
+  const deleted = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `${policyPath}/access-bindings/${admin.bindingId}` &&
+      response.request().method() === "DELETE",
+  );
+  await confirmation.getByRole("button", { name: "Remove binding", exact: true }).click();
+  assert.equal((await deleted).status(), 204);
+  await panel.getByText("Binding removed.", { exact: false }).waitFor();
+  const summaryLabel = row.locator(":scope > summary");
+  await summaryLabel.getByText("Chat access · operate", { exact: true }).waitFor();
+  assert.equal(await summaryLabel.getByRole("link").count(), 0);
+  await researchChat.getByText(chat.bindingId, { exact: true }).waitFor();
+  assert.equal(await administration.count(), 0);
+});
+
 // Finding D790. The Access tab's panel is built once per page. An administrator who opened it,
 // lost administration with the page open and came back to the tab found the panel read before:
 // "Current policy loaded." and an enabled Remove binding, while nothing said the policy reads were
@@ -2017,16 +2173,20 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   const accessTab = page.getByRole("tab", { name: "Access", exact: true });
   const configurationTab = page.getByRole("tab", { name: "Configuration", exact: true });
   const loaded = page.getByText("Current policy loaded.", { exact: true });
-  const remove = page.getByRole("button", { name: "Remove binding", exact: true });
+  const bindingActions = page.getByRole("button", { name: /^Actions for / });
   await accessTab.click();
   await loaded.waitFor();
-  await waitForEnabled(remove.first());
+  await page
+    .getByRole("list", { name: "Principal grants" })
+    .locator(":scope > li > details > summary")
+    .click();
+  await waitForEnabled(bindingActions.first());
   await configurationTab.click();
   await waitForIdleFetches(page);
   // An administrator's return reads the policy again and shows it as before.
   let sent = requests.length;
   await accessTab.click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   await waitForIdleFetches(page);
   assert.equal(await loaded.isVisible(), true);
   assert.equal(policyReads(sent).length, 2);
@@ -2044,7 +2204,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await waitForIdleFetches(page);
   sent = requests.length;
   await accessTab.click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   await waitForIdleFetches(page);
   assert.equal(policyReads(sent).length, 2);
   assert.equal(await shared.isVisible(), true);
@@ -2061,7 +2221,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await waitForIdleFetches(page);
   assert.equal(await accessTab.count(), 0);
   assert.equal(await loaded.count(), 0);
-  assert.equal(await remove.count(), 0);
+  assert.equal(await bindingActions.count(), 0);
   assert.equal(policyReads(sent).length, 1);
   assert.equal(iamDenials().length, 1);
 
@@ -2083,7 +2243,12 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await accessTab.click();
   await loaded.waitFor();
-  await waitForEnabled(remove.first());
+  await panel
+    .getByRole("list", { name: "Principal grants" })
+    .locator(":scope > li > details > summary")
+    .first()
+    .click();
+  await waitForEnabled(bindingActions.first());
   assert.equal(iamDenials().length, 1);
 });
 

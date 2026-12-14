@@ -549,7 +549,7 @@ export const DiscoverAgentPluginsBody = Type.Union([
 
 const mcpDiscoveryConnection = Type.Object(
   {
-    slot: Type.String({ minLength: 1, maxLength: 64 }),
+    slot: Type.String({ minLength: 1, maxLength: 128 }),
     sourceId: Type.Union([CredentialSourceId, Type.Null()], {
       description: "Use null to list tools without credentials for a public MCP slot.",
     }),
@@ -1113,6 +1113,7 @@ export const ERROR_CODES = Object.freeze([
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
   "DEPENDENCY_UNAVAILABLE",
+  "AUDIT_CAPACITY_EXCEEDED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
   "CREDENTIAL_TOKEN_UNSETTLED",
   "SANDBOX_POLICY_PROTECTED_EXECUTION",
@@ -1194,6 +1195,7 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),
           Type.Literal("DEPENDENCY_UNAVAILABLE"),
+          Type.Literal("AUDIT_CAPACITY_EXCEEDED"),
           Type.Literal("CREDENTIAL_WITHDRAWAL_IN_PROGRESS", {
             description:
               "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
@@ -1204,7 +1206,7 @@ export const ErrorResponse = Type.Object(
           }),
           Type.Literal("SANDBOX_POLICY_PROTECTED_EXECUTION", {
             description:
-              "Protected execution keeps only its Credential Proxy egress policy: Agent network policy additions are refused at save and deploy while the running or next revision is protected, and live application to a protected revision is refused.",
+              "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
           }),
           Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
             description:

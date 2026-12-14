@@ -69,30 +69,54 @@ export interface DeletedAgentPosition {
   readonly agentId: string;
 }
 
+export interface AuditMetadataRetention {
+  readonly retentionDays: number | null;
+  readonly version: string | null;
+  readonly updatedBy?: string;
+  readonly updatedAt?: string;
+}
+
+export interface AuditStorageUsage {
+  readonly measuredAt: string;
+  readonly auditEventsRelationBytes: number | null;
+  readonly descriptorsRelationBytes: number | null;
+  readonly totalRelationBytes: number | null;
+  readonly maxBytes: number | null;
+  readonly maxBytesSource: "default" | "configured" | "unknown";
+  readonly encryptedUsedBytes: number | null;
+}
+
+export interface AuditCleanupBatchHealth {
+  readonly state: "unknown" | "idle" | "progressing" | "waiting" | "failed";
+  readonly lastSuccessAt: string | null;
+  readonly lastFailureAt: string | null;
+  readonly consecutiveFailures: number;
+  readonly removedRows: number | null;
+}
+
+export interface AuditCleanupHealth {
+  readonly expiry: AuditCleanupBatchHealth;
+  readonly purge: AuditCleanupBatchHealth;
+}
+
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
   recordDisclosure(unit: Unit, event: AuditEvent): Promise<void>;
   deliveryHealth(): AuditDeliveryHealth;
+  cleanupHealth(): AuditCleanupHealth;
   metadataRetention(
     unit: Unit,
     installationId: string,
-  ): Promise<{
-    retentionDays: number | null;
-    version: string | null;
-    updatedBy?: string;
-    updatedAt?: string;
-  }>;
-  storageUsage(
+    options?: { readonly lock?: boolean },
+  ): Promise<AuditMetadataRetention>;
+  saveMetadataRetention(
     unit: Unit,
     installationId: string,
-  ): Promise<{
-    auditEventsRelationBytes: number | null;
-    descriptorsRelationBytes: number | null;
-    totalRelationBytes: number | null;
-    maxBytes: number | null;
-    maxBytesSource: "default" | "configured" | "unknown";
-    encryptedUsedBytes: number | null;
-  }>;
+    actorId: string,
+    retentionDays: number | null,
+  ): Promise<AuditMetadataRetention>;
+  recordRetentionChange(unit: Unit, event: AuditEvent): Promise<void>;
+  storageUsage(unit: Unit, installationId: string): Promise<AuditStorageUsage>;
   reportPolicyObservationFailure(outcome: "lost" | "unconfirmed"): void;
   observeContent(
     event: AuditEvent,

@@ -63,7 +63,7 @@ export async function preparedHarnessFixture(
         fixture.driver,
         configureWith,
         "info",
-      ),
+      ).values,
     });
   }
   Object.assign(fixture.sandbox, { implementation: "strands-box" });

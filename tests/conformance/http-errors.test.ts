@@ -246,13 +246,13 @@ const cases = [
     },
   ],
   [
-    "network policy additions refused at deploy under protected execution name the rule",
-    new ProtectedExecutionNetworkPolicyError("deploy"),
+    "network policy additions refused at save explain how to clear the rules",
+    new ProtectedExecutionNetworkPolicyError("save"),
     {
       status: 409,
       code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
       message:
-        "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
+        "The active version has a fixed network policy. Clear the saved additions before deploying again.",
     },
   ],
   [
@@ -1186,6 +1186,7 @@ const NOT_PROVISIONING_REFUSALS = [
   // meets it before its revision commits and names it with its own text.
   "RUNTIME_CREDENTIALS_CLUSTER_RBAC",
   // Raised by other routes themselves, outside this mapping.
+  "AUDIT_CAPACITY_EXCEEDED", // PUT /installation/audit-retention-policy cannot store its receipt.
   "INSTALLATION_EXISTS",
   "METHOD_NOT_ALLOWED",
   "NATIVE_ADMIN_RETURN_RATE_LIMITED",

@@ -279,7 +279,7 @@ export interface ComputeDriver extends Driver {
   ): Promise<CredentialDeploymentReadiness | undefined>;
   /** Admission capability check, not release authority. Missing support fails closed. */
   validateExecutionAdmission?(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
+    revision: Pick<AgentRevision, "executionAdmission" | "credentialDeployment"> &
       Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>,
     /** Only the release of a revision already in durable custody can use its historical contract. */
     source?: SelectedDriverRegistration | "stored",

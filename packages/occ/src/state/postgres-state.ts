@@ -6,11 +6,19 @@ import type {
   SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
-import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
-  pluginReleaseSummary,
-  type PluginRelease,
-  type PreparedTokenCurrentProof,
+  createPostgresAuditOtlp,
+  prepareAuditOtlp,
+  type AuditOtlpClaim,
+  type AuditOtlpEvent,
+  type AuditOtlpPrepareResult,
+  type AuditOtlpPreparedSelection,
+} from "./postgres-audit-otlp.ts";
+import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
+import type {
+  InspectedPluginPackage,
+  PluginRelease,
+  PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -103,13 +111,7 @@ import {
   type GatewayRuntimeReplayScope,
   type StoredGatewayRuntimeGrant,
 } from "./postgres-audit-runtime.ts";
-import type {
-  AuditEvent,
-  Installation,
-  Namespace,
-  InspectedPluginPackage,
-  Preset,
-} from "@openclaw-enterprise/contracts";
+import type { AuditEvent, Installation, Namespace, Preset } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 import {
   AuditAppendUnavailableError,
@@ -130,6 +132,9 @@ import {
   PLUGIN_ARCHIVE_CONFLICT,
   PLUGIN_ID_CONFLICT,
   catalogRelease,
+  type StoredPluginPackage,
+  storePluginPackage,
+  readPluginPackage,
   type PluginReleaseRepository,
 } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
@@ -224,6 +229,7 @@ interface TransactionContext {
   installationLoaded: boolean;
   /** A READ ONLY REPEATABLE READ unit: every statement sees one snapshot and nothing writes. */
   readonly readOnly: boolean;
+  readonly joinNestedReads: boolean;
   /** Statements issued on this unit so far, counted when each is issued. */
   statements: number;
   /** The policy this unit last read, with the statement count of the read that produced it. */
@@ -238,6 +244,7 @@ type TransactionWork<T> =
   | { readonly mode: "read-context"; readonly work: (context: TransactionContext) => Promise<T> }
   | {
       readonly mode: "write" | "read-committed";
+      readonly joinNestedReads?: boolean;
       readonly work: (state: PlatformUnitOfWork, context: TransactionContext) => Promise<T>;
     };
 
@@ -373,6 +380,10 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.auditLifecycle.stop();
   }
 
+  auditCleanupHealth() {
+    return this.auditLifecycle.health();
+  }
+
   wakeAuditLifecycle(): void {
     this.auditLifecycle.wake();
   }
@@ -495,6 +506,7 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async close(): Promise<void> {
     const deadline = Date.now() + 1_000;
+    this.auditLifecycle.close();
     this.captureObserver.close();
     await this.auditDelivery.close(Math.max(0, deadline - Date.now()));
     if (this.auditPool !== this.pool) {
@@ -656,6 +668,12 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
+    const current = this.currentTransaction.getStore();
+    if (current?.joinNestedReads) {
+      return current.lifetime.run(() =>
+        work(createPlatformReadView(this.repositories(current), current.lifetime)),
+      );
+    }
     return this.execute({ mode: "read", work });
   }
 
@@ -669,8 +687,15 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   /** Observe changes committed while acquiring locks, regardless of the connection default. */
-  async transactReadCommitted<T>(work: (state: PlatformUnitOfWork) => Promise<T>): Promise<T> {
-    return this.execute({ mode: "read-committed", work: async (state) => work(state) });
+  async transactReadCommitted<T>(
+    work: (state: PlatformUnitOfWork) => Promise<T>,
+    options?: { readonly joinNestedReads: boolean },
+  ): Promise<T> {
+    return this.execute({
+      mode: "read-committed",
+      joinNestedReads: options?.joinNestedReads === true,
+      work: async (state) => work(state),
+    });
   }
 
   /**
@@ -808,6 +833,82 @@ export class PostgresPlatformState implements PlatformStateStore {
     await boundAgentAuditTransaction((statement, parameters) =>
       this.queryInTransaction(unit, statement, parameters),
     );
+  }
+
+  auditOtlpOutbox(installationId: string, destinationId: string) {
+    const outbox = createPostgresAuditOtlp(this.pool, installationId, destinationId);
+    const prepare = async <T>(
+      claim: AuditOtlpClaim,
+      ids: readonly string[],
+      authorize: () => Promise<boolean>,
+      selectPayload: (
+        events: readonly AuditOtlpEvent[],
+      ) => AuditOtlpPreparedSelection<T> | undefined,
+    ): Promise<AuditOtlpPrepareResult<T>> => {
+      if (ids.length === 0) {
+        return { status: "cancelled" };
+      }
+      let lockContended = false;
+      try {
+        return await this.transactWithNativeIAMAuthority(installationId, "read", async (unit) => {
+          const query = this.queryInTransaction.bind(this, unit);
+          const { namespaceId, agentId, principalId } = claim;
+          try {
+            await boundAgentAuditTransaction(query);
+            // Stop disabled or SCIM-deprovisioned human accounts from authorizing OTLP export.
+            if (!(await unit.installations.holdPrincipalAccount(principalId))) {
+              return { status: "cancelled" };
+            }
+            const held = await holdAgentAuditResource(
+              query,
+              installationId,
+              namespaceId,
+              agentId,
+              "evidence",
+            );
+            if (!held) {
+              const deleting = await query(
+                `SELECT 1 FROM occ.agents
+                   WHERE namespace_id = $1 AND id = $2 AND status = 'deleting'`,
+                [namespaceId, agentId],
+              );
+              return deleting.rowCount === 1 ? { status: "deferred" } : { status: "cancelled" };
+            }
+            if (
+              (await agentAuditHistoryCoverage(query, namespaceId, agentId)) ===
+                "legacy_incomplete" ||
+              !(await authorize())
+            ) {
+              return { status: "cancelled" };
+            }
+            // Acquire the shared metadata retention lock before reading policy or updating the outbox.
+            await query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
+              `occ-audit-metadata-retention:${installationId}`,
+            ]);
+            return await prepareAuditOtlp(query, claim, destinationId, ids, selectPayload);
+          } catch (error) {
+            const code =
+              error instanceof Error && "code" in error && typeof error.code === "string"
+                ? error.code
+                : undefined;
+            if (code === "55P03" || code === "57014") {
+              lockContended = true;
+            }
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (
+          lockContended ||
+          (error instanceof DependencyUnavailableError &&
+            error.message === "The platform persistence lock timeout expired.")
+        ) {
+          return { status: "deferred" };
+        }
+        throw error;
+      }
+    };
+    return { ...outbox, prepare };
   }
 
   async holdNativeIAMPolicyForRead(unit: PlatformUnitOfWork, installationId: string) {
@@ -1175,6 +1276,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         installation: undefined,
         installationLoaded: false,
         readOnly: transaction.mode === "read" || transaction.mode === "read-context",
+        joinNestedReads:
+          transaction.mode === "read-committed" && transaction.joinNestedReads === true,
         statements: 0,
         nativeIAM: undefined,
         auditEvents: [],
@@ -1606,7 +1709,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
-               FOR UPDATE`,
+               FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];
@@ -1691,7 +1794,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         const existing = decodeQueryRows(
           await client.query(
             `SELECT id, name, existing_namespace, status, created_at, deleted_at
-               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR UPDATE`,
+               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];
@@ -1718,12 +1821,18 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       findPinned: async (namespaceId, digest) => {
         const result = await client.query(
-          `SELECT document - ARRAY['summary', 'presentation'] AS document FROM occ.plugin_releases
+          `SELECT document - 'presentation' AS document FROM occ.plugin_releases
            WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL)
            ORDER BY namespace_id NULLS LAST LIMIT 1`,
           [namespaceId, digest],
         );
-        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+        const row = decodeQueryRows(result)[0];
+        if (!row) {
+          return undefined;
+        }
+        // Pins from before catalog summaries already contain the complete package.
+        const document = row.document as StoredPluginPackage | InspectedPluginPackage;
+        return "summary" in document ? readPluginPackage(document) : document;
       },
       list: async (namespaceId, ids, includeSource = false) => {
         const rows = decodeQueryRows(
@@ -1750,7 +1859,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                   COALESCE(document#>>'{presentation,logo}', document#>>'{presentation,logoDark}') AS logo
              FROM occ.plugin_releases
             WHERE published AND namespace_id IS NOT DISTINCT FROM $1
-            ORDER BY document->>'name', digest`,
+            ORDER BY document#>>'{summary,name}', digest`,
           [namespaceId],
         );
         return decodeQueryRows(result).map((row) =>
@@ -1759,14 +1868,16 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
       findPublished: async (namespaceId, pluginId) => {
         const result = await client.query(
-          `SELECT document - 'summary' AS document FROM occ.plugin_releases
+          `SELECT document FROM occ.plugin_releases
            WHERE namespace_id IS NOT DISTINCT FROM $1 AND document#>>'{summary,id}' = $2 AND published`,
           [namespaceId, pluginId],
         );
-        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+        const row = decodeQueryRows(result)[0];
+        return row && readPluginPackage(row.document as StoredPluginPackage);
       },
       publish: async (namespaceId, actorId, release) => {
-        const summary = pluginReleaseSummary(release);
+        const document = storePluginPackage(release);
+        const { summary } = document;
         // Installation publications overlap every Namespace, so serialize by release ID across scopes.
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
           "plugin_release:" + summary.id,
@@ -1774,8 +1885,9 @@ export class PostgresPlatformState implements PlatformStateStore {
         const found = await client.query(
           `SELECT digest, published, document->>'archiveSha256' AS archive
              FROM occ.plugin_releases
-            WHERE (published AND document#>>'{summary,id}' = $1 AND digest <> $2
-                   AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+            WHERE (document#>>'{summary,id}' = $1 AND digest <> $2
+                   AND ((published AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+                        OR (document#>>'{summary,version}' IS NOT NULL AND namespace_id IS NOT DISTINCT FROM $3)))
                OR (digest = $2 AND namespace_id IS NOT DISTINCT FROM $3)`,
           [summary.id, release.digest, namespaceId],
         );
@@ -1793,7 +1905,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
            ON CONFLICT (namespace_id, digest) DO UPDATE SET published = true`,
-          [namespaceId, release.digest, actorId, JSON.stringify({ ...release, summary })],
+          [namespaceId, release.digest, actorId, JSON.stringify(document)],
         );
         return true;
       },

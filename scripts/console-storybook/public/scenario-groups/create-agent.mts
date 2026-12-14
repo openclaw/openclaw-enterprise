@@ -819,6 +819,7 @@ export const createAgentFormScenarios = {
       "A details request uses the selected catalog entry's remote ID. Website, privacy policy, and terms links describe the plugin; they do not confirm account access or invocation readiness.",
     steps: [
       "Review Calendar's website and policy links without following the external destinations during fixture review.",
+      "Choose Add Calendar, then Enable all. Filter by delete and choose Disable matching. Clear the filter. Only Delete event should be off.",
       "On the next page, choose Documents: only its provided website link appears. Missing privacy and terms links are omitted.",
     ],
     gap: pluginDiscoveryGap,
