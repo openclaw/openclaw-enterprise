@@ -4039,6 +4039,32 @@ test("shared runtime DAG selects only image consumers while other checks stay in
   }
 });
 
+test("startup 3 uses a smaller runner only with a shared runtime image", () => {
+  const workflow = loadYaml(".github/workflows/ci.yml");
+  const selector = text(present(workflow.jobs["image-lanes"])["runs-on"])
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+    .replace(
+      "needs.runtime-artifact.outputs.artifact-id",
+      'needs["runtime-artifact"].outputs["artifact-id"]',
+    );
+  const lanes = laneTable();
+  for (const matrix of lanes.filter((lane) => lane.lane.startsWith("images-"))) {
+    const startup3 = matrix.lane === "images-runtime-startup-3";
+    const sourceRunner = startup3 ? "blacksmith-8vcpu-ubuntu-2404" : matrix.runner;
+    for (const artifactId of ["", "123"]) {
+      const runner = evaluateInContext(selector, {
+        matrix,
+        needs: { "runtime-artifact": { outputs: { "artifact-id": artifactId } } },
+      });
+      assert.equal(
+        runner,
+        startup3 && artifactId ? "blacksmith-4vcpu-ubuntu-2404" : sourceRunner,
+        `${matrix.lane}: ${artifactId ? "shared artifact" : "source build"}`,
+      );
+    }
+  }
+});
+
 test("shared runtime consumers omit idle builders and preserve source builders", () => {
   const action = read(".github/actions/run-ci-lane/action.yml");
   const expression = action
