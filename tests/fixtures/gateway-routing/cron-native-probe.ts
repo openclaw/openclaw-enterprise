@@ -105,6 +105,13 @@ try {
 
   const call = (method: string, path: string, body?: unknown) =>
     f.request(method, path, { session: operatorSession, ...(body === undefined ? {} : { body }) });
+  // A syntactically valid API body can still be rejected by native cron.
+  const invalid = await call("POST", base, {
+    ...input,
+    schedule: { kind: "cron", expr: "nonsense" },
+  });
+  assert.equal(invalid.status, 400, JSON.stringify(invalid.body));
+  assert.equal(record(invalid.body.error).code, "INVALID_REQUEST");
   const created = await call("POST", base, input);
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const job = created.data as {
@@ -121,14 +128,23 @@ try {
   assert.ok(
     (listed.data as { jobs: Array<{ id: string }> }).jobs.some((item) => item.id === job.id),
   );
-  assert.equal(record((await call("GET", path)).data).id, job.id);
+  const stored = record((await call("GET", path)).data);
+  assert.equal(stored.id, job.id);
+  assert.equal(stored.sessionTarget, "isolated");
+  assert.equal(record(stored.delivery).mode, "none");
+  assert.equal(record(stored.payload).message, input.prompt);
+  const prompt = "Keep this edited job disabled.";
   const updated = await call("PATCH", path, {
     expectedConfigRevision: job.configRevision,
     name: "Renamed disabled native cron API proof",
+    prompt,
   });
   assert.equal(updated.status, 200, JSON.stringify(updated.body));
   const updatedJob = record(updated.data);
   assert.equal(updatedJob.name, "Renamed disabled native cron API proof");
+  assert.equal(record(updatedJob.payload).message, prompt);
+  assert.equal(updatedJob.enabled, false);
+  assert.equal(record(updatedJob.delivery).mode, "none");
   assert.equal(
     (
       await call("PATCH", path, {
@@ -139,6 +155,13 @@ try {
     409,
     "A stale revision cannot change a job.",
   );
+  // DELETE carries its revision in the query. A stale one must leave the job intact.
+  const stale = await call(
+    "DELETE",
+    `${path}?expectedConfigRevision=${encodeURIComponent(job.configRevision)}`,
+  );
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(record(stale.body.error).code, "RESOURCE_CONFLICT");
   const runs = await call("GET", `${path}/runs`);
   assert.equal(runs.status, 200);
   assert.deepEqual((runs.data as { entries: unknown[] }).entries, []);
@@ -147,17 +170,17 @@ try {
     `${path}?expectedConfigRevision=${encodeURIComponent(String(updatedJob.configRevision))}`,
   );
   assert.equal(removed.status, 204);
-  assert.equal((await call("GET", path)).status, 404);
+  const missing = await call("GET", path);
+  assert.equal(missing.status, 404);
+  assert.equal(record(missing.body.error).code, "NOT_FOUND");
   for (const action of ["create", "update", "delete"]) {
-    assert.ok(
-      f.auditSink.events.some(
-        (event) =>
-          event.action === `openclaw.agents.automations.${action}` &&
-          event.outcome === "success" &&
-          event.actorId === operator.principal.id,
-      ),
-      `Expected attributable ${action} audit evidence.`,
+    const successes = f.auditSink.events.filter(
+      (event) =>
+        event.action === `openclaw.agents.automations.${action}` &&
+        event.outcome === "success" &&
+        event.actorId === operator.principal.id,
     );
+    assert.equal(successes.length, 1, `Expected one attributable ${action} success audit.`);
   }
 } finally {
   for (const cleanup of cleanups.reverse()) {

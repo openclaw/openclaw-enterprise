@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/73e873f3-3588-4473-b46e-cfa083461f37"
 ---
 
 # Agent automation request flow
@@ -63,19 +63,32 @@ access.
 
 OCC authenticates the human and calls `getOperableActiveAgentRevision` to
 check `operate` and select the running revision. Mutation requests also pass
-Origin and CSRF checks. Compute supplies the private Gateway route. OCC
-loads the shared Gateway key and connects with the machine identity’s
-`operator.admin` scope.
+Origin and CSRF checks. OCC asks the selected Compute Driver for the private
+Gateway route and loads the shared Gateway key.
 
-### 3. Native cron owns the job and result
+### 3. The Gateway client sends one cron request
+
+`apps/controller/src/gateway/automations-client.ts:requestAgentAutomation`
+`apps/controller/src/gateway/private-client.ts:withPrivateGatewayClient`
+
+The client opens a fresh connection for each operation. It checks that the
+Gateway grants the operator role and `operator.admin` scope, identifies a sole
+Agent without requiring a selection, and supports the requested cron method.
+The client sends the request once and checks the reply. Native cron owns
+job IDs, schedule normalization, execution, and run history.
+
+### 4. OCC reports the outcome
 
 `apps/controller/src/http/agent-automations.ts:relayAgentAutomation`
 
-Native cron owns job IDs, schedule normalization, execution, and run history.
-OCC returns the result and audits successful mutations. It returns
-`UNKNOWN_OUTCOME` if the Gateway may have received a mutation but OCC could
-not verify the result. The Console keeps submit disabled in that dialog and
-warns the operator not to repeat the request while the outcome is unclear.
+OCC audits confirmed changes and returns the result. If a write may have
+reached the Gateway and OCC cannot confirm the result, OCC returns
+`UNKNOWN_OUTCOME`. The same response applies if OCC cannot record a successful
+change in the audit log. In both cases OCC tries to record a failure audit
+and never retries the write.
+
+The Console keeps submit disabled in that dialog and warns the operator
+not to repeat the request while the outcome is unclear.
 After an unanswered create, the Console tells the operator to check all pages
 for a match. An empty list does not prove that the job did not run. See
 [Agent automations](../reference/agent-automations.md#unanswered-automation-mutations)
@@ -99,6 +112,7 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-14 11:33: Trace the private Gateway client and how OCC handles an unanswered write. (authoring-run/73e873f3-3588-4473-b46e-cfa083461f37 - 6fedb2914018eb286804de1d4ba5c7ce8543568e)
 - 2026-12-09 18:51: Release navigation after a confirmed save and clarify schedule and run-history guidance. (authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c - 532a2f855f65f5c22578acf147361cb04e54b78b)
 - 2026-12-09 03:17: Refresh Automations on runtime changes and validate schedule times and intervals. (authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103 - 88ed1f31cbb58d2b3e31e4e17ceaf6e9170e5ea1)
 - 2026-12-08 22:58: Preserve the Automations sign-in return and validate only the selected schedule type. (authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f - d1af3a90b1a8e4b149c8f90378260081c43dab74)
