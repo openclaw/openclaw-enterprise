@@ -67,7 +67,8 @@ export default {
           observe(beginAudit(command, ctx), "decide", "deny");
           return rejected("MCP_TOOL_DISABLED", "This MCP tool is not enabled for this Agent.");
         }
-        const audit = beginAudit(`${server}_${tool}`, ctx);
+        // Neither component can contain a colon. Underscores occur in both.
+        const audit = beginAudit(`${server}:${tool}`, ctx);
         observe(audit, "decide", policy === "ask" ? "require_approval" : "allow");
         if (policy === "ask") {
           if (!ctx.approvals) {

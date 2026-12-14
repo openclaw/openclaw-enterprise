@@ -641,20 +641,7 @@ export function createPluginFields({
     const policies = serverPolicies(selected, slot);
     const toolNames = Object.keys(policies);
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
-    // MCP aliases are case-insensitive. A renamed tool needs a fresh selection
-    // after the user removes the old name and its approval.
-    const savedNames = new Map(toolNames.map((name) => [name.toLowerCase(), name]));
-    const listed = discovered.map((tool) => {
-      const saved = savedNames.get(tool.id.toLowerCase());
-      return saved && saved !== tool.id
-        ? {
-            ...tool,
-            available: false,
-            unavailableReason: `Disable ${saved} before enabling ${tool.id}.`,
-          }
-        : tool;
-    });
-    const discoveredIds = new Set(listed.map((tool) => tool.id));
+    const discoveredIds = new Set(discovered.map((tool) => tool.id));
     const unavailable: Tool[] = toolNames
       .filter((id) => !discoveredIds.has(id))
       .map((id) => ({
@@ -666,7 +653,7 @@ export function createPluginFields({
       }));
     return {
       picker,
-      managed: { slot, sourceId, canDiscover, tools: [...listed, ...unavailable], policies },
+      managed: { slot, sourceId, canDiscover, tools: [...discovered, ...unavailable], policies },
     };
   }
 
@@ -683,7 +670,7 @@ export function createPluginFields({
       if (!policy || !server || boundAccount(selection, slot) !== sourceId) {
         return;
       }
-      const tools = serverPolicies(selection, slot);
+      const tools = new Map(Object.entries(serverPolicies(selection, slot)));
       if ("enabled" in change) {
         if (
           change.enabled &&
@@ -693,18 +680,18 @@ export function createPluginFields({
         }
         for (const id of change.ids) {
           if (!change.enabled) {
-            delete tools[id];
-          } else if (!Object.hasOwn(tools, id)) {
-            tools[id] = {};
+            tools.delete(id);
+          } else if (!tools.has(id)) {
+            tools.set(id, {});
           }
         }
       } else {
-        if (!Object.hasOwn(tools, change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
+        if (!tools.has(change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
           return;
         }
-        tools[change.toolId] = change.approval ? { approval: change.approval } : {};
+        tools.set(change.toolId, change.approval ? { approval: change.approval } : {});
       }
-      server.tools = tools;
+      server.tools = Object.fromEntries(tools);
     });
   }
 
