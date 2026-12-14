@@ -7,71 +7,53 @@ import {
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
   AgentListResponse,
-  AgentReadResponse,
   AgentResponse,
   AgentRevisionListResponse,
   AgentRevisionResponse,
-  ErrorResponse,
   InstallationResponse,
   type AgentWire,
-  type CreateAgentBody,
   type CreateConfigurationBody,
-  type ErrorCode,
   type OpenClawConfigurationDocument,
   type PluginDesiredSelection,
   type PluginDesiredState,
-  type PluginDriver,
-  type UpdateAgentBody,
 } from "../../packages/contracts/src/index.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { managedPluginSettingRefusal, pluginPolicyListRefusal } from "../helpers/refusal-text.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { pluginPolicyListRefusal } from "../helpers/refusal-text.mjs";
+import { managedPluginSettingRefusal } from "../helpers/refusal-configuration-runtime.ts";
 import {
   bindHarnessKey,
   bootstrapInstallation,
   checkedInjectedBody,
   createConfiguration,
-  createInjectedControllerFixture,
   createNamespace,
-  type FixtureRequest,
 } from "./occ-api-injected-fixture.ts";
 
-type Controller = {
-  fixture: Awaited<ReturnType<typeof createInjectedControllerFixture>>;
-  request: FixtureRequest;
-};
-type ConfiguredController = (options?: {
-  configurationDriver?: ConfigurationDriver;
-}) => Promise<Controller>;
-type Reply = Awaited<ReturnType<FixtureRequest>>;
-type ConfigurationDriver = ReturnType<typeof createTestConfigurationDriver>;
-type AgentCreate = Omit<CreateAgentBody, "plugins"> & { plugins?: PluginDesiredState };
-type AgentUpdate = Omit<UpdateAgentBody, "plugins"> & { plugins?: PluginDesiredState };
+import {
+  apiError,
+  diffsPluginId,
+  diffsSelection,
+  linearPluginId,
+  readAgent,
+  selectPluginDriver,
+  type AgentCreate,
+  type AgentUpdate,
+  type ConfigurationDriver,
+  type ConfiguredController,
+  type Controller,
+  type Reply,
+} from "./occ-api-plugin-policy-support.ts";
+
+export {
+  registerPluginHarnessCase,
+  registerPluginSnapshotCase,
+} from "./occ-api-plugin-snapshot-cases.ts";
+export {
+  registerCodexPluginApproversCase,
+  registerPluginAuthorizationCase,
+} from "./occ-api-plugin-authorization-cases.ts";
+
 type ApprovalPolicy = "never" | "on-request" | "on-failure";
-
-const diffsPluginId = "occ-plugin:diffs";
-const linearPluginId = "codex-plugin:linear@openai-curated-remote";
-const diffsSelection = {
-  [diffsPluginId]: { enabled: true, toolDefaults: { approval: "none" } },
-} satisfies PluginDesiredState;
-
-function selectPluginDriver({ fixture }: Controller, pluginDriver: PluginDriver) {
-  assert(fixture.controller, "bootstrap must create the controller");
-  fixture.controller.registerDriver(pluginDriver);
-  fixture.controller.selectDriver("plugin", pluginDriver.id);
-}
-
-function apiError(reply: Reply, status: number, code: ErrorCode, label?: string) {
-  const { error } = checkedInjectedBody(reply, status, ErrorResponse);
-  assert.equal(error.code, code, `${label ?? "API error"}: ${JSON.stringify(reply.body)}`);
-  return error;
-}
-
-function readAgent(reply: Reply) {
-  const { data } = checkedInjectedBody(reply, 200, AgentReadResponse);
-  assert(!("configurationReadError" in data), JSON.stringify(data));
-  return data;
-}
 
 function savedConfiguration(driver: ConfigurationDriver, namespaceId: string, id: string) {
   const stored = driver.stored({ namespaceId, id });
@@ -304,7 +286,8 @@ export function registerCodexPluginPolicyCases(configuredController: ConfiguredC
       const stored = savedConfiguration(configurationDriver, namespace.id, configuration.id);
       await configurationDriver.update({ ...stored, values: codexConfiguration(approvalPolicy) });
     };
-    const deploy = () => controller.request("POST", `${agentPath}/deploy`);
+    const deploy = () =>
+      controller.request("POST", `${agentPath}/deploy`, { body: { development: true } });
     // A later Configuration save can still drop the policy under a saved Agent, so deployment
     // checks the admitted pair again.
     for (const [approvalPolicy, fix] of [
@@ -443,7 +426,8 @@ export function registerOpenClawPluginPolicyCases(
       const stored = savedConfiguration(configurationDriver, namespace.id, configuration.id);
       await configurationDriver.update({ ...stored, values });
     };
-    const deploy = () => controller.request("POST", `${agentPath}/deploy`);
+    const deploy = () =>
+      controller.request("POST", `${agentPath}/deploy`, { body: { development: true } });
     // A later Configuration save can still deny every tool under a saved Agent, so deployment
     // checks the admitted pair again and creates no revision.
     await store({ tools: { deny: ["*"] } });
@@ -604,7 +588,9 @@ export function registerOpenClawPluginPolicyCases(
     await bindHarnessKey(controller.fixture, namespace.id, agent);
     const stored = savedConfiguration(configurationDriver, namespace.id, agent.configurationId);
     await configurationDriver.update({ ...stored, values: { plugins: { allow: ["codex"] } } });
-    const refusedDeploy = await controller.request("POST", `${agentPath}/deploy`);
+    const refusedDeploy = await controller.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(
       apiError(refusedDeploy, 400, "INVALID_REQUEST", "deploy").message,
       managedPluginSettingRefusal("plugins.allow", "must list diffs", diffsPluginId, step.allow),
@@ -614,7 +600,9 @@ export function registerOpenClawPluginPolicyCases(
       ...stored,
       values: { plugins: { allow: ["codex", "diffs"] } },
     });
-    const deployed = await controller.request("POST", `${agentPath}/deploy`);
+    const deployed = await controller.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     checkedInjectedBody(deployed, 202, AgentRevisionResponse);
   });
 }

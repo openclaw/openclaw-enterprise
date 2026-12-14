@@ -15,6 +15,12 @@ import {
   publicGithubReadSkill,
 } from "../repo/github/public-read/codex.ts";
 import { harnessEgressEnrollment, type HarnessEgressEnrollment } from "./egress-enrollment.ts";
+import type { NativePluginInput } from "./kubernetes/codex-imported-plugins-runtime.ts";
+import {
+  IMPORTED_CODEX_MARKETPLACE,
+  type CodexMarketplacePlan,
+  planCodexMarketplace,
+} from "./kubernetes/codex-local-marketplace.ts";
 
 export const PLUGIN_RUNTIME_DIRECTORY = "/etc/openclaw/plugin-runtime";
 export const PLUGIN_RUNTIME_MANIFEST = "runtime.json";
@@ -62,11 +68,15 @@ export type PluginRuntimeSpec =
   | {
       readonly kind: "openclaw";
       readonly selections: PluginDesiredState;
+      readonly importedReleases?: NonNullable<AgentRevision["plugins"]>["importedReleases"];
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
     }
   | {
       readonly kind: "codex";
       readonly selections: PluginDesiredState;
+      readonly importedReleases?: NonNullable<AgentRevision["plugins"]>["importedReleases"];
+      // Compute sends only sanitized descriptors and material to the Harness.
+      readonly nativePlugins?: CodexMarketplacePlan;
       readonly approvalPolicy?: string | undefined;
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
@@ -97,7 +107,15 @@ function validateDriverMatchesRuntime(
   }
 }
 
-function pluginFreeRuntimeForRevision(
+export function usesNativeCodexPlugins(revision: Readonly<AgentRevision>) {
+  return (
+    revision.harness.id === "codex" &&
+    revision.harness.mode === "dedicated" &&
+    revision.plugins?.driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION
+  );
+}
+
+function runtimeWithoutHostedPlugins(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
   openaiBaseUrl?: string,
@@ -110,6 +128,13 @@ function pluginFreeRuntimeForRevision(
     return {
       kind: "codex",
       selections: {},
+      ...(revision.plugins && {
+        importedReleases: revision.plugins.importedReleases,
+        nativePlugins: planCodexMarketplace(
+          revision.plugins.importedReleases ?? {},
+          revision.plugins.plugins,
+        ),
+      }),
       approvalPolicy: codexSessionApprovalPolicy(revision),
       ...(revision.egressPlan === undefined
         ? {}
@@ -151,15 +176,18 @@ export function pluginRuntimeSpecForRevision(
     throw new Error("The public GitHub reader cannot be selected for protected execution.");
   }
   const state = revision.plugins;
-  if (state === undefined) {
-    return pluginFreeRuntimeForRevision(
+  if (!validPluginRevisionState(state)) {
+    throw new Error("AgentRevision plugin selections are invalid.");
+  }
+  if (state === undefined || usesNativeCodexPlugins(revision)) {
+    return runtimeWithoutHostedPlugins(
       revision,
       repositoryBrokerNetworkPolicy,
       openaiBaseUrl,
       publicGithubRead,
     );
   }
-  if (!validPluginRevisionState(state) || !validPluginApprovers(revision.pluginApprovers)) {
+  if (!validPluginApprovers(revision.pluginApprovers)) {
     throw new Error("AgentRevision plugin selections are invalid.");
   }
   if (
@@ -187,7 +215,12 @@ export function pluginRuntimeSpecForRevision(
           ...(repositoryBrokerNetworkPolicy === undefined ? {} : { repositoryBrokerNetworkPolicy }),
           ...(publicGithubRead === undefined ? {} : { publicGithubRead }),
         }
-      : { kind: "openclaw", selections: state.plugins, pluginApprovers: revision.pluginApprovers };
+      : {
+          kind: "openclaw",
+          selections: state.plugins,
+          pluginApprovers: revision.pluginApprovers,
+          ...(state.importedReleases && { importedReleases: state.importedReleases }),
+        };
   validateDriverMatchesRuntime(revision, runtime);
   return runtime;
 }
@@ -217,16 +250,45 @@ function codexSessionApprovalPolicy(revision: Readonly<AgentRevision>): string |
   );
 }
 
+function localPluginToml(plugins: CodexMarketplacePlan) {
+  const lines = [
+    "[features]",
+    "apps = false",
+    "plugins = true",
+    "remote_plugin = false",
+    "",
+    "[apps._default]",
+    "enabled = false",
+    CODEX_PLUGIN_DEFAULTS_TOML,
+  ];
+  for (const {
+    descriptor: { name, servers },
+  } of plugins) {
+    const key = "plugins." + JSON.stringify(name + "@" + IMPORTED_CODEX_MARKETPLACE);
+    lines.push("[" + key + "]", "enabled = true");
+    for (const server of servers) {
+      lines.push(
+        "",
+        "[" + key + ".mcp_servers." + JSON.stringify(server.name) + "]",
+        "enabled_tools = " + JSON.stringify(server.tools),
+      );
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
 function codexToml(
   runtime: Extract<PluginRuntimeSpec, { readonly kind: "codex" }>,
   approvalPolicy: string | undefined,
   pluginDefaults: boolean,
+  enableFeatures = Object.values(runtime.selections).some((selection) => selection.enabled),
 ): string {
-  const plugins = `${
-    Object.keys(runtime.selections).length === 0
-      ? CODEX_NO_PLUGIN_FEATURES_TOML
-      : CODEX_SELECTED_PLUGIN_FEATURES_TOML
-  }${pluginDefaults ? CODEX_PLUGIN_DEFAULTS_TOML : ""}`;
+  const plugins = runtime.nativePlugins?.length
+    ? localPluginToml(runtime.nativePlugins)
+    : `${
+        enableFeatures ? CODEX_SELECTED_PLUGIN_FEATURES_TOML : CODEX_NO_PLUGIN_FEATURES_TOML
+      }${pluginDefaults ? CODEX_PLUGIN_DEFAULTS_TOML : ""}`;
   const configuration =
     (runtime.providerTools === "none" ? 'web_search = "disabled"\n\n' : "") +
     (approvalPolicy === undefined
@@ -265,9 +327,10 @@ function codexConfigurationToml(runtime: PluginRuntimeSpec): string | undefined 
 function configMapData(
   runtime: PluginRuntimeSpec,
   codexConfig: string | undefined,
+  nativeInput?: NativePluginInput,
 ): Readonly<Record<string, string>> {
   return Object.freeze({
-    [PLUGIN_RUNTIME_MANIFEST]: JSON.stringify(runtimeManifest(runtime)),
+    [PLUGIN_RUNTIME_MANIFEST]: JSON.stringify(runtimeManifest(runtime, nativeInput)),
     ...(codexConfig === undefined ? {} : { [PLUGIN_RUNTIME_CODEX_CONFIG]: codexConfig }),
     ...(runtime.kind === "codex" && runtime.publicGithubRead !== undefined
       ? { [PUBLIC_GITHUB_READ_SKILL]: publicGithubReadSkill(runtime.publicGithubRead) }
@@ -277,8 +340,9 @@ function configMapData(
 
 export function pluginRuntimeConfigMapData(
   runtime: PluginRuntimeSpec,
+  nativeInput?: NativePluginInput,
 ): Readonly<Record<string, string>> {
-  return configMapData(runtime, codexConfigurationToml(runtime));
+  return configMapData(runtime, codexConfigurationToml(runtime), nativeInput);
 }
 
 /**
@@ -287,22 +351,26 @@ export function pluginRuntimeConfigMapData(
  * prepared before a controller upgrade keeps the files its Pods mounted until the Agent
  * is deployed again. Only Codex `config.toml` changed: on 2026-10-09 #508 added the
  * `[plugins._default]` table and #1995 the native `approval_policy`, and on 2026-10-10
- * `on-failure` became `on-request` there.
- * TODO: remove once no Codex revision prepared before that last change can still be active;
+ * `on-failure` became `on-request` there. Before selection-scoped plugin routes, a
+ * nonempty selection enabled plugin features even if every plugin was disabled.
+ * TODO: remove once no Codex revision prepared before these changes can still be active;
  * deploying the Agent again replaces it.
  */
 export function pluginRuntimeEarlierConfigMapData(
   runtime: PluginRuntimeSpec,
 ): readonly Readonly<Record<string, string>>[] {
-  if (runtime.kind !== "codex") {
+  if (runtime.kind !== "codex" || runtime.nativePlugins?.length) {
     return [];
   }
   const current = codexConfigurationToml(runtime);
-  return [
-    codexToml(runtime, runtime.approvalPolicy, true),
-    codexToml(runtime, undefined, true),
-    codexToml(runtime, undefined, false),
-  ]
+  const hadSelections = Object.keys(runtime.selections).length > 0;
+  const earlier = new Set([
+    codexToml(runtime, nativeCodexApprovalPolicy(runtime.approvalPolicy), true, hadSelections),
+    codexToml(runtime, runtime.approvalPolicy, true, hadSelections),
+    codexToml(runtime, undefined, true, hadSelections),
+    codexToml(runtime, undefined, false, hadSelections),
+  ]);
+  return [...earlier]
     .filter((config) => config !== current)
     .map((config) => configMapData(runtime, config));
 }
@@ -322,10 +390,25 @@ export function pluginRuntimeEnvironment(
   return { [PLUGIN_RUNTIME_ENVIRONMENT]: encoded };
 }
 
-function runtimeManifest(runtime: PluginRuntimeSpec): Readonly<Record<string, unknown>> {
+function runtimeManifest(
+  runtime: PluginRuntimeSpec,
+  nativeInput?: NativePluginInput,
+): Readonly<Record<string, unknown>> {
   return {
     kind: runtime.kind,
     selections: runtime.selections,
+    ...(runtime.kind === "codex" && runtime.nativePlugins?.length
+      ? { nativePlugins: runtime.nativePlugins.map(({ descriptor }) => descriptor), ...nativeInput }
+      : {}),
+    ...(runtime.kind === "openclaw" &&
+      runtime.importedReleases && {
+        importedReleases: Object.fromEntries(
+          Object.entries(runtime.importedReleases).map(([id, release]) => [
+            id,
+            { digest: release.digest },
+          ]),
+        ),
+      }),
     ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
       ? { egressEnrollment: runtime.egressEnrollment }
       : {}),

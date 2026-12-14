@@ -1,26 +1,23 @@
+import { nativeModelAdmission } from "./kubernetes-managed-release-cases.ts";
+import { createChannelTestCompute as createKubernetesComputeDriver } from "../helpers/channel-egress.ts";
+import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   ComputeGatewaySettingError,
   ConfigurationHarnessError,
 } from "../../packages/occ/src/index.ts";
 import type {
-  HarnessAuthSnapshot,
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
   RevisionHarnessDescriptor,
-  SandboxDriver,
   SecretBindings,
 } from "../../packages/contracts/src/index.ts";
 import { unexpectedNodeEnrollment } from "./kubernetes-namespace-placement-cases.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
-import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import assert from "node:assert/strict";
-import {
-  createKubernetesComputeDriver,
-  KubernetesComputeDriver,
-} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { managedGatewayConfiguration } from "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   KUBERNETES_GATEWAY_PASSWORD_REFUSAL,
   kubernetesGatewayPasswordRequirement,
@@ -38,19 +35,13 @@ import {
 } from "../helpers/refusal-credential-diagnostics.ts";
 import {
   tenant,
-  apiKeyAuth as routedApiKeyAuth,
+  apiKeyAuth,
+  embeddedAuth,
   options,
   routedOptions,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { OPENCLAW_CONFIG_ENVIRONMENT_COMMIT } from "../../apps/controller/src/drivers/compute/kubernetes/openclaw-config-environment.ts";
 import { readOpenclawSource } from "../../scripts/lib/openclaw-source.ts";
-
-// Keep the shared fixture's identity while recovering its JavaScript literal types.
-const apiKeyAuth = {
-  ...routedApiKeyAuth,
-  method: "api_key",
-  source: { ...routedApiKeyAuth.source, kind: "secret" },
-} satisfies HarnessAuthSnapshot;
 
 export function enforceDedicatedGatewayToolAllowlist() {
   const tool = "oce_mcp_docs_ListItems";
@@ -62,6 +53,17 @@ export function enforceDedicatedGatewayToolAllowlist() {
   assert.deepEqual(tools.alsoAllow, ["diffs", "oce_mcp_docs_listitems"]);
   const gatewayAllow = asRecord(tools.gatewayPolicy)?.allow;
   assert.ok(Array.isArray(gatewayAllow) && gatewayAllow.includes("oce_mcp_docs_listitems"));
+
+  // A dedicated Codex Harness cannot open Gateway-only skill files, such as pinned
+  // Skill Library revisions; the default reads approved skills through the Gateway.
+  const codex = managedGatewayConfiguration(standard, standard, true);
+  const codexAllow = asRecord(asRecord(codex.tools)?.gatewayPolicy)?.allow;
+  const codexConfig = asRecord(asRecord(asRecord(codex.plugins)?.entries)?.codex)?.config;
+  const excluded = asRecord(codexConfig)?.codexDynamicToolsExclude;
+  for (const skillTool of ["skills_search", "skills_read"]) {
+    assert.ok(Array.isArray(codexAllow) && codexAllow.includes(skillTool), skillTool);
+    assert.ok(Array.isArray(excluded) && !excluded.includes(skillTool), skillTool);
+  }
 
   const explicit = { tools: { allow: ["exec"], deny: ["oce_mcp_docs_listitems"] } };
   const configured = asRecord(
@@ -79,6 +81,30 @@ export function enforceDedicatedGatewayToolAllowlist() {
   assert.ok(denied);
   assert.deepEqual(asRecord(denied.gatewayPolicy)?.allow, ["exec"]);
   assert.equal(denied.alsoAllow, undefined);
+
+  // A policy saved before upstream replaced the `wait` action of `subagents` with the
+  // `agents_wait` tool (openclaw/openclaw#215501) keeps its remaining reviewed grants
+  // instead of failing the whole saved Configuration, which would stop an existing
+  // Agent from preparing or starting. The retired action grants nothing.
+  const saved = {
+    tools: {
+      gatewayPolicy: {
+        allow: ["subagents"],
+        actions: { subagents: ["list", "wait", "cancel"] },
+      },
+    },
+  };
+  const narrowed = asRecord(
+    asRecord(managedGatewayConfiguration(saved, saved, false).tools)?.gatewayPolicy,
+  );
+  assert.deepEqual(asRecord(narrowed?.actions)?.subagents, ["list", "cancel"]);
+  const waitOnly = {
+    tools: { gatewayPolicy: { allow: ["subagents"], actions: { subagents: ["wait"] } } },
+  };
+  const nothing = asRecord(
+    asRecord(managedGatewayConfiguration(waitOnly, waitOnly, false).tools)?.gatewayPolicy,
+  );
+  assert.deepEqual(asRecord(nothing?.actions)?.subagents, []);
   assert.throws(
     () => managedGatewayConfiguration(standard, standard, false, undefined, ["gateway_exec"]),
     /must not grant Gateway administrative tools/,
@@ -86,22 +112,6 @@ export function enforceDedicatedGatewayToolAllowlist() {
 }
 
 // A Sandbox Driver for admission cases that never provision Dedicated OpenClaw.
-function admissionSandboxDriver(): SandboxDriver {
-  return {
-    id: "sandbox-openshell",
-    capability: "sandbox",
-    implementation: "admission-fixture",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    async provisionHarness() {
-      assert.fail("Admission must not provision a Harness.");
-    },
-    async cleanup() {
-      assert.fail("Admission must not clean up a Sandbox.");
-    },
-  };
-}
-
 const gatewayRuntime = {
   transportSecretPrefix: "transport",
   gatewayStorageClassName: "local-path",
@@ -121,16 +131,19 @@ export function refuseGatewayBreakersBeforeDedicatedCutover() {
   // Refuse configurations that would fail preparation or crash-loop the new Gateway.
   // An Installation with runtime storage, gateway routing and node enrollment: every dedicated
   // Gateway hosts the Agent's workspace node.
-  const enrollment = { nodeEnrollment: unexpectedNodeEnrollment() };
+  const enrollment = {
+    nodeEnrollment: unexpectedNodeEnrollment(),
+    channelDrivers: slackChannelDrivers,
+  };
   const routed = new KubernetesComputeDriver(
     routedOptions({ runtime: gatewayRuntime }),
     enrollment,
   );
   const routedNative = new KubernetesComputeDriver(routedOptions({ runtime: gatewayRuntime }), {
     ...enrollment,
-    sandboxDriver: admissionSandboxDriver(),
+    ...nativeModelAdmission(),
   });
-  const unrouted = new KubernetesComputeDriver(options());
+  const unrouted = new KubernetesComputeDriver(options(), { channelDrivers: slackChannelDrivers });
   // Without runtime storage no Gateway hosts a workspace node. (Runtime storage without node
   // enrollment refuses every dedicated deployment at admission.)
   const withoutNode = [unrouted, new KubernetesComputeDriver(routedOptions(), enrollment)];
@@ -181,7 +194,7 @@ function checkWorkspacePluginAdmission(
     }
     assert.throws(
       () =>
-        routedNative.validateHarnessAuth(workspaceHarness, apiKeyAuth, {
+        routedNative.validateHarnessAuth(workspaceHarness, embeddedAuth, {
           ...workspaceBase,
           plugins,
         }),
@@ -198,8 +211,8 @@ function checkWorkspacePluginAdmission(
         }
       }
     }
-    routed.validateHarnessAuth(embedded, apiKeyAuth, { ...openClawBase, plugins });
-    routed.validateHarnessAuth(embedded, apiKeyAuth, { ...openClawBase, plugins }, null);
+    routed.validateHarnessAuth(embedded, embeddedAuth, { ...openClawBase, plugins });
+    routed.validateHarnessAuth(embedded, embeddedAuth, { ...openClawBase, plugins }, null);
   }
   for (const plugins of [
     { deny: ["other"], entries: { "file-transfer": { enabled: true } } },
@@ -264,7 +277,7 @@ function checkCodexPluginAdmission(
   // An OpenClaw Configuration does not run the codex plugin.
   for (const plugins of [{ enabled: false }, { deny: ["codex"] }, { allow: ["slack"] }]) {
     unrouted.validateConfiguration({ ...openClawBase, plugins });
-    unrouted.validateHarnessAuth(embedded, apiKeyAuth, { ...openClawBase, plugins }, null);
+    unrouted.validateHarnessAuth(embedded, embeddedAuth, { ...openClawBase, plugins }, null);
   }
   for (const plugins of [
     { enabled: true, allow: [" CODEX ", "slack"], deny: ["slack", "codex-extra"] },
@@ -407,7 +420,7 @@ function checkChannelAdmission(unrouted: KubernetesComputeDriver) {
   assert.throws(
     () => unrouted.validateHarnessAuth(codex, apiKeyAuth, { ...codexBase, ...slack }),
     channelRefusal(
-      "is enabled, but this Installation has no channel runtime: enabled channels require isolated credentials and a reviewed proxy",
+      "is enabled, but this Installation has no channel runtime: enabled channels require isolated credentials and managed per-Agent routing",
     ),
   );
   const embeddedChannelsRefusal = channelRefusal(
@@ -415,12 +428,12 @@ function checkChannelAdmission(unrouted: KubernetesComputeDriver) {
   );
   const withChannels = new KubernetesComputeDriver(
     routedOptions({
-      runtime: { ...gatewayRuntime, channels: { proxyUrl: "http://10.42.0.15:3128" } },
+      runtime: { ...gatewayRuntime, channelEgress: channelEgressOptions },
     }),
-    { nodeEnrollment: unexpectedNodeEnrollment() },
+    { nodeEnrollment: unexpectedNodeEnrollment(), channelDrivers: slackChannelDrivers },
   );
   assert.throws(
-    () => withChannels.validateHarnessAuth(embedded, apiKeyAuth, { ...openClawBase, ...slack }),
+    () => withChannels.validateHarnessAuth(embedded, embeddedAuth, { ...openClawBase, ...slack }),
     embeddedChannelsRefusal,
   );
   withChannels.validateHarnessAuth(codex, apiKeyAuth, { ...codexBase, ...slack });
@@ -428,13 +441,13 @@ function checkChannelAdmission(unrouted: KubernetesComputeDriver) {
   // still refuses channels on an embedded Agent, which the Agent's own mode decides.
   unrouted.validateHarnessAuth(codex, apiKeyAuth, { ...codexBase, ...slack }, null);
   assert.throws(
-    () => unrouted.validateHarnessAuth(embedded, apiKeyAuth, { ...openClawBase, ...slack }, null),
+    () => unrouted.validateHarnessAuth(embedded, embeddedAuth, { ...openClawBase, ...slack }, null),
     embeddedChannelsRefusal,
   );
   // A disabled channel, and channel defaults, need neither.
   for (const channels of [{ slack: { enabled: false } }, { defaults: { groupPolicy: "open" } }]) {
     unrouted.validateHarnessAuth(codex, apiKeyAuth, { ...codexBase, channels });
-    unrouted.validateHarnessAuth(embedded, apiKeyAuth, { ...openClawBase, channels });
+    unrouted.validateHarnessAuth(embedded, embeddedAuth, { ...openClawBase, channels });
   }
 }
 
@@ -514,7 +527,7 @@ export function validatePluginSecretInputs() {
   // name a Secret binding could set is set only by a binding.
   const driver = new KubernetesComputeDriver(options());
   const nativeDriver = new KubernetesComputeDriver(options(), {
-    sandboxDriver: admissionSandboxDriver(),
+    ...nativeModelAdmission(),
   });
   const embedded = {
     id: "openclaw",
@@ -568,7 +581,11 @@ export function validatePluginSecretInputs() {
   const refusal = (message: string) => ({ name: "ConfigurationHarnessError", message });
   const envRef = (id: string) => ({ source: "env", provider: "default", id });
   const longName = `APP_SERVER_${"X".repeat(30)}`;
-  const source = { kind: "secret", namespaceId: tenant.id, id: "sec_relay" } as const;
+  const source = {
+    kind: "credential_source",
+    namespaceId: tenant.id,
+    id: "cs_00000000-0000-4000-8000-000000000001",
+  } as const;
   // Deployment admission of `harness`; null bindings are Agent save.
   type Admit = (
     configuration: OpenClawConfigurationDocument,
@@ -577,7 +594,12 @@ export function validatePluginSecretInputs() {
   const admission =
     (topologyDriver: KubernetesComputeDriver, harness: RevisionHarnessDescriptor): Admit =>
     (configuration, bindings) =>
-      topologyDriver.validateHarnessAuth(harness, apiKeyAuth, configuration, bindings);
+      topologyDriver.validateHarnessAuth(
+        harness,
+        harness.id === "codex" ? apiKeyAuth : embeddedAuth,
+        configuration,
+        bindings,
+      );
   // An APP_SERVER_ variable outside Dedicated Codex: the Agent's execution mode alone decides it,
   // so deployment, with or without bindings, and Agent save refuse it.
   const refusedByMode = (
@@ -1313,10 +1335,9 @@ export async function rejectUnmanagedGatewayPasswordDuringPreparation() {
     const auth = asRecord(asRecord(configuration.gateway)?.auth);
     assert.ok(auth);
     auth.password = password;
-    await assert.rejects(
-      driver.prepareRevision({ ...revision, configuration }, { ...context, secretEnvironment: [] }),
-      { message },
-    );
+    await assert.rejects(driver.prepareRevision({ ...revision, configuration }, context), {
+      message,
+    });
   }
 }
 
@@ -1359,7 +1380,7 @@ export async function retainEarlierCodexPluginRuntimeConfigMap() {
       },
     };
     // @ts-expect-error The existing policy matrix includes an explicit undefined property.
-    const prepare = () => driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+    const prepare = () => driver.prepareRevision(revision, context);
     state.ready = true;
     assert.equal((await prepare()).ready, true);
     const runtimeKey = [...objects.keys()].find((key) =>

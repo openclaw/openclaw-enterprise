@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   codexBwrapAdditionalSyscalls,
   deriveCodexBwrapProfile,
+  validateRuntimeDefaultSeccompProfile,
 } from "../../scripts/lib/codex-seccomp-profile.ts";
 import {
   fixture,
@@ -116,6 +117,212 @@ export function registerSeccompProfileDerivationCases() {
       () => deriveCodexBwrapProfile(runtimeDefaultBaseline, { codexVersion: "0.153.0" }),
       /reviewed Codex versions: 0\.152\.1, 0\.154\.0, 0\.156\.0/,
     );
+  });
+
+  test("codex seccomp profile derivation rejects CRI-O and other overriding denies for bwrap calls", () => {
+    // CRI-O defaults to ENOSYS (38) and explicitly denies clone with EPERM (1) when any
+    // of the seven CLONE_NEW* flags is set on index 0 (ORed in OCI seccomp).
+    const crioCloneNamespaceFlags = [
+      0x04000000, // CLONE_NEWUTS
+      0x02000000, // CLONE_NEWCGROUP
+      0x10000000, // CLONE_NEWUSER
+      0x00020000, // CLONE_NEWNS
+      0x20000000, // CLONE_NEWPID
+      0x08000000, // CLONE_NEWIPC
+      0x40000000, // CLONE_NEWNET
+    ];
+    const crioBaseline = {
+      ...runtimeDefaultBaseline,
+      defaultErrnoRet: 38,
+      syscalls: [
+        ...runtimeDefaultBaseline.syscalls,
+        {
+          names: ["clone"],
+          action: "SCMP_ACT_ERRNO",
+          errnoRet: 1,
+          args: crioCloneNamespaceFlags.map((flag) => ({
+            index: 0,
+            op: "SCMP_CMP_MASKED_EQ",
+            value: flag,
+            valueTwo: flag,
+          })),
+        },
+      ],
+    };
+    assert.throws(() => deriveCodexBwrapProfile(crioBaseline), /explicitly denies clone/);
+    assert.doesNotThrow(() => validateRuntimeDefaultSeccompProfile(crioBaseline));
+
+    // A non-default action (SCMP_ACT_KILL) and a deny constraining an argument index
+    // unconstrained by the added allow rule must both be rejected conservatively.
+    const killPivotRoot = {
+      ...runtimeDefaultBaseline,
+      syscalls: [
+        ...runtimeDefaultBaseline.syscalls,
+        { names: ["pivot_root"], action: "SCMP_ACT_KILL" },
+      ],
+    };
+    assert.throws(() => deriveCodexBwrapProfile(killPivotRoot), /explicitly denies pivot_root/);
+
+    const crossIndexDeny = {
+      ...runtimeDefaultBaseline,
+      defaultErrnoRet: 38,
+      syscalls: [
+        ...runtimeDefaultBaseline.syscalls,
+        {
+          names: ["clone"],
+          action: "SCMP_ACT_ERRNO",
+          errnoRet: 1,
+          args: [{ index: 1, op: "SCMP_CMP_EQ", value: 0 }],
+        },
+      ],
+    };
+    assert.throws(() => deriveCodexBwrapProfile(crossIndexDeny), /explicitly denies clone/);
+  });
+
+  test("codex seccomp profile derivation admits default-equivalent and non-overlapping rules", () => {
+    // runc/crun skip rules whose effective action + errno match the profile default,
+    // so appended allow rules still apply on compatible baselines.
+    const defaultEquivalentBaselines = [
+      {
+        ...runtimeDefaultBaseline,
+        syscalls: [
+          ...runtimeDefaultBaseline.syscalls,
+          {
+            names: ["clone"],
+            action: "SCMP_ACT_ERRNO",
+            errnoRet: 1,
+            args: [{ index: 0, op: "SCMP_CMP_MASKED_EQ", value: 0x00020000, valueTwo: 0x00020000 }],
+          },
+        ],
+      },
+      {
+        ...runtimeDefaultBaseline,
+        syscalls: [
+          ...runtimeDefaultBaseline.syscalls,
+          { names: ["clone"], action: "SCMP_ACT_ERRNO" },
+        ],
+      },
+      {
+        ...runtimeDefaultBaseline,
+        defaultErrnoRet: 38,
+        syscalls: [
+          ...runtimeDefaultBaseline.syscalls,
+          {
+            names: ["clone"],
+            action: "SCMP_ACT_ERRNO",
+            errnoRet: 38,
+            args: [{ index: 0, op: "SCMP_CMP_MASKED_EQ", value: 0x10000000, valueTwo: 0x10000000 }],
+          },
+        ],
+      },
+    ];
+    for (const baseline of defaultEquivalentBaselines) {
+      assert.doesNotThrow(() => deriveCodexBwrapProfile(baseline));
+    }
+
+    const harmless = [
+      {
+        names: ["unshare"],
+        action: "SCMP_ACT_ERRNO",
+        errnoRet: 1,
+        args: [{ index: 0, op: "SCMP_CMP_EQ", value: 0x40000000 }],
+      },
+      {
+        names: ["unshare"],
+        action: "SCMP_ACT_ERRNO",
+        errnoRet: 1,
+        args: [
+          { index: 0, op: "SCMP_CMP_EQ", value: 0x40000000 },
+          { index: 1, op: "SCMP_CMP_EQ", value: 0 },
+        ],
+      },
+      { names: ["clone"], action: "SCMP_ACT_LOG" },
+    ];
+    for (const rule of harmless) {
+      assert.doesNotThrow(() =>
+        deriveCodexBwrapProfile({
+          ...runtimeDefaultBaseline,
+          defaultErrnoRet: 38,
+          syscalls: [...runtimeDefaultBaseline.syscalls, rule],
+        }),
+      );
+    }
+  });
+
+  test("codex seccomp profile derivation handles SCMP_CMP_MASKED_EQ high-bit and valueTwo edge cases", () => {
+    // mount allows include MS_MGC_VAL (0xc0ed0000, bit 31 set); signed 32-bit bitwise ops would miss it.
+    const deniesHighBitMount = {
+      ...runtimeDefaultBaseline,
+      defaultErrnoRet: 38,
+      syscalls: [
+        ...runtimeDefaultBaseline.syscalls,
+        {
+          names: ["mount"],
+          action: "SCMP_ACT_ERRNO",
+          errnoRet: 1,
+          args: [{ index: 3, op: "SCMP_CMP_MASKED_EQ", value: 0xc0ed0000, valueTwo: 0xc0ed0000 }],
+        },
+      ],
+    };
+    assert.throws(() => deriveCodexBwrapProfile(deniesHighBitMount), /explicitly denies mount/);
+
+    // Omitting valueTwo defaults to 0 (standard Go omitempty encoding for masked-zero checks).
+    const deniesOmittedValueTwo = {
+      ...runtimeDefaultBaseline,
+      defaultErrnoRet: 38,
+      syscalls: [
+        ...runtimeDefaultBaseline.syscalls,
+        {
+          names: ["mount"],
+          action: "SCMP_ACT_ERRNO",
+          errnoRet: 1,
+          args: [{ index: 3, op: "SCMP_CMP_MASKED_EQ", value: 0x80000000 }],
+        },
+      ],
+    };
+    assert.throws(() => deriveCodexBwrapProfile(deniesOmittedValueTwo), /explicitly denies mount/);
+
+    // A mask above 32 bits must not wrap into a false match against 32-bit clone flags.
+    const upperBitOnlyDeny = {
+      ...runtimeDefaultBaseline,
+      defaultErrnoRet: 38,
+      syscalls: [
+        ...runtimeDefaultBaseline.syscalls,
+        {
+          names: ["clone"],
+          action: "SCMP_ACT_ERRNO",
+          errnoRet: 1,
+          args: [{ index: 0, op: "SCMP_CMP_MASKED_EQ", value: 0x100000000, valueTwo: 0x100000000 }],
+        },
+      ],
+    };
+    assert.doesNotThrow(() => deriveCodexBwrapProfile(upperBitOnlyDeny));
+
+    for (const invalidValueTwo of [-1, 1.5, Number.NaN, "1"]) {
+      assert.throws(
+        () =>
+          deriveCodexBwrapProfile({
+            ...runtimeDefaultBaseline,
+            syscalls: [
+              ...runtimeDefaultBaseline.syscalls,
+              {
+                names: ["clone"],
+                action: "SCMP_ACT_ERRNO",
+                errnoRet: 38,
+                args: [
+                  {
+                    index: 0,
+                    op: "SCMP_CMP_MASKED_EQ",
+                    value: 0x00020000,
+                    valueTwo: invalidValueTwo,
+                  },
+                ],
+              },
+            ],
+          }),
+        /valueTwo must be a non-negative integer/,
+      );
+    }
   });
 
   test("codex seccomp profile derivation admits reviewed native architecture compat groups", () => {

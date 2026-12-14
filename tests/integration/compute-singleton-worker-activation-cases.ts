@@ -241,16 +241,19 @@ export function registerComputeSingletonActivationCases() {
         { action: "retire", revisionId: first.id, activeRevisionId: second.id },
       ]);
 
-      const activation = await fixture.observerPool.query<{
-        resource_id: string;
-        previous: string | null;
-      }>(
-        `SELECT resource_id, details->>'previousRevisionId' AS previous
+      const activation = await waitFor("both singleton activation records", async () => {
+        const observed = await fixture.observerPool.query<{
+          resource_id: string;
+          previous: string | null;
+        }>(
+          `SELECT resource_id, details->>'previousRevisionId' AS previous
          FROM occ.audit_events
          WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'
          ORDER BY occurred_at`,
-        [fixture.namespace.id],
-      );
+          [fixture.namespace.id],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(activation.rows, [
         { resource_id: first.id, previous: null },
         { resource_id: second.id, previous: first.id },
@@ -312,12 +315,15 @@ export function registerComputeSingletonActivationCases() {
       ]);
       assert.deepEqual(retirements, [{ revisionId: first.id, activeRevisionId: second.id }]);
 
-      const failure = await fixture.observerPool.query<{ reason: string | null }>(
-        `SELECT details->>'reasonCode' AS reason
+      const failure = await waitFor("the retried activation failure", async () => {
+        const observed = await fixture.observerPool.query<{ reason: string | null }>(
+          `SELECT details->>'reasonCode' AS reason
          FROM occ.audit_events
          WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
-        [second.id],
-      );
+          [second.id],
+        );
+        return observed.rows.length >= 1 ? observed : undefined;
+      });
       assert.deepEqual(failure.rows, [{ reason: "DEPENDENCY_UNAVAILABLE" }]);
       // One failed provider pass is counted as a retry, not another deployment.
       assert.match(

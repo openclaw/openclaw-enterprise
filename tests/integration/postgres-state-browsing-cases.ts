@@ -76,6 +76,7 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
       id: `rev_${randomUUID()}`,
       namespaceId,
       agentId: agent.id,
+      development: true,
       revision: 1,
       backendId: null,
       gatewayManagedMode: agent.gatewayManagedMode,
@@ -154,6 +155,7 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
     namespaceId,
     agentId: agent.id,
     revision: 2,
+    development: false,
     backendId: null,
     createdAt: healthyRevision.data.createdAt,
     configurationReadError: readError,
@@ -198,6 +200,7 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
     id: item.id,
     namespaceId: item.namespaceId,
     agentId: item.agentId,
+    development: item.development,
     revision: item.revision,
     backendId: item.backendId,
     configurationId: item.configurationId,
@@ -211,7 +214,10 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
   const revisions = await request<AgentRevisionListResponse["data"]>(api, "GET", revisionPath);
   assert.equal(revisions.status, 200);
   assert.deepEqual(revisions.data, [
-    revisionSummary({ ...healthyRevision.data, id: malformedRevisionId, revision: 2 }, null),
+    revisionSummary(
+      { ...healthyRevision.data, id: malformedRevisionId, revision: 2, development: false },
+      null,
+    ),
     revisionSummary(healthyRevision.data, "queued"),
   ]);
   const validDetail = await request(api, "GET", `${revisionPath}/${revision.id}`);
@@ -448,6 +454,7 @@ export async function selectNativeAdminRevision(context: TestContext): Promise<v
         id: `rev_${randomUUID()}`,
         namespaceId,
         agentId: agent.id,
+        development: true,
         revision,
         backendId: null,
         gatewayManagedMode: agent.gatewayManagedMode,
@@ -526,7 +533,7 @@ export async function refuseUnreadableDeployment(context: TestContext): Promise<
   ] = await Promise.all([
     import("pg"),
     import("../helpers/configuration-driver.ts"),
-    import("../helpers/secret-driver.mjs"),
+    import("../helpers/secret-driver.ts"),
     import("../../apps/controller/src/http/errors.ts"),
   ]);
   const pool = new Pool({ connectionString: databaseUrl });
@@ -564,45 +571,12 @@ export async function refuseUnreadableDeployment(context: TestContext): Promise<
     namespaceId: namespace.id,
     name: `unreadable-history-agent-${randomUUID()}`,
     configurationId: configuration.id,
+    harnessAuth: { method: "runtime" },
   });
-  const harnessSecret = await controller.createSecret(principalId, {
-    namespaceId: namespace.id,
-    name: `unreadable-history-harness-${randomUUID()}`,
-    value: "synthetic-persistence-key",
-  });
-  await controller.updateAgent(principalId, {
-    namespaceId: namespace.id,
-    agentId: agent.id,
-    configurationId: configuration.id,
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: harnessSecret.id },
-    },
-  });
-  const harnessRoleId = `role-${randomUUID()}`;
-  await pool.query(
-    "INSERT INTO occ.iam_roles(id, namespace_id, name, permissions) VALUES($1, $2, $3, $4::jsonb)",
-    [
-      harnessRoleId,
-      namespace.id,
-      "Harness Secret consumer",
-      JSON.stringify([{ action: "operate", resourceKind: "secret" }]),
-    ],
-  );
-  await pool.query(
-    "INSERT INTO occ.iam_access_bindings(id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id) VALUES($1, $2, $3, $4, 'secret', $5)",
-    [
-      `binding-${randomUUID()}`,
-      namespace.id,
-      agent.servicePrincipalId,
-      harnessRoleId,
-      harnessSecret.id,
-    ],
-  );
   const deploy = () =>
     controller.deployAgent(
       principalId,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveHarness,
     );
   const first = await deploy();

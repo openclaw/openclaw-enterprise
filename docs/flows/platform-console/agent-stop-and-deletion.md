@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-11-14
-last_updated_session: authoring-run/790a9874-f0fa-46f8-9cce-c9ca1b76a938
+updated: 2026-12-06
+last_updated_session: authoring-run/33285a47-ebe7-402c-8f14-d371c94c6629
 ---
 
 # Console Agent stop and deletion
@@ -38,7 +38,7 @@ graph TD
     G -->|accepted or uncertain| H["Refresh exact Agent"]
     G -->|denied| I["Show access denied"]
     H -->|exists| J["Show current Agent state"]
-    J -->|known deleting and manual request| E
+    J -->|known deleting, retry available and reader chooses| E
     H -->|not found| K["Return to Agents list"]
   end
 ```
@@ -47,9 +47,11 @@ The CLI uses a separate request and output path:
 
 ```mermaid
 graph TD
-  CLI["CLI agent stop"] --> READ["Try advisory Agent GET"]
-  READ -->|read succeeds or fails| POST["Submit exact Agent stop POST"]
-  POST -->|accepted| OUT["Validate and print Agent and advice"]
+  CLI["CLI agent stop"] -->|ordinary| POST["Submit one stop POST"]
+  CLI -->|guarded| GUARD["Validate revision ID and set expectedActiveRevisionId"]
+  GUARD --> POST
+  POST -->|refused or uncertain| FAIL["Exit without replay"]
+  POST -->|accepted| OUT["Validate and print Agent and request notice"]
   OUT -->|write failure| ERR["Exit nonzero without readback or retry"]
   ERR -->|manual operator action| GET["occ --namespace NAMESPACE agent get ID"]
 ```
@@ -60,12 +62,14 @@ graph TD
 
 ### 7. Request a stop and read back the Agent
 
+Stop and Delete confirmations show the selected Agent name and ID.
+
 A negative [permission answer](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
 hides the Stop or Delete row, and the card when neither remains. If the dialog is open, it disables
 confirmation, focuses Cancel and keeps the row. A missing answer keeps the rows; late advice cannot recall a request.
 
 `apps/controller/src/console/agents/stop.mts:createAgentStop` sends a bodyless `POST` to the
-Agent’s `/stop` route. OCC’s `packages/occ/src/index.ts:stopAgent` checks Agent `operate`,
+Agent’s `/stop` route. OCC’s `packages/occ/src/agent-termination.ts:stopAgent` checks Agent `operate`,
 persists the requested stopped state, and queues reconciliation. Success means admission,
 not that Compute has shut down. Cancel restores focus to the invoking button; submission focuses
 **Refresh stop status**. A `403` about grants shows the Console's refusal with the Agent's name
@@ -107,12 +111,16 @@ reference covers worker shutdown and preservation of versions, credentials, and 
 **Delete Agent** requests confirmation before sending a bodyless `DELETE` to the
 exact Agent URL. The controller requires Agent `delete`. A `403` shows the Console's
 refusal with the Agent's name and the Request ID, or the API's text when the refusal is not
-about grants. Delete Agent stays unavailable, described by it, until a permission answer read
-after the refusal allows delete. Acceptance starts asynchronous cleanup and marks the Agent deleting. The page
+about grants. The first Delete stays unavailable, described by the refusal, until a permission
+read started after the refusal allows delete. Acceptance starts asynchronous cleanup and marks the Agent deleting. The page
 rereads the exact Agent every few seconds; **Refresh deletion status** reads it
-on demand. A read error stops polling. Only a not-found read after
-an accepted or uncertain request, or when an already-deleting Agent is opened,
-returns to the Agents list in the selected Namespace. A `403` after the Agent was marked
+on demand. A read error stops polling. A status `404` after an accepted or uncertain
+request, or for an already-deleting Agent, returns to Agents in the selected Namespace.
+If deletion was accepted or the Agent was observed deleting, that landing briefly shows
+a polite status saying deletion was requested and cleanup is unconfirmed. The notice stays
+with the same operator and Namespace and does not add a status read. An uncertain request
+without an observed deleting state returns without the notice. A direct detail-page miss
+stays on detail. A DELETE `404` requires a manual status refresh. A status `403` after the Agent was marked
 deleting means the caller can no longer follow cleanup. The Console stops polling and closes
 the repeat confirmation if it is open. If the reader confirmed a repeat while that status read was
 pending, the Console drops the unsent request. Neither action cancels a DELETE already sent or
@@ -124,12 +132,21 @@ work stays unchanged; terminal work can restart under the controller's existing
 current-permission and retry-ownership checks. The view does not infer a worker
 outcome from the Agent's deleting state or add a separate status contract.
 
+If a repeated DELETE returns a grant-related `403`, **Request deletion again** stays
+unavailable. The refusal explains why and includes the Request ID. Background polling
+checks status only. **Refresh deletion status** also rechecks permissions if the same
+Agent is still deleting and the refusal remains. Only a permission read started after
+the refusal that confirms `delete: true` restores retry. A failed read or a status
+response alone cannot do so. After the grant is restored, refresh or reload the page.
+Neither sends a DELETE. Other refusals, such as retry ownership, keep the API's
+explanation and do not impose this grant restriction.
+
 An uncertain initial or repeated deletion blocks writes until a successful exact
 Agent read. A deleting read clears that guard even when the view was already deleting;
 a failed read does not. Cancel returns focus to the repeat-request button, and
 successful writes retain status refresh. The browser never retries DELETE automatically.
 
-`packages/occ/src/index.ts:deleteAgent` owns deletion admission. The
+`packages/occ/src/agent-termination.ts:deleteAgent` owns deletion admission. The
 [Agent deletion reference](../../reference/agents.md#deletion) covers
 worker cleanup and the Namespace-owned resources it preserves.
 
@@ -156,34 +173,34 @@ the row is gone.
 
 ### CLI stop output
 
-`internal/occcli/cli.go:agentCommand` also submits a stop through
-`internal/occclient/client.go:StopAgent`. It first tries to read the Agent to
-choose advice for an idle Agent, an earlier stop request, or a new stop request.
-After the POST, it validates the returned Agent identity, Namespace, and stopped
-intent, then prints that Agent to stdout and the advice to stderr.
+`internal/occcli/cli.go:agentCommand` sends one bodyless POST through
+`internal/occclient/client.go:StopAgent`. With `--if-active-revision`, the CLI
+validates the revision ID and adds the `expectedActiveRevisionId` query parameter.
+`apps/controller/src/http/agents.ts:stopAgent` passes the query to
+`packages/occ/src/agent-termination.ts:stopAgent`. OCC checks `operate` on the
+exact Agent before locking it. For guarded Stop, OCC checks permission again
+under lock and rejects a revision mismatch before changing state or queuing work.
 
-Each advice branch returns its write error. `cmd/occ/main.go:main` exits nonzero
-when stderr cannot receive the notice. The stop has already been admitted and
-stdout may contain the Agent; this output failure does not undo or retry the
-stop. The CLI does not automatically read the Agent again after this failure.
-Run `occ --namespace NAMESPACE agent get ID` manually to inspect the Agent's
-state before deciding whether to submit another request. A successful notice
-still means requested intent, not completed shutdown.
+The CLI checks the returned Agent, Namespace, stopped intent and any requested
+revision. It prints the Agent to stdout and reports `stop requested` on stderr.
+The active revision field cannot tell the caller whether shutdown has finished.
+
+A failed write to stderr returns a nonzero exit even if stdout already contains
+the Agent. The CLI never retries Stop automatically. Before deciding whether to
+submit another request, inspect `occ --namespace NAMESPACE agent get ID` and
+follow the [stop recovery steps](../../reference/agents.md#identity-and-deployment).
 
 ## Debugging and Verification
 
-- On repeat `403`, follow the API’s retry-ownership explanation. For ordinary
-  denials, check `delete` on the exact Agent; Agent `read` and
-  `operate` do not authorize deletion. Any failed repeat pauses polling until a manual action. Use the displayed request ID when present.
-- An accepted deletion remains in progress until the exact Agent read reports
-  not found. A failed refresh does not establish whether cleanup finished.
+- For a grant-related repeat `403`, check `delete` on the exact Agent; Agent `read`
+  and `operate` do not authorize deletion. For another repeat `403`, follow the API's
+  explanation. Any failed repeat pauses polling until a manual action. Use the displayed
+  Request ID when present.
+- A status `404` or failed refresh does not establish whether cleanup finished.
 
-The Go regression `TestAgentStopReturnsNoticeDeliveryErrors` in
-`internal/occcli/agent_stop_output_test.go` covers all three CLI advice branches
-with an unavailable writer, retained JSON output, and one stop request. Compiled
-CLI proof can use a synthetic loopback HTTP peer and a read-only stderr descriptor
-to exercise the OS write failure. This proves output and exit handling, not
-controller persistence or Compute shutdown.
+`TestAgentStopNamesTheDeployCommandThatStartsTheAgentAgain` checks the same
+notice with and without an active revision. `TestAgentStopReturnsNoticeDeliveryErrors`
+checks that a failed notice leaves the JSON output intact and sends no second POST.
 
 ## Related docs
 
@@ -196,6 +213,13 @@ controller persistence or Compute shutdown.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 16:35: Trace the single CLI stop request and its acknowledgment. (authoring-run/33285a47-ebe7-402c-8f14-d371c94c6629 - e052b9a9e62976afb9433fad0d77e8c575a479e4)
+- 2026-11-24 17:24: Describe the deletion status notice in the accompanying change. (authoring-run/d736e424-120c-47a9-baef-3f33977053ac - 6666de78b66ff4b1d7d5fea1021b8cd115a2d1be)
+- 2026-11-24 06:26: Identify the selected Agent in Stop and Delete confirmations. (authoring-run/e8a6ff72-e8b4-4dbd-8885-b0ca85474a91 - 4d4681144427368743596e0379b28dbadfef8c58)
+- 2026-11-20 17:34: Distinguish a denied deletion retry from status readback in the accompanying change. (authoring-run/428a2ef4-6974-4fd7-bad2-6f7f6099e5bd - acbfc35811e8929485813bbd315f5d12f71a4028)
+
+- 2026-11-19 14:00: Trace optional guarded CLI stop admission in the accompanying uncommitted change. (authoring-run/74f10e49-0bf9-4d4c-b682-4c4317ad0408 - 4bfefb4bf60b43dfb2e6fcc010be60270474e726)
 
 - 2026-11-14 15:17: Distinguish the CLI advisory read and manual recovery from Console readback. (authoring-run/790a9874-f0fa-46f8-9cce-c9ca1b76a938 - 5453be17728e9b813227b73072de700e40a742a6)
 

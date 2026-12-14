@@ -1,7 +1,6 @@
 import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
 import type {
   ModelProvider,
-  CredentialSource,
   OpenClawConfigurationDocument,
   RevisionHarnessDescriptor,
 } from "@openclaw-enterprise/contracts";
@@ -9,7 +8,6 @@ import {
   ConfigurationHarnessError,
   keyedSettingPath,
   StoredCredentialSourceConfigError,
-  ResourceStateConflictError,
 } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { normalizeOpenAiBaseUrl, openAiBaseUrlRewritesIpv4 } from "../openai-endpoint.ts";
@@ -111,8 +109,8 @@ export function resolveKubernetesModelProvider(
   const settings = normalizeHarnessSettings({
     modelProvider: { baseUrl: provider.baseUrl, protocol: provider.protocol },
   });
-  const selected = nativeOpenAiModelSelections(configuration) ?? [];
-  const [primary] = selected;
+  const selections = nativeOpenAiModelSelections(configuration);
+  const primary = selections?.[0];
   if (
     !primary ||
     (primary.provider !== "openai" && !(harness.id === "codex" && primary.provider === "codex"))
@@ -121,18 +119,29 @@ export function resolveKubernetesModelProvider(
       "Select a provider-qualified model for the named Model Provider.",
     );
   }
+  // The Harness has already checked which extra catalog rows are selectable. A policy
+  // wildcard, disabled utility model or alias does not itself request a catalog row.
+  const models = asRecord(configuration.models);
+  const providers = asRecord(models?.providers);
+  const catalog = asRecord(providers?.[primary.provider])?.models;
+  const references = new Map(selections?.map((ref) => [ref.reference, ref.id]));
+  const selected = new Set(references.values());
+  for (const row of Array.isArray(catalog) ? catalog : []) {
+    const id = asRecord(row)?.id;
+    if (typeof id === "string") {
+      selected.add(references.get(id) ?? id);
+    }
+  }
   const entries = new Map(provider.models.map((row) => [row.id, row]));
-  const rows = selected.map(({ provider: providerId, id }) => {
-    const row = id === undefined ? undefined : entries.get(id);
-    if (!row || providerId !== primary.provider) {
+  const rows = [...selected].map((id) => {
+    const row = id && entries.get(id);
+    if (!row) {
       throw new ConfigurationHarnessError(
-        "Each selected model must be an explicit model offered by the named Model Provider.",
+        "Each selected model must be offered by the named Model Provider.",
       );
     }
     return { ...row, name: row.name ?? row.id };
   });
-  const models = asRecord(configuration.models);
-  const providers = asRecord(models?.providers);
   const values = {
     ...configuration,
     models: {
@@ -180,16 +189,7 @@ export function modelProviderBaseUrl(provider?: ModelProviderConfiguration): str
 export function requireModelSourceDestination(
   config: Readonly<Record<string, string>>,
   provider?: ModelProviderConfiguration,
-  grant?: CredentialSource["staticKeyGrant"],
 ): void {
-  if (
-    grant &&
-    (grant.baseUrl !== modelProviderBaseUrl(provider) || grant.protocol !== provider?.protocol)
-  ) {
-    throw new ResourceStateConflictError(
-      "The static key grant does not authorize the resolved provider and API format.",
-    );
-  }
   if (config.base_url !== undefined) {
     throw new StoredCredentialSourceConfigError("base_url");
   }

@@ -1,0 +1,145 @@
+{
+  "displayName": "Google OAuth",
+  "mode": "manual",
+  "issuer": "https://accounts.google.com",
+  "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+  "tokenUrl": "https://oauth2.googleapis.com/token",
+  "revocationUrl": "https://oauth2.googleapis.com/revoke",
+  "authorizationParameters": {
+    "access_type": "offline",
+    "prompt": "consent"
+  },
+  "scopes": [],
+  "destinations": [
+    {
+      "host": "admin.googleapis.com",
+      "port": 443,
+      "path": "/admin/**"
+    },
+    {
+      "host": "adsense.googleapis.com",
+      "port": 443,
+      "path": "/v2/**"
+    },
+    {
+      "host": "analyticsadmin.googleapis.com",
+      "port": 443,
+      "path": "/v1beta/**"
+    },
+    {
+      "host": "analyticsdata.googleapis.com",
+      "port": 443,
+      "path": "/v1beta/**"
+    },
+    {
+      "host": "chat.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "classroom.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "cloudidentity.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "docs.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "driveactivity.googleapis.com",
+      "port": 443,
+      "path": "/v2/**"
+    },
+    {
+      "host": "drivelabels.googleapis.com",
+      "port": 443,
+      "path": "/v2/**"
+    },
+    {
+      "host": "forms.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "gmail.googleapis.com",
+      "port": 443,
+      "path": "/gmail/**"
+    },
+    {
+      "host": "keep.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "meet.googleapis.com",
+      "port": 443,
+      "path": "/v2/**"
+    },
+    {
+      "host": "people.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "photoslibrary.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "photospicker.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "script.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "searchconsole.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "searchconsole.googleapis.com",
+      "port": 443,
+      "path": "/webmasters/**"
+    },
+    {
+      "host": "sheets.googleapis.com",
+      "port": 443,
+      "path": "/v4/**"
+    },
+    {
+      "host": "slides.googleapis.com",
+      "port": 443,
+      "path": "/v1/**"
+    },
+    {
+      "host": "tasks.googleapis.com",
+      "port": 443,
+      "path": "/tasks/**"
+    },
+    {
+      "host": "www.googleapis.com",
+      "port": 443,
+      "path": "/calendar/**"
+    },
+    {
+      "host": "www.googleapis.com",
+      "port": 443,
+      "path": "/drive/**"
+    },
+    {
+      "host": "youtube.googleapis.com",
+      "port": 443,
+      "path": "/youtube/**"
+    }
+  ]
+}

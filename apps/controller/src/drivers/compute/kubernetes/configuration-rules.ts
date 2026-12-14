@@ -212,7 +212,7 @@ export function requireCodexPlugin(
 
 /**
  * Enabled channels need a dedicated Agent workload and an Installation channel runtime
- * (`runtime.channels`: isolated credentials and a reviewed proxy). `providers` lists the
+ * (`runtime.channelEgress`: isolated credentials and managed per-Agent routing). `providers` lists the
  * enabled channel providers, in Configuration order.
  */
 export function requireChannelTopology(
@@ -233,7 +233,7 @@ export function requireChannelTopology(
   if (!topology.channelRuntime) {
     throw createError(
       `channels.${provider}`,
-      "is enabled, but this Installation has no channel runtime: enabled channels require isolated credentials and a reviewed proxy",
+      "is enabled, but this Installation has no channel runtime: enabled channels require isolated credentials and managed per-Agent routing",
     );
   }
 }
@@ -382,7 +382,9 @@ export function enabledChannelProviders(
     if (!supported.includes(provider)) {
       throw createError(
         keyedSettingPath("channels", provider),
-        `is not a supported channel: use ${supported.join(" or ")}, or set its enabled to false`,
+        supported.length === 0
+          ? "is not a supported channel: install its Channel Driver, or set its enabled to false"
+          : `is not a supported channel: use ${supported.join(" or ")}, or set its enabled to false`,
       );
     }
   }
@@ -478,7 +480,7 @@ type Assign = (value: unknown) => void;
  * With `rewrite`, each string reference except a media or voice model is also replaced in place
  * by what `rewrite` returns (a policy map keeps its key order); other values are left as written.
  */
-export function modelSelections(
+function modelSelections(
   configuration: Readonly<OpenClawConfigurationDocument>,
   rewrite?: ModelSelectionRewrite,
 ): ModelSelection[] {
@@ -833,13 +835,12 @@ export function requireHarnessCredentialBinding(
 export type KubernetesHarnessTopology =
   "embedded OpenClaw" | "Dedicated OpenClaw" | "Dedicated Codex";
 
-// The Harness authentication methods Kubernetes Compute delivers to each topology. What a
-// method also needs from the Installation (credential_source needs its paired Sandbox)
-// is checked after this, with a fixed refusal.
+// The Harness authentication methods Kubernetes Compute delivers to each topology.
+// Admission checks the selected delivery dependencies separately.
 const HARNESS_AUTH_METHODS: Readonly<Record<KubernetesHarnessTopology, readonly string[]>> = {
-  "embedded OpenClaw": ["api_key"],
-  "Dedicated OpenClaw": ["api_key", "credential_source"],
-  "Dedicated Codex": ["api_key", "codex_pat", "credential_source"],
+  "embedded OpenClaw": ["credential_source"],
+  "Dedicated OpenClaw": ["credential_source"],
+  "Dedicated Codex": ["codex_pat", "credential_source"],
 };
 
 /** The `requireHarnessAuthMethod` rule for an Agent's topology on Kubernetes Compute. */

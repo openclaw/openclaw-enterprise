@@ -9,27 +9,37 @@ import {
 import { PluginDiscoveryError } from "@openclaw-enterprise/occ";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
+import { publicMcpQuery } from "./mcp-endpoint.ts";
 
 interface DiscoveryTransport {
   readonly resolveHost?: (host: string) => Promise<LookupAddress[]>;
   readonly fetch?: FetchLike;
+  readonly allowedMethods?: readonly ("POST" | "GET" | "DELETE")[];
+  readonly beforeRequest?: () => Promise<void>;
 }
 
-/** Reads tool names at the reviewed endpoint selected by the Plugin Driver. */
-export async function listManagedMcpToolNames(
+/** Only an explicit null selects anonymous discovery at the reviewed endpoint. */
+export async function listMcpToolNames(
   endpoint: string,
-  accessToken: string,
+  accessToken: string | null,
   signal?: AbortSignal,
-  { resolveHost = (host) => lookup(host, { all: true }), fetch }: DiscoveryTransport = {},
+  {
+    resolveHost = (host) => lookup(host, { all: true }),
+    fetch,
+    allowedMethods = ["POST", "GET", "DELETE"],
+    beforeRequest,
+  }: DiscoveryTransport = {},
 ): Promise<ReadonlySet<string>> {
   const url = new URL(endpoint);
   if (
     url.protocol !== "https:" ||
     url.username ||
     url.password ||
-    url.search ||
+    !publicMcpQuery(url) ||
     url.hash ||
-    !/^[a-z0-9._~+/-]+=*$/iu.test(accessToken)
+    (accessToken !== null &&
+      (typeof accessToken !== "string" || !/^[\x21-\x7e]+$/u.test(accessToken))) ||
+    !allowedMethods.includes("POST")
   ) {
     throw new PluginDiscoveryError("invalid_response");
   }
@@ -79,14 +89,28 @@ export async function listManagedMcpToolNames(
         if (String(target) !== url.href) {
           throw new PluginDiscoveryError("invalid_response");
         }
+        const method = init?.method ?? "GET";
+        if (!allowedMethods.some((allowed) => method === allowed)) {
+          return new Response(null, { status: 405 });
+        }
+        const requestSignal = init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+        await beforeRequest?.();
+        requestSignal.throwIfAborted();
         const headers = new Headers(init?.headers);
-        headers.set("Authorization", `Bearer ${accessToken}`);
+        // Fetch credentials mode doesn't remove manually supplied headers.
+        headers.delete("Cookie");
+        headers.delete("Proxy-Authorization");
+        if (accessToken === null) {
+          headers.delete("Authorization");
+        } else {
+          headers.set("Authorization", `Bearer ${accessToken}`);
+        }
         headers.set("Accept-Encoding", "identity");
         const request = {
-          method: init?.method ?? "GET",
+          method,
           ...(typeof init?.body === "string" ? { body: init.body } : {}),
           headers: Object.fromEntries(headers),
-          signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+          signal: requestSignal,
           dispatcher: pinned,
           redirect: "error" as const,
           credentials: "omit" as const,

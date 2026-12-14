@@ -1,5 +1,5 @@
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   HarnessWorkloadRequirements,
   SandboxEnvironmentVariable,
@@ -69,15 +69,6 @@ type WorkloadFixtureDependencies = {
   };
 };
 
-function codexWorkspaceMount(): SandboxWorkspaceMount {
-  return {
-    claimName: "harness-workspace-codex",
-    subPath: "workspace",
-    mountPath: "/home/node/workspace",
-    readOnly: false,
-  };
-}
-
 export function createSandboxDriverWorkloadFixtures({
   kubernetesPrototype,
   harnessRuntimeCommand,
@@ -103,7 +94,15 @@ export function createSandboxDriverWorkloadFixtures({
         path: "token",
         readOnly: true,
       },
-      workspaceMounts: [codexWorkspaceMount()],
+      retainedDirectories: [
+        {
+          purpose: "workspace",
+          name: "workspace",
+          path: "/home/node/workspace",
+          environment: "OPENCLAW_WORKSPACE_DIR",
+        },
+      ],
+      workspaceMounts: [],
       credentialAttachments: [],
       environment: [...codexAppServerEnvironment(), ...environment],
       files: codexManagedRuntimeFiles(),
@@ -160,25 +159,30 @@ export function createSandboxDriverWorkloadFixtures({
       loginMode: "api_key",
       image: "openclaw-runtime@sha256:synthetic",
       command: harnessRuntimeCommand('console.error("harness runtime");'),
-      workspaceMounts: [
-        codexWorkspaceMount(),
+      retainedDirectories: [
         {
-          claimName: "harness-workspace-codex",
-          subPath: "workspace-node-codex",
-          mountPath: "/home/node/.openclaw-node",
-          readOnly: false,
+          purpose: "workspace",
+          name: "workspace",
+          path: "/home/node/workspace",
+          environment: "OPENCLAW_WORKSPACE_DIR",
+        },
+        {
+          purpose: "node-state",
+          name: "workspace-node-codex",
+          path: "/home/node/.openclaw-node",
+          environment: "OPENCLAW_NODE_STATE_DIR",
         },
         ...(harnessId === "codex"
           ? [
               {
-                claimName: "harness-workspace-codex",
-                subPath: "codex-sessions",
-                mountPath: "/home/node/.codex/sessions",
-                readOnly: false,
+                purpose: "sessions" as const,
+                name: "codex-sessions",
+                path: "/home/node/.codex/sessions",
               },
             ]
           : []),
       ],
+      workspaceMounts: [],
       credentialAttachments: [{ sourceId: "cs_test", ref: `oce-cs-${"b".repeat(24)}` }],
       environment: [
         { name: "HOME", value: "/home/node" },

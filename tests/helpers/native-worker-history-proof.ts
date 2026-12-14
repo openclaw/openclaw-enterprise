@@ -15,7 +15,7 @@ export function nativeWorkerProofProgram({
   createSessionFile,
 }: ProofProgramInputs): string {
   return [
-    'process.stderr.write("FIRST_AGENT_NATIVE_PROGRAM_ENTRY\\n");',
+    'console.error("FIRST_AGENT_NATIVE_PROGRAM_ENTRY");',
     'let operation="write-session-file";try{',
     ...(createSessionFile
       ? [
@@ -31,14 +31,14 @@ export function nativeWorkerProofProgram({
           `const workspaceFileSha256=require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(${JSON.stringify(workspaceFile.path)})).digest("hex");`,
         ]),
     'operation="emit-proof";',
-    `process.stdout.write(${JSON.stringify(toolPrefix)} + JSON.stringify({`,
+    `console.log(${JSON.stringify(toolPrefix)} + JSON.stringify({`,
     'hostname:require("node:os").hostname(),',
     'cwd:process.cwd(),modelCredentialPresent:Object.hasOwn(process.env,"OPENAI_API_KEY")||Object.hasOwn(process.env,"CODEX_ACCESS_TOKEN"),sessionFileSha256,',
     ...(workspaceFile === undefined ? [] : ["workspaceFileSha256,"]),
-    '}) + "\\n");',
+    "}));",
     "}catch(error){",
     'const code=["EACCES","EPERM","ENOENT","EEXIST","EISDIR","ENOTDIR","ENOSPC","EROFS","EMFILE","EIO"].includes(error?.code)?error.code:"other";',
-    'process.stderr.write("FIRST_AGENT_NATIVE_FAILURE "+JSON.stringify({operation,code})+"\\n");process.exitCode=1;}',
+    'console.error("FIRST_AGENT_NATIVE_FAILURE "+JSON.stringify({operation,code}));process.exitCode=1;}',
   ].join("");
 }
 
@@ -48,6 +48,7 @@ type HistoryEvidenceInputs = {
   toolPrefix: string;
   marker: string;
   command?: string | undefined;
+  plainChat?: boolean;
 };
 
 type HistoryRecord = Record<string, unknown>;
@@ -65,6 +66,7 @@ export function nativeWorkerHistoryEvidence({
   toolPrefix,
   marker,
   command,
+  plainChat = false,
 }: HistoryEvidenceInputs) {
   const isRecord = (value: unknown): value is HistoryRecord =>
     value !== null && typeof value === "object";
@@ -161,9 +163,23 @@ export function nativeWorkerHistoryEvidence({
         toolCalls,
       };
     });
-  const final = assistants.find(
-    (assistant) => assistant.text.trim() === marker && assistant.terminal,
-  );
+  // The Gateway can project progress as a separate assistant message with the
+  // same run ID. Only the last reply after exec can prove the requested answer.
+  const replies = plainChat ? assistants : assistants.slice(-1);
+  const final = replies.find(({ message, text, terminal }) => {
+    if (!terminal || text.trim() !== marker) {
+      return false;
+    }
+    if (plainChat) {
+      return true;
+    }
+    // Keep the reply diagnostic independent when the exec proof is missing.
+    return (
+      oneOf(message.stopReason, ["stop", "length"]) &&
+      asRecord(message.openclawAbort)?.aborted !== true &&
+      (!toolResult || messages.indexOf(message) > messages.indexOf(toolResult.message))
+    );
+  });
   const parts = messages.flatMap((message) =>
     isArray(message.content) ? message.content.map(asRecord) : [],
   );

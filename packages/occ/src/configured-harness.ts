@@ -2,12 +2,7 @@ import type {
   ConfigurationValidationOptions,
   OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
-import {
-  asRecord,
-  isNonEmptyString,
-  selectableCatalogModels,
-  splitModelRef,
-} from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString, splitModelRef } from "@openclaw-enterprise/utils";
 
 import { canSpell } from "./configuration-settings.ts";
 import {
@@ -442,17 +437,66 @@ function providerModelEntry(
   return complete[0] ?? remainder[0];
 }
 
+interface CatalogChoice {
+  readonly runtime: "openclaw" | "codex";
+  readonly entryKey?: string;
+  readonly entryPolicy?: unknown;
+}
+
+function modelAllowList(scope: Readonly<Record<string, unknown>> | undefined) {
+  const allow = asRecord(scope?.modelPolicy)?.allow;
+  return allow === undefined ? undefined : new Set(Array.isArray(allow) ? allow : []);
+}
+
 /**
- * The provider catalog rule of resolveConfiguredHarnessId: each row of a
- * models.providers.<provider>.models list names a primary, fallback or explicitly selectable model in `selections`, by
- * its complete ref or the remainder after the provider. Deployment checks it on every Harness,
- * before it resolves one, so Configuration save runs it too (requireConsistentModelPolicy;
- * finding 3019).
+ * A concrete model policy can select a catalog row without making it an automatic
+ * fallback. An allow list can narrow those choices, but a wildcard or a policy
+ * without a row does not create metadata. The Gateway handles model visibility.
+ */
+export function modelCatalogChoices(
+  agents: Readonly<Record<string, unknown>> | undefined,
+): ReadonlyMap<string, CatalogChoice> {
+  const choices = new Map<string, CatalogChoice>();
+  const defaults = asRecord(agents?.defaults);
+  const defaultAllow = modelAllowList(defaults);
+  const collect = (scope: Readonly<Record<string, unknown>> | undefined, key?: string) => {
+    const allowed = key === undefined ? defaultAllow : (modelAllowList(scope) ?? defaultAllow);
+    for (const [reference, policy] of Object.entries(asRecord(scope?.models) ?? {})) {
+      if (
+        !isModelReference(reference) ||
+        /[\s*]/u.test(reference) ||
+        (allowed !== undefined && !allowed.has(reference))
+      ) {
+        continue;
+      }
+      const runtime = policyRuntime(policy);
+      if (runtime === "openclaw") {
+        choices.set(
+          reference,
+          key === undefined ? { runtime } : { runtime, entryKey: key, entryPolicy: policy },
+        );
+      } else if (runtime === "codex" && key === undefined && !reference.includes("@")) {
+        choices.set(reference, { runtime });
+      }
+    }
+  };
+  collect(defaults);
+  for (const [key, entry] of Object.entries(asRecord(agents?.entries) ?? {})) {
+    collect(asRecord(entry), key);
+  }
+  return choices;
+}
+
+/**
+ * Save and deployment admit the same catalog rows. Return the additional models
+ * with rows so their policies are checked without adding automatic fallbacks.
  */
 function requireSelectedCatalogRows(
   providerConfigurations: Readonly<Record<string, unknown>> | undefined,
   selections: Iterable<readonly string[]>,
-): void {
+  choices: ReadonlyMap<string, CatalogChoice>,
+  codexRuns: (providerId: string) => boolean,
+): ReadonlySet<string> {
   // The catalog ids that name each provider's candidates (complete ref or remainder), so each
   // catalog row is checked in constant time.
   const catalogIds = new Map<string, Set<string>>();
@@ -464,6 +508,7 @@ function requireSelectedCatalogRows(
     }
   }
 
+  const selectable = new Set<string>();
   for (const [providerId, value] of Object.entries(providerConfigurations ?? {})) {
     const provider = asRecord(value);
     if (provider === undefined) {
@@ -481,23 +526,38 @@ function requireSelectedCatalogRows(
       throw providerModelsListError(providerId);
     }
     const ids = catalogIds.get(providerId);
-    if (
-      provider.models.some((value) => {
-        const id = asRecord(value)?.id;
-        return !(typeof id === "string" && ids?.has(id) === true);
-      })
-    ) {
-      // With no model selected at all, no row can name one: the setting to set is the model,
-      // not the row (dogfood-member-r67 catalog row 7).
+    const supportsCodex = ids !== undefined && codexRuns(providerId);
+    for (const row of provider.models) {
+      const id = asRecord(row)?.id;
+      if (typeof id === "string" && ids?.has(id)) {
+        continue;
+      }
+      // Alternatives are cataloged by native ID. requireSelectableModels already
+      // checked that their runtime and provider match the primary.
+      if (ids !== undefined && typeof id === "string") {
+        const ref = `${providerId}/${id}`;
+        const runtime = choices.get(ref)?.runtime;
+        if (
+          (runtime === "codex" && supportsCodex && !id.startsWith(`${providerId}/`)) ||
+          runtime === "openclaw"
+        ) {
+          selectable.add(ref);
+          continue;
+        }
+      }
       throw new ConfigurationHarnessError(
-        modelProviderMessage(providerId, (path) =>
-          catalogIds.size === 0
-            ? `Configuration setting ${path}.models lists models, but no model is selected: set agents.defaults.model or an agents.entries model.`
-            : `Configuration setting ${path}.models may list only a primary, fallback, or explicit session model selected by the Agent.`,
-        ),
+        modelProviderMessage(providerId, (path) => {
+          if (catalogIds.size === 0) {
+            return `Configuration setting ${path}.models lists models, but no model is selected: set agents.defaults.model or an agents.entries model.`;
+          }
+          return supportsCodex
+            ? `Configuration setting ${path}.models accepts primaries and fallbacks. Alternatives omit the provider prefix. Set both models' agentRuntime.id to codex in agents.defaults.models. List exact refs in agents.defaults.modelPolicy.allow if set.`
+            : `Configuration setting ${path}.models may list only a primary, fallback, or selectable model configured for this provider.`;
+        }),
       );
     }
   }
+  return selectable;
 }
 
 /**
@@ -589,9 +649,6 @@ function resolveModelPolicy(
     return runtimes.length === 0 ? noRunnableRuntime("it") : `set it to ${runtimes.join(" or ")}`;
   };
   const defaultSelection = configuredModels(defaults?.model, defaultModelMessage);
-  const defaultCandidates = [
-    ...new Set([...defaultSelection, ...selectableCatalogModels(defaults)]),
-  ];
   const defaultModels = asRecord(defaults?.models);
   // The runtime a provider catalog row or the provider sets for `model`, read without the
   // catalog's refusals, which deployment names later.
@@ -637,7 +694,7 @@ function resolveModelPolicy(
     models: readonly string[];
     entry?: Readonly<Record<string, unknown>>;
     key?: string;
-  }> = [];
+  }> = [{ models: defaultSelection }];
   // The first candidate: every selection's primary must be this one.
   let primary = defaultSelection[0];
 
@@ -680,13 +737,7 @@ function resolveModelPolicy(
         primaryRuntimeOffer(model, [defaultModels?.[model]]),
       );
     }
-    const ownChoices = selectableCatalogModels(entry);
-    const inherited = selection === defaultSelection ? defaultCandidates : selection;
-    selections.push({
-      models: ownChoices.length ? [...new Set([...inherited, ...ownChoices])] : inherited,
-      entry,
-      key,
-    });
+    selections.push({ models: selection, entry, key });
   }
 
   if (defaults?.models !== undefined && !(draft && primary === undefined)) {
@@ -706,13 +757,12 @@ function resolveModelPolicy(
     );
   }
 
-  if (primary !== undefined) {
-    // Default session choices also apply when the roster supplies the shared primary.
-    selections.unshift({ models: defaultCandidates });
-  }
-  requireSelectedCatalogRows(
+  const choices = modelCatalogChoices(agents);
+  const selectable = requireSelectedCatalogRows(
     providerConfigurations,
     selections.map(({ models }) => models),
+    choices,
+    codexRuns,
   );
 
   if (primary === undefined) {
@@ -867,7 +917,7 @@ function resolveModelPolicy(
   // entry that shares their list adds only the models its own `models` policy names, in the
   // defaults' order.
   const position = new Map<string, number>();
-  defaultCandidates.forEach((model, index) => {
+  defaultSelection.forEach((model, index) => {
     if (!position.has(model)) {
       position.set(model, index);
     }
@@ -876,7 +926,7 @@ function resolveModelPolicy(
   for (const { models, entry, key } of selections) {
     const entryModels = asRecord(entry?.models);
     const candidates =
-      entry !== undefined && models === defaultCandidates
+      entry !== undefined && models === defaultSelection
         ? Object.keys(entryModels ?? {})
             .filter((model) => position.has(model))
             .sort((left, right) => position.get(left)! - position.get(right)!)
@@ -893,12 +943,20 @@ function resolveModelPolicy(
         model,
         entryPolicy,
         key,
-        policyRuntime(entryModels?.[primary]) !== undefined,
-        primary,
+        policyRuntime(entryModels?.[models[0]!]) !== undefined,
+        models[0]!,
       );
       if (harness !== undefined) {
         resolved.add(harness);
       }
+    }
+  }
+
+  for (const model of selectable) {
+    const { entryPolicy, entryKey } = choices.get(model)!;
+    const harness = resolveCandidate(model, entryPolicy, entryKey, false, primary);
+    if (harness !== undefined) {
+      resolved.add(harness);
     }
   }
 
@@ -928,7 +986,7 @@ export function resolveConfiguredHarnessId(
  * the document sets conflicting values, with deployment's text and in deployment's order: the
  * agents shape, each selection's form and fallback provider, an entry primary other than the
  * defaults', agents.*.models that break the selectable rule, a provider catalog row that names no
- * selected model (finding 3019), a selected model listed twice in its catalog, conflicting runtime
+ * selected or selectable model, a model listed twice in its catalog, conflicting runtime
  * policies, an unsupported runtime id, a Codex runtime on another provider than codex, and models
  * that select different runtimes (finding 3020). A draft without a model, or a model without its
  * required runtime, still saves; deployment refuses it. None of these rules reads Installation or

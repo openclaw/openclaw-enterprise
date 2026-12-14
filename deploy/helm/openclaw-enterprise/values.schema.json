@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "auth": {
+      "type": "object",
+      "properties": {
+        "scim": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "source", "anchor"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "source": { "type": "string", "pattern": "^(|[a-z][a-z0-9-]{0,62})$" },
+            "anchor": { "enum": ["sub", "oid"] }
+          }
+        }
+      }
+    }
+  }
+}

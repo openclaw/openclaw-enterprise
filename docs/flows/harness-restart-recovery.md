@@ -1,7 +1,7 @@
 ---
 created: "2026-11-17 17:20"
-updated: "2026-11-17 17:58"
-last_updated_session: "authoring-run/f7f6f818-89bc-4764-bccc-441fe67e2a3b"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/7875c392-603d-4e72-a14e-c5fff92cc05b"
 ---
 
 # Harness restart recovery flow
@@ -9,7 +9,7 @@ last_updated_session: "authoring-run/f7f6f818-89bc-4764-bccc-441fe67e2a3b"
 ## Overview
 
 A replacement Gateway uses retained OpenClaw session and boot records to continue
-eligible interrupted work within the same Agent revision. Native recovery submits
+eligible interrupted work. Native recovery submits
 a new input to the same session.
 This flow ends when the continuation can start a fresh Harness turn or recovery
 reports failure. Normal Harness execution owns the resulting model output.
@@ -19,9 +19,10 @@ reports failure. Normal Harness execution owns the resulting model output.
 - Trigger: Gateway startup after graceful shutdown or recorded process loss.
 - Source: `deploy/runtime/openclaw-source.json` selects native recovery in
   `src/gateway/session-restart-resume.ts:resumeMarkedSessions` in OpenClaw.
-- Bridge: `deploy/runtime/openclaw-restart-harness-readiness.patch` extends
-  native `enqueueSessionEventAttempt` during workspace reconnection and Codex
-  preflight while a remote turn is still active.
+- Waits: the same source retries a restart input during workspace reconnection
+  (`src/auto-reply/reply/session-event-terminal.ts`) and holds Codex preflight
+  while a remote turn is still active
+  (`extensions/codex/src/app-server/thread-policy.ts`).
 - Prerequisites: retained Gateway state, an eligible root session, current source
   authority, and a Harness that can reconnect with its existing identity.
 
@@ -50,7 +51,7 @@ graph TD
   class B,F,I gate
 ```
 
-The diagram describes the runtime source and bridge. Deployment qualification is
+The diagram describes the pinned runtime source. Deployment qualification is
 tracked in the [recovery test guide](../testing/harness-restart-recovery.md).
 
 ## Execution Trace
@@ -64,23 +65,37 @@ persisted run ownership against recorded Gateway lifetimes. Completed, cancelled
 archived, incognito, child, and externally owned work does not become a fresh root
 merely because a Gateway restarted.
 
-The recovery owner captures the exact session target, retains current source
-authority, and admits its native continuation through session-event handoff.
+Native `src/config/sessions/session-restart-resume-scope.ts:selectRestartResumeOperatorSource`
+reads the original requester from the shutdown marker or a matching pending
+shell call's delivery notice. A direct Codex chat has no such notice. If the
+Gateway dies before it saves the marker, native admission refuses recovery
+before Codex thread adoption. Otherwise, OpenClaw checks the original
+requester's permissions before it submits the continuation.
 It keeps the restart marker until acceptance or a terminal admission failure.
 
-`deploy/runtime/openclaw-restart-resume-scope.patch` clears graceful-shutdown
-markers from another revision instead of resuming them. Kubernetes sets the
-scope to the Agent revision ID. Agent redeployment creates a new revision;
-replacing Pods within one revision preserves the scope. The
-[interrupted-turn reference](../reference/agents/interrupted-turns.md) owns this
-boundary and the forced-termination limits.
+Deployment admission in `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` saves
+ordinary runtime inputs and enqueues the revision. It stores no recovery metadata.
+`apps/controller/src/worker.ts` retains desired-running-state, selected-revision,
+lease, and predecessor checks during replacement. Compute runtime selection and
+planned-replacement compatibility remain independent of native continuation.
+
+Pinned native `src/config/sessions/session-restart-resume-scope.ts` retains its
+optional scope policy. OCE supplies no scope. Native discovery compares retained
+marker or lifecycle scope with the startup scope: an older nonempty value does
+not match the unset value. This can refuse old unfinished work, cancel affected
+queued input, or withhold child-completion custody. New unscoped work uses normal
+native recovery. Session identity, authority, and explicit cancellation remain
+enforced; no OCE translator or policy patch changes these decisions.
+
+The [interrupted-turn reference](../reference/agents/interrupted-turns.md) owns the
+transition limit and Stop→Deploy behavior.
 
 ### 2. Wait for a disconnected workspace before execution
 
-`deploy/runtime/openclaw-restart-harness-readiness.patch` changes native
-`src/auto-reply/reply/session-event-handoff.ts:enqueueSessionEventAttempt`.
-A workspace error qualifies only when its cause is `UNAVAILABLE` with
-`details.code = NOT_CONNECTED` and `nodeCommandDispatched = false`.
+Native `src/auto-reply/reply/session-event-terminal.ts:prepareSessionEventReadmission`,
+called from `session-event-handoff.ts:enqueueSessionEventForHost`, decides retry.
+A workspace error qualifies only when a cause has
+`details.nodeError.code = NOT_CONNECTED` and `nodeCommandDispatched = false`.
 
 Only restart inputs qualify. Admission must not have accepted or adopted the
 input, started execution, committed a conversation result, or attempted delivery.
@@ -92,9 +107,9 @@ Cancelled staged input can be reclaimed only by the same occurrence.
 
 ### 3. Transfer to the regular turn owner
 
-`deploy/runtime/Dockerfile:268` applies the bridge and leaves native
-`acceptRestartResumeReceipt` ownership unchanged. Acceptance transfers the
-continuation to the normal reply lifecycle; the admission owner no longer retries it. Codex
+Native `src/gateway/session-restart-resume-failure.ts:acceptRestartResumeReceipt`
+transfers an accepted continuation to the normal reply lifecycle; the admission
+owner no longer retries it. Codex
 preflight can still wait as described below.
 The prompt asks the Agent to inspect saved files, processes, subagents, and
 external actions before continuing. It does not restore the previous process.
@@ -106,12 +121,11 @@ path instead. Shutdown cancellation retains the existing marker write guards.
 
 ### 4. Wait for a surviving remote Codex turn
 
-`deploy/runtime/openclaw-restart-harness-readiness.patch` also changes native
-`extensions/codex/src/app-server/thread-policy.ts:assertAdoptedCodexThreadResumeAllowed`.
-After Gateway process loss, an external Codex app-server can still execute the
-original turn. A host-authored restart input polls that same thread with a
-two-minute budget before continuing through normal adoption. An in-flight read
-retains the native RPC timeout. Each read checks current
+Native `extensions/codex/src/app-server/thread-policy.ts:assertAdoptedCodexThreadResumeAllowed`
+handles this case. After Gateway process loss, an external Codex app-server can
+still execute the original turn. A host-authored restart input polls that same
+thread every second with a two-minute budget before continuing through normal
+adoption. An in-flight read retains the native RPC timeout. Each read checks current
 authority, cancellation, thread identity, and direct-input permission.
 
 The wait does not interrupt the remote turn or change its subscription. Other
@@ -123,14 +137,14 @@ hung executor.
 ## Debugging and Verification
 
 Use the [real-runtime recovery case](../testing/harness-restart-recovery.md).
-Before this bridge, graceful Gateway Pod replacement reproduced
+Without the reconnect retry, graceful Gateway Pod replacement reproduced
 `WorkspaceAccessUnavailableError` / `node not connected`, followed by a terminal
 restart notice while the dedicated node was reconnecting.
 
-Image provenance records the bridge digest through
-`scripts/build-runtime-assets.ts:appliedPatches`. Native bridge checks exercise
-session-event readmission and restart admission. The Kubernetes case must also
-show one continuation and a final result without another user message.
+Image provenance records the source commit. The image's source checks exercise
+session-event readmission, restart admission and the Codex wait. The Kubernetes
+case must show one continuation and a final result for each eligible turn.
+After abrupt process loss, it must show the missing-requester refusal.
 
 ## Related docs
 
@@ -142,6 +156,14 @@ show one continuation and a final result without another user message.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-09 18:08: Document the requester check and the direct Codex crash refusal in the accompanying test change. (authoring-run/7875c392-603d-4e72-a14e-c5fff92cc05b - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
+
+- 2026-11-20 16:58: Point to deployment admission and its request module. (authoring-run/c0b1d670-9c9d-4163-a9e1-c480b2170bfc - 48e378422c0f6527682d305cac5ca3992a00c5ad)
+
+- 2026-11-18 22:29: Leave upstream restart-scope policy unchanged and document accepted transition refusal (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 3f273a16a)
+
+- 2026-11-18 20:10: Remove OCE recovery bookkeeping and document native startup ownership with accompanying changes (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 11cef2cb9)
 
 - 2026-11-17 17:58: Add surviving Codex turn wait and real-model qualification boundaries with accompanying uncommitted changes (authoring-run/f7f6f818-89bc-4764-bccc-441fe67e2a3b - 114d1a8e3d)
 - 2026-11-17 17:20: Document native workspace reconnect admission bridge with accompanying uncommitted changes (authoring-run/f7f6f818-89bc-4764-bccc-441fe67e2a3b - 114d1a8e3d)

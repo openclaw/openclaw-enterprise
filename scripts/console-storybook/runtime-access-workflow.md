@@ -26,3 +26,9 @@ or go Back inside the preview instead, so the Console keeps the state you are ch
    their caption stay. Select **Refresh logs** again with a valid response: the error
    clears and the new lines replace the old ones. The malformed reply is injected for
    this check; the ordinary story returns valid pages.
+   On desktop and phone, select **Follow** and wait until the output fills the pane.
+   Scroll up in the log. Check that **Following** stays on and the pause hint appears
+   without moving the line you are reading. Scroll to the bottom to resume automatic
+   reads. Scroll up again, focus the log and press **End** to resume. At 320 px, check
+   that the full hint is readable. Repeat with a signed-in Console to verify actual
+   reads. Storybook responses are simulated.

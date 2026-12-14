@@ -13,7 +13,6 @@ type Scoped = { workspace_scope?: WorkspaceScope };
 type Named = { name?: string | undefined };
 type ScopedSandbox = Scoped & { sandbox?: string | undefined };
 type ScopedService = ScopedSandbox & Named;
-type ScopedProvider = Scoped & { provider?: string | undefined; credential_key?: string };
 type WireTime = { seconds?: string; nanos?: number };
 type Metadata = Named & {
   id?: string;
@@ -32,7 +31,13 @@ type NetworkEndpoint = {
   enforcement?: string;
   access?: string;
   allowed_ips?: string[];
-  rules?: { allow?: { method?: string; path?: string } }[];
+  rules?: {
+    allow?: {
+      method?: string;
+      path?: string;
+      query?: Record<string, { glob?: string; any?: string[] }>;
+    };
+  }[];
   websocket_credential_rewrite?: boolean;
   credential_binding?: { provider?: string | undefined };
 };
@@ -48,6 +53,7 @@ type SandboxPolicy = {
   network_policies?: Record<string, NetworkPolicy>;
 };
 type SandboxSpec = {
+  template?: { image?: string; resources?: unknown; driver_config?: unknown };
   policy?: SandboxPolicy;
   providers?: string[];
   restart_policy?: string;
@@ -82,26 +88,10 @@ type ProviderProfile = {
     required?: boolean;
     auth_style?: string;
     header_name?: string;
-    refresh?: {
-      strategy?: string;
-      token_url?: string;
-      material?: { name?: string | undefined; required?: boolean; secret?: boolean }[];
-    };
   }[];
   files?: { path?: string; content?: string; env_var?: string }[];
   endpoints?: NetworkEndpoint[];
   binaries?: { path?: string }[];
-};
-type RefreshStatus = {
-  provider?: string | undefined;
-  credential_key?: string;
-  strategy?: string;
-  status?: string;
-  expiration_time?: WireTime;
-  next_refresh_time?: WireTime;
-  last_refresh_time?: WireTime;
-  recovery_action?: string;
-  failure_code?: string;
 };
 export type WireSandboxLogLine = {
   sandbox_id?: string;
@@ -204,6 +194,7 @@ type WireMethods = {
     Scoped & { profiles?: { profile?: ProviderProfile; source?: string }[]; request_id?: string },
     { imported?: boolean; profiles?: ProviderProfile[] },
   ];
+  GetProviderProfile: [Scoped & { id?: string }, { profile?: ProviderProfile }];
   ListProviderProfiles: [
     Scoped & { page_token?: string },
     { profiles?: ProviderProfile[]; next_page_token?: string },
@@ -219,16 +210,6 @@ type WireMethods = {
       request_id?: string;
     },
     { detached?: boolean; receipt?: ProviderReceipt },
-  ];
-  GetProviderRefreshStatus: [ScopedProvider, { credentials?: RefreshStatus[] }];
-  ConfigureProviderRefresh: [
-    ScopedProvider & { strategy?: string; material?: Labels; request_id?: string },
-    { status?: RefreshStatus },
-  ];
-  RotateProviderCredential: [ScopedProvider & { request_id?: string }, { status?: RefreshStatus }];
-  DeleteProviderRefresh: [
-    ScopedProvider & { allow_missing?: boolean; request_id?: string },
-    DeletionReply,
   ];
   GetSandboxLogs: [
     ScopedSandbox & { lines?: number; since_time?: WireTime },

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
-import { cookieHeaderFromSetCookie } from "../helpers/auth-session.mjs";
+import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import {
   authRowCounts,
   currentSession,
@@ -269,18 +269,20 @@ export async function runGoogleGuardedProfileCases(
     assert.equal(replay.statusCode, 401, "the receipt is one-use");
 
     const principalId = await accountPrincipalId(pool, member.id);
-    const audits = (await state.transact((unit) => unit.audit.list()))
-      .filter(
-        ({ action, outcome, details }) =>
-          outcome !== "denied" &&
-          details?.userId === member.id &&
-          /^authentication\.(login|method\.attach)$/.test(action),
-      )
-      .map(({ action, actorId }) => [action, actorId]);
-    assert.deepEqual(audits, [
-      ["authentication.method.attach", await accountPrincipalId(pool, admin.id)],
-      ["authentication.login", principalId],
-    ]);
+    const matchingAudits = (await state.transact((unit) => unit.audit.list())).filter(
+      ({ action, outcome, details }) =>
+        outcome !== "denied" &&
+        details?.userId === member.id &&
+        /^authentication\.(login|method\.attach)$/.test(action),
+    );
+    assert.deepEqual(
+      matchingAudits.map(({ action, actorId }) => [action, actorId]),
+      [
+        ["authentication.method.attach", await accountPrincipalId(pool, admin.id)],
+        ["authentication.login", principalId],
+      ],
+    );
+    assert.equal(matchingAudits[0]?.details?.providerId, googleProviderId);
     // No Google token, code or email reaches storage or audit.
     const methods = await pool.query<Record<string, unknown>>(
       `SELECT access_token,refresh_token,id_token,access_token_expires_at,

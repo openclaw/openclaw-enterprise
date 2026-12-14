@@ -1,5 +1,9 @@
 import { sha256Hex } from "@openclaw-enterprise/utils";
 
+export function endsInAddressLabel(hostname: string): boolean {
+  return /(^|\.)(?:0x[0-9a-f]*|[0-9]+)$/.test(hostname);
+}
+
 export function gatewayRoutingHostname(routing: {
   readonly hostname?: string;
   readonly gatewayName: string;

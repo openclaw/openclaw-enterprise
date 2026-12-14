@@ -20,6 +20,9 @@ export async function composeRepositoryAccess(
     GitHubNativeRepositorySender,
     nativeSender,
   );
+  if (!definition.configuration.registryPath) {
+    throw new Error("A native repository sender requires a configured registry.");
+  }
   const registry = await loadGitHubRepositoryRegistry(
     definition.configuration.registryPath,
     definition.id,

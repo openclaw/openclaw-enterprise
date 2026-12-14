@@ -11,9 +11,10 @@ import { withoutShellStartup } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const execute = promisify(execFile);
+const secretLimitBytes = 1024 * 1024;
 
 export function registerUpgradePreflightDraftBudgetTest(repository: string): void {
-  test("the drafts budget is the Secret limit less the candidate Installation", async (t) => {
+  test("the startup preflight Secret preserves API draft admission and fits direct-egress guard targets when possible", async (t) => {
     const directory = await temporaryDirectory(t, "occ-upgrade-drafts-");
     const drafts = join(directory, "agent-drafts.jsonl");
 
@@ -26,7 +27,9 @@ export function registerUpgradePreflightDraftBudgetTest(repository: string): voi
         agentId: "agt_test",
         name: "Mail triage",
         configurationId: "cfg_agt_test",
+        executionMode: "dedicated",
         values: {
+          channels: { slack: { enabled: true } },
           plugins: {
             entries: {
               knowledge: { config: { note: randomBytes(700 * 1024).toString("base64") } },
@@ -38,7 +41,7 @@ export function registerUpgradePreflightDraftBudgetTest(repository: string): voi
     const gather = async (installationBytes: number) => {
       const installation = join(directory, `installation-${installationBytes}.yaml`);
       await writeFile(installation, "x".repeat(installationBytes));
-      await execute(
+      return execute(
         process.execPath,
         [
           "scripts/upgrade-startup-preflight.ts",
@@ -46,22 +49,82 @@ export function registerUpgradePreflightDraftBudgetTest(repository: string): voi
           drafts,
           installation,
           join(directory, `drafts-${installationBytes}.json.gz`),
+          join(directory, `targets-${installationBytes}.json.gz`),
         ],
         { cwd: repository, env: withoutShellStartup(process.env) },
       );
     };
 
-    await gather(1024);
-    assert.ok((await stat(join(directory, "drafts-1024.json.gz"))).size > 640 * 1024);
-    await assert.rejects(gather(400 * 1024), (error: unknown) => {
-      assert.ok(error instanceof Error && "code" in error && error.code === 3);
-      assert.ok("stderr" in error && typeof error.stderr === "string");
-      assert.match(
-        error.stderr,
-        /1 Agent drafts take \d+ bytes gzipped; with the 409600-byte candidate Installation that is over the 1048576-byte Secret limit\./,
-      );
-      return true;
-    });
-    assert.equal(existsSync(join(directory, "drafts-409600.json.gz")), false);
+    const bothFit = await gather(1024);
+    assert.equal(bothFit.stderr, "");
+    const apiBytes = (await stat(join(directory, "drafts-1024.json.gz"))).size;
+    assert.ok(apiBytes > 640 * 1024);
+    assert.ok((await stat(join(directory, "targets-1024.json.gz"))).size < 1024);
+
+    // At the exact limit the API draft still fits. The direct-egress guard targets are the only omission.
+    const fitsDraftOnly = secretLimitBytes - apiBytes;
+    const draftOnly = await gather(fitsDraftOnly);
+    assert.equal((await stat(join(directory, `drafts-${fitsDraftOnly}.json.gz`))).size, apiBytes);
+    assert.equal(existsSync(join(directory, `targets-${fitsDraftOnly}.json.gz`)), false);
+    assert.match(
+      draftOnly.stderr,
+      /channel direct-egress guard forecast was skipped because its targets do not fit in the startup preflight Secret beside the candidate Installation and the recorded Agents' drafts\./,
+    );
+
+    const compact = await gather(400 * 1024);
+    assert.match(compact.stderr, /Configuration values do not fit/);
+    assert.ok((await stat(join(directory, "drafts-409600.json.gz"))).size < 1024);
+    assert.ok((await stat(join(directory, "targets-409600.json.gz"))).size < 1024);
+
+    // Never skip the delivery check when even its smaller input does not fit.
+    const installationBytes = secretLimitBytes - 1;
+    await assert.rejects(gather(installationBytes), /Agent deployment inputs do not fit/);
+    assert.equal(existsSync(join(directory, `drafts-${installationBytes}.json.gz`)), false);
+    assert.equal(existsSync(join(directory, `targets-${installationBytes}.json.gz`)), false);
+  });
+
+  test("drafts without eligible channels use no channel input space", async (t) => {
+    const directory = await temporaryDirectory(t, "occ-upgrade-drafts-");
+    const drafts = join(directory, "agent-drafts.jsonl");
+    const installation = join(directory, "installation.yaml");
+    const draftOutput = join(directory, "drafts.json.gz");
+    const channelOutput = join(directory, "targets.json.gz");
+    await writeFile(installation, "{}");
+    const ineligible = [
+      { executionMode: "dedicated", channels: {} },
+      { executionMode: "dedicated", channels: { slack: { enabled: false }, defaults: {} } },
+      { executionMode: "embedded", channels: { slack: { enabled: true } } },
+    ];
+    await writeFile(
+      drafts,
+      ineligible
+        .map(({ executionMode, channels }, index) =>
+          JSON.stringify({
+            namespaceId: "ns_test",
+            agentId: `agt_${index}`,
+            name: `Agent ${index}`,
+            configurationId: `cfg_${index}`,
+            executionMode,
+            values: { channels },
+          }),
+        )
+        .join("\n") + "\n",
+    );
+
+    const { stderr } = await execute(
+      process.execPath,
+      [
+        "scripts/upgrade-startup-preflight.ts",
+        "drafts",
+        drafts,
+        installation,
+        draftOutput,
+        channelOutput,
+      ],
+      { cwd: repository, env: withoutShellStartup(process.env) },
+    );
+    assert.equal(stderr, "");
+    assert.ok(existsSync(draftOutput));
+    assert.equal(existsSync(channelOutput), false);
   });
 }

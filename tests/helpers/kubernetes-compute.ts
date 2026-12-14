@@ -1,3 +1,4 @@
+import { channelEgressOptions, slackChannelDrivers } from "./channel-egress.ts";
 import assert from "node:assert/strict";
 import {
   KubernetesComputeDriver,
@@ -9,6 +10,7 @@ import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/no
 type DriverSelection = NonNullable<ConstructorParameters<typeof KubernetesComputeDriver>[1]>;
 
 interface TestKubernetesComputeDriverOptions {
+  channelDrivers?: DriverSelection["channelDrivers"];
   repositoryCredentials?: boolean | undefined;
   gatewayRuntime?: boolean | undefined;
   channelRuntime?: boolean | undefined;
@@ -20,9 +22,8 @@ interface TestKubernetesComputeDriverOptions {
   servicePrincipalCredentials?:
     KubernetesComputeDriverOptions["servicePrincipalCredentials"] | undefined;
   readonly sandboxDriver?: DriverSelection["sandboxDriver"];
+  readonly credentialDeliveryRegistration?: DriverSelection["credentialDeliveryRegistration"];
   scratchVolumes?: NonNullable<KubernetesComputeDriverOptions["runtime"]>["scratchVolumes"];
-  readonly credentialGatewayDriver?: DriverSelection["credentialGatewayDriver"];
-  readonly protectedDriver?: DriverSelection["protectedDriver"];
 }
 
 interface ConformanceKubernetesOptionsInput {
@@ -44,8 +45,9 @@ export function createTestKubernetesComputeDriver(
   {
     repositoryCredentials = false,
     gatewayRuntime = false,
-    // An Installation with runtime.channels: isolated channel credentials and a reviewed proxy.
+    // An Installation with runtime.channelEgress: isolated channel credentials and a reviewed proxy.
     channelRuntime = false,
+    channelDrivers = slackChannelDrivers,
     // false: runtime storage without gateway routing or node enrollment, which dedicated Agents
     // cannot use (provisioning and deployment admission refuse them).
     routed = true,
@@ -58,9 +60,8 @@ export function createTestKubernetesComputeDriver(
     modelProvider,
     servicePrincipalCredentials = { mode: "disabled" },
     sandboxDriver,
+    credentialDeliveryRegistration,
     scratchVolumes,
-    credentialGatewayDriver,
-    protectedDriver,
   }: TestKubernetesComputeDriverOptions = {},
 ): KubernetesComputeDriver {
   const resources = {
@@ -119,16 +120,16 @@ export function createTestKubernetesComputeDriver(
               ...(modelProvider === undefined ? {} : { modelProvider }),
               gatewayStorageClassName: "local-path",
               ...(placed ? { gatewayNodeSelector: { "oce-role": "control" } } : {}),
-              ...(channelRuntime ? { channels: { proxyUrl: "http://10.42.0.15:3128" } } : {}),
+              ...(channelRuntime ? { channelEgress: channelEgressOptions } : {}),
             },
           }
         : {}),
     },
     {
       id,
+      channelDrivers,
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
-      ...(credentialGatewayDriver === undefined ? {} : { credentialGatewayDriver }),
-      ...(protectedDriver === undefined ? {} : { protectedDriver }),
+      ...(credentialDeliveryRegistration && { credentialDeliveryRegistration }),
       ...(placed ? { nodeEnrollment: unexpectedNodeEnrollment() } : {}),
     },
   );

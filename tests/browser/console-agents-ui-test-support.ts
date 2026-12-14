@@ -1,66 +1,44 @@
 import assert from "node:assert/strict";
 import type { Locator, Page } from "playwright";
-import { Check } from "typebox/value";
-import { AgentResponse, SecretResponse } from "../../packages/contracts/src/api/resources.ts";
+import { AgentResponse } from "../../packages/contracts/src/api/resources.ts";
 import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { settledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 
-export async function openCreateSecretDialog(
-  scope: Page | Locator,
-  label: string,
-  options: { query?: string } = {},
-) {
-  const field = scope.getByLabel(label, { exact: true });
-  await field.fill(options.query ?? "Create a new Secret");
-  await scope.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-}
-
-export async function createModelCredentialSecret(page: Page, secretValue: string) {
-  // Preset quick-start reads the installed template before rendering its credential fields.
+// A Source is saved separately from its binding to the new Agent. Wait for the dialog to
+// close so callers can continue editing the draft with its confirmed selection.
+export async function enterModelCredential(page: Page, value: string) {
   await page.locator("#create-agent-form").waitFor();
-  const picker = page.locator("#provider-credential-secret");
-  if ((await picker.count()) === 0 || !(await picker.isVisible())) {
-    const legacyCredential = page.getByLabel("API key", { exact: true });
-    await legacyCredential.fill(secretValue);
-    await legacyCredential.press("Tab");
-    return null;
+  await openCreateTab(page, "basics");
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption("new");
+  const dialog = page.getByRole("dialog", { name: "Create Credential Source" });
+  const name = dialog.getByLabel("Source name", { exact: true });
+  if (!(await name.inputValue())) {
+    await name.fill("Test model credential");
   }
-  const created = page.waitForResponse((response) => {
-    if (response.request().method() !== "POST" || !response.url().includes("/secrets")) {
-      return false;
-    }
-    const body: unknown = response.request().postDataJSON();
-    return (
-      typeof body === "object" && body !== null && "value" in body && body.value === secretValue
-    );
-  });
-  await picker.fill("Create a new Secret");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create model credential Secret" });
-  await dialog.getByLabel("Value", { exact: true }).fill(secretValue);
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
+  await dialog.locator("#credential-source-value").fill(value);
+  await dialog.getByRole("button", { name: "Create Source", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
-  const response = await created;
-  assert.equal(response.status(), 201, "Create Secret: unexpected HTTP status");
-  const body: unknown = await response.json();
-  if (!Check(SecretResponse, body)) {
-    throw new Error("Create Secret: invalid response envelope");
-  }
-  return body.data;
+  const sourceId = await picker.inputValue();
+  assert.match(sourceId, /^cs_/);
+  return sourceId;
 }
 
 export async function enterManualModel(page: Page, apiKey: string, modelId = "gpt-4.1") {
-  const secret = await createModelCredentialSecret(page, apiKey);
+  await enterModelCredential(page, apiKey);
+  await enterModelId(page, modelId);
+}
+
+export async function enterModelId(page: Page, modelId: string) {
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   }
   await model.fill(modelId);
   await model.press("Tab");
-  return secret;
 }
 
 // Selects Create Agent and returns the API's answer to the form's POST to `path` in the
@@ -100,10 +78,28 @@ export async function createAgentThroughForm(
   ).data;
 }
 
+// Create Agent keeps each section in a tab. Selects one, unless it already shows.
+export type CreateAgentTab =
+  "basics" | "configuration" | "plugins" | "channels" | "repositories" | "workspace";
+
+export async function openCreateTab(page: Page, id: CreateAgentTab) {
+  const tab = page.locator(`#create-tab-${id}`);
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.click();
+  }
+}
+
+// Fills a new Create Agent form from the installed default Preset in one action, as a reader does.
+export async function useDefaultPreset(page: Page) {
+  await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+}
+
+// Shows the Configuration JSON on Create Agent, which keeps it on the Configuration tab. An
+// Agent page's editor needs no such step.
 export async function openAdvancedSettings(page: Page) {
-  const summary = page.locator(".launch-advanced:not([open]) > summary");
-  if (await summary.count()) {
-    await summary.click();
+  if (await page.locator("#create-tab-configuration").count()) {
+    await openCreateTab(page, "configuration");
   }
 }
 
@@ -129,7 +125,7 @@ export async function expectCreateAccess(
       tone,
       label: "Your access",
       body: [body],
-      next: "create-agent-form",
+      next: "create-agent-tabs",
     },
   );
   assert.equal(await page.getByText(body, { exact: true }).count(), 1);

@@ -8,9 +8,9 @@ import {
   type ControllerWorkState,
   type DeploymentStatusResult,
 } from "../../packages/occ/src/index.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
@@ -59,6 +59,7 @@ type ReplacementFixture = Pick<
   | "currentAgent"
   | "namespace"
   | "observerPool"
+  | "waitForAudit"
   | "PostgresWorkQueue"
   | "productionHarness"
   | "revision"
@@ -292,7 +293,7 @@ revisionTest(
     });
     const third = await fixture.controller.deployAgent(
       fixture.actor.id,
-      { namespaceId: fixture.namespace.id, agentId: owner.id },
+      { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
       resolveApprovedHarness,
     );
     const adopted = await fixture.state.read((view) =>
@@ -826,6 +827,7 @@ test(
       assert.equal(driver.count(replacement), 1, "the refused candidate was stopped");
       assert.deepEqual([...driver.running], []);
       assert.equal(driver.preparations(replacement), 2, "no wait prepared the candidate again");
+      await fixture.waitForAudit();
       const evidence = await fixture.observerPool.query<{
         code: string | null;
         refusal: string | null;
@@ -1107,6 +1109,7 @@ for (const [shape, options] of Object.entries(olderShapes)) {
       assert.deepEqual([...driver.harnesses], []);
       const active = await activeRevisionId(fixture, owner);
       assert.equal(active, null);
+      await fixture.waitForAudit();
       const superseded = await fixture.observerPool.query<{ successor: string | null }>(
         `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
          WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
@@ -1608,5 +1611,80 @@ revisionTest(
     assert.deepEqual(driver.removedBy, [older.id]);
     assert.deepEqual([...driver.harnesses], [newer.id]);
     assert.equal(await activeRevisionId(fixture, owner), newer.id);
+  },
+);
+
+revisionTest(
+  "a stop during preparation prevents activation before a later deployment",
+  async (fixture) => {
+    const owner = await fixture.agent("restart-preparation-race", { executionMode: "dedicated" });
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const preparing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const activated: string[] = [];
+    const driver = countingExclusiveCompute(fixture, {
+      onPrepare: async (revision) => {
+        if (revision.revision === 1) {
+          entered();
+          await blocked;
+        }
+      },
+    });
+    const compute: ComputeDriver = {
+      ...driver.compute,
+      id: "restart-preparation-race",
+      async activateRevision(revision, context) {
+        activated.push(revision.id);
+        await driver.compute.activateRevision?.(revision, context);
+      },
+    };
+    fixture.controller.registerDriver(compute);
+    fixture.controller.selectDriver("compute", compute.id);
+    const configuration = await fixture.controller.createConfiguration(fixture.actor.id, {
+      namespaceId: fixture.namespace.id,
+      kind: "agent",
+      values: createHarnessConfiguration("codex", "gpt-4.1"),
+    });
+    await fixture.controller.updateAgent(fixture.actor.id, {
+      namespaceId: fixture.namespace.id,
+      agentId: owner.id,
+      configurationId: configuration.id,
+      gatewayManagedMode: false,
+    });
+    const deploy = () =>
+      fixture.controller.deployAgent(
+        fixture.actor.id,
+        { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
+        resolveApprovedHarness,
+      );
+    const first = await deploy();
+    await fixture.start(compute);
+    try {
+      await preparing;
+      // Stop while Compute is preparing. Desired stopped state must prevent activation.
+      // A later deployment starts a new workload; Stop no longer fences that startup.
+      await fixture.controller.stopAgent(fixture.actor.id, fixture.namespace.id, owner.id);
+      release();
+      await fixture.work(
+        { id: first.id, idempotencyKey: `agent_revision:${first.id}:reconcile` },
+        "succeeded",
+      );
+      assert.equal(activated.includes(first.id), false);
+      assert.equal((await fixture.currentAgent(owner))?.desiredRuntimeState, "stopped");
+      const successor = await deploy();
+      await fixture.work(
+        { id: successor.id, idempotencyKey: `agent_revision:${successor.id}:reconcile` },
+        "succeeded",
+      );
+      assert.equal(activated.includes(first.id), false);
+      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, successor.id);
+    } finally {
+      release();
+    }
   },
 );

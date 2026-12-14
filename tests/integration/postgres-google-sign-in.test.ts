@@ -120,7 +120,7 @@ test(
     let adminHeaders = await authOperation("sign in administrator", () =>
       signedInHeaders(app, origin, admin, address()),
     );
-    const denials = (reason: string) => loginDenialCount(state, reason, undefined);
+    const denials = (reason: string) => loginDenialCount(state, reason, "google");
     const attach = async (userId: string, provider: string, subject: string): Promise<void> => {
       await authOperation("attach provider", () =>
         assertProviderAttached(activeApp(), adminHeaders, userId, provider, subject),
