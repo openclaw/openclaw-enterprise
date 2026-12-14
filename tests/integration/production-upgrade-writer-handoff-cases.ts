@@ -150,6 +150,7 @@ export function registerWriterHandoffCases({
       for (const [scenario, refusal] of [
         ["initial-zero", /worker Deployment .* is at zero replicas without a confirmed stop/u],
         ["release-changed", /the Helm release changed before stopping Agents/u],
+        ["helm-unavailable", /Could not read Helm status before stopping OCC writers/u],
         ["worker-zero", /worker Deployment .* is at zero replicas without a confirmed stop/u],
         ["worker-uid", /OCC worker Deployment identity or replicas changed during Agent Stop/u],
         [
@@ -278,8 +279,16 @@ exec "$real_python" "$@"
                 ),
                 [],
               );
-              assert.equal(result.code, 1);
+              assert.equal(result.code, scenario === "helm-unavailable" ? 9 : 1);
               assert.match(result.stderr, refusal);
+              if (scenario === "helm-unavailable") {
+                assert.match(result.stderr, /No additional OCC writer was stopped/u);
+                assert.match(
+                  result.stderr,
+                  /Agent Stop was confirmed\. Preserve the original Stop journal/u,
+                );
+                assert.doesNotMatch(result.stderr, /the Helm release changed/u);
+              }
               const held = await f.state();
               assert.equal(held.version, releaseChanged ? 2 : 1);
               assert.equal(held.helmSubmissions ?? 0, 0);

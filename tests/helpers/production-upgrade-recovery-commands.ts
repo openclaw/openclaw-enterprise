@@ -287,6 +287,9 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       }
     } else if (tool === "helm") {
       if (args[0] === "status") {
+        if (state.channelStopCase === "helm-unavailable" && state.channelAgentStopped) {
+          return fail(9, "Helm status unavailable");
+        }
         out(
           args.includes("json")
             ? {
