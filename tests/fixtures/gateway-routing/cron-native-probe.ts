@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { dirname } from "node:path";
 
 import { createConsoleAppFixture } from "../../helpers/console-app.mjs";
 import { createReadyComputeDriver } from "../../helpers/development.ts";
@@ -7,12 +8,15 @@ import { createHarnessConfiguration } from "../../helpers/harness-configuration.
 import { grantRole } from "../../helpers/iam-grants.ts";
 import { issueServiceKeyForNativeAgent } from "../../integration/native-admin-access-fixture.ts";
 
+import { startCronReplyRelay } from "./cron-reply-relay.ts";
+
 const endpoint = process.env.OCC_WORKSPACE_PROOF_ENDPOINT;
 const keyPath = process.env.OCC_WORKSPACE_PROOF_KEY_PATH;
 assert.ok(endpoint && keyPath, "Native Gateway endpoint and private key path are required.");
 const apiKey = await readFile(keyPath, "utf8");
 const cleanups: Array<() => unknown | Promise<unknown>> = [];
 const scope = { after: (cleanup: () => unknown | Promise<unknown>) => cleanups.push(cleanup) };
+let route = endpoint;
 let endpointRequests = 0;
 let keyRequests = 0;
 const compute = createReadyComputeDriver("native-cron-api-probe", {
@@ -20,7 +24,7 @@ const compute = createReadyComputeDriver("native-cron-api-probe", {
   validateHarnessAuth() {},
   getGatewayEndpoint() {
     endpointRequests++;
-    return endpoint;
+    return route;
   },
 });
 function record(value: unknown): Record<string, unknown> {
@@ -182,6 +186,32 @@ try {
     );
     assert.equal(successes.length, 1, `Expected one attributable ${action} success audit.`);
   }
+
+  // Lose a real success reply. OCC must leave the operator with one job to
+  // reconcile and must never claim that the write failed or retry the create.
+  const relay = await startCronReplyRelay(scope, endpoint, dirname(keyPath), () => undefined);
+  const before = f.auditSink.events.length;
+  const name = "Disabled job with an unanswered create";
+  route = relay.endpoint;
+  const lost = await call("POST", base, { ...input, name });
+  route = endpoint;
+  assert.equal(lost.status, 503, JSON.stringify(lost.body));
+  assert.equal(record(lost.body.error).code, "UNKNOWN_OUTCOME");
+  assert.deepEqual(relay.mutations, ["cron.add"]);
+  const jobs = record((await call("GET", base)).data).jobs;
+  assert.ok(Array.isArray(jobs));
+  assert.equal(jobs.map(record).filter((item) => item.name === name).length, 1);
+  const audits = f.auditSink.events
+    .slice(before)
+    .filter(
+      (event) =>
+        event.action === "openclaw.agents.automations.create" &&
+        event.actorId === operator.principal.id,
+    );
+  assert.deepEqual(
+    audits.map(({ outcome, reasonCode }) => [outcome, reasonCode]),
+    [["failure", "UNKNOWN_OUTCOME"]],
+  );
 } finally {
   for (const cleanup of cleanups.reverse()) {
     await cleanup();

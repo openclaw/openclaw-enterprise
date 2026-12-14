@@ -8,7 +8,8 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { match } from "ts-pattern";
 import type { Static } from "typebox";
 
-import { type AutomationCommand, requestAgentAutomation } from "../gateway/automations-client.ts";
+import { requestAgentAutomation } from "../gateway/automations-client.ts";
+import { type AutomationCommand, isAutomationMutation } from "../gateway/contracts.ts";
 import { dependencyUnavailable, failure } from "./errors.ts";
 
 function page(request: FastifyRequest) {
@@ -111,7 +112,7 @@ export async function relayAgentAutomation(input: {
       .with("unavailable", () => dependencyUnavailable())
       .exhaustive();
   }
-  if (result.mutation) {
+  if (isAutomationMutation(command)) {
     try {
       await input.auditMutation();
     } catch {

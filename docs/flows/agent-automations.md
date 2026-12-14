@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
 updated: "2026-12-14"
-last_updated_session: "authoring-run/73e873f3-3588-4473-b46e-cfa083461f37"
+last_updated_session: "authoring-run/5b72de32-cefe-4ca9-ac55-277d07fd8df3"
 ---
 
 # Agent automation request flow
@@ -66,7 +66,7 @@ check `operate` and select the running revision. Mutation requests also pass
 Origin and CSRF checks. OCC asks the selected Compute Driver for the private
 Gateway route and loads the shared Gateway key.
 
-### 3. The Gateway client sends one cron request
+### 3. The Gateway client calls native cron
 
 `apps/controller/src/gateway/automations-client.ts:requestAgentAutomation`
 `apps/controller/src/gateway/private-client.ts:withPrivateGatewayClient`
@@ -74,18 +74,22 @@ Gateway route and loads the shared Gateway key.
 The client opens a fresh connection for each operation. It checks that the
 Gateway grants the operator role and `operator.admin` scope, identifies a sole
 Agent without requiring a selection, and supports the requested cron method.
-The client sends the request once and checks the reply. Native cron owns
-job IDs, schedule normalization, execution, and run history.
+OCC makes one client call per operation. The Gateway SDK can retry an
+explicit startup refusal. Native cron owns job IDs, schedule normalization,
+execution, and run history.
 
 ### 4. OCC reports the outcome
 
 `apps/controller/src/http/agent-automations.ts:relayAgentAutomation`
 
-OCC audits confirmed changes and returns the result. If a write may have
-reached the Gateway and OCC cannot confirm the result, OCC returns
-`UNKNOWN_OUTCOME`. The same response applies if OCC cannot record a successful
-change in the audit log. In both cases OCC tries to record a failure audit
-and never retries the write.
+OCC decides which commands change a job and submits an audit event for
+each confirmed change. [Audit delivery](audit-ledger.md#1-the-api-attempts-observations-without-admitting-work-through-the-ledger)
+runs in the background. A later delivery failure leaves the HTTP response
+unchanged.
+
+If OCC cannot confirm a dispatched write or the audit callback rejects
+before it returns, OCC attempts to submit a failure event and returns
+`UNKNOWN_OUTCOME`. OCC does not replay the uncertain write.
 
 The Console keeps submit disabled in that dialog and warns the operator
 not to repeat the request while the outcome is unclear.
@@ -112,6 +116,7 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-14 12:01: Clarify startup retries, uncertain writes and background audit delivery. (authoring-run/5b72de32-cefe-4ca9-ac55-277d07fd8df3 - 905fe19052d3268e9cae36933910e213d2132c98)
 - 2026-12-14 11:33: Trace the private Gateway client and how OCC handles an unanswered write. (authoring-run/73e873f3-3588-4473-b46e-cfa083461f37 - 6fedb2914018eb286804de1d4ba5c7ce8543568e)
 - 2026-12-09 18:51: Release navigation after a confirmed save and clarify schedule and run-history guidance. (authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c - 532a2f855f65f5c22578acf147361cb04e54b78b)
 - 2026-12-09 03:17: Refresh Automations on runtime changes and validate schedule times and intervals. (authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103 - 88ed1f31cbb58d2b3e31e4e17ceaf6e9170e5ea1)

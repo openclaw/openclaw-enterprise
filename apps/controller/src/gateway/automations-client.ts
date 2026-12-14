@@ -3,29 +3,14 @@ import {
   GatewayClientRequestError,
   GatewayClientRequestTimeoutError,
 } from "@openclaw/gateway-client";
-import type {
-  CreateAgentAutomationBody,
-  UpdateAgentAutomationBody,
-} from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { match } from "ts-pattern";
-import type { Static } from "typebox";
 
+import { type AutomationCommand, isAutomationMutation } from "./contracts.ts";
 import { privateGatewayUrl, withPrivateGatewayClient } from "./private-client.ts";
 
-type Page = { offset: number; limit: number };
-type Create = { kind: "create"; body: Static<typeof CreateAgentAutomationBody> };
-type List = { kind: "list"; page: Page };
-type Get = { kind: "get"; id: string };
-type Update = { kind: "update"; id: string; body: Static<typeof UpdateAgentAutomationBody> };
-type Delete = { kind: "delete"; id: string; expectedConfigRevision: string };
-type Runs = { kind: "runs"; id: string; page: Page };
-
-export type AutomationCommand = Create | List | Get | Update | Delete | Runs;
-
 type AutomationFailure = "changed" | "missing" | "invalid" | "unknownOutcome" | "unavailable";
-type AutomationResult =
-  { data: Record<string, unknown>; mutation: boolean } | { failure: AutomationFailure };
+type AutomationResult = { data: Record<string, unknown> } | { failure: AutomationFailure };
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -33,7 +18,6 @@ function cronRequest(command: AutomationCommand, agentId: string) {
   return match(command)
     .with({ kind: "create" }, ({ body }) => ({
       method: "cron.add",
-      mutation: true,
       params: {
         agentId,
         name: body.name,
@@ -47,17 +31,14 @@ function cronRequest(command: AutomationCommand, agentId: string) {
     }))
     .with({ kind: "list" }, ({ page }) => ({
       method: "cron.list",
-      mutation: false,
       params: { includeDisabled: true, includeDeliveryPreviews: false, ...page },
     }))
     .with({ kind: "get" }, ({ id }) => ({
       method: "cron.get",
-      mutation: false,
       params: { id },
     }))
     .with({ kind: "update" }, ({ id, body }) => ({
       method: "cron.update",
-      mutation: true,
       params: {
         id,
         patch: {
@@ -73,12 +54,10 @@ function cronRequest(command: AutomationCommand, agentId: string) {
     }))
     .with({ kind: "delete" }, ({ id, expectedConfigRevision }) => ({
       method: "cron.remove",
-      mutation: true,
       params: { id, expectedConfigRevision },
     }))
     .with({ kind: "runs" }, ({ id, page }) => ({
       method: "cron.runs",
-      mutation: false,
       params: { id, ...page },
     }))
     .exhaustive();
@@ -86,9 +65,11 @@ function cronRequest(command: AutomationCommand, agentId: string) {
 
 async function sendCronRequest(
   client: GatewayClient,
-  { method, params, mutation }: ReturnType<typeof cronRequest>,
+  command: AutomationCommand,
+  { method, params }: ReturnType<typeof cronRequest>,
   signal: AbortSignal,
 ): Promise<AutomationResult> {
+  const mutation = isAutomationMutation(command);
   let sent = false;
   try {
     const data = asRecord(
@@ -104,7 +85,7 @@ async function sendCronRequest(
       return { failure: mutation ? "unknownOutcome" : "unavailable" };
     }
     if (
-      method === "cron.add" &&
+      command.kind === "create" &&
       (typeof data.id !== "string" ||
         !data.id ||
         typeof data.configRevision !== "string" ||
@@ -112,10 +93,10 @@ async function sendCronRequest(
     ) {
       return { failure: "unknownOutcome" };
     }
-    if (method === "cron.remove" && data.removed !== true) {
+    if (command.kind === "delete" && data.removed !== true) {
       return { failure: "unknownOutcome" };
     }
-    return { data, mutation };
+    return { data };
   } catch (error) {
     if (error instanceof GatewayClientRequestError) {
       const code = asRecord(error.details)?.code;
@@ -168,7 +149,7 @@ export async function requestAgentAutomation(
         if (!hello.features.methods.includes(request.method)) {
           return { failure: "unavailable" };
         }
-        return sendCronRequest(client, request, signal);
+        return sendCronRequest(client, command, request, signal);
       },
     );
   } catch {
