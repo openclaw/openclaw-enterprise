@@ -139,6 +139,56 @@ It does not establish CI test coverage or staging installation readiness.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
 
+### Register a test under a scenario
+
+Choose the caller's expected result in the [scenario catalog](../../scripts/ci/qa-scenarios.json).
+Use `agent/chat` for chat on any supported installation. Use
+`drivers/sandbox/openshell/git-access` for Git policy in OpenShell.
+Keep presets, installations and selectors separate from the scenario path.
+Add a path only for a new result. Use lowercase words and digits, hyphens
+within segments and slashes between segments. A topic cannot also be a scenario.
+
+In the [owning lane](../../scripts/ci/test-suites.json), add the test title
+to the file's `ownership.cases`. For example, both checks below use one flow.
+
+```json
+{
+  "ownership": {
+    "cases": {
+      "resume a private conversation": "agent/chat",
+      "deny another user's request for the conversation": "agent/chat"
+    }
+  }
+}
+```
+
+- For Advisory files, keep `expectedTests` and case names together. Use
+  `supportingChecks` for checks under the same fixture. For the [QA matrix](../../scripts/ci/test-suites/qa-matrix.json),
+  register selectors in `ownership.selectors`. Keep each selector in the
+  [existing installation](../../scripts/ci/qa-advisory.mjs) for its configuration.
+- For other lanes, use `ownership.scenario` only if the entire file, including
+  generated cases, belongs to one flow. Use `targetWorkflow` set to `end2end`
+  inside `ownership` for a cataloged journey. This does not change when it runs.
+- Extend a shared fixture first. A new lane, an extra OpenShell or local k3d
+  job, a self-provisioned file, or an added call to `createQaInstallation`
+  or `prepareQaPluginCatalogs` needs an
+  `ownership.isolationReason` that explains the incompatibility.
+  [Register cleanup on acquisition](fixtures-and-scenarios.md). Check that
+  shared teardown runs once after all users stop, including after failure.
+
+Run both checks from the repository root against the target branch.
+
+```sh
+node scripts/ci/run-tests.ts audit
+node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
+```
+
+`CI Required` includes both checks. The first checks file registration.
+The second checks the catalog, selectors, changed registrations, new Node.js
+test declarations and statically imported test helpers. It leaves unchanged
+legacy cases in their lanes. New data in an existing generator, the meaning
+of a test and actual cleanup counts still need review and execution.
+
 ### Select QA Advisory by feature
 
 Preview the jobs for a topic such as `agent` or a scenario such as `agent/chat`.

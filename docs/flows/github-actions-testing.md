@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-10 11:13"
-last_updated_session: "authoring-run/51acafe2-9b55-4507-887c-98bc9363716a"
+updated: "2026-12-14 10:13"
+last_updated_session: "authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640"
 ---
 
 # GitHub Actions testing flow
@@ -56,20 +56,21 @@ graph TD
 
 ### 1. Select one source commit and coverage group
 
-`scripts/ci/test-suites.ts:loadTestSuites` reads test order, inputs and setup.
-`scripts/ci/run-tests.ts:main` rejects noncanonical manifests before [complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt).
-`runner-inputs.ts:parseArgs` rejects unknown options and repeated `--test-name`.
-`selectLane` validates paths and names. `runFile` anchors and escapes standalone names.
-`runner-aggregate.ts:validateLaneEvidence` rejects focused results.
+`scripts/ci/test-suites.ts:loadTestSuites` reads order, inputs and setup.
+[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require canonical manifests and unfocused results.
+`parseArgs` rejects unknown options and repeated `--test-name`.
+`selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
-`CI Impact` selects coverage. `Suite Audit and Static Checks` verifies checkout identity.
+`static-checks` verifies the checkout.
+`scripts/ci/check-test-ownership.ts:checkRegistrations` checks [new tests](../testing/ci.md#register-a-test-under-a-scenario)
+against the first parent or push or group base.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) uses the event checkout without external service credentials.
 Kubernetes runners require kernel NetworkPolicy enforcement.
 
-PRs use the verified merge’s first-parent policy and diff; its second parent must
-match the event head. Main pushes use the `before` policy for the verified `before`→`after`
-diff. Forced pushes, older policies and missing history retain full CI.
-Filename decoding preserves leading UTF-8 BOMs.
+`CI Impact` uses the merge's first-parent policy and diff for PRs. The second
+parent must match the event head. Pushes use the `before` policy and verified
+`before`→`after` diff. Forced pushes, older policies and missing history
+retain full CI. Filenames retain leading UTF-8 BOMs.
 `scripts/ci/impact.ts:documentationPath` admits allowlisted Markdown, `docs/docs.json`
 and `specs/rfcs/**/*.png`. Generated API references, other images, executables and
 symlinks require full CI.
@@ -81,13 +82,12 @@ Otherwise eligible tests run both trees’ owning lanes, plus `checks-baseline-2
 TypeScript or `checks-baseline-1` for fixture-only coverage. Other changes, test-only
 main pushes and remaining events require full CI. Unverifiable inputs fail closed.
 
-`CI Required` requires successful impact, static checks and selected lanes.
-Other lanes must skip. Full/tests aggregate same-source results. Docs omits
-test artifacts. Impact reports only mode, fixed reason and accepted lanes.
-Selection errors fail.
+`CI Required` checks impact, static checks and selected lanes. Others must skip.
+Full/tests aggregate same-source results. Docs omits test artifacts.
+Impact reports only mode, reason and accepted lanes.
 
-`affected-packages` verifies full-mode PR checkouts and reports dependents without
-selecting tests or gating CI. Base-loaded policy cannot prevent PR workflow changes.
+`affected-packages` reports dependents on verified full-mode PRs without gating CI.
+PRs can change workflows.
 
 `.github/workflows/qa-advisory.yml:eligibility` preserves file and label scope.
 Focused PRs verify SHA and parent order. `scripts/ci/qa-advisory.mjs:planAdvisory`
@@ -305,6 +305,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 10:13: Check scenario registration and shared installations. (authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640 - d825db029830d42101dc39b699bfd759c2341a5c)
 
 - 2026-12-10 11:13: Isolate nested runners. (authoring-run/51acafe2-9b55-4507-887c-98bc9363716a - 4abdde0a3bf78583d0b9748459a43d8ebfdefab1)
 

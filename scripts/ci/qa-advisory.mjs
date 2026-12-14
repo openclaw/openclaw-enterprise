@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import catalog from "./qa-scenarios.json" with { type: "json" };
+
 // These are the existing installation boundaries and the order of their callers.
 // "focused" selects a credential policy. Filtering scenarios must not change it.
 const fullQa = [
@@ -30,7 +32,7 @@ const fullQa = [
 ];
 
 const podmanModel = { installation: "compose", preset: "OpenClaw", scenarios: "model-ui" };
-const scenarioName = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
+const qaScenarios = new Set(catalog.qa);
 
 function matrixConfiguration(row, podman) {
   const configuration = [row.installation, row.preset];
@@ -89,8 +91,8 @@ function files(lane) {
 function owners(value) {
   const paths = typeof value === "string" ? [value] : Object.values(value);
   assert.ok(
-    paths.length && paths.every((path) => typeof path === "string" && scenarioName.test(path)),
-    "Invalid or missing Advisory owner",
+    paths.length && paths.every((path) => qaScenarios.has(path)),
+    "Invalid or missing Advisory owner. Use a QA path from scripts/ci/qa-scenarios.json",
   );
   assert.equal(new Set(paths).size, paths.length, "Repeated Advisory owner");
   return paths;
@@ -201,14 +203,18 @@ function matrixInvocations(entry, select, labels, testFile) {
     ];
   }
   const scheduled = new Set();
+  const installations = new Set();
   const invocations = [];
   for (const row of [...fullQa, podmanModel]) {
     const podman = row === podmanModel;
-    const configuration = matrixConfiguration(row, podman);
+    const placement = matrixConfiguration(row, podman).join("/");
+    // Split selectors in separate rows would each start and tear down a
+    // complete installation, even when no selector appears twice.
+    assert.ok(!installations.has(placement), `Reuse the existing QA installation for ${placement}`);
+    installations.add(placement);
     const cases = [];
     for (const name of row.scenarios.split(",")) {
       const selector = selectors[name];
-      const placement = configuration.join("/");
       const key = `${name}:${placement}`;
       assert.ok(
         !scheduled.has(key) && selector?.advisory?.includes(placement),
