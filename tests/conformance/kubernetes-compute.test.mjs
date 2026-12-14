@@ -6241,7 +6241,7 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     enabledChannels: [],
     nativeRuntime: { configuration: JSON.stringify(nativeInference) },
   });
-  driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined, undefined);
+  driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined);
   assertExecStringsWithinBudget([gatewayDeployment, workerDeployment]);
   const gateway = gatewayDeployment.spec.template.spec.containers[0];
   const worker = workerDeployment.spec.template.spec.containers[0];
