@@ -95,6 +95,14 @@ The Worker supplies `dispatchStagedWrite` to Credential Proxy through
 the initial material Secret or the first release ConfigMap. If the callback
 is absent, Box refuses the write.
 
+During staged deployment, OpenShell uses the Worker callback after Gateway
+authentication to start each conditional Provider attachment and the Harness
+activation RPC. A refusal prevents that request. A Provider copy can already
+exist. The check cannot recall an RPC or prevent a same-name Sandbox
+replacement at the Gateway.
+
+#### Box startup writes
+
 The Worker waits for the enclosing handoff transaction to commit before either
 checkpoint. Credential configuration also waits for its configuration transaction.
 A rollback prevents the write.

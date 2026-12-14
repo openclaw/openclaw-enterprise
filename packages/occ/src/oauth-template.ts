@@ -19,6 +19,27 @@ export function connectionCallbackPath(version: ConnectionTemplateValues): strin
   return CONNECTION_CALLBACK_PATH + "/" + id;
 }
 
+/** Resolve only the endpoints covered by this account's original choice of scopes. */
+export function selectedMcpServers(version: ConnectionTemplateValues, scopes: readonly string[]) {
+  return version.mcpServers?.filter((row) => row.scopes.some((scope) => scopes.includes(scope)));
+}
+
+export function mcpDestinations(
+  version: ConnectionTemplateValues,
+  servers: readonly { readonly serverUrl: string }[],
+) {
+  return version.destinations.filter((destination) =>
+    servers.some(({ serverUrl }) => {
+      const url = new URL(serverUrl);
+      return (
+        url.hostname === destination.host &&
+        Number(url.port || 443) === destination.port &&
+        url.pathname === destination.path
+      );
+    }),
+  );
+}
+
 export function matchesPluginTemplate(
   requests: readonly DeploymentRequestMatch[],
   template: ConnectionTemplateVersion,

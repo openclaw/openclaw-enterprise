@@ -28,11 +28,11 @@ These simulated **Pages → Create Agent** stories show the tabs and Preset stat
 a chosen, unused Preset. In **Initial workspace file the API would refuse**,
 **Create Agent** on **Basics** selects **Workspace files**.
 
-**Plugins Curated** exercises token-free discovery against simulated Driver
-responses, leaving access unverified. Hosted discovery requires an eligible Codex
-service-account token. Workspace and Standard OpenClaw stories preview file and
-harness settings. Preset Secret stories cover existing, pending, denied, and empty
-results while keeping new-token entry.
+**Plugins Discovered** shows simulated hosted search results.
+**Plugins Require Pat Source** shows the account requirement.
+Workspace and Standard OpenClaw stories preview file and harness settings.
+Preset Secret stories cover existing, pending, denied, and empty results while
+keeping new-token entry.
 
 The [DevDay storyboard](../../scripts/console-storybook/devday-storyboard.md)
 gives presenter actions, expected visible states, and fallbacks for creating an

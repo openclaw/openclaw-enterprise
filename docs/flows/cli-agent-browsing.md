@@ -76,6 +76,8 @@ endpoints.
 ### 2. Mark the active version in version history
 
 Version history pages hold summaries, newest first (`--limit`, `--cursor`).
+The CLI rejects an empty `--cursor` before it sends a request. If you omit
+`--cursor`, the CLI requests the first page.
 `revisionSummaryFromRow` in `packages/occ/src/state/postgres-state.ts` keeps the
 recorded Harness identity, version and mode. It includes overrides and resolved
 configuration only when they were recorded, without inventing defaults. Summaries

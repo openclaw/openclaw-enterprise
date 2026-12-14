@@ -6,6 +6,7 @@ export interface AuditDeliveryHealth {
   readonly state: "healthy" | "delayed" | "gap";
   readonly queuedEvents: number;
   readonly queuedBytes: number;
+  readonly oldestQueuedAgeMs: number | null;
   readonly failedDeliveries: number;
   /** Confirmed drops, such as queue overflow or a definitely rejected write. */
   readonly lostEvents: number;
@@ -61,6 +62,7 @@ const opaqueAuditEventId =
 interface PendingEvent {
   readonly event: AuditEvent;
   readonly bytes: number;
+  readonly queuedAtMs: number;
   readonly content?: readonly SealedAuditContent[];
   readonly replayRefs?: readonly (string | null)[];
   readonly fallbackContentCount?: number;
@@ -221,6 +223,7 @@ export class BackgroundAuditDelivery {
     this.pending.push({
       event: copy,
       bytes,
+      queuedAtMs: performance.now(),
       ...(sealed ? { content: sealed } : {}),
       ...(replayRefs ? { replayRefs: [...replayRefs] } : {}),
       ...(fallbackContentCount
@@ -281,6 +284,11 @@ export class BackgroundAuditDelivery {
   }
 
   health(): AuditDeliveryHealth {
+    const now = performance.now();
+    let oldest = this.retryGap?.queuedAtMs ?? now;
+    for (const event of this.pending) {
+      oldest = Math.min(oldest, event.queuedAtMs);
+    }
     return Object.freeze({
       state:
         this.lostEvents ||
@@ -293,6 +301,8 @@ export class BackgroundAuditDelivery {
             : "healthy",
       queuedEvents: this.pending.length + (this.retryGap ? 1 : 0),
       queuedBytes: this.bytes + (this.retryGap?.bytes ?? 0),
+      oldestQueuedAgeMs:
+        this.pending.length || this.retryGap ? Math.max(0, Math.floor(now - oldest)) : null,
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,
@@ -590,7 +600,14 @@ export class BackgroundAuditDelivery {
     }
     this.incident = undefined;
     this.gapQueued = true;
-    this.pending.unshift({ event, bytes, attempts: 0, uncertain: false, gap: incident });
+    this.pending.unshift({
+      event,
+      bytes,
+      queuedAtMs: performance.now(),
+      attempts: 0,
+      uncertain: false,
+      gap: incident,
+    });
     this.bytes += bytes;
   }
 

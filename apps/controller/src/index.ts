@@ -57,7 +57,7 @@ import {
   type ProvisionAuthAccount,
 } from "./auth/index.ts";
 import type { discoverMcpAuthorization } from "./connections/mcp-discovery.ts";
-import type { listManagedMcpToolNames } from "./connections/mcp-tool-discovery.ts";
+import type { listMcpToolNames } from "./connections/mcp-tool-discovery.ts";
 import type { ConsoleTheme } from "./console-theme.ts";
 import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
@@ -77,6 +77,7 @@ import {
   extraJsonDepthBelow,
   isPluginReleaseUpload,
 } from "./http/discovery-handlers.ts";
+import { createPluginMarketplace, type FetchGithubMarketplace } from "./plugin-marketplace.ts";
 import { createFrameworkErrorHandler, registerErrorHandlers } from "./http/error-handler.ts";
 import { failure, responseHeaders, unstorableTextFailure } from "./http/errors.ts";
 import { iamHandlers } from "./http/iam.ts";
@@ -96,6 +97,7 @@ import {
   validateTrustedDevelopmentCidrs,
   validAuthorizationEvidence,
   writesSandboxPolicy,
+  writesInstallationCeiling,
   type DevelopmentAdmission,
 } from "./http/request-admission.ts";
 import { createRequestAudit } from "./http/request-audit.ts";
@@ -145,8 +147,9 @@ export interface ControllerAppOptions {
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
+  readonly fetchGithubMarketplace?: FetchGithubMarketplace;
   readonly managedMcpDiscoveryTransport?: Pick<
-    NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>,
+    NonNullable<Parameters<typeof listMcpToolNames>[3]>,
     "resolveHost" | "fetch"
   >;
   readonly nativeAdmin?: NativeAdminAccessConfig;
@@ -233,17 +236,17 @@ function routeBodyLimit(
   operation: OccApiRoute,
   maxBodyBytes: number | undefined,
 ): number | undefined {
-  if (writesSandboxPolicy(operation)) {
+  if (writesSandboxPolicy(operation) || writesInstallationCeiling(operation)) {
     return maxBodyBytes ?? SANDBOX_POLICY_BODY_LIMIT;
+  }
+  if (isPluginReleaseUpload(operation)) {
+    return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
   }
   switch (operation.operationId) {
     case "chatWithAgent":
       return AGENT_CHAT_BODY_LIMIT;
     case "putAgentWorkspaceFile":
       return WORKSPACE_FILE_BODY_LIMIT;
-    case "previewPluginRelease":
-    case "publishPluginRelease":
-      return maxBodyBytes ?? PLUGIN_RELEASE_BODY_LIMIT;
     case "createAgent":
     case "validateAgentCreate":
     case "provisionAgent":
@@ -502,7 +505,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openShellRuntimeAudit: options.openShellRuntimeAudit,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     setAuditReadTarget: requestAudit.setAuditReadTarget,
-    createPolicyEvent: (operation, request, context, target, kind, details, decision) =>
+    logRequestAuditFailure: requestAudit.logRequestAuditFailure,
+    createPolicyEvent: (operation, request, context, target, kind, details, decision, id) =>
       requestAudit.event(
         operation,
         request,
@@ -510,7 +514,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         kind,
         context,
         undefined,
-        { outcome: "success", details },
+        { ...(id === undefined ? {} : { id }), outcome: "success", details },
         undefined,
         decision,
       ),
@@ -556,6 +560,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     event: requestAudit.event,
   });
   const discoveryHandlers = createDiscoveryHandlers({
+    marketplace: createPluginMarketplace(options.fetchGithubMarketplace),
     getManagedMcpDiscoveryTransport: () => options.managedMcpDiscoveryTransport,
     event: requestAudit.event,
   });
@@ -865,7 +870,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
               }
               const params = request.params as Record<string, string>;
-              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+              await controller.authorizePluginPublication(
+                context.actorId,
+                params.namespaceId ?? null,
+              );
             },
           },
           handler,

@@ -43,6 +43,7 @@ export interface AuditActor {
 }
 
 export interface AuditEventCreationInput extends Omit<AuditEventInput, "actorId" | "actor"> {
+  readonly id?: string;
   readonly actorId?: string;
   readonly actor?: AuditActor;
   readonly kind?: AuditEventKind;
@@ -74,6 +75,8 @@ const SENSITIVE_KEY =
 const SAFE_REFERENCE_KEY = /(?:id|ids|ref|reference|name|names|kind|count)$/i;
 const UNSAFE_PROPERTY = /^(?:__proto__|constructor|prototype)$/;
 const SAFE_MESSAGE_LINK_VALUES = new Set<string>(RUNTIME_AUDIT_MESSAGE_LINK_VALUES);
+const AUDIT_EVENT_ID_PATTERN =
+  /^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 function redact(value: unknown, visited: WeakSet<object>, depth: number): unknown {
   if (depth > 16) {
@@ -220,7 +223,13 @@ export class InMemoryAuditSink implements AuditSink {
 }
 
 function validateInput(input: AuditEvent): void {
-  if (!input.installationId || !input.actorId || !input.action || !input.resource?.id) {
+  if (
+    !input.id ||
+    !input.installationId ||
+    !input.actorId ||
+    !input.action ||
+    !input.resource?.id
+  ) {
     throw new Error("Audit events require an exact scope, actor, action, and resource.");
   }
   if (input.resource.namespaceId !== input.namespaceId) {
@@ -249,6 +258,9 @@ export class AuditEventFactory {
   }
 
   create(input: AuditEventCreationInput): AuditEvent {
+    if (input.id !== undefined && !AUDIT_EVENT_ID_PATTERN.test(input.id)) {
+      throw new RangeError("Audit event id must match the aud_<uuidv4> format.");
+    }
     const actorId = input.actorId ?? input.actor?.principalId ?? input.actor?.id ?? "unresolved";
     const kind = input.kind ?? "mutation";
     const outcome = input.outcome ?? (kind === "authorization_denial" ? "denied" : "success");
@@ -261,7 +273,7 @@ export class AuditEventFactory {
 
     const event: AuditEvent = {
       schemaVersion: input.schemaVersion ?? 1,
-      id: this.idGenerator(),
+      id: input.id ?? this.idGenerator(),
       installationId: input.installationId,
       ...(input.namespaceId === undefined ? {} : { namespaceId: input.namespaceId }),
       occurredAt: timestamp,

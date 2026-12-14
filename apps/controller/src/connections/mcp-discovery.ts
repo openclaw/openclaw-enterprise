@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { aborted } from "node:util";
@@ -21,6 +22,7 @@ import { isIP, type LookupFunction } from "node:net";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
 import { createOAuthRefreshDispatcher } from "./oauth-refresh-transport.ts";
+import { validMcpTarget } from "./mcp-endpoint.ts";
 
 export type ResolveHost = (host: string) => Promise<LookupAddress[]>;
 
@@ -64,19 +66,6 @@ function oauthHttpsEndpoint(value: string | URL, mode: OAuthTransportMode): URL 
 
 function mcpHttpsEndpoint(value: string | URL): URL {
   return oauthHttpsEndpoint(value, "mcp");
-}
-
-/** The MCP transport URL determines where a worker may present a credential. */
-function mcpCredentialEndpoint(serverUrl: string | URL) {
-  const server = mcpHttpsEndpoint(serverUrl);
-  // OpenShell represents the path as a glob without a query. It must match literally.
-  if (server.href.includes("?") || !/^\/[A-Za-z0-9/._~-]{0,255}$/u.test(server.pathname)) {
-    throw new ConnectionTemplateValidationError(
-      "serverUrl",
-      "Use an exact MCP server path without wildcards or a query.",
-    );
-  }
-  return { host: server.hostname, port: Number(server.port || 443), path: server.pathname };
 }
 
 const oauthUnavailable = (mode: OAuthTransportMode) =>
@@ -315,6 +304,22 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
   };
 }
 
+// Only this reviewed, bundled list can authorize shared recipients. An imported
+// template or a server advertising the same issuer cannot add another endpoint.
+const sharedGrants = [bundledGrant("oce-google-workspace", "google-workspace")];
+
+function bundledGrant(plugin: string, id: string) {
+  const path = new URL(
+    `../../plugins/${plugin}/ai.openclaw.oce/connection-templates/${id}.json`,
+    import.meta.url,
+  );
+  const { issuer, mcpServers } = JSON.parse(readFileSync(path, "utf8")) as {
+    issuer: string;
+    mcpServers: { serverUrl: string }[];
+  };
+  return { id, issuer, servers: new Set(mcpServers.map(({ serverUrl }) => serverUrl)) };
+}
+
 export async function discoverMcpAuthorization(
   serverUrl: string,
   selectedIssuer?: string,
@@ -323,8 +328,13 @@ export async function discoverMcpAuthorization(
 ): Promise<McpAuthorizationMetadata> {
   async function discover(transport: OAuthTransport) {
     const readMetadata = transport.fetch;
-    const server = new URL(serverUrl);
-    mcpCredentialEndpoint(server);
+    const server = mcpHttpsEndpoint(serverUrl);
+    if (server.pathname.length > 512 || !validMcpTarget(server)) {
+      throw new ConnectionTemplateValidationError(
+        "serverUrl",
+        "Use an exact MCP server path of at most 512 characters and keep credentials out of query parameters.",
+      );
+    }
     const initial = await readMetadata(
       server,
       { headers: { Accept: "application/json, text/event-stream" } },
@@ -380,7 +390,18 @@ export async function discoverMcpAuthorization(
     const verified = await discoverMcpIssuer(issuer, transport);
     // The Console must submit the authorization server's exact issuer on save.
     choices.set(location, verified.issuer);
-    return { ...observed, ...verified, issuers: [...choices.values()] };
+    const grant = sharedGrants.find(
+      (group) =>
+        group.issuer === verified.issuer &&
+        observed.serverUrl === observed.resource &&
+        group.servers.has(observed.serverUrl),
+    );
+    return {
+      ...observed,
+      ...verified,
+      issuers: [...choices.values()],
+      ...(grant && { sharedGrantGroup: grant.id }),
+    };
   }
   return withOAuthTransport(
     "mcp",

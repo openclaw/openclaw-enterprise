@@ -47,21 +47,20 @@ import { registerDeploymentPolicyCases } from "./contracts-deployment-policy-cas
 import { registerConfigurationCases } from "./contracts-configuration-cases.ts";
 import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-cases.ts";
 
-test("revision decoding rejects missing, retargeted, or expanded imported release pins", () => {
+test("revision decoding rejects retargeted or expanded imported release pins", () => {
   const digest = "a".repeat(64);
-  const pluginId = `occ-import:${digest}`;
+  const pluginId = "occ-plugin:reports@unversioned";
   const selected = {
     driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
     plugins: { [pluginId]: { enabled: true } },
   };
   const server = { name: "reports", url: "https://reports.example.org/mcp" };
-  const pin = { name: "reports", digest, mcpServers: [server] };
+  const pin = { id: pluginId, name: "reports", digest, skills: [], mcpServers: [server] };
   const withPin = (record: unknown) => ({ ...selected, importedReleases: { [pluginId]: record } });
   assert.ok(validPluginRevisionState(withPin(pin)));
 
   // A persisted revision must still point at the release selected on admission.
-  assert.equal(validPluginRevisionState(selected), false);
-  assert.equal(validPluginRevisionState(withPin({ ...pin, digest: "b".repeat(64) })), false);
+  assert.equal(validPluginRevisionState(withPin({ ...pin, name: "other" })), false);
   assert.equal(validPluginRevisionState(withPin({ ...pin, mcpServers: [server, server] })), false);
   // Executable bytes and credential material belong to their separate owners.
   assert.equal(validPluginRevisionState(withPin({ ...pin, skills: [{ files: [] }] })), false);

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-08
-last_updated_session: authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472
+updated: 2026-12-11
+last_updated_session: authoring-run/5574cbe8-2533-40f7-b8f0-495ee7eae134
 ---
 
 # Controller Worker Flow
@@ -115,7 +115,13 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. PostgreSQL commits the claim before processing and attempts `controller_work.claimed` independently. Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds. Lease tokens stay private.
+`FOR UPDATE SKIP LOCKED` protects claims. Exclusive Namespace row locks
+(including GitHub repository-assignment and installation-limit edits) use
+`FOR NO KEY UPDATE`: they block each other and `FOR SHARE`, but not foreign-key
+checks. Other GitHub review paths use `FOR SHARE`. PostgreSQL commits the
+claim before processing and attempts `controller_work.claimed` independently.
+Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds.
+Lease tokens stay private.
 
 If shutdown starts during `claim()`, the worker defers the unprocessed claim
 under its lease, restoring the attempt. Audited claims record `WORKER_STOPPING`
@@ -397,8 +403,9 @@ runtime on failure). So does a deployment whose predecessor stop yielded
   [teardown](../../tests/integration/postgres-worker-agent-revision-teardown.test.ts),
   [stop](../../tests/integration/postgres-worker-agent-revision-stop.test.ts),
   [scoped dispatch](../../tests/integration/postgres-worker-agent-revision-dispatch-cases.ts),
-  [claim audit](../../tests/integration/postgres-worker-audit.test.ts) and
-  [stale-claim](../../tests/integration/postgres-worker-stale-claim.test.ts)
+  [claim audit](../../tests/integration/postgres-worker-audit.test.ts),
+  [stale-claim](../../tests/integration/postgres-worker-stale-claim.test.ts) and
+  [Namespace locking](../../tests/integration/postgres-namespace-locking.test.ts)
   require PostgreSQL; none proves model execution.
 - [OCC API](../../tests/integration/occ-api.test.mjs) checks deploy audit attribution
   and append-failure rollback after an IAM Driver change.
@@ -425,14 +432,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
-- 2026-12-08 20:47: Fail a changed immutable revision snapshot at once. (authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
-- 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
-- 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
-- 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
-- 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
-- 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)
-- 2026-11-22 10:32: Trace revision finalization through the committed result. (authoring-run/07ab0ce1-dc1f-41fa-99cb-21af375ac8cb - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 10:30: Trace shared Agent Stop and Delete settlement. (authoring-run/e04921d4-0e64-4748-963f-ea2bdbee1215 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 09:29: Trace Read Committed for scoped deployment. (authoring-run/a23751cb-afdb-4ffa-88ca-2294ad51d576 - db0227da135c6bf5e437038ec1fdbbfcc46ba548)
+- 2026-12-11 16:51: Switch GitHub repository-assignment and installation-limit edit Namespace locks to `FOR NO KEY UPDATE`. (authoring-run/5574cbe8-2533-40f7-b8f0-495ee7eae134 - fd817ba36643cf0681ed52eebdfc9da5e6fcd3fa)
+- 2026-12-11 23:18: Use `FOR NO KEY UPDATE` for lifecycle, queue, and database-function `occ.namespaces` locks (`FOR UPDATE` for GitHub assignment/limit edits, `FOR SHARE` for other GitHub review paths) and link the locking test. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 0f9247778934ae4d5c89829f56e837bd40580496)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.
