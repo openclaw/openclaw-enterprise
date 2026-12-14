@@ -512,7 +512,9 @@ COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib
 COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
+# The base image gives Yarn files to a numeric UID that OpenShell can select.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \
+    && chown -R 0:0 "/opt/yarn-v${YARN_VERSION:?}" \
     && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/
 # Keep the public launcher inside the package so workspace setup can find its templates.
