@@ -3301,6 +3301,14 @@ test("a test-only change selects the lanes that list its files", async (t) => {
       ],
       [editTest("tests/integration/postgres-a.test.mjs"), ["postgres"]],
       [
+        ({ put }) =>
+          put(
+            "tests/integration/postgres-a.test.mjs",
+            'import { createSecretKey } from "node:crypto";\ncreateSecretKey(Buffer.alloc(16)).export ();\n',
+          ),
+        ["postgres"],
+      ],
+      [
         withEdit("tests/integration/postgres-b.test.mjs", ({ put }) =>
           put("docs/testing.md", "Notes on tests/integration/postgres-b.test.mjs.\n"),
         ),
