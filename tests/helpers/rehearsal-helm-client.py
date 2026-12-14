@@ -24,7 +24,10 @@ def process(pid):
 if Path(sys.argv[0]).name == "helm":
     executable = os.environ["OCE_REHEARSAL_HELM"]
     arguments = sys.argv[1:]
-    if arguments[:2] == ["upgrade", os.environ["OCE_REHEARSAL_RELEASE"]] and not any(
+    # The selected candidate checkout may still use the earlier --install form.
+    release = os.environ["OCE_REHEARSAL_RELEASE"]
+    selected = arguments[:2] == ["upgrade", release] or arguments[:3] == ["upgrade", "--install", release]
+    if selected and not any(
         arg.startswith("--dry-run") for arg in arguments
     ):
         receipt = Path(os.environ["OCE_REHEARSAL_HELM_CLIENT"])
