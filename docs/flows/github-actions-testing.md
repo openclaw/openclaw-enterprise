@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-10 08:47"
-last_updated_session: "authoring-run/d7f06226-04ab-4283-897a-78c42740e6b3"
+updated: "2026-12-10 10:36"
+last_updated_session: "authoring-run/794c9368-b63c-4b3f-9f19-c14b0901ce77"
 ---
 
 # GitHub Actions testing flow
@@ -197,10 +197,9 @@ image pulls and again when creating the
 `runner-reporter-output.ts:readFileEvidence` reads `reporter.ts:jsonLinesReporter` output.
 `runner-lifecycle.ts:runCompleteLifecycle` forks each phase from the checkout.
 
-`tests/integration/qa-matrix-real.test.mjs:runScenario` shares installation and
-catalogs across workers. `tests/helpers/qa-http-chat.ts:verifyQaHttpChat` checks
-recall and isolation. In `finally`, `tests/helpers/qa-installation.mjs:cleanupQaScenario`
-drains both chat Agents.
+`tests/integration/qa-matrix-real.test.mjs:runScenario` shares installation and catalogs.
+`tests/helpers/qa-http-chat.ts:verifyQaHttpChat` checks recall and isolation.
+`tests/helpers/qa-installation.mjs:cleanupQaScenario` stops both chat Agents in `finally`.
 
 `runner-inputs.ts:normalizeFile` validates `file.env`. `runFile` merges filtered inherited/declared values, `lane.env`, preparation defaults, `file.env`, then generated values. `validateLaneInputsBeforeSideEffects` reads manifests before OpenShell
 preparation. `file.env` wins for model selectors. Unfocused
@@ -225,9 +224,9 @@ checks. Results retain failures, timeouts and cleanup.
 
 ### 4. Clean up and report results
 
-After `scripts/ci/cleanup.ts:main`, `scripts/ci/qa-advisory-results.ts:checkLane` verifies selected
-cases, stages and cleanup. `checkMatrix` matches [`agent/chat` results](../testing/ci.md#select-qa-advisory-by-feature)
-by cell and Agent IDs.
+After `scripts/ci/cleanup.ts:main`, `scripts/ci/qa-advisory-results.ts:checkLane` verifies
+file checks, OIDC subtests and cleanup. `checkMatrix` matches [outcomes](../testing/ci.md#select-qa-advisory-by-feature)
+by path, cell and Agent.
 
 `.github/actions/run-ci-lane/action.yml` replaces the retried lane’s sanitized result.
 `attempt-<run attempt>-<artifact-prefix>-<lane>` keeps failed `--failed` attempts outside aggregation.
@@ -303,6 +302,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-10 10:36: Check shared outcomes. (authoring-run/794c9368-b63c-4b3f-9f19-c14b0901ce77 - b807f95d31be6fc195c0d03cd8e4395bb4593b9d)
 
 - 2026-12-10 08:47: Link chat and cleanup. (authoring-run/d7f06226-04ab-4283-897a-78c42740e6b3 - 7b4c5caf1c9f9e1a6bd97eebe8356c48207882dc)
 
