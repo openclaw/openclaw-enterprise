@@ -10,7 +10,7 @@ import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/g
 import {
   mcpInstall,
   managedMcpInstalls,
-  bundledReleases,
+  bundledImages,
   type ManagedMcpInstall,
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -54,7 +54,7 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
-type ManagedInstall = (typeof bundledReleases)[number];
+type ManagedInstall = (typeof bundledImages)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -91,7 +91,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     "both",
   );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
-  for (const install of bundledReleases) {
+  for (const install of bundledImages) {
     await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
       await checkSelection(createFixture, install, { enabled: true });
@@ -423,7 +423,7 @@ export async function checkCodexImportedSkills(
     renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
   );
   assert.doesNotMatch(JSON.stringify(gateway.container.volumeMounts), /codex-plugin-source/);
-  assert.doesNotMatch(JSON.stringify(gateway.pod.initContainers ?? []), /prepare-imported-plugins/);
+  assert.match(JSON.stringify(gateway.pod.initContainers ?? []), /prepare-imported-plugins/);
   const { pod, container } = templateContainer(
     renderedRecord(fixture.read("Deployment", fixture.agentName).spec, "Harness spec").template,
   );
@@ -555,6 +555,15 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     const runtime = renderedRecord(JSON.parse(manifest), "sandbox manifest");
     assert.ok(typeof runtime.nativePluginArchive === "string");
     assert.equal(runtime.nativePluginChunks, undefined);
+    const gateway = templateContainer(
+      renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
+    );
+    assert.equal(
+      renderedRecords(gateway.pod.initContainers, "Gateway init containers").some(
+        ({ name }) => name === "prepare-imported-plugins",
+      ),
+      release === mixed,
+    );
     const installed = renderedRecords(runtime.nativePlugins, "native plugins");
     const plugin = installed.find(({ digest }) => digest === install.digest);
     assert.ok(plugin);

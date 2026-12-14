@@ -1828,13 +1828,9 @@ test(
         const { id: pluginId, digest, archiveSha256 } = preview.json().data;
         assert.equal(pluginId, mixed.id);
         assert.notEqual(digest, mixed.digest);
-        const conflict = await inject(
-          "POST",
-          "/plugin-releases",
-          { ...subset, digest, archiveSha256 },
-          app,
-        );
-        assert.equal(conflict.statusCode, 409, conflict.body);
+        const publishSubset = () =>
+          inject("POST", "/plugin-releases", { ...subset, digest, archiveSha256 }, app);
+        assert.equal((await publishSubset()).statusCode, 409);
 
         // The same digest in both scopes appears once. Removing the local copy
         // before deployment forces admission to load the Installation release.
@@ -1873,7 +1869,7 @@ test(
           app,
         );
         assert.equal(removed.statusCode, 204, removed.body);
-        await state.read(async ({ pluginReleases }) => {
+        const material = await state.read(async ({ pluginReleases }) => {
           assert.equal(await pluginReleases.findPublished(namespaceId, mixed.id), undefined);
           const shared = await pluginReleases.findPublished(null, mixed.id);
           assert.deepEqual(shared?.presentation, presentation);
@@ -1887,7 +1883,21 @@ test(
           assert.equal(delivery.presentation, undefined);
           // A Namespace without a local pin must read the Installation copy, too.
           assert.deepEqual(await pluginReleases.findPinned(randomUUID(), mixed.digest), delivery);
+          return delivery;
         });
+        // Earlier controllers retained full Namespace packages without a catalog summary.
+        const other = await inject("POST", "/namespaces", { name: `Retained ${randomUUID()}` });
+        assert.equal(other.statusCode, 201, other.body);
+        const retained = other.json().data.id;
+        await pool.query(
+          `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document, published)
+           VALUES ($1, $2, $3, $4, false)`,
+          [retained, mixed.digest, principal.id, material],
+        );
+        const pin = await state.read(({ pluginReleases }) =>
+          pluginReleases.findPinned(retained, mixed.digest),
+        );
+        assert.deepEqual(pin, material);
         const revision = await deployImport(id);
         assert.equal(revision.plugins?.driver.id, "occ-plugin");
         assert.deepEqual(revision.plugins?.plugins, plugins);
@@ -1930,6 +1940,7 @@ test(
           const pinned = await pluginReleases.findPinned(namespaceId, mixed.digest);
           assert.equal(pinned?.archiveSha256, mixed.body.archiveSha256);
         });
+        assert.equal((await publishSubset()).statusCode, 409);
         assert.equal((await publishShared()).statusCode, 200);
         // The application role can restore publication, but cannot replace the pinned package.
         await assert.rejects(

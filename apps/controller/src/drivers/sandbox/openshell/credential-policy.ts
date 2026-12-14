@@ -465,9 +465,9 @@ export function compileOpenShellCredentialPolicy(
       } catch {
         credentialPolicyFailure();
       }
-      const selected = deployment.servers.find(
-        ({ install }) => install.id === plugin.pluginId && install.slotId === plugin.requirement,
-      );
+      const selected = deployment
+        .find((p) => p.release.id === plugin.pluginId)
+        ?.servers.find(({ install }) => install.slotId === plugin.requirement);
       if (!selected || selected.sourceId !== binding.sourceRef.id) {
         credentialPolicyFailure();
       }
