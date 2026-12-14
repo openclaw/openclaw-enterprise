@@ -1,7 +1,7 @@
 ---
 created: "2026-09-17"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c"
+updated: "2026-12-12"
+last_updated_session: "authoring-run/2fed6949-8189-48f8-a9ee-bf6024e89876"
 ---
 
 # Repository credential service flow
@@ -239,13 +239,29 @@ the claim and receipt under the attempt lock. Committed receipts supply missing
 session IDs. Unconfirmed locked reads stay pending. Without an initial terminal
 receipt, the original sender handles disposal.
 
-When an operator removes a finite grant, the Worker checks disposal,
-token custody, draft outcomes and model access. To retain the Agent, it
-must find the same ready Gateway and Harness and a connected workspace
-node. Usable Gateway Service endpoints must match the observed Gateway
-Pod. Uncertain routing keeps withdrawal pending. If the Agent cannot keep
-running safely, the Worker queues retirement. See the
-[Agent flow](agent-repository-credentials.md) for withdrawal and cleanup.
+Once finite grant removal commits, the Worker denies new Git permits.
+For unprotected Dedicated Codex with prepared Git and no Sandbox Driver,
+the [Worker](../../apps/controller/src/worker.ts) checks model authority,
+session disposal, token custody and draft outcomes before it calls
+`observeRevision` to decide whether the Agent can keep running.
+
+[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+uses `observePreparedNativeRuntime` to check the connected workspace node
+and the same ready Gateway and Harness Pods across status reads. Usable
+EndpointSlice endpoints for each Service must target its observed Pod.
+Compute checks the Gateway port, the Harness WebSocket port and, if any
+plugin is enabled, the Harness status port.
+
+The Harness Service must omit `internalTrafficPolicy` or set it to `Cluster`.
+With `Local`, a Gateway on another node cannot reach the Harness even when
+the endpoints match. Compute also rejects `ExternalName` because it bypasses
+the endpoints.
+
+Uncertain routing keeps withdrawal pending. Restoring `Cluster` lets the
+Worker recheck the same Agent revision without restoring Git access.
+The Worker rechecks revision ownership and model authority before it records
+withdrawal. If the Agent can no longer run safely, it queues retirement.
+See [Agent cleanup](agent-repository-credentials.md#6-maintain-recover-and-retire-ownership).
 
 Only committed observations survive restart. The original issuer owns unresolved
 custody.
@@ -288,8 +304,11 @@ client and alternate-adapter checks; qualify live providers separately.
 
 ## Changelog
 
+- 2026-12-12 22:58: Trace Gateway and Harness routing during finite Git withdrawal. (authoring-run/2fed6949-8189-48f8-a9ee-bf6024e89876 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-04 22:37: Require the saved admission ID and remove the broker GitHub CLI launcher. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-12-04 19:56: Trace broker admission, requests and cleanup through the prepared GitHub App sender. (authoring-run/d27859e2-5586-41e1-afe3-c56623e8bd9b - 8975bbd33f05d4b18a6c6a86b4460a25454ff94a)
+
+- 2026-12-03 17:20: Codex routing. (authoring-run/5ee0e9ca-8976-4a24-bf44-a8ea5e063e8c - c0af8b1dd63350166231feac2accadc4cbc7147e)
 
 - 2026-12-03 13:20: Check native withdrawal endpoints. (authoring-run/85213802-995c-4d54-9338-9a11b3239fc8 - f0252bcf4718fd426064359f261b4a681a001665)
 
