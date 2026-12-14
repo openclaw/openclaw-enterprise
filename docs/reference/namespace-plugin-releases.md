@@ -77,7 +77,9 @@ OCC streams public GitHub archives from `codeload.github.com` without credential
 
 ## Package contents
 
-Upload an Agent Plugins, Claude or Codex package, or select marketplace entries whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. A skill that exceeds its file limits or fails the Codex text requirements is excluded as a whole. Other supported skills and servers stay selectable. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
+Preview an Agent Plugins, Claude or Codex package or archived marketplace entry. Select at least one skill or fixed HTTPS Streamable HTTP MCP server to publish. Packages can declare up to 4,096 servers.
+
+Preview lists exclusions. File limit or Codex text violations exclude only the affected skill. Unsafe paths or oversized archives block the entire upload. OCC never runs package code and excludes hooks, commands, provider-specific agents and local MCP launchers.
 
 The [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) defines the fields for a portable `mcp.json` server. Claude and Codex packages can also use `http`, `streamable_http` or omit the transport for a remote URL. OCC ignores client metadata such as inline OAuth registrations. It excludes local commands and server policies or headers it cannot enforce. Publishers can keep names such as `CRM v2.1`. The runtime uses an alias when needed.
 
