@@ -187,31 +187,59 @@ try {
     assert.equal(successes.length, 1, `Expected one attributable ${action} success audit.`);
   }
 
-  // Lose a real success reply. OCC must leave the operator with one job to
-  // reconcile and must never claim that the write failed or retry the create.
-  const relay = await startCronReplyRelay(scope, endpoint, dirname(keyPath), () => undefined);
-  const before = f.auditSink.events.length;
+  // Damage only the reply to a real write. Read the stored job through the direct route.
+  let changeReply: (job: Record<string, unknown>) => Record<string, unknown> | undefined = () =>
+    undefined;
+  const relay = await startCronReplyRelay(scope, endpoint, dirname(keyPath), (job) =>
+    changeReply(job),
+  );
+  const uncertain = async (method: "POST" | "PATCH", target: string, body: unknown) => {
+    const before = f.auditSink.events.length;
+    const sent = relay.mutations.length;
+    route = relay.endpoint;
+    const result = await call(method, target, body);
+    route = endpoint;
+    assert.equal(result.status, 503, JSON.stringify(result.body));
+    assert.equal(record(result.body.error).code, "UNKNOWN_OUTCOME");
+    assert.equal(relay.mutations.length - sent, 1, "OCC must not replay an uncertain write.");
+    const action = method === "POST" ? "create" : "update";
+    const audits = f.auditSink.events
+      .slice(before)
+      .filter(
+        (event) =>
+          event.action === `openclaw.agents.automations.${action}` &&
+          event.actorId === operator.principal.id,
+      );
+    assert.deepEqual(
+      audits.map(({ outcome, reasonCode }) => [outcome, reasonCode]),
+      [["failure", "UNKNOWN_OUTCOME"]],
+    );
+  };
   const name = "Disabled job with an unanswered create";
-  route = relay.endpoint;
-  const lost = await call("POST", base, { ...input, name });
-  route = endpoint;
-  assert.equal(lost.status, 503, JSON.stringify(lost.body));
-  assert.equal(record(lost.body.error).code, "UNKNOWN_OUTCOME");
-  assert.deepEqual(relay.mutations, ["cron.add"]);
+  await uncertain("POST", base, { ...input, name });
   const jobs = record((await call("GET", base)).data).jobs;
   assert.ok(Array.isArray(jobs));
-  assert.equal(jobs.map(record).filter((item) => item.name === name).length, 1);
-  const audits = f.auditSink.events
-    .slice(before)
-    .filter(
-      (event) =>
-        event.action === "openclaw.agents.automations.create" &&
-        event.actorId === operator.principal.id,
-    );
-  assert.deepEqual(
-    audits.map(({ outcome, reasonCode }) => [outcome, reasonCode]),
-    [["failure", "UNKNOWN_OUTCOME"]],
-  );
+  const matches = jobs.map(record).filter((item) => item.name === name);
+  assert.equal(matches.length, 1);
+  const saved = matches[0]!;
+  assert.ok(typeof saved.id === "string" && saved.id);
+  const savedPath = `${base}/${encodeURIComponent(saved.id)}`;
+
+  // Even an edit that succeeded cannot be confirmed from a different job or a missing revision.
+  for (const [index, alter] of [
+    () => ({}),
+    (job: Record<string, unknown>) => ({ ...job, id: "another-job" }),
+    (job: Record<string, unknown>) => ({ ...job, configRevision: "" }),
+  ].entries()) {
+    changeReply = alter;
+    const current = record((await call("GET", savedPath)).data);
+    const renamed = `Disabled edit ${index}`;
+    await uncertain("PATCH", savedPath, {
+      name: renamed,
+      expectedConfigRevision: current.configRevision,
+    });
+    assert.equal(record((await call("GET", savedPath)).data).name, renamed);
+  }
 } finally {
   for (const cleanup of cleanups.reverse()) {
     await cleanup();

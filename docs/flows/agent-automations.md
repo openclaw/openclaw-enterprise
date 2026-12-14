@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
 updated: "2026-12-14"
-last_updated_session: "authoring-run/5b72de32-cefe-4ca9-ac55-277d07fd8df3"
+last_updated_session: "authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d"
 ---
 
 # Agent automation request flow
@@ -87,8 +87,9 @@ each confirmed change. [Audit delivery](audit-ledger.md#1-the-api-attempts-obser
 runs in the background. A later delivery failure leaves the HTTP response
 unchanged.
 
-If OCC cannot confirm a dispatched write or the audit callback rejects
-before it returns, OCC attempts to submit a failure event and returns
+For an edit, the Gateway must return the requested job ID and a nonempty
+configuration revision. If OCC cannot confirm a dispatched write or the
+audit callback rejects, OCC attempts to submit a failure event and returns
 `UNKNOWN_OUTCOME`. OCC does not replay the uncertain write.
 
 The Console keeps submit disabled in that dialog and warns the operator
@@ -116,6 +117,7 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-14 12:04: Document how OCC confirms the result of a job edit. (authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d - a1482108ff5b60bd3190ad8db567eafc012dd0e4)
 - 2026-12-14 12:01: Clarify startup retries, uncertain writes and background audit delivery. (authoring-run/5b72de32-cefe-4ca9-ac55-277d07fd8df3 - 905fe19052d3268e9cae36933910e213d2132c98)
 - 2026-12-14 11:33: Trace the private Gateway client and how OCC handles an unanswered write. (authoring-run/73e873f3-3588-4473-b46e-cfa083461f37 - 6fedb2914018eb286804de1d4ba5c7ce8543568e)
 - 2026-12-09 18:51: Release navigation after a confirmed save and clarify schedule and run-history guidance. (authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c - 532a2f855f65f5c22578acf147361cb04e54b78b)

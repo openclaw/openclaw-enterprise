@@ -3,7 +3,7 @@ import {
   GatewayClientRequestError,
   GatewayClientRequestTimeoutError,
 } from "@openclaw/gateway-client";
-import { asRecord } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { match } from "ts-pattern";
 
 import { type AutomationCommand, isAutomationMutation } from "./contracts.ts";
@@ -90,6 +90,12 @@ async function sendCronRequest(
         !data.id ||
         typeof data.configRevision !== "string" ||
         !data.configRevision)
+    ) {
+      return { failure: "unknownOutcome" };
+    }
+    if (
+      command.kind === "update" &&
+      (data.id !== command.id || !isNonEmptyString(data.configRevision))
     ) {
       return { failure: "unknownOutcome" };
     }
