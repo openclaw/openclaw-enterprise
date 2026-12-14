@@ -1733,11 +1733,13 @@ function repositories(
       const document = storePluginPackage(release);
       const { summary } = document;
       for (const item of snapshot.pluginReleases.values()) {
+        const sameScope = item.namespaceId === namespaceId;
+        const overlaps = namespaceId === null || item.namespaceId === null || sameScope;
         if (
-          (item.published || (summary.version !== undefined && item.namespaceId === namespaceId)) &&
           item.document.summary.id === summary.id &&
           item.document.summary.digest !== release.digest &&
-          (namespaceId === null || item.namespaceId === null || item.namespaceId === namespaceId)
+          ((item.published && overlaps) ||
+            (sameScope && item.document.summary.version !== undefined))
         ) {
           throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
         }

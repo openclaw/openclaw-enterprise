@@ -1104,6 +1104,14 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
     method: "tools/call",
     toolName: "list_notes",
   });
+
+  // A direct URL declares no version. Its catalog entry can change after removal.
+  assert.equal((await controller.request("DELETE", path + "/" + digest)).status, 204);
+  const updated = { ...input, displayName: "Updated notes" };
+  const next = await preview(updated);
+  assert.equal(next.data.id, pluginId);
+  const body = { ...updated, digest: next.data.digest, archiveSha256: next.data.archiveSha256 };
+  assert.equal((await controller.request("POST", path, { body })).status, 200);
 });
 
 async function gitSnapshotArchive(files, wrapper, sha) {
@@ -1898,9 +1906,9 @@ test("plugin management targets one scope while Agent discovery combines release
     assert.deepEqual(published.data, review.data);
     return body;
   };
-  const body = await publishSkill(shared, "shared-notes", "1.0.0");
+  const body = await publishSkill(shared, "shared-notes", "unversioned");
   const { digest, archiveBase64 } = body;
-  const sharedId = "occ-plugin:import-probe@1.0.0";
+  const sharedId = "occ-plugin:import-probe@unversioned";
   const listUpload = () => request("POST", shared + "/marketplace", { body: { archiveBase64 } });
   assert.deepEqual((await listUpload()).data, { entries: [], standalone: true });
   const catalog = async () => {
@@ -1968,11 +1976,21 @@ test("plugin management targets one scope while Agent discovery combines release
   admin.permissions = permissions;
   assert.equal((await request("DELETE", shared + "/" + digest)).status, 204);
   assert.deepEqual(await catalog(), [localId]);
-  const changed = { archiveBase64, description: body.description, displayName: "Replacement" };
+  // Omitting the version cannot overwrite an explicit "unversioned" release with the same ID.
+  const changed = {
+    archiveBase64: await pluginArchive([
+      [".codex-plugin/plugin.json", JSON.stringify({ name: "import-probe" })],
+      ["skills/new/SKILL.md", "---\nname: new\ndescription: New skill.\n---\n"],
+    ]),
+  };
   const replacement = await request("POST", shared + "/preview", { body: changed });
-  assert.equal(replacement.status, 200);
+  assert.equal(replacement.data.id, sharedId);
   const retry = await request("POST", shared, {
-    body: { ...body, ...changed, digest: replacement.data.digest },
+    body: {
+      ...changed,
+      digest: replacement.data.digest,
+      archiveSha256: replacement.data.archiveSha256,
+    },
   });
   assert.equal(retry.status, 409, JSON.stringify(retry.body));
 
