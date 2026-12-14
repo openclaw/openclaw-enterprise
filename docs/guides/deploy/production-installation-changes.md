@@ -38,9 +38,22 @@ and `scripts/render-installation-profile.ts` between the deployed and candidate
 source. If the deployed release predates the TypeScript renderer, compare its
 `scripts/render-installation-profile.mjs` implementation with the candidate
 TypeScript file. Decide which changes to adopt and apply them as a separate
-change, not during an image upgrade. Run these commands from a checkout of the installed
-controller's source commit, not the release checkout, and keep the image
-references in `values.yaml` unchanged:
+change, not during an image upgrade.
+
+## Check the live release
+
+Use the installed controller's source commit and keep the image references
+in `values.yaml` unchanged. Before you patch a Secret or run Helm, compare
+the API and Worker Pod templates in the live Deployments with the manifest
+from `helm get manifest` for the deployed revision. Check the container and
+init container images. Keep the manifests private.
+
+Helm can restore a chart-managed image that someone changed directly on a
+Deployment. The dry run can show the same image as the saved manifest even
+when the live image differs. Resolve unexpected differences before you
+proceed. After the upgrade, verify the live images and rollout status.
+
+## Apply the Installation change
 
 Run the setup once for each reviewed change. If
 `/secure/occ/installation.yaml.before` already exists, preserve it and reconcile

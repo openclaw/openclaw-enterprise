@@ -166,11 +166,13 @@ For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
 `helm get values`. If the addresses differ, schedule maintenance. For recovery, save
 the deployed values and any existing protected `values.yaml` in separate
 owner-only files.
-Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
-copy to the [`helm upgrade` step](production-installation-changes.md) for
-your release, namespace and context with the installed chart and unchanged
-images. This change needs no Installation Secret or checksum edit. Helm
-still runs the chart's upgrade hooks.
+
+[Check the live release](production-installation-changes.md#check-the-live-release)
+before changing `cluster.cidrs`. Change only that setting in a copy of the
+full deployed values. Use the installed chart and unchanged images. Run
+only the [`helm upgrade` step](production-installation-changes.md#apply-the-installation-change)
+with that copy, your release, namespace and context. Skip the Installation
+Secret and checksum edits. Helm still runs the chart's upgrade hooks.
 
 After Helm succeeds, verify the live NetworkPolicies. Save the values you
 applied as `<installationDirectory>/values.yaml`, owned by the upgrade
