@@ -2071,11 +2071,12 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
   assert.equal(staticChecks.needs, undefined, "start alongside CI Impact");
   assert.equal(staticChecks.if, undefined, "every selection needs these checks");
   assert.equal(staticChecks["continue-on-error"], undefined);
+  const ownershipCommand = 'node scripts/ci/check-test-ownership.ts "$BASE"';
   const commands = [
     "bash scripts/ci/setup-tools.sh workflows",
     "actionlint .github/workflows/*.yml",
     "node scripts/ci/run-tests.ts audit",
-    'node scripts/ci/check-test-ownership.ts "$BASE"',
+    ownershipCommand,
     ...skipped.flatMap(({ run }) =>
       run === "pnpm lint" ? ["pnpm lint --concurrency 2"] : present(run).split(" && "),
     ),
@@ -2095,7 +2096,7 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
   assert.ok(present(present(workflow.jobs["ci-required"]).needs).includes("static-checks"));
   // A synchronize event also has a "before" SHA. It names the previous PR
   // head, so using it would skip additions in earlier commits of this PR.
-  const audit = present(checks.find((step) => step.env.BASE));
+  const audit = present(checks.find((step) => step.run === ownershipCommand));
   const base = present(audit.env.BASE).replace(/^\$\{\{\s*|\s*\}\}$/g, "");
   const event = { before: "earlier", merge_group: { base_sha: "queue-base" } };
   for (const [event_name, expected] of [
