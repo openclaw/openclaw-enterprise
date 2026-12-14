@@ -51,6 +51,11 @@ disabling it stays allowed. When the Installation selects no Sandbox Driver,
 validate, save and apply return the same 409 right after authorization. Policy GET
 then returns `capability: null` and the cause in `unavailableReason`.
 
+Only a valid `unprotected` v2 revision permits live application. For an active
+`standalone` v8 revision, GET reports `protectedExecution: true`. OCC refuses
+new network additions and live application. An authorized editor can clear
+saved additions.
+
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,
 `capability` and `defaults` set to `null`. See `unavailableReason`. An
@@ -148,7 +153,7 @@ each pass; failure after sending can leave rules enforced. It does not resend.
 | `AUTHORIZATION_DENIED`                 | The requester lost Agent `manage_policy` or SandboxPolicy `update`. Ask an Installation administrator. |
 | `SANDBOX_POLICY_CEILING_CHANGED`       | The delegation ceiling no longer covers every rule. Remove those rules and save.                       |
 | `SANDBOX_POLICY_UNSUPPORTED`           | The version's Sandbox Driver cannot apply or refused the rules. Deploy instead.                        |
-| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The version runs under protected execution. Remove the saved rules.                                    |
+| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The revision cannot accept live rules. Clear the saved additions.                                      |
 | `SANDBOX_POLICY_VALIDATION_FAILED`     | The Driver settings refused the rules. Review, correct and save them.                                  |
 | `SANDBOX_POLICY_PLACEMENT_UNAVAILABLE` | The Compute Driver changed since the version deployed. Deploy a new version.                           |
 | `SANDBOX_POLICY_PROVIDER_FAILED`       | The provider reported failure or changed version. Refresh and apply again.                             |
@@ -204,15 +209,19 @@ policy update retains the saved list. To remove it, follow the
 [withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
-A dedicated Agent with only standalone TokenService model revisions can add
-native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
+Native Git requires a supported TokenService model Source, a dedicated Harness,
+and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not
+need build-time approval.
+You can add native Git to an existing Agent regardless of earlier Git access
+or execution mode. Complete Stop before replacing an active managed
+revision. OCC checks the new scope and current approvals at deployment.
 Clear the Agent's repository selections to request withdrawal on its running
 revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ### Separately saved repository grants
 
-The Sandbox policy API retains grant lists saved by earlier versions. A policy
+The [upgrade](../guides/deploy/production-upgrade-credentials.md) resets legacy
+lists on Agents with retired `protected` revisions. For remaining lists,
 GET requires Agent and SandboxPolicy `read`. If
 `repositoryNetworkPolicySaveSupported` is true, an authorized editor can
 request withdrawal or reset. PUT requires editing enabled, Agent

@@ -17,19 +17,20 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 
 ## Trigger
 
-| Trigger                                            | Jobs selected                                                   |
-| -------------------------------------------------- | --------------------------------------------------------------- |
-| Schedule on `main`, every 6 hours at minute 17 UTC | All jobs, including both native Podman jobs                     |
-| Manual on `main` with blank `test_file` or `all`   | All jobs, including both native Podman jobs                     |
-| Manual on `main` with an exact `test_file`         | Matching non-Podman jobs                                        |
-| Eligible PR with `full-qa`                         | All jobs, including both native Podman jobs                     |
-| Eligible PR with only `qa-openshell-compose`       | Compose OpenShell first-Agent job only                          |
-| Eligible PR with only `qa-openshell-k3d`           | Kubernetes OpenShell first-Agent job only                       |
-| Eligible PR with `qa-keycloak-installation`        | Keycloak installation shard only                                |
-| Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                         |
-| Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | All except local installation. Includes both native Podman jobs |
+| Trigger                                                                 | Jobs selected                                                   |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Schedule on `main`, every 6 hours at minute 17 UTC                      | All jobs, including both native Podman jobs                     |
+| Manual on `main` with blank inputs or `all`                             | All jobs, including both native Podman jobs                     |
+| Manual on `main` with [`paths`](../ci.md#select-qa-advisory-by-feature) | Matching jobs, including applicable Podman jobs                 |
+| Manual on `main` with an exact `test_file`                              | Matching non-Podman jobs                                        |
+| Eligible PR with `full-qa`                                              | All jobs, including both native Podman jobs                     |
+| Eligible PR with only `qa-openshell-compose`                            | Compose OpenShell first-Agent job only                          |
+| Eligible PR with only `qa-openshell-k3d`                                | Kubernetes OpenShell first-Agent job only                       |
+| Eligible PR with `qa-keycloak-installation`                             | Keycloak installation shard only                                |
+| Eligible PR with `qa-openclaw-model-ui`                                 | Kubernetes / OpenClaw / `model-ui` only                         |
+| Push to `main`, when `QA_ADVISORY_ON_PUSH=true`                         | All except local installation. Includes both native Podman jobs |
 
-Both native rootful Podman jobs need full selection. `dev-up-podman` checks
+`dev-up-podman` checks
 rollback, cancellation, cleanup and private Envoy TLS without model credentials.
 Only Podman `qa-matrix` loads an OpenAI key for Compose/OpenShell `model-ui`.
 Fork PRs are ineligible.
@@ -69,8 +70,8 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                   |
 | Manage a Source and try to delete it and its Namespace in `console-secrets`.                                   | The draft binding blocks Source deletion. The Namespace dialog identifies the Agent that blocks deletion.     | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                          |
-| Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
-| Run [`vault-gateway-startup-credentials`](../vault.md#real-agent-delivery).                                    | Redeploy replaces the Gateway value. The dedicated Harness cannot read it.                                    | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Revoke Source `operate` after deployment in `gateway-startup-credentials`.                                     | Denial preserves the revision and Gateway Secret.                                                             | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Repeat with [`vault-gateway-startup-credentials`](../vault.md#real-agent-delivery). Change each Source value.  | Only redeployment updates the Gateway. The dedicated Harness gets no copy. Stop removes both Gateway Secrets. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                      |
 | Send a threaded reply and root message in `slack`.                                                             | Both appear in Slack.                                                                                         | [Slack](../../../tests/helpers/qa-slack.mjs)                                               |
 | Upgrade an installation with legacy Slack and a channel-free Agent.                                            | Legacy Slack stops. The channel-free Agent cannot use the Slack proxy but still chats.                        | [`channel-egress-upgrade`](../../../scripts/ci/test-suites/channel-egress-upgrade.json)    |
@@ -80,7 +81,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Withdraw Slack in `openshell-optional-plugin-withdrawal`.                                                      | Slack routes disappear. Model and Google routes, independent policy and Source custody persist.               | [Withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) |
 | Prompt the Agent, replace the key and withdraw access in `openshell-token-service-agent`.                      | The Provider version advances and withdrawal detaches it without replacing the Sandbox.                       | [TokenService](../../../tests/integration/openshell-token-service-agent-real.test.ts)      |
 
-[HTTP chat verification](../agent-http-chat.md).
+[HTTP chat verification](../agent-http-chat.md) and [`agent/chat` results](../ci.md#select-qa-advisory-by-feature).
 
 ### Scenario details
 
@@ -109,8 +110,9 @@ and QA does not inspect the Sandbox or collect upstream access logs.
 ### OpenShell file coverage
 
 OpenShell jobs use Ubuntu 24.04 VMs because Blacksmith lacks Landlock. Each
-`QA advisory (OpenShell / <test-file-basename>)` checks Landlock and uses Docker,
-a cluster, and private state.
+[job name](../ci.md#select-qa-advisory-by-feature) shows the selected paths and
+the file variant. Each job checks Landlock and uses its own Docker daemon,
+cluster and private state.
 
 `run-ci-lane` selects each [OpenShell file](../../../scripts/ci/test-suites/openshell.json) separately.
 
@@ -131,10 +133,11 @@ nonce prompt once. `persisted reply; read=…` means the model returned the nonc
 `answer_missing` means the bounded transcript has the prompt without its answer.
 Both must share a Gateway run. Codex can finish on a new native turn after an internal retry.
 
-Local installation runs one job per manifest file. Its six required cases cover
-input and network-policy refusals, Kubernetes and Compose profiles, and Keycloak
-sign-in and recovery. Peer jobs finish independently. Hosted first-Agent images
-build from checkout with read-only caches. Local Setup owns installation cleanup.
+Eight local installation cases run in independent [per-file jobs](../../../scripts/ci/test-suites/dev-up-k3d.json).
+They check input and NetworkPolicy refusals, Kubernetes and Compose profiles,
+Keycloak sign-in and recovery, and standalone [`occ dev` startup and rollback](../../../tests/integration/dev-up-k3d-standalone-real.test.ts).
+Hosted first-Agent images build from checkout with read-only caches.
+Local Setup owns cleanup.
 [OpenShell CI preparation and timing](openshell-execution.md) covers runners and setup.
 
 [Full Integration](full-integration.md) runs these files serially with
@@ -146,9 +149,9 @@ Advisory excludes separately prepared
 
 ## Execution
 
-Configure [hosted credentials](configuration.md#environments). Set `test_file` to
-one exact catalog path. Omit it or use `all` for the full advisory. Invalid or
-ambiguous paths stop selection.
+Configure [hosted credentials](configuration.md#environments). Choose
+[topics or scenarios](../ci.md#select-qa-advisory-by-feature) or one exact `test_file`.
+Invalid selections stop before setup.
 
 ```sh
 gh workflow run qa-advisory.yml --repo openclaw/openclaw-enterprise --ref main \
@@ -231,7 +234,7 @@ group/other permissions. See hosted
 | Git             | `OCC_TEST_QA_REPOSITORY_AUTHORIZED=1`, `OCC_TEST_QA_REPOSITORY_INPUT_DIRECTORY`; `OCC_TEST_QA_GITHUB_OBSERVER_TOKEN_FILE`, absolute managed `OCC_TEST_QA_GITHUB_OBSERVER_BINARY` or App |
 | Slack           | `OCC_TEST_QA_SLACK_APP_TOKEN_FILE`, `OCC_TEST_QA_SLACK_BOT_TOKEN_FILE`, `OCC_TEST_QA_SLACK_SENDER_TOKEN_FILE`, `OCC_TEST_QA_SLACK_CHANNEL_ID`                                           |
 
-Codex `http-chat` uses `OCC_TEST_QA_OPENAI_KEY_FILE`.
+Both Presets require `OCC_TEST_QA_OPENAI_KEY_FILE` before `http-chat` setup.
 
 Use distinct Slack sender and gateway bot channel members. Grant the sender
 post/history/reply access and reserve the Socket Mode app for this run.
@@ -347,15 +350,14 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 
 ## Results and limits
 
+Check [job timing and cleanup](../ci.md#measure-qa-advisory-time).
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
 
-If the parents differ, the selector stops before it creates the test matrix.
-The error shows the checkout SHA, the event’s base and head, and the parent count
-and the first two parent IDs. `invalid` means an ID was missing or malformed.
-Check both refs. A rerun keeps the original SHA and ref. If the source changed,
-use a fresh pull request event for the intended commits.
+Parent mismatches stop selection. Check the reported checkout, event refs,
+parent count and first two parent IDs. `invalid` means an ID was missing or
+malformed. A rerun keeps its SHA and ref. If either ref changed, start a new PR event.
 
 Focused Keycloak requires both manifest cases and cleanup to pass. Focused OpenClaw
 requires one `kubernetes/OpenClaw` `matrix.json` cell with only `model-ui`, passing
@@ -365,7 +367,7 @@ link and attempt-specific results.
 
 | Results                                             | Where to look                                                                                                                               |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<run-id>-<attempt>`                                                                   |
+| QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<selectors>-<run-id>-<attempt>`                                                       |
 | Podman QA matrix stages                             | `matrix.json` in `qa-advisory-podman-<run-id>-<attempt>`                                                                                    |
 | OpenShell tests                                     | `qa-advisory-<test-file-basename>-openshell` (omit `.test.mjs` or `.test.ts`)                                                               |
 | Native Agent browser                                | `qa-advisory-oidc-agent-chat-gateway-routing`; [browser media and review procedure](../native-agent-browser.md#collect-ci-browser-evidence) |

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-12
-last_updated_session: authoring-run/a5ed88c3-bb0e-4b2c-a13f-66524ad76735
+updated: 2026-12-14
+last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
 ---
 
 # Production image upgrade flow
@@ -172,10 +172,11 @@ labels. Separate mode (`--require-current`) requires `migration.checked-for-inst
 After cleanup, rechecked migrator and CA Secret identities are recorded.
 
 `--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-[0095/0097 preflight](production-startup.md) refuses cutover/OAuth blockers before
-shutdown and runs the legacy Proxy settlement check in a read-only transaction
-(rechecked before removing old Sources). Cleanup advice requires a failed Job
-whose sole migration event confirms refusal.
+Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
+settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
+On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
+lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
+Apply rechecks under lock.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
@@ -399,6 +400,8 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
 - 2026-12-12 21:24: Refuse missing releases. (authoring-run/a5ed88c3-bb0e-4b2c-a13f-66524ad76735 - c64b7dc86c9288bf1798af882fa6f7b9e093ab00)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
@@ -442,7 +445,5 @@ requires no Agents or Secrets.
 - 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
 
 - 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
-
-- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
 
 [History](coordinated-production-upgrade/history.md)

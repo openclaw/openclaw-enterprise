@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-11-20
-last_updated_session: authoring-run/c41017eb-dc85-4c43-90e8-3040fbace6ac
+updated: 2026-12-14
+last_updated_session: authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d
 ---
 
 # Agent deployment diagnostics flow
@@ -147,10 +147,8 @@ state after admission.
   not answer, usually because the Gateway is stopped, starting, or failed to
   start. The console says so and names a failed deployment's recorded error
   code, because these checks do not test model credentials.
-- A `failed` check named after a startup step, such as `peer-bridge-record`,
-  means the runtime is holding that failure. Its Logs tab shows the remedy.
-  `egress-enrollment` with code `UNAVAILABLE` is a protected execution whose
-  Harness could not enroll with its egress proxy before the model check.
+- For a `failed` startup check such as `peer-bridge-record`, see the Logs tab.
+  Older releases reported `egress-enrollment` when the retired sender failed to enroll.
   An `agent` `state-migration` or `workspace-baseline` check with code
   `UNAVAILABLE` is a dedicated Harness or native worker held before Codex or its
   node started: Doctor did not complete maintenance, or `openclaw setup --baseline`
@@ -251,6 +249,8 @@ state after admission.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 12:22: Identify historical enrollment failures. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 
 - 2026-11-20 16:29: Update source pointers for runtime observation and fleet inventory. (authoring-run/c41017eb-dc85-4c43-90e8-3040fbace6ac - c6acc7271f7753f74d3657251f23a036c08e671c)
 

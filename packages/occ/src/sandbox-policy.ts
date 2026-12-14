@@ -859,10 +859,6 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
             "The active revision has a repository network policy that is missing from the saved policy. Use a controller and Worker that support the active revision to stop the Agent and confirm its workload has stopped.",
           );
         }
-        // Qualified artifact snapshots do not make protected revisions eligible for live apply.
-        if (revision?.executionAdmission?.mode === "protected") {
-          throw new ProtectedExecutionNetworkPolicyError("apply");
-        }
         if (
           driver === undefined ||
           !unprotectedPolicyRevision(revision) ||

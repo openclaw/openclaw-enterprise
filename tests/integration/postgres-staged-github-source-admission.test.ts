@@ -88,6 +88,8 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
+import { insertRetiredRevision } from "../helpers/postgres-retired-revision.ts";
+import { makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
 import { WITHDRAWAL_SOURCE_NOT_USED } from "../helpers/refusal-credential-admission.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -401,6 +403,11 @@ function openShellGitCase(mode: "configured" | "live") {
     ]);
     const detachReceipts = new Map<string, OpenShellSandboxProviderStatus>();
     const confirmedDetaches: string[] = [];
+    const detaches: { claim: string; detached: boolean; receiptId: string }[] = [];
+    let removalKey: string | undefined;
+    let confirmedReceipt: string | undefined;
+    let observationError: Error | undefined;
+    let lostReplies = 0;
     const gatewayClient = {
       ...gateway,
       async getPolicyStatus({ sandbox }: { sandbox: string }) {
@@ -456,7 +463,25 @@ function openShellGitCase(mode: "configured" | "live") {
             },
           },
         });
-        return { detached: true, receiptId };
+        const key = removalKey;
+        if (key === undefined) {
+          return { detached: true, receiptId };
+        }
+        const detached = providers.includes(name);
+        try {
+          const work = await state.read((view) => view.operations.findWork(key));
+          assert.ok(work?.state === "claimed" && work.claimToken);
+          detaches.push({ claim: work.claimToken, detached, receiptId });
+        } catch (error) {
+          // Withdrawal treats Gateway errors as pending. Surface failed observations to the test.
+          observationError ??= new Error("Could not observe the removal claim", { cause: error });
+          throw error;
+        }
+        if (detaches.length === 1 && detached) {
+          lostReplies += 1;
+          throw new Error("Lost reply after Gateway persisted the detach receipt");
+        }
+        return { receiptId };
       },
       async getProviderProfile(_target: string | null, id: string) {
         const stored = gateway.profiles.get(id);
@@ -534,6 +559,7 @@ function openShellGitCase(mode: "configured" | "live") {
         assert.ok(target);
         const detached = receiptId && detachReceipts.get(receiptId);
         if (detached) {
+          confirmedReceipt = receiptId;
           confirmedDetaches.push(name);
           return detached;
         }
@@ -1163,19 +1189,30 @@ function openShellGitCase(mode: "configured" | "live") {
       }));
       t.mock.method(compute, "observeRevision", async () => ({ state: "running" as const }));
       t.mock.method(compute, "activateRevision", async () => {});
+      const cleanup = new Map<string, Readonly<Record<string, unknown>>>();
       const run = async (key: string) => {
+        const priorDetaches = detaches.length;
         const worker = createControllerWorker({
           pool: new pg.Pool({ connectionString: databaseUrl }),
           drivers,
           githubAppIssuerOptions,
           pollIntervalMs: 15,
           maxAttempts: 2,
-          emit() {},
+          emit(event) {
+            if (key === removalKey && event.workId === key && typeof event.event === "string") {
+              cleanup.set(event.event, event);
+            }
+          },
         });
         try {
           await worker.start();
           return await waitFor(key, async () => {
+            const attempted = detaches.length > priorDetaches;
             const work = await state.read((view) => view.operations.findWork(key));
+            assert.ifError(observationError);
+            if (attempted && work?.state === "queued") {
+              return work;
+            }
             assert.notEqual(work?.state, "failed_permanent", work?.reasonCode ?? key);
             return work?.state === "succeeded" ? work : undefined;
           });
@@ -1368,7 +1405,39 @@ function openShellGitCase(mode: "configured" | "live") {
       const blocked = await rotate();
       assert.equal(blocked.statusCode, 503, blocked.body);
       assert.equal(deliveryAttempts, 0);
+      const mints = github.issuesOfTokens.length;
+      removalKey = key;
+      const pending = await run(key);
+      assert.equal(pending.state, "queued");
+      assert.equal(pending.claimToken, undefined);
+      assert.equal(lostReplies, 1);
+      assert.equal(detaches.length, 1);
+      assert.equal(detachReceipts.size, 1);
+      assert.deepEqual(confirmedDetaches, []);
+      assert.equal(cleanup.get("worker.completed")?.outcome, "pending");
+      assert.equal(cleanup.get("worker.completed")?.code, "REPOSITORY_CLEANUP_PENDING");
+      assert.equal(
+        cleanup.get("worker.repository-cleanup-warning")?.cause,
+        "REPOSITORY_WITHDRAWAL_UNCONFIRMED",
+      );
+      assert.deepEqual(gateway.sandboxes.get(sandboxName)?.spec?.providers, [modelDelivery.name]);
+      const reduced = structuredClone(target.effectivePolicy);
+
+      // The first Worker has stopped. Only the deferred removal is made due for a fresh claim.
+      assert.equal((await makeWorkDue(pool, { key, state: "queued" })).rowCount, 1);
       const removed = await run(key);
+      removalKey = undefined;
+      assert.deepEqual(
+        detaches.map(({ detached }) => detached),
+        [true, false],
+      );
+      assert.ok(detaches[0]!.claim !== detaches[1]!.claim);
+      assert.equal(confirmedReceipt, detaches[1]!.receiptId);
+      assert.equal(removed.state, "succeeded");
+      assert.equal(gateway.sandboxes.get(sandboxName)?.id, target.sandboxId);
+      assert.deepEqual(target.effectivePolicy, reduced);
+      assert.equal(github.issuesOfTokens.length, mints);
+      assert.equal(deliveryAttempts, 0);
       assert.equal(removed.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
       assert.deepEqual(confirmedDetaches, [provider.name]);
       const remaining = effective(target.loadedPolicy).endpoints;
@@ -2936,6 +3005,23 @@ function openShellGitCase(mode: "configured" | "live") {
         message: WITHDRAWAL_SOURCE_NOT_USED,
       });
     }
+    // Seed retired history before selecting Git. The next scoped deployment must
+    // count this revision for numbering without using it to decide Git eligibility.
+    const retiredId = await insertRetiredRevision(pool, firstId);
+    // A previous installation used runtime authentication without managed credentials.
+    const unprotectedId = `rev_${randomUUID()}`;
+    await pool.query(
+      `INSERT INTO occ.agent_revisions
+        (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec,
+         gateway_managed_mode, development, admitted_at)
+       SELECT $1, namespace_id, agent_id, revision_number + 2, backend_id,
+         (admitted_spec - 'credential_deployment' - 'credential_sources') || jsonb_build_object(
+           'execution_admission', '{"version":2,"mode":"unprotected"}'::jsonb,
+           'harness_auth', '{"method":"runtime"}'::jsonb),
+         gateway_managed_mode, development, now()
+       FROM occ.agent_revisions WHERE id = $2`,
+      [unprotectedId, firstId],
+    );
     const draft = await request("PATCH", agentPath, {
       configurationId: config.json().data.id,
       repositoryAccess: {
@@ -2965,10 +3051,15 @@ function openShellGitCase(mode: "configured" | "live") {
       issueCountBeforeSave + 1,
       "an active Agent cannot cause a mint for its newly selected Repository scope",
     );
+    // Model the active v2 pointer at upgrade. Stop must still finish before v8 can take over.
+    const previous = await state.transact((unit) =>
+      unit.agents.compareAndSetActiveRevision(namespaceId, agentId, firstId, unprotectedId),
+    );
+    assert.equal(previous?.activeRevisionId, unprotectedId);
     const stopped = await request("POST", `${agentPath}/stop`);
     assert.equal(stopped.statusCode, 202, stopped.body);
     const retired = await state.transact((unit) =>
-      unit.agents.compareAndClearActiveRevision(namespaceId, agentId, firstId),
+      unit.agents.compareAndClearActiveRevision(namespaceId, agentId, unprotectedId),
     );
     assert.equal(retired?.desiredRuntimeState, "stopped");
     assert.equal(retired?.activeRevisionId, undefined);
@@ -2987,10 +3078,21 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(second.statusCode, 202, second.body);
     const history = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
     assert.deepEqual(history[0], firstRevision);
-    const agedRevision = history[1];
+    assert.equal(history[1]?.id, unprotectedId);
+    assert.deepEqual(history[1]?.executionAdmission, { version: 2, mode: "unprotected" });
+    assert.equal(history[1]?.sandboxPolicy?.repositoryNetworkPolicy, undefined);
+    const agedRevision = history[2];
     assert.ok(agedRevision && isNativeStagedRepositoryRevision(agedRevision));
+    assert.deepEqual(agedRevision.executionAdmission, { version: 8, mode: "standalone" });
     assert.equal(agedRevision.id, second.json().data.id);
-    assert.equal(agedRevision.revision, 2);
+    assert.equal(agedRevision.revision, 4);
+    const metadata = await state.read((view) =>
+      view.revisions.listRevisionMetadata(namespaceId, agentId),
+    );
+    assert.deepEqual(
+      metadata.map(({ id }) => id),
+      [firstId, retiredId, unprotectedId, agedRevision.id],
+    );
     assert.ok(Date.parse(agedRevision.createdAt) > formerDeadline);
     assert.deepEqual(agedRevision.sandboxPolicy?.additions, [modelGrant]);
     assert.deepEqual(agedRevision.sandboxPolicy?.repositoryNetworkPolicy?.grants, newGrants);
@@ -4816,8 +4918,9 @@ function openShellGitCase(mode: "configured" | "live") {
       metadata: "read",
       contents: "read",
     });
+    const readerTokenIndex = github.issuesOfTokens.at(-1)?.index;
     // Queued deployment work protects the Source even before the first activation.
-    async function sweepReaders(expectedStatus: number) {
+    async function sweepReaders(expectedStatus: 200 | 404) {
       // PostgreSQL now() can be a fraction of a millisecond ahead of the sweep's cutoff.
       const reserved = await pool.query(
         "UPDATE occ.credential_sources SET git_cleanup_after='epoch' WHERE id=$1 AND git_cleanup_after IS NOT NULL",
@@ -4827,6 +4930,8 @@ function openShellGitCase(mode: "configured" | "live") {
       await nativeController.cleanupDeploymentSources();
       const response = await request("GET", `${base}/credential-sources/${readers[0]}`);
       assert.equal(response.statusCode, expectedStatus, response.body);
+      const token = github.tokenState().find(({ index }) => index === readerTokenIndex);
+      assert.equal(token?.revoked, expectedStatus === 404);
     }
     await sweepReaders(200);
     // Settle two failed deployments individually. The last outstanding job
