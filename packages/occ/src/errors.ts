@@ -736,15 +736,6 @@ export class ResourceStateConflictError extends ResourceConflictError {
   }
 }
 
-export class LegacyRepositoryPolicyResetNotReadyError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "Stop the Agent and wait for its workload to stop, then remove all saved Repository selections before resetting the legacy policy.",
-    );
-    this.name = "LegacyRepositoryPolicyResetNotReadyError";
-  }
-}
-
 /** Installation-wide repository delivery relied on the retired protected Proxy. */
 export class InstallationRepositoryAccessRetiredError extends ResourceStateConflictError {
   constructor() {
@@ -776,16 +767,12 @@ export class SandboxNetworkPolicyConflictError extends ResourceStateConflictErro
   }
 }
 
-const PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES = {
-  save: "The active version has a fixed network policy. Clear the saved additions before deploying again.",
-  saveRepository:
-    "The active version has a fixed network policy. To withdraw an existing repository list, send empty arrays for additions and repositoryNetworkPolicy.",
-} as const;
-
 /** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */
 export class ProtectedExecutionNetworkPolicyError extends ResourceStateConflictError {
-  constructor(operation: keyof typeof PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES) {
-    super(PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES[operation]);
+  constructor() {
+    super(
+      "The active version has a fixed network policy. Clear the saved additions before deploying again.",
+    );
     this.name = "ProtectedExecutionNetworkPolicyError";
   }
 }

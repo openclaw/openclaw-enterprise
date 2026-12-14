@@ -246,9 +246,7 @@ offers the Installation-wide Client and the Client registered in Engineering.
 Select **Engineering repository App** and save the draft. This story simulates
 the Console. It does not mint a token or deploy a Source.
 
-Open **Set permissions on a saved draft** under **Pages / Agent detail**
-(`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new
-version**, then follow **Set repository permissions**. This story has a profile
-binding and simulated policy data; it does not cover an empty-binding draft or a
-confirmed deny-all policy. Neither story establishes real deployment, policy
-persistence, authorization, or runtime repository access.
+Open **Edit inherited and custom repository access** under **Pages / Agent
+detail** (`repositoryEditor`). In **Repositories**, check the default access
+and the override for `example/handbook`. Change a selection and choose
+**Cancel**. Check that the saved choices return.
