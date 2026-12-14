@@ -6981,7 +6981,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
+    revision: Pick<AgentRevision, "executionAdmission" | "credentialDeployment"> &
       Partial<
         Pick<
           AgentRevision,
@@ -6991,9 +6991,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     source?: SelectedDriverRegistration | "stored",
   ): void {
     assertExecutionAdmission(revision);
-    if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-      throw new DependencyUnavailableError("This revision uses retired protected egress.");
-    }
     if (revision.executionAdmission.mode === "standalone") {
       const proxy = this.credentialDeploymentProxyDriver;
       if (
@@ -7109,9 +7106,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     try {
       return await withComputeAbortSignal(signal, async () => {
-        if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-          return "unknown";
-        }
+        assertExecutionAdmission(revision);
         if (revision.repositoryCredentials !== undefined) {
           if (!isNativeStagedRepositoryRevision(revision)) {
             return "unknown";
@@ -7210,7 +7205,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (
       revision.executionAdmission.mode !== "standalone" ||
       revision.executionAdmission.version !== 8 ||
-      revision.egressPlan !== undefined ||
       !deployment ||
       deployment.bindings.length === 0 ||
       !(sandbox instanceof StrandsBoxSandboxDriver) ||
@@ -10220,14 +10214,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
         gatewayNamespace,
       );
     }
-    if (revision.egressPlan !== undefined) {
-      await this.deleteOwnedNamespacedResource(
-        "Secret",
-        this.executionReleaseSecretName(revision),
-        this.pluginRuntimeOwnership(revision),
-        await this.controlNamespace(revision.namespaceId),
-      );
-    }
     await this.deleteOwnedNamespacedResource(
       "Secret",
       this.browserDelegationSecretName(revision),
@@ -13206,9 +13192,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                         : "/home/node/workspace",
                     )) +
                   (nativeRuntime === undefined
-                    ? codexLaunchEntrypoint(
-                        input.codexLaunch ?? { providerOwned: input.provider, protected: false },
-                      )
+                    ? codexLaunchEntrypoint(input.codexLaunch ?? { providerOwned: input.provider })
                     : nativeWorkerEntrypoint(inlineMcp)),
               ),
             ],
@@ -16981,7 +16965,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       ) === true;
     return {
       providerOwned,
-      protected: false,
       ...(needsNativePluginFiles(revision) && { nativePlugins: true }),
       ...(prefix === PROXY_CODEX_LAUNCH && { explicitProxy: true }),
       ...(sandbox?.implementation === "strands-box" && { strandsBox: true }),
@@ -17066,7 +17049,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.options.runtime === undefined ||
       revision.harness.id !== "codex" ||
       revision.harness.mode !== "dedicated" ||
-      revision.egressPlan !== undefined ||
       sandbox?.provisionHarness !== undefined
     ) {
       return undefined;
@@ -17351,12 +17333,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         openaiBaseUrl,
         this.publicGithubReadForRevision(revision),
       );
-      if (
-        standaloneWebSearch &&
-        runtime?.kind === "codex" &&
-        runtime.modelEndpoint !== undefined &&
-        runtime.providerTools !== "none"
-      ) {
+      if (standaloneWebSearch && runtime?.kind === "codex" && runtime.modelEndpoint !== undefined) {
         runtime = {
           ...runtime,
           modelEndpoint: { ...runtime.modelEndpoint, supportsStandaloneWebSearch: true },
@@ -18724,10 +18701,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   private credentialDeploymentTargetName(revision: AgentRevision): string {
     return `credential-target-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
-  }
-
-  private executionReleaseSecretName(revision: AgentRevision): string {
-    return `compute-release-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
   }
 
   private async sandboxTransportVerifier(

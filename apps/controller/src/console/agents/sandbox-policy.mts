@@ -261,9 +261,6 @@ function repositoryPolicySummary({
     : "Saved repository policy: No grants";
 }
 
-const REPOSITORY_POLICY_NEW_AGENT =
-  "If this Agent has incompatible deployment history, create a new Agent and save its policy before deploying.";
-
 const REPOSITORY_POLICY_DEPLOY_GUIDANCE = "Deploying this policy requires supporting Drivers.";
 
 function repositoryStopGuidance(view: SandboxPolicyViewWire | undefined) {
@@ -1385,8 +1382,7 @@ export function renderAgentSandboxPolicy(
     } else if (view.policy.application?.state === "pending" || mutation) {
       suggestionHelp = "Inspect potential fixes while the current update completes.";
     } else if (protectedExecution()) {
-      suggestionHelp =
-        "Inspect observed requests. Protected execution restricts network additions.";
+      suggestionHelp = "Inspect observed requests. This version uses a fixed network policy.";
     } else if (canReview) {
       suggestionHelp = "Review observed requests before adding network access.";
     }
@@ -2006,11 +2002,7 @@ export function renderAgentSandboxPolicy(
         configuration?.actions.save?.available &&
         !mutation
       ) {
-        panel.append(
-          hint(
-            `Repository policy saves are unavailable for this Agent. ${REPOSITORY_POLICY_NEW_AGENT}`,
-          ),
-        );
+        panel.append(hint("Repository policy saves are unavailable for this Agent."));
       }
     }
     // A missing Sandbox descriptor leaves authorization to the policy endpoint.
@@ -2596,8 +2588,8 @@ export function renderAgentSandboxPolicy(
               "p",
               { role: "status", className: "sandbox-policy-protected" },
               hasRepositoryForm
-                ? "Protected execution uses Credential Proxy routes. You can remove saved ordinary rules. Saving does not change the running revision."
-                : "Protected execution uses Credential Proxy routes. You can remove saved network rules, but cannot add new ones. Saving does not change the running revision.",
+                ? "This version uses a fixed credential delivery policy. You can remove saved ordinary rules. Saving does not change the running revision."
+                : "This version uses a fixed credential delivery policy. You can remove saved network rules, but cannot add new ones. Saving does not change the running revision.",
             ),
             ...(policy.additions.length > 0 && !editingEnabled
               ? [
@@ -3243,8 +3235,7 @@ export function renderAgentSandboxPolicy(
         element(
           "p",
           { role: "status" },
-          view.unavailableReason ??
-            `Repository policy is unavailable for this draft. ${REPOSITORY_POLICY_NEW_AGENT}`,
+          view.unavailableReason ?? "Repository policy is unavailable for this draft.",
         ),
       );
       return;

@@ -269,7 +269,7 @@ export function createAgentDetailPolicyScenarios({
                   "The Namespace delegates repository access. An earlier version was deployed without a repository policy.",
                 steps: [
                   "Open View network limits. Check for example/application · read and example/tooling · write.",
-                  "Open Manage rules. Check the guidance to create a new Agent and verify that no repository save controls appear.",
+                  "Open Manage rules. Check that the dialog says repository policy saves are unavailable and shows no repository save controls.",
                 ],
               }
             : {}),

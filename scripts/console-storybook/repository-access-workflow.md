@@ -229,10 +229,11 @@ the model credential. Leave the form open while you compare these choices.
    Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
    Check that it returns with the narrower access.
 2. Uncheck both repositories. **Create Agent** now requests deployment. Check
-   the warning that adding per-repository access later may require a new Agent.
-   Switch to **Access profiles** and read its hint. Return to **Per-repository
-   access** and check that the warning returns. Select `example/application`
-   again. The warning disappears and **Save Agent draft** returns.
+   the reminder to select repositories before deploying. Switch to **Access
+   profiles** and read how the default permissions work. Return to
+   **Per-repository access** and check that the reminder returns. Select
+   `example/application` again. The reminder disappears and **Save Agent
+   draft** returns.
 
 To try the simulated save, reset the story, repeat step 1 and save the draft.
 The Agent request carries the Client and repository grants. In the preview

@@ -1816,10 +1816,10 @@
           "push-ref policy normalizes branch refs and changes grant identity": "drivers/repo/git-access",
           "registry refuses ambiguous repositories, wildcard policy, unsupported profiles and noncanonical IDs": "drivers/repo/git-access",
           "registry loader accepts a bounded projected regular file and rejects unsafe file contents": "drivers/repo/git-access",
-          "selected repository standing approval binds permissions and rechecks delivery policy": "drivers/repo/manage-session",
           "TokenService GitHub App Source scope drops unreachable permissions and tracks PR creation eligibility": "drivers/token-service/renew",
           "checks and statuses recognizer and renewal Source scope": "drivers/token-service/renew",
-          "GitHub write subtree builder and recogniser round trip": "drivers/repo/write"
+          "GitHub write subtree builder and recogniser round trip": "drivers/repo/write",
+          "selected repository standing approval binds permissions and rechecks the registry": "drivers/repo/git-access"
         }
       }
     },
