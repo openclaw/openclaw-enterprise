@@ -98,7 +98,7 @@ A release retains the selected skills with their files and modes, plus server na
 Use `occ-plugin` with a dedicated OpenClaw or Codex Agent on Kubernetes Compute. Direct URLs create MCP-only releases.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
-The directory lists each publication. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Missing versions use `@unversioned`. Select the returned ID. Deployment pins the digest.
+The directory lists each publication. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Missing versions use `@unversioned`. Enable each release with its catalog ID and `releaseSha256`. OCC verifies the pin on save and deployment.
 
 Bundled IDs are reserved. Overlapping publications must agree on the digest for each ID. Within a scope, declared versions remain immutable after unpublishing. For changed content, publish a new version or replace an unversioned package after removal. Select and deploy the new release.
 
@@ -110,7 +110,7 @@ Publishers can send `DELETE` to `{base}/{digest}` to unpublish in one scope. Oth
 
 With a model API key or Codex account, [combine](drivers/plugin.md#package-import) [Slack](drivers/openclaw-plugin.md#configuration) with imported skills and MCP servers. Clear all selections, including disabled entries, before switching Drivers.
 
-- For skills alone, set `{"enabled": true}`. Use unique names and non-executable UTF-8 text without NUL bytes. Codex uploads allow 256 KiB per companion file.
+- For skills alone, set `{"enabled": true, "releaseSha256": "<digest>"}`. Use unique names and non-executable UTF-8 text without NUL bytes. Codex uploads allow 256 KiB per companion file.
 - For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.
 
 Compute verifies the digest and builds `oce-imports` locally with manifests, skills and `.mcp.json` for connected servers. Claude skills get their inspected name and any missing description. Compute omits `agents/openai.yaml` display and invocation settings because that file can declare dependencies.
@@ -145,15 +145,15 @@ all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
 For API clients, copy the plugin ID from the catalog and use the server name from the manifest. Replace the example digest, Source ID and tool names with the actual
-values. A release with only skills needs only `enabled: true`.
+values. For skills alone, set `enabled: true` and `releaseSha256`. Omit `driverPolicy`.
 
 ```json
 {
   "plugins": {
     "occ-plugin:weekly-reports@1.0.0": {
       "enabled": true,
+      "releaseSha256": "<digest>",
       "driverPolicy": {
-        "releaseSha256": "<digest>",
         "servers": {
           "reports": {
             "sourceId": "<source-id>",

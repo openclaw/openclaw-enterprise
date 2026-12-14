@@ -9050,6 +9050,7 @@ Example request
 | `data.plugins[].name` | `string` | Yes | — |
 | `data.plugins[].policyScope` | `"enablement_only"` | No | — |
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
+| `data.plugins[].releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
 | `data.plugins[].sourceLabel` | `string` | No | — |
@@ -9159,6 +9160,7 @@ Example request
 | `data.name` | `string` | Yes | — |
 | `data.policyScope` | `"enablement_only"` | No | — |
 | `data.privacyPolicyUrl` | `string` | No | — |
+| `data.releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
 | `data.sourceLabel` | `string` | No | — |
@@ -12397,6 +12399,7 @@ Example request
 | `data.plugins[].name` | `string` | Yes | — |
 | `data.plugins[].policyScope` | `"enablement_only"` | No | — |
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
+| `data.plugins[].releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
 | `data.plugins[].sourceLabel` | `string` | No | — |
@@ -12620,6 +12623,7 @@ Example request
 | `data.name` | `string` | Yes | — |
 | `data.policyScope` | `"enablement_only"` | No | — |
 | `data.privacyPolicyUrl` | `string` | No | — |
+| `data.releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
 | `data.sourceLabel` | `string` | No | — |

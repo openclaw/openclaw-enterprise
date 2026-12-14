@@ -378,8 +378,8 @@ test(
     const importedSelections = {
       [id]: {
         enabled: true,
+        releaseSha256: release.digest,
         driverPolicy: {
-          releaseSha256: release.digest,
           servers: {
             secondary: { sourceId: "cs_fixture", tools: { read_note: {} } },
             probe: { sourceId: null, tools: { list_titles: {} } },
@@ -389,9 +389,12 @@ test(
     };
     const nativePlugins = planCodexMarketplace(importedReleases, importedSelections);
     // Disconnecting the managed server must invalidate Codex's cached installation.
-    const { releaseSha256, servers } = importedSelections[id]!.driverPolicy;
+    const {
+      releaseSha256,
+      driverPolicy: { servers },
+    } = importedSelections[id]!;
     const [publicOnly] = planCodexMarketplace(importedReleases, {
-      [id]: { enabled: true, driverPolicy: { releaseSha256, servers: { probe: servers.probe } } },
+      [id]: { enabled: true, releaseSha256, driverPolicy: { servers: { probe: servers.probe } } },
     });
     assert.notEqual(publicOnly!.descriptor.version, nativePlugins[0]!.descriptor.version);
     const snapshot = await withImportedPluginMaterial(

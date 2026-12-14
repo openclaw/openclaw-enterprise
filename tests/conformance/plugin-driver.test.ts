@@ -156,7 +156,8 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
     plugin: { catalog: "driver", pluginId: slot.pluginId },
     selection: {
       enabled: true,
-      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: source.id } },
+      releaseSha256: slot.releaseSha256,
+      driverPolicy: { credentials: { account: source.id } },
     },
     connections: { account: { default: source } },
   });
@@ -277,7 +278,8 @@ test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for e
     );
     const selection = {
       enabled: true,
-      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: source.id } },
+      releaseSha256: slot.releaseSha256,
+      driverPolicy: { credentials: { account: source.id } },
     };
     const validation = driver.credentials.validate(
       { [graphId]: selection },
@@ -470,10 +472,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   const selections = {
     [googleId]: {
       enabled: true,
-      driverPolicy: {
-        releaseSha256: googleSlot.releaseSha256,
-        credentials: { account: google.id },
-      },
+      releaseSha256: googleSlot.releaseSha256,
+      driverPolicy: { credentials: { account: google.id } },
     },
     [slackId]: slackSelection(slackSlot.releaseSha256, slack.id),
   };
@@ -597,10 +597,8 @@ test("managed Plugin placement requires staged credential delivery for every bou
   const plugins = {
     [google.pluginId]: {
       enabled: true,
-      driverPolicy: {
-        releaseSha256: google.releaseSha256,
-        credentials: { account: "cs_google" },
-      },
+      releaseSha256: google.releaseSha256,
+      driverPolicy: { credentials: { account: "cs_google" } },
     },
     [slack.pluginId]: slackSelection(slack.releaseSha256, "cs_slack"),
   };

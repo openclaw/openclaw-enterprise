@@ -1,5 +1,6 @@
 /// <reference lib="es2024.promise" />
 
+import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   enterModelCredential,
   openAdvancedSettings,
@@ -1124,7 +1125,7 @@ function assertCodexCatalog(
 test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
   const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
   const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  const digest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1140,7 +1141,7 @@ test("Create Agent selects a published skill on Codex with only the OCC Plugin D
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:import-probe@1.0.0": { enabled: true },
+    "occ-plugin:import-probe@1.0.0": { enabled: true, releaseSha256: digest },
   });
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
   assertCodexCatalog(requests, catalogPath);
@@ -1230,8 +1231,8 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
   assert.deepEqual(created.plugins, {
     [pluginId]: {
       enabled: true,
+      releaseSha256: digest,
       driverPolicy: {
-        releaseSha256: digest,
         servers: {
           probe: {
             sourceId: null,
@@ -1376,8 +1377,8 @@ for (const [kind, fixedPreset] of [
     const expected = {
       [pluginId]: {
         enabled: true,
+        releaseSha256: digest,
         driverPolicy: {
-          releaseSha256: digest,
           servers: {
             probe: fixedPreset
               ? { sourceId: source.id, tools: { list_reports: {} } }
@@ -1445,7 +1446,10 @@ test("Create Agent switches catalogs without a model credential and clears selec
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.1.2": { enabled: true },
+    "occ-plugin:google@1.1.2": {
+      enabled: true,
+      releaseSha256: managedRelease("occ-plugin:google@1.1.2")?.digest,
+    },
   });
 });
 
@@ -3802,7 +3806,7 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   assert.deepEqual(plugin.driverPolicy.servers, {
     account: { sourceId: account.id, tools: {} },
   });
-  assert.match(String(plugin.driverPolicy.releaseSha256), /^[a-f0-9]{64}$/u);
+  assert.match(String(plugin.releaseSha256), /^[a-f0-9]{64}$/u);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,
     1,
