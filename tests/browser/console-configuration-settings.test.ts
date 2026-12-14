@@ -13,6 +13,7 @@ import {
   nativeValues,
   newPage,
 } from "./console-agents-browser-helpers.ts";
+import { directModelOptions } from "./console-agents-test-support.ts";
 import {
   createAgentThroughForm,
   enterManualModel,
@@ -631,15 +632,17 @@ test("a setting with no form control sends the reader to the JSON, and the form 
 // completes Basics first, so that Create Agent and an Enter that submitted the form reach the
 // Configuration.
 async function openCreate(t: TestContext, name: string) {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, name);
+  // Create offers a new model credential only where the Installation can deliver it.
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name, directModelOptions);
   const { page } = await newPage(t, fixture, {
     browser,
     context: { viewport: { width: 1280, height: 900 } },
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await enterManualModel(page, "settings-create-model-key", "gpt-5.1");
+  // A Harness change clears the model credential, so choose the Harness first.
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await enterManualModel(page, "settings-create-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill(`${name} Agent`);
   await openCreateTab(page, "configuration");
   let creates = 0;
