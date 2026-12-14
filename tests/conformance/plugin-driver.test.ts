@@ -740,19 +740,22 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
     }),
     /credential slot/,
   );
+  const sharedHost = {
+    [id]: {
+      ...release,
+      mcpServers: [release.mcpServers[0]!, { name: "remote", url: "https://tools.example/portal" }],
+    },
+  };
   assert.throws(
-    () =>
-      driver.validatePolicies({ [id]: selection }, undefined, {
-        [id]: {
-          ...release,
-          mcpServers: [
-            release.mcpServers[0]!,
-            { name: "remote", url: "https://tools.example/portal" },
-          ],
-        },
-      }),
+    () => driver.validatePolicies({ [id]: selection }, undefined, sharedHost),
     /same credentialed host and port/,
   );
+  // An account kept for discovery does not reserve the active server's route.
+  const idle = mcpSelection(release.digest, {
+    local: { ...servers.local, tools: {} },
+    remote: servers.remote,
+  });
+  driver.validatePolicies({ [id]: idle }, undefined, sharedHost);
   await assert.rejects(
     driver.describeDeployment({
       plugin,

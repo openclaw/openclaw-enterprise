@@ -338,7 +338,7 @@ const OPENSHELL_DEFAULT_READ_ONLY_PATHS = Object.freeze([
   "/etc",
   "/var/log",
   "/app",
-  "/opt/devtools",
+  "/opt",
 ]);
 const OPENSHELL_DEFAULT_READ_WRITE_PATHS = Object.freeze(["/tmp", "/dev/null"]);
 const APP_SERVER_PORT_ENVIRONMENT = "APP_SERVER_PORT";
@@ -3214,7 +3214,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (deploymentForRevision(revision.plugins).skillAccounts.length) {
+      if (deploymentForRevision(revision.plugins).some((p) => p.skillAccounts.length)) {
         throw new SandboxNetworkPolicyConflictError(
           "A managed skill account requires staged Credential Proxy delivery.",
         );
@@ -3340,7 +3340,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (!attached) {
       const baselineRules = asRecord(baseline.network_policies);
       const { plugins } = context.revision;
-      const { servers } = deploymentForRevision(plugins);
+      const servers = deploymentForRevision(plugins).flatMap((p) => p.servers);
       for (const install of managedMcpInstalls) {
         const binding = servers.find((entry) => entry.install === install);
         const expected = managedMcpNetwork(install, binding?.toolNames ?? []);

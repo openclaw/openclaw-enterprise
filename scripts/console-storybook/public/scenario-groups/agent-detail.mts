@@ -1966,6 +1966,18 @@ export function createAgentDetailScenarios({
         ...slackMcpBase,
         name: "Load tools with the Agent's existing account grant",
         credentialSources: [],
+        pluginDiscovery: {
+          ...slackMcpBase.pluginDiscovery,
+          details: {
+            [slackPluginId]: {
+              ...slackEntry,
+              tools: [
+                ...slackPlugin.detail.tools,
+                { id: "Slack_search_public", name: "Slack_search_public", ownerId: slackPluginId },
+              ],
+            },
+          },
+        },
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
@@ -1991,8 +2003,8 @@ export function createAgentDetailScenarios({
           "The caller cannot select the Source, but the saved Agent retains its verified bound grant. The current account is read-only and Load tools can use the Agent's grant.",
         steps: [
           "Check that Current account (Agent access only) is selected but cannot be chosen as a new binding.",
-          "Choose Load tools. Both simulated MCP tools start disabled. Choose Enable all and check that both tools turn on.",
-          "Filter by send and choose Disable matching. Clear the filter. Only slack_search_public should remain enabled. Choose Disable all.",
+          "Choose Load tools. Enable slack_search_public, then Slack_search_public. The two names have separate switches and policies.",
+          "Choose Enable all. Filter by send and choose Disable matching. Clear the filter. Both search tools should remain enabled. Choose Disable all.",
           "Choose Install without an account. The Agent-only account is no longer selectable; restoring it requires credential access.",
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",

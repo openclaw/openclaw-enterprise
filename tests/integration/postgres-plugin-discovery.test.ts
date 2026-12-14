@@ -130,6 +130,14 @@ test(
     let expectedToken: string;
     const tokenRequests: { grant: string | null; resources: string[]; scopes: string[] }[] = [];
     const sharedCalls = new Set<string>();
+    const slackToolNames = [
+      "slack_search_public",
+      "slack_read_emoji",
+      "slack.search",
+      "x".repeat(55),
+      "case_collision",
+      "CASE_COLLISION",
+    ];
     let peerEchoesBearer = false;
     // Control the external HTTP responses. Both approved peers and an unrelated
     // host advertise a common scope from one issuer. OCC must verify each recipient.
@@ -246,14 +254,7 @@ test(
                 peerMethods.push(method);
                 toolNames = peerEchoesBearer
                   ? [authorization.slice("Bearer ".length)]
-                  : [
-                      "slack_search_public",
-                      "slack_read_emoji",
-                      "slack.search",
-                      "x".repeat(55),
-                      "case_collision",
-                      "CASE_COLLISION",
-                    ];
+                  : slackToolNames;
               }
               if (method === "GET") {
                 return new Response(null, { status: 405 });
@@ -727,7 +728,7 @@ test(
     assert.equal(prospectiveDiscovery.statusCode, 200, prospectiveDiscovery.body);
     assert.deepEqual(
       prospectiveDiscovery.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     assert.ok(peerMethods.length > 0, "the controlled MCP peer received authenticated requests");
     let discoveredDescriptions = 0;
@@ -996,7 +997,7 @@ test(
     assert.equal(prospectiveTools.statusCode, 200, prospectiveTools.body);
     assert.deepEqual(
       prospectiveTools.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     assert.ok(peerMethods.length > 0);
     assert.ok(
@@ -1185,7 +1186,7 @@ test(
     await setSavedRelease(slack.digest);
     assert.deepEqual(
       delegatedTools.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     const updated = await memberPatch({ configurationId, pluginApprovers: [] });
     assert.equal(updated.statusCode, 200, updated.body);
@@ -1820,13 +1821,9 @@ test(
         const { id: pluginId, digest, archiveSha256 } = preview.json().data;
         assert.equal(pluginId, mixed.id);
         assert.notEqual(digest, mixed.digest);
-        const conflict = await inject(
-          "POST",
-          "/plugin-releases",
-          { ...subset, digest, archiveSha256 },
-          app,
-        );
-        assert.equal(conflict.statusCode, 409, conflict.body);
+        const publishSubset = () =>
+          inject("POST", "/plugin-releases", { ...subset, digest, archiveSha256 }, app);
+        assert.equal((await publishSubset()).statusCode, 409);
 
         // The same digest in both scopes appears once. Removing the local copy
         // before deployment forces admission to load the Installation release.
@@ -1865,7 +1862,7 @@ test(
           app,
         );
         assert.equal(removed.statusCode, 204, removed.body);
-        await state.read(async ({ pluginReleases }) => {
+        const material = await state.read(async ({ pluginReleases }) => {
           assert.equal(await pluginReleases.findPublished(namespaceId, mixed.id), undefined);
           const shared = await pluginReleases.findPublished(null, mixed.id);
           assert.deepEqual(shared?.presentation, presentation);
@@ -1879,7 +1876,21 @@ test(
           assert.equal(delivery.presentation, undefined);
           // A Namespace without a local pin must read the Installation copy, too.
           assert.deepEqual(await pluginReleases.findPinned(randomUUID(), mixed.digest), delivery);
+          return delivery;
         });
+        // Earlier controllers retained full Namespace packages without a catalog summary.
+        const other = await inject("POST", "/namespaces", { name: `Retained ${randomUUID()}` });
+        assert.equal(other.statusCode, 201, other.body);
+        const retained = other.json().data.id;
+        await pool.query(
+          `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document, published)
+           VALUES ($1, $2, $3, $4, false)`,
+          [retained, mixed.digest, principal.id, material],
+        );
+        const pin = await state.read(({ pluginReleases }) =>
+          pluginReleases.findPinned(retained, mixed.digest),
+        );
+        assert.deepEqual(pin, material);
         const revision = await deployImport(id);
         assert.equal(revision.plugins?.driver.id, "occ-plugin");
         assert.deepEqual(revision.plugins?.plugins, plugins);
@@ -1914,6 +1925,34 @@ test(
         }
         assert.equal(JSON.stringify(revision).includes(importedSecret), false);
 
+        // Turning off the last tool leaves the saved account available for editing.
+        // The new revision must not project the account or discard the skill.
+        const off = selectedImport(mixed.digest, importedSourceId, "get_allowed");
+        off.driverPolicy.servers.probe.tools = {};
+        const edited = await inject(
+          "PATCH",
+          `${path}/agents/${id}`,
+          {
+            configurationId: configuration.json().data.id,
+            plugins: { ...plugins, [mixed.id]: off },
+          },
+          app,
+        );
+        assert.equal(edited.statusCode, 200, edited.body);
+        assert.deepEqual(edited.json().data.plugins[mixed.id], off);
+        const withoutTools = await deployImport(id);
+        assert.deepEqual(withoutTools.plugins?.plugins, {
+          ...plugins,
+          [mixed.id]: { enabled: true, releaseSha256: mixed.digest },
+        });
+        assert.equal(withoutTools.plugins?.importedReleases?.[mixed.id]?.digest, mixed.digest);
+        assert.ok(
+          withoutTools.credentialDeployment?.bindings.some(
+            ({ consumer, sourceRef }) => consumer.kind === "plugin" && sourceRef.id === sourceId,
+          ),
+        );
+        assert.ok(!JSON.stringify(withoutTools).includes(importedSourceId));
+
         // An existing revision can still load its pin after both publications disappear.
         const hidden = await inject("DELETE", "/plugin-releases/" + mixed.digest, undefined, app);
         assert.equal(hidden.statusCode, 204, hidden.body);
@@ -1922,6 +1961,7 @@ test(
           const pinned = await pluginReleases.findPinned(namespaceId, mixed.digest);
           assert.equal(pinned?.archiveSha256, mixed.body.archiveSha256);
         });
+        assert.equal((await publishSubset()).statusCode, 409);
         assert.equal((await publishShared()).statusCode, 200);
         // The application role can restore publication, but cannot replace the pinned package.
         await assert.rejects(

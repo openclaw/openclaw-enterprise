@@ -109,8 +109,9 @@ should still show **Write actions** and **Automatic review**.
 Under **Pages / Agent detail**, try these simulated MCP accounts.
 
 - In **Load tools with the Agent's existing account grant**, choose **Load
-  tools**, then **Enable all**. Filter by `send` and choose **Disable matching**.
-  Clear the filter. Only `slack_search_public` should be on.
+  tools**. Turn on `slack_search_public`, then `Slack_search_public`. Choose
+  **Enable all**, filter by `send` and choose **Disable matching**. Clear
+  the filter. Both search tools should be on.
 - In **Revoke a saved MCP tool when discovery fails**, open **Slack** and
   choose **Load tools**. After the error, choose **Disable all**. Both saved
   tools should disappear. Choose **Done** and verify that **Plugin selections

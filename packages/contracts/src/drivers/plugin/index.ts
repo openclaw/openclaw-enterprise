@@ -94,6 +94,8 @@ export interface PluginDriver extends Driver {
       savedSlot?: string,
     ): void | Promise<void>;
   };
+  /** Return deployment settings without mutating the draft. OCC repeats this check under lock. */
+  revisionSelections?(selections: PluginDesiredState): PluginDesiredState;
   /** Checks policy support without installing plugins or performing authenticated discovery. */
   validatePolicies(
     selections: PluginDesiredState,

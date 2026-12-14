@@ -158,7 +158,7 @@ jobs:
               {"lane": "postgres-platform", "title": "PostgreSQL Platform", "profile": "postgres", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "images-packaging", "title": "Images and Packaging", "profile": "full", "timeout": 45, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "images-runtime-startup", "title": "Image Runtime Startup", "profile": "full", "timeout": 30, "runner": "blacksmith-8vcpu-ubuntu-2404"},
-              {"lane": "images-runtime-startup-2", "title": "Image Runtime Startup 2", "profile": "docker-only", "timeout": 30, "runner": "blacksmith-8vcpu-ubuntu-2404"},
+              {"lane": "images-runtime-startup-2", "title": "Image Runtime Startup 2", "profile": "docker-only", "timeout": 30, "runner": "blacksmith-4vcpu-ubuntu-2404"},
               {"lane": "images-runtime-startup-3", "title": "Image Runtime Startup 3", "profile": "images", "timeout": 30, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "k3d-fixture-configuration", "title": "k3d Fixture and Configuration", "profile": "k3d", "timeout": 45, "runner": "blacksmith-4vcpu-ubuntu-2404"},
               {"lane": "k3d-fixture-state", "title": "k3d State and Lifecycle", "profile": "k3d", "timeout": 45, "runner": "blacksmith-4vcpu-ubuntu-2404"},
@@ -301,6 +301,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Verify checkout source
         run: test "$(git rev-parse --verify 'HEAD^{commit}')" = "$GITHUB_SHA"
@@ -322,6 +323,19 @@ jobs:
           cache-mode: restore
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
+      # Use the tested merge's first parent for PRs. A group or push can span
+      # several commits. Fetch only its starting commit if it is not present.
+      - name: Fetch the start of a multi-commit range
+        if: github.event_name == 'merge_group' || github.event_name == 'push'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
+      - name: Check test scenarios and shared setup
+        env:
+          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: node scripts/ci/check-test-ownership.ts "$BASE"
       - name: Run workspace boundary check
         run: pnpm check:workspace
       - name: Run lint check
