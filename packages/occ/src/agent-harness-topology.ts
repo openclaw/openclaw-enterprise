@@ -33,6 +33,7 @@ import {
   ResourceStateConflictError,
   SandboxRepositoryRecipientUnverifiedError,
 } from "./errors.ts";
+import { withAgentIdentityName } from "./openclaw-roster.ts";
 import { admitGatewaySecurityDefaults } from "./gateway-security-defaults.ts";
 import {
   freezeConfigurationValues,
@@ -320,13 +321,18 @@ export function createModelPolicyAgent(
   };
 }
 
+// Validate the effective settings before adding the default display name
+// so refusals refer to the roster the Configuration owner supplied.
 export function agentRuntimeConfiguration(
   values: Readonly<OpenClawConfigurationDocument>,
   harness: RevisionHarnessDescriptor,
   compute: ComputeDriver,
   sandbox: SandboxDriver | undefined,
   loggingLevel: LoggingLevel,
-): OpenClawConfigurationDocument {
+): {
+  readonly values: Readonly<OpenClawConfigurationDocument>;
+  forRevision(name: string): Readonly<OpenClawConfigurationDocument>;
+} {
   if (harness.id === "openclaw") {
     requireSandboxOpenClawMode(sandbox, harness.mode);
   }
@@ -336,13 +342,16 @@ export function agentRuntimeConfiguration(
           sandbox.configureAgent(freezeConfigurationValues(values), harness),
         )
       : values;
-  // Every Compute Driver renders the Gateway's document from this snapshot.
   const securedConfiguration = admitGatewaySecurityDefaults(sandboxConfiguration);
-  return freezeConfigurationValues(
+  const effective = freezeConfigurationValues(
     compute.runtimeLogging === "driver"
       ? securedConfiguration
       : admitLoggingConfiguration(securedConfiguration, loggingLevel),
   );
+  return {
+    values: effective,
+    forRevision: (name) => freezeConfigurationValues(withAgentIdentityName(effective, name)),
+  };
 }
 
 export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopologyDependencies) {
@@ -417,7 +426,7 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
         agent.stagedPluginIds,
       );
     }
-    const values = agentRuntimeConfiguration(
+    const { values } = agentRuntimeConfiguration(
       configuration.values,
       harness,
       compute,
