@@ -13,7 +13,6 @@ import {
   assertExecutionReleaseAllowed,
   credentialProxyRoutingDetails,
   credentialSourceMatchesSnapshot,
-  protectedRepositoryGitAdmission,
   validateDeploymentPolicy,
   type CredentialSource,
   type CredentialInjectionRule,
@@ -214,15 +213,6 @@ export function registerDeploymentPolicyCases(): void {
       },
     } as const;
     assert.doesNotThrow(() => assertExecutionAdmission(staged));
-    assert.equal(protectedRepositoryGitAdmission(staged.executionAdmission), false);
-    assert.throws(
-      () =>
-        assertExecutionAdmission({
-          ...staged,
-          executionAdmission: { version: 9, mode: "protected" },
-        }),
-      /own execution admission/,
-    );
     assert.throws(
       () =>
         assertExecutionAdmission({
@@ -250,7 +240,7 @@ export function registerDeploymentPolicyCases(): void {
         }),
       /Invalid staged credential source snapshot/,
     );
-    assert.throws(() => assertExecutionReleaseAllowed(staged), /exact installation and release/);
+    assert.throws(() => assertExecutionReleaseAllowed(staged), /staged credential delivery/);
     assert.throws(
       () =>
         assertExecutionAdmission({

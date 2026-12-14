@@ -238,9 +238,10 @@ In direct model authentication paths, the credential reaches the executing Harne
 
 <a id="openclaw-as-the-open-enterprise-agent-platform"></a>
 
-The Worker and Compute refuse saved revisions that require the retired protected
-execution path before preparing the workload. See the [current credential
-workflow](design/credential-proxy.md) for supported delivery.
+OCC keeps [revision metadata](reference/agents.md#unreadable-saved-settings)
+for retired protected execution and blocks those revisions before Compute
+receives them. See the [current credential workflow](design/credential-proxy.md)
+for supported delivery.
 
 ### Native admin pilot exception
 

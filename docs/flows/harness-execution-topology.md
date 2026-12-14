@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-13
-last_updated_session: authoring-run/b71da713-3574-49f3-8d00-41b31135f11c
+updated: 2026-12-14
+last_updated_session: authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d
 ---
 
 # Harness Execution Topology Flow
@@ -200,7 +200,6 @@ Missing or inconsistent saved settings refuse execution before workload effects.
 Source authorization cannot override routing.
 `pluginRuntimeConfigMapData` in `apps/controller/src/drivers/compute/plugin-runtime.ts`
 writes Codex's provider and optional standalone-search declaration.
-Protected `providerTools: none` still disables search.
 Nested Codex omits native helpers (`runtime-entrypoints.ts:pluginRuntimeHelpers`).
 OpenShell compresses preludes with `node-program.ts:prependNodeProgramArguments`.
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:writeCodexConfigToml`
@@ -212,12 +211,8 @@ Login, authentication probes and app-server launch override native log and metri
 uses CLI overrides because the probe ignores user configuration. Account login and
 other Harnesses keep their endpoints; only the Harness holds model credentials.
 
-Compute records inference launch settings in new protected Codex revisions. The authentication probe and app-server disable unbounded
-native connection retries, avoiding indefinite reconnects. Stored revisions retain
-original retry settings.
-
 For a new dedicated Codex revision on a provider-owned Sandbox other than OpenShell,
-Kubernetes Compute also records which probe command to use. That probe inherits the
+Kubernetes Compute records which probe command to use. That probe inherits the
 Harness's nonempty `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` settings in either case, just
 as the serving Codex process already did. Codex decides how to use them; the Sandbox
 still enforces egress. Retrying a revision admitted before this change reuses its
@@ -350,6 +345,8 @@ removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 12:22: Remove retired Codex startup settings. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 
 - 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
