@@ -32,8 +32,8 @@ interface KubectlAsset {
   sha256: string;
 }
 
-const openShellVersion = "0.1.11";
-const openShellRevision = "2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2";
+const openShellVersion = "0.1.12";
+const openShellRevision = "2b9b535669d7348d109ca3193a8114eb30d53435";
 const agentSandboxVersion = "v0.5.2";
 const kubectlVersion = "v1.36.4";
 const k3sImage =
@@ -41,12 +41,12 @@ const k3sImage =
 const openShellChartArchive = `openshell-${openShellVersion}.tgz`;
 const openShellSourceArchive = `openshell-v${openShellVersion}.tar.gz`;
 const openShellSourceRoot = `openshell-${openShellVersion}`;
-const openShellSourceSha256 = "350edee6f3dcef4da264b3e71d95191264d9dc980d448a4e45d3fb4522983617";
+const openShellSourceSha256 = "9087c1a6254be8c063eb01352c2d690d4568051169d65cbcf455230a8a662ad2";
 const agentSandboxManifestSha256 =
   "230ee446d6035f631577e1c6b857f6973a8f09a0a853675d3cc34ebfe47abd6b";
-const openShellGatewayImage = `quay.io/ai-openshell/gateway:${openShellVersion}@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e`;
-const openShellSandboxImage = `quay.io/ai-openshell/sandbox:${openShellVersion}@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae`;
-const openShellSupervisorImage = `quay.io/ai-openshell/supervisor:${openShellVersion}@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820`;
+const openShellGatewayImage = `quay.io/ai-openshell/gateway:${openShellVersion}@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c`;
+const openShellSandboxImage = `quay.io/ai-openshell/sandbox:${openShellVersion}@sha256:df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362`;
+const openShellSupervisorImage = `quay.io/ai-openshell/supervisor:${openShellVersion}@sha256:3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f`;
 
 const kubectlAssets: Readonly<Record<string, KubectlAsset>> = Object.freeze({
   "darwin:arm64": {

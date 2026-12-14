@@ -220,11 +220,11 @@ test("OpenShell stock selection accepts empty selectors and mirrors of released 
     },
     {
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE:
-        "localhost/mirror/gateway@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
+        "localhost/mirror/gateway@sha256:c171c95261db6e0d9e245057f21b70896ac9c435d2bc383415914ee72fab3a8c",
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE:
-        "localhost/mirror/sandbox@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
+        "localhost/mirror/sandbox@sha256:df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362",
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE:
-        "localhost/mirror/supervisor@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
+        "localhost/mirror/supervisor@sha256:3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f",
     },
   ]) {
     assert.equal(await validateOpenShellSelection(env, execFile), null);
@@ -907,7 +907,7 @@ test("OpenShell downloads reuse pinned retry (including HTTP 618), timeout signa
         ),
       );
       assert.deepEqual(seenSignals, [true, true]);
-      await assert.rejects(stat(join(root, "openshell", "source", "openshell-v0.1.11.tar.gz")), {
+      await assert.rejects(stat(join(root, "openshell", "source", "openshell-v0.1.12.tar.gz")), {
         code: "ENOENT",
       });
     },

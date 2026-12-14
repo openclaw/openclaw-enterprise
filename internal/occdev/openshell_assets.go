@@ -19,8 +19,8 @@ import (
 
 const (
 	agentSandboxControllerImage = "registry.k8s.io/agent-sandbox/agent-sandbox-controller:v0.5.2@sha256:dbbad861e6c2cc0df1f7ec37dd0e2827b3d2bc051eb45855e01f94e697440403"
-	openShellVersion            = "0.1.11"
-	openShellSourceSHA256       = "350edee6f3dcef4da264b3e71d95191264d9dc980d448a4e45d3fb4522983617"
+	openShellVersion            = "0.1.12"
+	openShellSourceSHA256       = "9087c1a6254be8c063eb01352c2d690d4568051169d65cbcf455230a8a662ad2"
 	agentSandboxManifestSHA256  = "230ee446d6035f631577e1c6b857f6973a8f09a0a853675d3cc34ebfe47abd6b"
 	openShellSourceArchiveURL   = "https://github.com/ai-openshell/openshell/archive/refs/tags/v" + openShellVersion + ".tar.gz"
 	agentSandboxManifestURL     = "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v0.5.2/sandbox.yaml"

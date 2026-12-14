@@ -207,7 +207,7 @@ export function createOpenShellGitDenial({
   const identity = structuredClone(supervisor);
   const getSandboxLogs = gatewayClient.getSandboxLogs.bind(gatewayClient);
   const snapshots = new WeakMap<object, readonly string[]>();
-  const message = `NET:OPEN [MED] DENIED ${executable}(0) -> github.com:443 [reason:${reason}]`;
+  const message = `NET:OPEN [MED] DENIED ${executable}(0) -> github.com:443 [policy:- engine:opa] [reason:${reason}]`;
 
   async function sameSupervisor() {
     signal.throwIfAborted();

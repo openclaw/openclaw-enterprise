@@ -1086,11 +1086,11 @@ test("an allowed credential route failure captures a safe tail before cleanup", 
     },
   }).finally(() => order.push("cleanup"));
   assert.deepEqual(order, ["capture"]);
-  // Producer-shaped stock lines from the retained supervisor trace. Earlier events count too:
-  // this inventory makes no clock or causal claim. Other destinations and arbitrary text do not.
+  // Count all matching Supervisor events in the captured tail, including earlier events.
+  // Exclude other destinations, unrelated denials and arbitrary text.
   const prefix = "2026-11-07T10:02:40.494Z 2026-11-07T10:02:40.491Z OCSF ";
   const close = (host: string) =>
-    `${prefix}NET:OPEN [MED] DENIED ${host}:443 [reason:L7 tunnel closed before inspection because policy changed: policy generation is stale [captured_generation:1 current_generation:2]]`;
+    `${prefix}NET:OPEN [MED] DENIED ${host}:443 [policy:- engine:opa] [reason:L7 tunnel closed before inspection because policy changed: policy generation is stale [captured_generation:1 current_generation:2]]`;
   captured.resolve(
     [
       `${prefix}CONFIG:DETECTED [INFO] Settings poll: config change detected [old_revision:42 new_revision:42 policy_changed:false provider_env_changed:true]`,

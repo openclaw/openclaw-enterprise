@@ -397,7 +397,7 @@ test(
       ],
       { cwd: repository, env: environment, maxBuffer: 4 * 1024 * 1024 },
     );
-    const stockChartVersion = "0.1.11";
+    const stockChartVersion = "0.1.12";
     const chartMetadataError = `Unexpected chart package or metadata for openshell-gateway. Check for openshell-${stockChartVersion}.`;
     let releases;
     try {

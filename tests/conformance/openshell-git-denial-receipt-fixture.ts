@@ -36,7 +36,7 @@ export const denial = {
   level: "OCSF",
   target: "ocsf",
   time: "2026-11-05T12:00:00.002999999Z",
-  message: `NET:OPEN [MED] DENIED ${executable}(0) -> github.com:443 [reason:transparent_tcp_policy_denied]`,
+  message: `NET:OPEN [MED] DENIED ${executable}(0) -> github.com:443 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]`,
   fields: {},
 } satisfies OpenShellSandboxLogLine;
 export const warning = {

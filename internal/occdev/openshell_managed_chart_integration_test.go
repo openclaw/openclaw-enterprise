@@ -17,11 +17,12 @@ import (
 // Render the actual quickstart values against the released Gateway chart. This
 // is offline chart proof, not an installed Workspace or Harness lifecycle test.
 func TestOpenShellPackagedManagedGateway(t *testing.T) {
+	const archive = "openshell-" + openShellVersion + ".tgz"
 	directory := os.Getenv("OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY")
 	if directory == "" {
-		t.Fatal("set OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY to the directory containing openshell-0.1.11.tgz")
+		t.Fatalf("set OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY to the directory containing %s", archive)
 	}
-	chart := filepath.Join(directory, "openshell-0.1.11.tgz")
+	chart := filepath.Join(directory, archive)
 	values, err := exec.Command("jq", "-n", "--arg", "registry", "quay.io", "--arg", "repository", "ai-openshell/gateway",
 		"--arg", "clusterDomain", "cluster.local", "--arg", "storageClass", "gateway-data", "--arg", "workspaceStorageClass", "managed-sandbox-data",
 		"-f", "../../docs/snippets/openshell-quickstart/kubernetes/openshell-values.jq").Output()

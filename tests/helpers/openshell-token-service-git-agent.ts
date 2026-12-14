@@ -954,7 +954,7 @@ export async function verifyNativeGitAgent(
   }
   function gitBlocked(line: OpenShellSandboxLogLine, repository: string) {
     return (
-      /^NET:OPEN \[MED\] DENIED \/usr\/(?:lib|libexec)\/git-core\/git-remote-https?\(\d+\) -> github\.com:443 \[reason:transparent_tcp_policy_denied\]$/.test(
+      /^NET:OPEN \[MED\] DENIED \/usr\/(?:lib|libexec)\/git-core\/git-remote-https?\(\d+\) -> github\.com:443 \[policy:- engine:opa\] \[reason:transparent_tcp_policy_denied\]$/.test(
         line.message,
       ) || discoveryDenied(line, "git-upload-pack", repository)
     );

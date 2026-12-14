@@ -1,6 +1,6 @@
 # OpenShell Sandbox Driver
 
-Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
+Use [OpenShell v0.1.12](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
 
 OpenShell owns the Harness and persistent storage. OCE owns the Agent Gateway and revision activation.
 
@@ -231,11 +231,16 @@ or world-writable `/sandbox` without the sticky bit. See
 
 ### Remaining qualification work
 
-OpenShell's optional [supervisor application listener](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/docs/how-it-works/gateways/configuration.mdx#supervisor-application-listener)
-serves HTTP and WebSocket traffic on a separate port. OCE still needs routing to
-the owning supervisor and application authentication. Verify a real model turn
-there, deny management RPCs from Agent Gateways, and reserve control-plane
-access for authenticated Sandbox and Credential Proxy callers.
+OpenShell's optional [supervisor application listener](https://github.com/ai-openshell/openshell/blob/2b9b535669d7348d109ca3193a8114eb30d53435/docs/how-it-works/gateways/configuration.mdx#supervisor-application-listener)
+serves HTTP and WebSocket traffic on a separate port. For this listener and
+service discovery, [upgrade the Gateway and supervisors together](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12).
+Existing dedicated Sandbox Pods keep their supervisor until replaced.
+The Gateway service route that OCE uses works independently.
+
+To use the separate listener, OCE still needs routing to the owning supervisor
+and application authentication. Verify a real model turn there, deny management
+RPCs from Agent Gateways, and reserve control-plane access for authenticated
+Sandbox and Credential Proxy callers.
 
 OpenShell gateway authentication must bind each trusted control-plane caller to
 the requested Sandbox or Pod identity. Provider-managed files require real
@@ -284,7 +289,7 @@ Gateway CA's public `ca.crt` ConfigMap through
 Keep TLS inspection and certificate verification enabled.
 
 Kubernetes-only `occ dev up` configures this trust before returning ready.
-Operators configure [additional destination CAs](https://github.com/ai-openshell/openshell/blob/v0.1.11/deploy/helm/openshell/README.md#additional-destination-cas).
+Operators configure [additional destination CAs](https://github.com/ai-openshell/openshell/blob/v0.1.12/deploy/helm/openshell/README.md#additional-destination-cas).
 After bundle changes, restart the OpenShell Gateway and redeploy affected Agents.
 Never include private keys.
 

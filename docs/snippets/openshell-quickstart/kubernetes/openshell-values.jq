@@ -24,7 +24,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:b8bdb87b1c01ba8d62a9ff1baa33a58479dc6efdbe87474347c356294c56011a",
+      "digest": "sha256:ef142dbc8a5dbfdbf16645f66b7e71fac90856649e737f50b8dba8f3e3b6445a",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -32,7 +32,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:9bb61496904121175ac50d377fe4dcfed6db8a17c3c5a8c0a9e5efc93c764c5e",
+      "digest": "sha256:132883ef6eafca662b8774c82b747cb56e2a5376abf2727abb94a8b3e8dd2ccc",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -40,7 +40,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:fef5d88fb2470540ef803d9e14f0999eee80aa97b7ab7782f165993a6822aa92",
+      "digest": "sha256:0ba1ba8146511f1a12c132b80c81de812bcf149db08e6686a69b4c7884f34ea6",
       "pullPolicy": "IfNotPresent"
     }
   },

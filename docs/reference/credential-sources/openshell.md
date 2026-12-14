@@ -56,12 +56,12 @@ this risk for Providers.
 
 Leave the Workspace member list empty. Do not add OCC.
 Before accessing a Client Secret or setting up renewal, TokenService checks
-[`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
+[`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b9b535669d7348d109ca3193a8114eb30d53435/crates/openshell-server/src/grpc/workspace.rs#L619-L660)
 and refuses the operation if it finds any explicit Workspace User or Admin.
 Membership can change afterward.
 
 Use a dedicated Platform Admin identity for management.
-[Platform Admins and authenticated operators](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/auth/workspace_authz.rs#L125-L205)
+[Platform Admins and authenticated operators](https://github.com/ai-openshell/openshell/blob/2b9b535669d7348d109ca3193a8114eb30d53435/crates/openshell-server/src/auth/workspace_authz.rs#L125-L205)
 can administer Workspaces without membership. Restrict both separately.
 If the Gateway admin role is empty, every authenticated user has Platform Admin
 access to Workspaces.
@@ -82,7 +82,7 @@ This works for Embedded OpenClaw and Dedicated Codex without a Sandbox.
 The API then lacks operator mTLS for Provider reads, Slack validation,
 authenticated MCP tool listing and confidential Client or GitHub App registration.
 
-For [OpenShell 0.1.11](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/cli.rs#L264-L266),
+For [OpenShell 0.1.12](https://github.com/ai-openshell/openshell/blob/2b9b535669d7348d109ca3193a8114eb30d53435/crates/openshell-server/src/cli.rs#L290-L292),
 set `--enable-operator-auth true` and use `--tls-client-ca` to trust the issuer.
 For the OpenShell chart, see the [mTLS settings](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
 Issue a client authentication certificate with `OU=operator`. Keep this OU
@@ -164,7 +164,7 @@ Supply 1–16 exact, canonical HTTPS token URLs without queries, each at most
 2,048 UTF-8 bytes. Rotation preserves the Secret identity and allowed URLs.
 
 Use OAuth client secrets and refresh tokens without leading or trailing whitespace.
-OpenShell 0.1.11 trims these values when it sends a renewal request.
+OpenShell 0.1.12 trims these values when it sends a renewal request.
 
 If registration fails, follow [Client recovery](../connection-templates.md#recover-an-interrupted-client-registration).
 The Worker records the original Secret ID before deleting an orphan. A missing
@@ -186,7 +186,7 @@ Built-in Codex device login uses its own preset. Limit testing to controlled acc
 
 **Use trusted, direct HTTPS token endpoints that never redirect.** Configure
 trusted TLS roots and remove HTTP, HTTPS and all-proxy settings from the Gateway.
-On OpenShell 0.1.11, public Clients have no Workspace Secret endpoint restriction.
+On OpenShell 0.1.12, public Clients have no Workspace Secret endpoint restriction.
 Assume their renewals can follow redirects. For both Client types, the Gateway
 resolves addresses independently and cannot enforce OCC's public-address check
 for MCP. Restrict Gateway egress to trusted destinations.
@@ -334,11 +334,11 @@ that records only a Workspace ID still needs the original Workspace.
 Helm validates the Installation in production mode. Verify Gateway permissions,
 delivery, rotation and withdrawal from a running Agent separately. Review the
 [native transport limits](../credential-sources.md#implementation-status).
-In particular, OpenShell 0.1.11 can substitute a credential on a matching
+In particular, OpenShell 0.1.12 can substitute a credential on a matching
 plaintext request. Restrict outbound access accordingly.
 
-The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, OpenShell
-0.1.11 and controlled credentials. They cover Client recovery, Template consent,
+The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, the stock
+Gateway and controlled credentials. They cover Client recovery, Template consent,
 shared Client rotation, renewal and interrupted account setup. The device login
 test uses a synthetic issuer. The GitHub App test checks scope, key rotation,
 renewal and retirement with a controlled issuer.

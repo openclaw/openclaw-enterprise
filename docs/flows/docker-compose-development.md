@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-12-04
-last_updated_session: authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9
+updated: 2026-12-11
+last_updated_session: authoring-run/7b570e3c-3ae5-4207-a3ae-5660d23c4d11
 ---
 
 # Compose development flow
@@ -227,7 +227,7 @@ builds serial and runtime before smaller assets.
 `apps/controller/src/drivers/sandbox/openshell/managed.ts:ensureNamespace`
 
 With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
-It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
+It pins K3s and OpenShell 0.1.12, installs PostgreSQL, OCE and one Gateway in
 `oce-system`, and exposes only the admitted API proxy on loopback. The default
 pairs OCC TokenService with native OpenShell delivery. The
 [protected Git sender](../reference/repository-credentials/protected-openshell-git.md)
@@ -346,6 +346,8 @@ describes accepted selectors.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 07:36: Update the stock OpenShell pin to 0.1.12. (authoring-run/7b570e3c-3ae5-4207-a3ae-5660d23c4d11 - 8e4005687d16a78c2f6fdddec61717762a195318)
 
 - 2026-12-03 21:52: Check the recorded checkout when only the state path selects cleanup. (authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9 - 79d08140e11ca72b7593159d024ee2bef31c3533)
 - 2026-12-03 11:02: Retain the OpenShell 0.1.11 pin with the managed Workspace profile. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)

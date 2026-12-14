@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-09
-last_updated_session: authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b
+updated: 2026-12-11
+last_updated_session: authoring-run/7b570e3c-3ae5-4207-a3ae-5660d23c4d11
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -42,7 +42,7 @@ Envoy routes. It scopes API and worker workload access to the bootstrap OCE
 Namespace, not the OpenShell Harness namespace. Compose installs the same
 managed integration and retains the administrator kubeconfig for its disposable
 cluster. Both profiles manage the Harness through the OpenShell API. The
-launcher enables `enable_gateway_service_routing` in the OpenShell 0.1.11 chart
+launcher enables `enable_gateway_service_routing` in the OpenShell 0.1.12 chart
 so OCC and the Agent Gateway can connect to Harness HTTP and WebSocket services.
 
 After private routing is ready,
@@ -222,6 +222,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-11 07:36: Update the stock OpenShell pin to 0.1.12. (authoring-run/7b570e3c-3ae5-4207-a3ae-5660d23c4d11 - 8e4005687d16a78c2f6fdddec61717762a195318)
 
 - 2026-12-09 01:27: Trace local built-in network policy defaults and authenticated OpenShell managed GitHub setup. (authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b - c91470cd78f8dc536a0c58b39b88d65455a58b6c)
 
