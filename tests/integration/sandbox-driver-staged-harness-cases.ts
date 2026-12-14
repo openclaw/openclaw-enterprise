@@ -1431,7 +1431,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     enabled: true,
     driverPolicy: {
       releaseSha256: install.digest,
-      servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } },
+      servers: { [slot]: { sourceId: pluginSource.id, tools: { [tool]: {} } } },
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({

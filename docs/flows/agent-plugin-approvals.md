@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: "2026-12-11"
-last_updated_session: "authoring-run/92c2d98b-fac2-486e-9a59-c9ed882df0da"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/a654006c-0361-44bd-be3b-5d78428fb5f6"
 ---
 
 # Agent Plugin Approvals Flow
@@ -103,9 +103,11 @@ owns each subsequent request-time approval decision.
 
 ### 4. Execute a managed MCP tool
 
-`apps/controller/src/drivers/plugin/managed-catalog.ts:resolveServers`
+`apps/controller/src/drivers/plugin/managed-catalog.ts:mcpToolSelection`
 
-Each MCP slot stores its selected upstream names in `driverPolicy.servers[slot].toolNames`.
+Each key in `driverPolicy.servers[slot].tools` enables one upstream tool. Removing the key also removes its policy.
+The Driver checks host and port conflicts only for servers with selected tools.
+A saved account with no tools keeps its discovery permissions and gets no runtime route.
 On that server, `tools[name].approval: all_actions` adds human review for the enabled tool.
 Omitting approval or selecting `none` adds no review. Compute gives the Gateway
 the selected names and review requirements for the saved revision. The worker
@@ -183,6 +185,7 @@ credentialed MCP request policy.
 
 ## Changelog
 
+- 2026-12-14 19:11: Trace selected tool policies and idle server routes. (authoring-run/a654006c-0361-44bd-be3b-5d78428fb5f6 - c19c8918caf8f374755b7abe5e182072cc64b5fa)
 - 2026-12-11 22:23: Document raw tool names and OpenClaw alias handling. (authoring-run/92c2d98b-fac2-486e-9a59-c9ed882df0da - a9fe0df6693cb35d4027087f0229dafb38cee4be)
 
 - 2026-11-30 13:34: Trace how the dedicated OpenClaw Gateway disables its managed MCP policy when the last Ask rule is removed. (authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a - 996b0ccebc669205e57d91e999c4587fd20ee7a5)

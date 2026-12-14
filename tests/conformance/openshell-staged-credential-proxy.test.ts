@@ -1354,7 +1354,7 @@ async function verifyMcpDelivery(
     enabled: true,
     driverPolicy: {
       releaseSha256: imported ? release.digest : slack.digest,
-      servers: { [slot]: { sourceId: sourceRef.id, toolNames: [toolName] } },
+      servers: { [slot]: { sourceId: sourceRef.id, tools: { [toolName]: {} } } },
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({

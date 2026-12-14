@@ -2556,7 +2556,7 @@ test(
           driverPolicy: {
             releaseSha256: slack.digest,
             servers: {
-              [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+              [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
             },
           },
         },
@@ -5322,7 +5322,7 @@ test(
             driverPolicy: {
               releaseSha256: slack.digest,
               servers: {
-                [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+                [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
               },
             },
           },

@@ -860,7 +860,7 @@ test(
           enabled: true,
           driverPolicy: {
             releaseSha256: slack.digest,
-            servers: { [slack.slotId]: { sourceId: account, toolNames: ["slack_search_public"] } },
+            servers: { [slack.slotId]: { sourceId: account, tools: { slack_search_public: {} } } },
           },
         },
       },
@@ -1580,7 +1580,7 @@ test(
       enabled: true,
       driverPolicy: {
         releaseSha256: digest,
-        servers: { probe: { sourceId: selectedSource, toolNames: [name] } },
+        servers: { probe: { sourceId: selectedSource, tools: { [name]: {} } } },
       },
     });
     const saveImport = (pluginId: string, digest: string, source: string, name: string) =>
@@ -1700,8 +1700,8 @@ test(
             driverPolicy: {
               releaseSha256: pair.digest,
               servers: {
-                probe: { sourceId: importedSourceId, toolNames: ["get_allowed"] },
-                secondary: { sourceId, toolNames: ["slack_search_public"] },
+                probe: { sourceId: importedSourceId, tools: { get_allowed: {} } },
+                secondary: { sourceId, tools: { slack_search_public: {} } },
               },
             },
           },
@@ -1936,7 +1936,7 @@ test(
         // Turning off the last tool leaves the saved account available for editing.
         // The new revision must not project the account or discard the skill.
         const off = selectedImport(mixed.digest, importedSourceId, "get_allowed");
-        off.driverPolicy.servers.probe.toolNames = [];
+        off.driverPolicy.servers.probe.tools = {};
         const edited = await inject(
           "PATCH",
           `${path}/agents/${id}`,
@@ -2188,8 +2188,8 @@ test(
             driverPolicy: {
               releaseSha256: sharedRelease.digest,
               servers: {
-                probe: { sourceId: shared, toolNames: ["list_items"] },
-                secondary: { sourceId: shared, toolNames: ["get_item"] },
+                probe: { sourceId: shared, tools: { list_items: {} } },
+                secondary: { sourceId: shared, tools: { get_item: {} } },
               },
             },
           },

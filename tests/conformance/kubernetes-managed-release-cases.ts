@@ -98,20 +98,18 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
       continue;
     }
 
-    for (const binding of [
-      { toolNames: [search, send] },
-      { toolNames: [search, send], tools: { [send]: { approval: "all_actions" } } },
-    ]) {
+    for (const ask of [false, true]) {
+      const tools = { [search]: {}, [send]: ask ? { approval: "all_actions" } : {} };
       const driverPolicy = {
         releaseSha256: install.digest,
-        servers: { [install.slotId]: { sourceId: pluginSourceId, ...binding } },
+        servers: { [install.slotId]: { sourceId: pluginSourceId, tools } },
       };
       await checkSelection(
         createFixture,
         install,
         { enabled: true, driverPolicy },
-        binding.toolNames,
-        Boolean(binding.tools),
+        [search, send],
+        ask,
       );
     }
   }
@@ -481,7 +479,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
       enabled: true,
       driverPolicy: {
         releaseSha256: slack.digest,
-        servers: { [slack.slotId]: { sourceId: pluginSourceId, toolNames: [search] } },
+        servers: { [slack.slotId]: { sourceId: pluginSourceId, tools: { [search]: {} } } },
       },
     },
   };
@@ -502,8 +500,13 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
       ? ["2_read", "Read", "read", "read.note", "x".repeat(128)]
       : [search];
     const servers = {
-      ...(useInventory && { inventory: { sourceId: pluginSourceId, toolNames } }),
-      docs: { sourceId: null, toolNames: ["search"] },
+      ...(useInventory && {
+        inventory: {
+          sourceId: pluginSourceId,
+          tools: Object.fromEntries(toolNames.map((name) => [name, {}])),
+        },
+      }),
+      docs: { sourceId: null, tools: { search: {} } },
     };
     const pin = release?.plugins({
       enabled: true,
@@ -623,13 +626,16 @@ async function checkImportedSelection(
       servers: {
         [inventory.name]: {
           sourceId: publicOnly ? null : pluginSourceId,
-          toolNames: tools,
-          ...(!publicOnly && { tools: { "inventory.read": { approval: "all_actions" } } }),
+          tools: {
+            inventory_read: {},
+            "inventory.read": publicOnly ? {} : { approval: "all_actions" },
+            "2_update": {},
+            ["x".repeat(128)]: {},
+          },
         },
         ...(access === "both" && {
           docs: {
             sourceId: null,
-            toolNames: ["search"],
             tools: { search: { approval: "all_actions" } },
           },
         }),

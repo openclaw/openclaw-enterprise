@@ -19,7 +19,6 @@ import {
   type PluginReleaseMap,
   type PluginRevisionState,
   type PluginDesiredSelection,
-  type PluginToolPolicy,
   type ConnectionEndpoint,
   type ConnectionTemplateVersion,
   type StoredCredentialSource as CredentialSource,
@@ -478,23 +477,17 @@ export function credentialConsumers(releases: readonly PluginRelease[]) {
   ];
 }
 
-const serverTools = Type.Optional(
-  Type.Record(
-    Type.String(),
-    Type.Object(
-      {
-        approval: Type.Union([Type.Literal("none"), Type.Literal("all_actions")]),
-      },
-      { additionalProperties: false },
-    ),
-  ),
+const mcpToolPolicy = Type.Object(
+  { approval: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("all_actions")])) },
+  { additionalProperties: false },
 );
-
-const access = { toolNames: Type.Array(Type.String()), tools: serverTools };
 const mcpBindings = Type.Record(
   Type.String(),
   Type.Object(
-    { sourceId: Type.Union([Type.String({ pattern: "^cs_" }), Type.Null()]), ...access },
+    {
+      sourceId: Type.Union([Type.String({ pattern: "^cs_" }), Type.Null()]),
+      tools: Type.Record(Type.String(), mcpToolPolicy),
+    },
     { additionalProperties: false },
   ),
   { additionalProperties: false },
@@ -534,7 +527,9 @@ export function revisionSelections(selections: PluginDesiredState): PluginDesire
     }
     const { driverPolicy, ...plugin } = selection;
     const { credentials, servers } = componentBindings(selection);
-    const connected = Object.entries(servers ?? {}).filter(([, server]) => server.toolNames.length);
+    const connected = Object.entries(servers ?? {}).filter(
+      ([, server]) => Object.keys(server.tools).length,
+    );
     active[id] =
       connected.length || credentials
         ? { ...plugin, driverPolicy: { ...driverPolicy, servers: Object.fromEntries(connected) } }
@@ -607,7 +602,7 @@ export function resolvePlugin(release: PluginRelease, selection: PluginDesiredSe
         "An MCP server that declares a bearer credential requires a Source.",
       );
     }
-    const tools = mcpToolSelection(install, binding.toolNames, binding.tools);
+    const tools = mcpToolSelection(install, binding.tools);
     // An empty public draft has no reason to open a network route.
     return !sourceId && !tools.toolNames.length ? [] : [{ install, slot, sourceId, ...tools }];
   });
@@ -724,29 +719,18 @@ if (
 
 function mcpToolSelection(
   install: ManagedMcpInstall,
-  selected: readonly string[],
-  tools?: Readonly<Record<string, PluginToolPolicy>>,
+  tools: Record<string, Static<typeof mcpToolPolicy>>,
 ) {
-  if (!selected.every(isManagedMcpToolName) || new Set(selected).size !== selected.length) {
+  const selected = Object.keys(tools);
+  if (!selected.every(isManagedMcpToolName)) {
     throw new ConfigurationHarnessError(
       `Select distinct literal ${install.name} tool names of 1 to 128 letters, digits, dots, underscores or hyphens.`,
     );
   }
-  const approvalToolNames: string[] = [];
-  for (const [name, tool] of Object.entries(tools ?? {})) {
-    if (!selected.includes(name)) {
-      throw new ConfigurationHarnessError(
-        `Select an enabled ${install.name} tool and choose no approval or human approval for each override.`,
-      );
-    }
-    if (tool.approval === "all_actions") {
-      approvalToolNames.push(name);
-    }
-  }
   return {
     toolNames: selected,
-    approvalToolNames,
-    hasOverrides: Object.keys(tools ?? {}).length > 0,
+    approvalToolNames: selected.filter((name) => tools[name]!.approval === "all_actions"),
+    hasOverrides: selected.some((name) => tools[name]!.approval !== undefined),
   };
 }
 
@@ -769,6 +753,9 @@ function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<
       );
     }
     servers.add(install.server);
+    if (!binding.toolNames.length) {
+      continue;
+    }
     // The proxy has one credential authority per host/port. Public-only routes can share it.
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
     const authenticated = binding.sourceId !== undefined;

@@ -381,8 +381,8 @@ test(
         driverPolicy: {
           releaseSha256: release.digest,
           servers: {
-            secondary: { sourceId: "cs_fixture", toolNames: ["read_note"] },
-            probe: { sourceId: null, toolNames: ["list_titles"] },
+            secondary: { sourceId: "cs_fixture", tools: { read_note: {} } },
+            probe: { sourceId: null, tools: { list_titles: {} } },
           },
         },
       },
