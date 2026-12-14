@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
@@ -351,6 +352,14 @@ test(
       await assertReceiptExchange(exchanged, signIn.cookie);
 
       const principalId = await accountPrincipalId(pool, member.id);
+      await waitUntil("attached identity login", async () =>
+        (await state.transact((unit) => unit.audit.list())).some(
+          (event) =>
+            event.action === "authentication.login" &&
+            event.actorId === principalId &&
+            event.details?.attemptId === signIn.attemptId,
+        ),
+      );
       const audits = (await state.transact((unit) => unit.audit.list())).filter(
         ({ action, outcome, details }) =>
           outcome !== "denied" &&

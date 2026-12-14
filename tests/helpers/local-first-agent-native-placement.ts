@@ -280,19 +280,39 @@ export function nativeWorkerSessionPlacement<Placement>(
   return description.session.placement;
 }
 
-// The pinned Gateway returns this plain read-generation error through
-// UNAVAILABLE + formatForLog. The SDK separately proves response correlation.
-export function nativePlacementReadRetryable(error: unknown, correlatedResponse: unknown): boolean {
+// Like the native client's session-placement-startup, stop on the fourth
+// consecutive unavailable read. Only poll the session that we just created.
+export function nativePlacementReadRetryable(
+  error: unknown,
+  correlatedResponse: unknown,
+  read?: { placementState: unknown; consecutiveFailures: number; proofError: unknown },
+): boolean {
   if (
     correlatedResponse !== true ||
+    (read && read.consecutiveFailures >= 4) ||
     !((typeof error === "object" && error !== null) || typeof error === "function")
   ) {
     return false;
   }
   const code: unknown = Reflect.get(error, "code");
-  if (code !== "UNAVAILABLE") {
+  if (code !== "UNAVAILABLE" || Reflect.get(error, "details") != null) {
     return false;
   }
   const message: unknown = Reflect.get(error, "message");
-  return message === "Error: Session changed while preparing its description; retry the request";
+  if (message === "Error: Session changed while preparing its description; retry the request") {
+    return true;
+  }
+  // Before a matching session is observed, only the explicit generation race
+  // above permits another read. Surface typed refusals and recognized errors immediately.
+  return (
+    typeof read?.placementState === "string" &&
+    ["requested", "provisioning", "syncing", "starting"].includes(read.placementState) &&
+    read.proofError === "other" &&
+    typeof message === "string" &&
+    message.trim().length > 0 &&
+    !/credential|permission|forbidden|unauthori[sz]ed|access denied|identity mismatch/i.test(
+      message,
+    ) &&
+    message !== "Error: Session model catalog is unavailable; refresh and try again."
+  );
 }

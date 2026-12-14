@@ -16,8 +16,16 @@ import { withConnectionCallback } from "./connection-templates.ts";
 export function namespaceConnectionHandlers(publicOrigin: string | undefined): ResourceHandlers {
   return {
     async listUsableConnectionTemplates({ controller, context, request, reply, namespaceId }) {
+      const { pluginId, slotId } = request.query as { pluginId?: string; slotId?: string };
+      if ((pluginId === undefined) !== (slotId === undefined)) {
+        throw failure(400, "INVALID_REQUEST", "Supply pluginId and slotId together.");
+      }
       const data = (
-        await controller.listUsableConnectionTemplates(context.actorId, namespaceId)
+        await controller.listUsableConnectionTemplates(
+          context.actorId,
+          namespaceId,
+          pluginId && slotId ? { pluginId, slotId } : undefined,
+        )
       ).map((template) => withConnectionCallback(template, publicOrigin));
       reply.send({ data, meta: { requestId: request.id } });
     },
@@ -58,6 +66,9 @@ export function namespaceConnectionHandlers(publicOrigin: string | undefined): R
         {
           namespaceId,
           connectionTemplateId: body!.connectionTemplateId as string,
+          ...(body!.expectedTemplateVersion === undefined
+            ? {}
+            : { expectedTemplateVersion: body!.expectedTemplateVersion as number }),
           oauthClientId: body!.oauthClientId as string,
           ...(body!.selectedScopes === undefined
             ? {}

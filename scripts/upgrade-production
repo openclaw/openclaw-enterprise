@@ -648,13 +648,13 @@ def installation_candidate_allowed(before, candidate):
             return False
     codex = [item for item in registrations if item["id"] == "codex-plugin"]
     if not codex:
-        registrations.append({"id": "codex-plugin", "configuration": {"catalogSource": "openai-curated"}})
+        registrations.append({"id": "codex-plugin", "configuration": {"catalogSource": "hosted"}})
     for item in codex:
         if item.get("configuration") is None:
             item["configuration"] = {}
         if not isinstance(item["configuration"], dict):
             return False
-        item["configuration"]["catalogSource"] = "openai-curated"
+        item["configuration"]["catalogSource"] = "hosted"
     drivers["plugin"] = sorted(registrations, key=lambda item: item["id"])
     expected = deepcopy(candidate)
     expected["drivers"]["plugin"] = sorted(selected, key=lambda item: item["id"])
@@ -711,6 +711,12 @@ def validate_candidate_inputs(parser, before_values, values, before_installation
             baseline["agentNativeAdmin"].pop(RETIRED_COOKIE, None)
     if not settings_equal(baseline, candidate):
         parser.error("candidate Helm values change a protected setting; use the chart-owned upgrade procedure")
+    plugins = setting(installation, *PLUGIN)
+    for plugin in plugins if isinstance(plugins, list) else [plugins]:
+        if (setting(plugin, "id") == "codex-plugin" and
+                setting(plugin, "configuration", "catalogSource") == "openai-curated"):
+            parser.error("Retired Codex catalog. Review hosted discovery access and pass "
+                         "--candidate-installation with catalogSource: hosted.")
     if not installation_candidate_allowed(before_installation, installation):
         parser.error("candidate Installation changes a protected setting; use the chart-owned upgrade procedure")
 

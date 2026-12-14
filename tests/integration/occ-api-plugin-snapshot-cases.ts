@@ -122,7 +122,7 @@ export function registerPluginSnapshotCase(configuredController: ConfiguredContr
     await controller.fixture.markNamespaceReady(namespace.id);
     await bindHarnessKey(controller.fixture, namespace.id, agent);
     const deployment = checkedInjectedBody(
-      await controller.request("POST", `${agentPath}/deploy`),
+      await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
       202,
       AgentRevisionResponse,
     ).data;
@@ -216,7 +216,7 @@ export function registerPluginSnapshotCase(configuredController: ConfiguredContr
     assert.deepEqual(historical.pluginApprovers, []);
 
     const pluginFreeRevision = checkedInjectedBody(
-      await controller.request("POST", `${agentPath}/deploy`),
+      await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
       202,
       AgentRevisionResponse,
     ).data;
@@ -236,7 +236,7 @@ export function registerPluginSnapshotCase(configuredController: ConfiguredContr
     ).data;
     assert.equal(Object.hasOwn(clearedApprovers, "pluginApprovers"), false);
     const inheritedRevision = checkedInjectedBody(
-      await controller.request("POST", `${agentPath}/deploy`),
+      await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
       202,
       AgentRevisionResponse,
     ).data;
@@ -325,7 +325,9 @@ export function registerPluginHarnessCase(configuredController: ConfiguredContro
     const openclawPath = `${agents}/${embedded.id}`;
     assert(controller.fixture.controller, "bootstrap must create the controller");
     controller.fixture.controller.installPluginDrivers([]);
-    const missing = await controller.request("POST", `${openclawPath}/deploy`);
+    const missing = await controller.request("POST", `${openclawPath}/deploy`, {
+      body: { development: true },
+    });
     apiError(missing, 501, "NOT_IMPLEMENTED");
     assert.deepEqual(
       checkedInjectedBody(

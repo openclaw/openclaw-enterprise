@@ -326,7 +326,7 @@ function credentialSaveError(error: SaveFailure) {
   let text;
   if (error.status === 403) {
     // A refused Configuration update names the grants it needs (finding 1839), or the chosen
-    // Secrets a fresh answer says the caller may not operate (finding 2453).
+    // Credential Sources the caller may not operate (finding 2453).
     text = error.refusal ?? SAVE_REFUSALS.configuration;
   } else if (error.status === 409) {
     text =
@@ -334,7 +334,7 @@ function credentialSaveError(error: SaveFailure) {
       "Credential metadata conflicts with the saved Agent state or selected Credential Sources.";
   } else if (error.status === 400) {
     // The save resends the stored values, so a channel setting saved before a rule refused its
-    // form is refused here too: no Secret choice fixes it (finding 2529).
+    // form is refused here too: no credential choice fixes it (finding 2529).
     const refusal = channelBindingRefusal(error);
     text =
       refusal === undefined
@@ -350,11 +350,11 @@ function credentialSaveError(error: SaveFailure) {
   return text + (error.requestId ? ` Request ID: ${error.requestId}` : "");
 }
 
-// Why a saved Namespace Secret or authentication source still waits for an Agent access grant:
+// Why a saved authentication Source still waits for an Agent access grant:
 // the grant was refused (403), its outcome could not be confirmed, the Namespace's IAM policy
 // shows none, or a session known not to administer the Installation sent no grant, so nothing
 // verified it (findings 1920, 2259).
-export type SecretGrantProblem = "refused" | "unconfirmed" | "missing" | "unverified";
+export type CredentialGrantProblem = "refused" | "unconfirmed" | "missing" | "unverified";
 
 // The words one grant path's warnings use: what saved (null after a retry, which saves nothing),
 // the credential the Agent waits for, what a refused grant means, the control an Installation
@@ -371,7 +371,7 @@ export interface GrantWarningSubject {
 
 // Granting an Agent a credential writes Namespace IAM policy, which needs Installation
 // administration (UX plan A2): a refused or unverified grant names who finishes it and how. The
-// Namespace Secret and harness authentication paths share these words (findings 1920, 2259).
+// Harness authentication grant paths share these words (findings 1920, 2259).
 const ADMINISTRATOR_STEP = (step: string) =>
   askInstallationAdministrator(`open this Agent's Credentials and select ${step}`);
 // A retry saved nothing, so its outcome names only the grant problem (finding 3023).
@@ -379,7 +379,7 @@ const savedBut = (saved: string | null, problem: string) =>
   saved === null
     ? `${problem.charAt(0).toUpperCase()}${problem.slice(1)}`
     : `${saved} saved, but ${problem}`;
-const GRANT_WARNINGS: Record<SecretGrantProblem, (subject: GrantWarningSubject) => string> = {
+const GRANT_WARNINGS: Record<CredentialGrantProblem, (subject: GrantWarningSubject) => string> = {
   refused: ({ saved, refusal, administratorStep }) =>
     `${savedBut(saved, refusal)}. Granting it ${ADMINISTRATOR_STEP(administratorStep)}`,
   unconfirmed: ({ saved, access, retry }) =>
@@ -396,7 +396,7 @@ const GRANT_WARNINGS: Record<SecretGrantProblem, (subject: GrantWarningSubject) 
 // read or after a grant request failed, is told who grants a missing or unconfirmed grant instead
 // of a step they cannot take (finding 2949). Refused and unverified grants already name them.
 const NO_RETRY_GRANT_WARNINGS: Partial<
-  Record<SecretGrantProblem, (subject: GrantWarningSubject) => string>
+  Record<CredentialGrantProblem, (subject: GrantWarningSubject) => string>
 > = {
   unconfirmed: ({ saved, access, administratorStep }) =>
     `${savedBut(saved, `${access} could not be confirmed`)}. Confirming access ${ADMINISTRATOR_STEP(administratorStep)}`,
@@ -405,7 +405,7 @@ const NO_RETRY_GRANT_WARNINGS: Partial<
 };
 
 export function grantWarning(
-  problem: SecretGrantProblem,
+  problem: CredentialGrantProblem,
   subject: GrantWarningSubject,
   canRetry = true,
 ) {
@@ -416,8 +416,8 @@ export function grantWarning(
 // Agent's access, which nothing read. An administrator saves the source again, which grants it;
 // their console reads the IAM policy and names that step when the grant is missing (findings
 // 2259, 2260).
-export function harnessGrantSubject(kind: "secret" | "credential_source"): GrantWarningSubject {
-  const noun = kind === "secret" ? "Secret" : "credential source";
+export function harnessGrantSubject(): GrantWarningSubject {
+  const noun = "credential source";
   return {
     saved: "Authentication source",
     credential: `the selected ${noun}`,
@@ -432,7 +432,7 @@ export function harnessGrantSubject(kind: "secret" | "credential_source"): Grant
 // A definite answer to a grant request is a known outcome: 403 is refused (only an Installation
 // administrator can grant), and 400/404/409/429 left it ungranted for now. A lost answer, a
 // timeout (408) or a 5xx may have granted it, so the outcome stays unknown (finding 1920).
-export function grantProblemFor(status: number | undefined): SecretGrantProblem | null {
+export function grantProblemFor(status: number | undefined): CredentialGrantProblem | null {
   if (status === 403) {
     return "refused";
   }
@@ -554,6 +554,8 @@ function renderSlackBindings(state: ChannelState) {
 // The deploy status while a grant read runs; the page shows it only after 250 ms (finding 2576).
 export const CHECKING_CREDENTIAL_ACCESS =
   "Checking this Agent's credential access before deploying.";
+
+export const CREDENTIALS_READY = "Credentials ready.";
 
 // Configuration saves require update and exact operate on every submitted Credential Source.
 export const CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY =
@@ -779,7 +781,7 @@ export function createChannelCredentialsPanel({
     if (state.unsavedSources) {
       return "Save the channel Credential Source choices before deploying, or reload the page to discard unsaved changes.";
     }
-    return "Ready to deploy.";
+    return CREDENTIALS_READY;
   }
 
   function render() {

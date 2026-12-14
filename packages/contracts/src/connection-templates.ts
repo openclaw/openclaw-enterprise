@@ -28,6 +28,8 @@ export interface McpAuthorizationMetadata {
   readonly serverUrl: string;
   readonly resource: string;
   readonly issuers: readonly string[];
+  /** Assigned by OCC for vetted endpoints, never derived from a resource's issuer alone. */
+  readonly sharedGrantGroup?: string;
   readonly resourceScopes?: readonly string[];
   readonly requestedScopes: readonly string[];
   readonly issuer?: string;
@@ -51,6 +53,13 @@ export interface ConnectionTemplateValues {
   readonly authorizationParameters: Readonly<Record<string, string>>;
   readonly destinations: readonly ConnectionEndpoint[];
   readonly mcp?: { readonly serverUrl: string; readonly resource: string };
+  /** All MCP resources in a shared grant, including the first resource in mcp. */
+  readonly mcpServers?: readonly {
+    readonly serverUrl: string;
+    readonly resource: string;
+    readonly scopes: readonly string[];
+    readonly requestedScopes: readonly string[];
+  }[];
   readonly observed?: McpAuthorizationMetadata;
   /** Manual Templates choose the callback. MCP discovery derives it from issuer metadata. */
   readonly useSharedCallback: boolean;
@@ -380,11 +389,11 @@ export function validateConnectionTemplateDestinations(values: ConnectionTemplat
   });
   if (
     !sameDestinations(values.destinations, canonical) ||
-    (values.mode === "mcp_discovery" && canonical.length !== 1)
+    (values.mode === "mcp_discovery" && canonical.length !== (values.mcpServers?.length ?? 1))
   ) {
     throw new ConnectionTemplateValidationError(
       "destinations",
-      "The saved destinations must be canonical. An MCP template requires exactly one server destination.",
+      "The saved destinations must be canonical. An MCP template requires one destination per server.",
     );
   }
 }
@@ -427,6 +436,17 @@ export function connectionValuesChanged(
   }
   return (
     current.mode !== next.mode ||
+    current.mcpServers?.length !== next.mcpServers?.length ||
+    current.mcpServers?.some((row, i) => {
+      const other = next.mcpServers?.[i];
+      return (
+        !other ||
+        row.serverUrl !== other.serverUrl ||
+        row.resource !== other.resource ||
+        row.scopes.join(" ") !== other.scopes.join(" ") ||
+        row.requestedScopes.join(" ") !== other.requestedScopes.join(" ")
+      );
+    }) === true ||
     current.mcp?.serverUrl !== next.mcp?.serverUrl ||
     current.mcp?.resource !== next.mcp?.resource ||
     current.issuer !== next.issuer ||

@@ -93,8 +93,10 @@ flowchart TB
 
 `scripts/render-installation-profile.ts:renderInstallationProfile` writes matching channel
 settings into Helm and the external Installation. Explicit false remains off.
-`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` uses chart
-defaults and discovered cluster exclusions for local Kubernetes installations.
+`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` runs when
+`OCC_DEVELOPMENT_CHANNEL_EGRESS=1` (off by default), applying chart defaults and
+discovered exclusions on `gateway_k3d.go`'s Envoy Gateway without
+`scripts/setup-channel-egress`.
 `scripts/setup-channel-egress:main` checks the pinned controller, CRDs and
 GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
@@ -175,6 +177,7 @@ Agent before recording `sending`, so a failed read leaves that Deploy unsent and
 later run resumes it. Deploy then rereads each original
 revision through `--retain-harness-overrides` and submits its requested overrides
 with the current saved draft. An empty object uses current Installation defaults.
+If Deploy cannot write the fallback notice to stderr, it stops before submission.
 The script waits for each accepted deployment and checks the recorded new
 revision. An uncertain submission requires manual inspection and is not replayed.
 Disabled channels skip Agent transitions. Follow [One Off

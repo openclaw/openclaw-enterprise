@@ -15,17 +15,17 @@ const managedPluginCredentialAliases = (() => {
   }
   return aliases;
 })();
-function isManagedPluginPlaceholder(environment, value, kind) {
+function isManagedPluginPlaceholder(environment, value, { requireAlias }) {
   if (typeof environment !== "string" || typeof value !== "string") return false;
   let match;
-  if (kind === "cli") {
+  if (requireAlias === true) {
     match = /^openshell:resolve:env:s[0-9a-f]{64}_([A-Z][A-Z0-9_]*)$/.exec(value);
-  } else if (kind === "mcp") {
+  } else if (requireAlias === false) {
     match = /^openshell:resolve:env:(?:v[0-9]+|s[0-9a-f]{64})_([A-Z][A-Z0-9_]*)$/.exec(value);
   } else {
     return false;
   }
-  const expected = managedPluginCredentialAliases[environment] ?? (kind === "mcp" ? environment : undefined);
+  const expected = managedPluginCredentialAliases[environment] ?? (requireAlias ? undefined : environment);
   return match !== null && match[1] === expected;
 }
 `;

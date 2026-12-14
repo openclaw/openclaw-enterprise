@@ -133,11 +133,7 @@ export function registerKubernetesAdmissionCases() {
         "enrolled-node",
       ],
     ] as const;
-    const auth: HarnessAuthSnapshot = {
-      method: "api_key",
-      source: { ...apiKeyAuth.source, kind: "secret" },
-      secretDriverId: apiKeyAuth.secretDriverId,
-    };
+    const auth: HarnessAuthSnapshot = apiKeyAuth;
     const entrypointStarts = async (
       plugins: OpenClawConfigurationValue,
       workspaceNodeId: string | undefined,

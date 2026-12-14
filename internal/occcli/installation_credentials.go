@@ -30,22 +30,37 @@ type installationBootstrapSecret struct {
 func noticeLegacyInstallationBootstrap(output io.Writer, data []byte) {
 	// Best-effort detection in the frozen input. Helm owns loading,
 	// coalescing, and validating the values for the selected chart.
+	type provider struct {
+		EgressCIDRs yaml.Node `yaml:"egressCidrs"`
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	for {
+	var bootstrap, signIn bool
+	for !bootstrap || !signIn {
 		var values struct {
 			Bootstrap struct {
 				Password   yaml.Node `yaml:"password"`
 				ServiceKey yaml.Node `yaml:"serviceKey"`
 			} `yaml:"bootstrap"`
+			Auth struct {
+				OIDC   provider `yaml:"oidc"`
+				Google provider `yaml:"google"`
+			} `yaml:"auth"`
 		}
-		if decoder.Decode(&values) != nil {
-			return
+		// A type mismatch in one section leaves the other fields available.
+		var mismatch *yaml.TypeError
+		if err := decoder.Decode(&values); err != nil && !errors.As(err, &mismatch) {
+			break
 		}
-		if !values.Bootstrap.Password.IsZero() || !values.Bootstrap.ServiceKey.IsZero() {
-			_, _ = fmt.Fprintln(output, "Warning: Secret-based charts ignore bootstrap.password and bootstrap.serviceKey and do not write credential files to the old volume. "+
-				"Keep the original inputs and receipt. To clean a separate copy, see occ installation migrate-values --help.")
-			return
-		}
+		bootstrap = bootstrap || !values.Bootstrap.Password.IsZero() || !values.Bootstrap.ServiceKey.IsZero()
+		signIn = signIn || !values.Auth.OIDC.EgressCIDRs.IsZero() || !values.Auth.Google.EgressCIDRs.IsZero()
+	}
+	if bootstrap {
+		_, _ = fmt.Fprintln(output, "Warning: Secret-based charts ignore bootstrap.password and bootstrap.serviceKey and do not write credential files to the old volume. "+
+			"Keep the original inputs and receipt. To clean a separate copy, see occ installation migrate-values --help.")
+	}
+	if signIn {
+		_, _ = fmt.Fprintln(output, "Warning: Current OCE charts ignore auth.oidc.egressCidrs and auth.google.egressCidrs and allow unrestricted egress from API and worker Pods. "+
+			"Check the selected chart and verify any independent network controls.")
 	}
 }
 

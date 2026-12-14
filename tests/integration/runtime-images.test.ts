@@ -82,6 +82,7 @@ test("runtime image fixture", selected, async (t) => {
               id: `rev_${randomUUID()}`,
               namespaceId: namespace.id,
               agentId: agent.id,
+              development: true,
               revision: 1,
               backendId: null,
               configurationId: `cfg_${randomUUID()}`,

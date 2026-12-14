@@ -18,6 +18,8 @@ last_verified: "2026-10-27"
   - [`harnessHome`](#property-harness-home)
   - [`repositoryAccess`](#property-repository-access)
   - [`networkPolicy`](#property-network-policy)
+  - [`supportsInlinePluginFiles`](#property-supports-inline-plugin-files)
+  - [`managedMcpBinaries`](#property-managed-mcp-binaries)
   - [`computeLifecycleHooks`](#property-compute-lifecycle-hooks)
   - [`namespaceLifecycleHooks`](#property-namespace-lifecycle-hooks)
 - [Methods](#methods)
@@ -64,21 +66,20 @@ The [exported interface](../../../packages/contracts/src/drivers/sandbox/index.t
 | <a id="property-harness-home"></a>`harnessHome`                                     | Optional    | Normalized absolute Harness user home. Compute uses it for Harness-local paths. Default: `/home/node`.                                                       |
 | <a id="property-repository-access"></a>`repositoryAccess`                           | Optional    | Verify repository execution and route readiness, retire access, and optionally assess [worker replacement](../repository-credentials/worker-replacement.md). |
 | <a id="property-network-policy"></a>`networkPolicy`                                 | Optional    | Declare support for [network policy operations](#optional-network-policy-operations).                                                                        |
+| <a id="property-supports-inline-plugin-files"></a>`supportsInlinePluginFiles`       | Optional    | Accept inline plugin files during provisioning.                                                                                                              |
+| <a id="property-managed-mcp-binaries"></a>`managedMcpBinaries`                      | Optional    | Allowed MCP credential recipients by Harness ID.                                                                                                             |
 | <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`                | Optional    | Workload hooks, supplied on the registration for installed packages.                                                                                         |
 | <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks`            | Optional    | [Registration-level Namespace setup and cleanup](namespace-lifecycle.md).                                                                                    |
 
 ### Harness mode support
 
-`supportsHarnessExecutionMode.openclaw` has `embedded` and `dedicated` entries.
-Each `HarnessExecutionModeSupport` value is either `{ supported: true }` or
-`{ supported: false, reason?: string }`. Set these values in the Driver constructor.
-Use `Object.freeze` for the support object, its `openclaw` object, and both mode
-entries. Registration checks their shape and read-only state.
+Set `supportsHarnessExecutionMode.openclaw` entries for `embedded` and `dedicated`
+in the constructor. Each `HarnessExecutionModeSupport` is `{ supported: true }` or
+`{ supported: false, reason?: string }`. Registration checks the shape and
+requires `Object.freeze` on the support object, `openclaw` and both entries.
 
-Use `reason` for refusals caused by Installation settings. Limit the message to
-setting names and corrective actions. OCC reports it in `openclaw.settingRefusals`
-and uses the same message during admission. OCC supplies a standard refusal
-message when `reason` is absent.
+For Installation settings, keep `reason` to setting names and corrective actions.
+OCC uses it in `openclaw.settingRefusals` and admission, with a standard fallback.
 
 Installation reads combine this declaration with native-worker support and
 provisioning requirements. A selected Sandbox still requires Dedicated execution.
@@ -197,6 +198,9 @@ before starting the Harness. `credentialAttachments` remains required by the
 launch interface for compatibility. Bundled Kubernetes Compute passes an empty
 array, and OpenShell refuses nonempty attachments on the managed path.
 
+For a new Box execution release, use the Worker callback under the
+[staged startup write contract](credential-proxy.md#startup-write-dispatch).
+
 ### Sandbox resource identity
 
 `SandboxResourceRef` retains `namespaceName`, `resourceName`, `agentId` and
@@ -210,9 +214,8 @@ node route without Kubernetes namespace or Pod selectors for its Sandboxes.
 `networkPolicy` declares `wildcards`, `portRanges`, and `live` support. Register
 `{ scope: "agent", key: "sandbox-network-policy" }` for `{ additions }` using the
 [shared definition contract](selection.md#configuration-definitions-and-discovery).
-OCC resolves it before admission. For invalid settings, throw
-`ConfigurationValidationError` with rejected field paths in `error.details`.
-Omit secret values.
+OCC resolves it before admission. Reject invalid settings with `ConfigurationValidationError`, field paths in
+`error.details`, and no secret values.
 
 `admitNetworkPolicy(additions, version, defaults?, scope?)` validates requested
 constraints and returns a detached snapshot of Driver identity, version, defaults,
@@ -220,9 +223,28 @@ and additions. Provisioning uses this snapshot after startup defaults change.
 With `scope.repositoryCredentials`, reject grants that bypass the Driver's
 repository route with a `SandboxNetworkPolicyConflictError` naming the rule.
 `scope.pluginArtifactConsumer: null` removes the declared Codex package-download
-rules. OCC passes it for a standalone dedicated Codex Agent without an enabled
-plugin, or with a Codex PAT and no hosted plugin requests.
+rules. OCC passes it for a Dedicated Codex Agent without an enabled plugin,
+or with a managed Codex account (OAuth or PAT) and no hosted plugin requests.
 Repository admission checks the same scope.
+
+OCC can supply verified integration grants in `scope.deploymentGrants`. Each
+`SandboxDeploymentNetworkGrant` reuses the network grant fields, adds a typed HTTP
+constraint and names its credential `bindingRef`. A whole-Agent grant also sets
+`subject: "agent"` and `binary: "/**"`. This separate input permits at most 256
+grants to Driver-supported hostname patterns. Ordinary Agent additions retain their 16,384-grant limit and
+protected execution restrictions.
+
+A supporting Driver validates the complete input and returns it unchanged in
+`snapshot.deploymentGrants`. OCC refuses omitted or expanded results. The Agent
+revision saves both the snapshot and corresponding allowed requests. The Sandbox
+must enforce the request constraints without credential injection, omit these
+routes while idle and remove them with their owning binding. A Driver that cannot
+enforce the subject, method or path must refuse admission. The SandboxPolicy API
+cannot supply deployment grants.
+
+OpenShell and Box admit one `*` per label, matching zero or more non-dot
+characters. Other globs fail. Ceilings require full containment; credential
+overlaps fail. Box refuses ordinary additions.
 
 `observeNetworkPolicy(context, snapshot)` returns provider resource version,
 policy version, load state, and whether the complete policy matches.

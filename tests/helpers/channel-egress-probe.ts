@@ -8,14 +8,11 @@ function records(value: unknown) {
   return Array.isArray(value) ? value.map(asRecord) : [];
 }
 
-export function assertSingleRetriedGateway(
+export function observeRetriedGateway(
   pods: readonly Record<string, unknown>[],
   expectedBinding: unknown,
 ) {
-  if (pods.length === 1) {
-    return;
-  }
-
+  let current: Record<string, unknown> | undefined;
   // A deleting Pod can still report Ready. Neither observation establishes traffic.
   const podUids: string[] = [];
   const controllerUids: string[] = [];
@@ -59,7 +56,11 @@ export function assertSingleRetriedGateway(
     } else if (!nondeleting) {
       unknownDeletion++;
     }
-    const conditions = records(asRecord(pod.status)?.conditions).filter((c) => c?.type === "Ready");
+    const status = asRecord(pod.status);
+    if (nondeleting) {
+      current = pod;
+    }
+    const conditions = records(status?.conditions).filter((c) => c?.type === "Ready");
     if (conditions.length > 1) {
       multipleReady++;
     } else if (conditions[0]?.status === "True") {
@@ -67,7 +68,10 @@ export function assertSingleRetriedGateway(
       if (nondeleting) {
         readyWithoutDeletion++;
       }
-    } else if (conditions[0]?.status !== "False") {
+    } else if (
+      conditions[0]?.status !== "False" &&
+      !(conditions.length === 0 && status?.phase === "Pending")
+    ) {
       unknownReady++;
     }
   }
@@ -88,7 +92,111 @@ export function assertSingleRetriedGateway(
         `multiple Ready conditions ${multipleReady}, multiple controllers ${multipleControllers}.`,
     );
   }
-  assert.equal(pods.length, 1, details.join(" "));
+  const message = details.join(" ");
+  const phase = asRecord(current?.status)?.phase;
+  assert.ok(
+    unknownReady === 0 &&
+      unknownDeletion === 0 &&
+      multipleReady === 0 &&
+      multipleControllers === 0 &&
+      ready === readyWithoutDeletion &&
+      ready <= 1 &&
+      deleting <= 1 &&
+      pods.length - deleting <= 1 &&
+      new Set(podUids).size === pods.length &&
+      controllerUids.length === pods.length &&
+      (!current || phase === "Running" || (ready === 0 && phase === "Pending")),
+    `Ambiguous Gateway replacement. ${message}`,
+  );
+  assert.ok(
+    isNonEmptyString(expectedBinding) && matches === pods.length,
+    `Missing or conflicting Gateway binding. ${message}`,
+  );
+  return {
+    details: message,
+    current,
+    target: pods.length === 1 && ready === 1 ? current : undefined,
+  };
+}
+
+// A controller name can survive replacement. Check the UID at every hop.
+export function gatewayController(
+  object: Record<string, unknown>,
+  kind: "Deployment" | "ReplicaSet" | "Service",
+) {
+  const owners = records(asRecord(object.metadata)?.ownerReferences).filter(
+    (ref) => ref?.controller === true,
+  );
+  const owner = owners[0];
+  assert.ok(
+    owners.length === 1 &&
+      owner?.kind === kind &&
+      owner.apiVersion === (kind === "Service" ? "v1" : "apps/v1") &&
+      isNonEmptyString(owner.name) &&
+      isNonEmptyString(owner.uid),
+    "Missing or ambiguous Gateway controller.",
+  );
+  return { name: owner.name, uid: owner.uid };
+}
+
+// Read every slice. A terminating endpoint can still serve, even with ready=false.
+// The same Pod may have become Ready since the list. Only the caller can decide
+// whether both observations agree and it is safe to probe.
+export function gatewayServes(
+  slices: Record<string, unknown>[],
+  service: { name: string; uid: string; namespace: string },
+  current: Record<string, unknown> | undefined,
+) {
+  const pod = asRecord(current?.metadata);
+  const status = asRecord(current?.status);
+  const addresses = [status?.podIP, ...records(status?.podIPs).map((ip) => ip?.ip)];
+  let found = false;
+  for (const slice of slices) {
+    const metadata = asRecord(slice.metadata);
+    const owner = gatewayController(slice, "Service");
+    assert.ok(
+      metadata?.namespace === service.namespace &&
+        asRecord(metadata.labels)?.["kubernetes.io/service-name"] === service.name &&
+        metadata.deletionTimestamp == null &&
+        owner.name === service.name &&
+        owner.uid === service.uid,
+      "Unexpected Gateway Service endpoints or owner.",
+    );
+    // Discovery can serialize an empty placeholder slice with a null list.
+    if (
+      slice.apiVersion === "discovery.k8s.io/v1" &&
+      slice.kind === "EndpointSlice" &&
+      slice.endpoints === null
+    ) {
+      continue;
+    }
+    assert.ok(Array.isArray(slice.endpoints), "Missing Gateway endpoint list.");
+    for (const endpoint of records(slice.endpoints)) {
+      const conditions = asRecord(endpoint?.conditions);
+      if (conditions?.ready === false && conditions.serving === false) {
+        continue;
+      }
+      const ref = asRecord(endpoint?.targetRef);
+      assert.ok(
+        pod &&
+          conditions?.ready === true &&
+          (conditions.serving === undefined || conditions.serving === true) &&
+          (conditions.terminating === undefined || conditions.terminating === false) &&
+          ref?.kind === "Pod" &&
+          ref.namespace === service.namespace &&
+          ref.name === pod.name &&
+          ref.uid === pod.uid &&
+          Array.isArray(endpoint?.addresses) &&
+          endpoint.addresses.length > 0 &&
+          endpoint.addresses.every(
+            (address) => isNonEmptyString(address) && addresses.includes(address),
+          ),
+        "Gateway Service has a conflicting or ambiguous target.",
+      );
+      found = true;
+    }
+  }
+  return found;
 }
 
 const entered = "channel-probe: entered\n";

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 
 # These APIs have no generated Go SDK. Use the JSON bodies and fields written by
-# v0.46.0 internal/googleapi/photos{,_write,_picker}.go. Media transfers use
+# v0.48.3 internal/googleapi/photos{,_write,_picker}.go. Media transfers use
 # separate binary upload bodies or provider-selected download URLs.
 def photo_operations():
     string = {"type": "string"}
@@ -321,7 +321,7 @@ def compile_catalog(graph, sdk):
     if used != ops.keys():
         raise ValueError(f"unmapped operations: {used.symmetric_difference(ops)}")
     return dict(
-        gogVersion="0.46.0",
+        gogVersion="0.48.3",
         commands=commands,
         operations=ops,
         reservedRoutes=reserved,
@@ -359,7 +359,7 @@ def verify_reference_cases(catalog):
         or commands["upload"] != commands["drive upload"]
     ):
         raise ValueError("a binary upload alias was advertised as a JSON operation")
-    if len(commands) != 663:
+    if len(commands) != 664:
         raise ValueError("review added, renamed or removed gog commands")
 
 
@@ -384,10 +384,10 @@ def format_catalog(catalog):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "source", type=Path, help="extracted upstream gog v0.46.0 source"
+        "source", type=Path, help="extracted upstream gog v0.48.3 source"
     )
     parser.add_argument(
-        "binary", type=Path, help="pinned Linux amd64 gog v0.46.0 binary"
+        "binary", type=Path, help="pinned Linux amd64 gog v0.48.3 binary"
     )
     parser.add_argument(
         "--check",
@@ -418,9 +418,9 @@ if __name__ == "__main__":
         )
     if (
         digest.hexdigest()
-        != "f9ea4ed0b7f87305369882d37aeebfaa1098fba4542d0db5368d6d6029c8710e"
+        != "9638a2b99c69e76d6be7ee9c8575101e7817a584d92f19da64302c59c9e05a31"
     ):
-        parser.error("sources differ from the reviewed gog revision e0e3cb9c")
+        parser.error("sources differ from the reviewed gog revision 20776018")
     env = {**os.environ, "GOWORK": "off", "GOOS": "linux", "GOARCH": "amd64"}
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)

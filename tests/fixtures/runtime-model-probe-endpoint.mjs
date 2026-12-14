@@ -1,5 +1,5 @@
-import { scryptSync } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { randomUUID, scryptSync } from "node:crypto";
+import { readFileSync, watchFile } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
@@ -499,6 +499,96 @@ function turn(transport, model, request, respond, closed, caller) {
   }, delayMs);
 }
 
+let channelSocket;
+let channelNonce;
+let sendPendingMessage;
+const channelPeer = "USMOKE001";
+const dm = "DSMOKE001";
+// Only the local smoke stand-in receives this fixture. Send once over its
+// existing Socket Mode connection, after the proxy and Gateway are ready.
+if (slackStandIn) {
+  const file = "/fixture/smoke-slack-nonce";
+  sendPendingMessage = () => {
+    if (channelNonce || channelSocket?.readyState !== 1) {
+      return;
+    }
+    let nonce;
+    try {
+      nonce = readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        return;
+      }
+      throw error;
+    }
+    if (!/^OCE_SMOKE_[a-f0-9-]{36}$/u.test(nonce)) {
+      return;
+    }
+    channelNonce = nonce;
+    const ts = (Date.now() / 1000).toFixed(6);
+    channelSocket.send(
+      JSON.stringify({
+        type: "events_api",
+        envelope_id: randomUUID(),
+        accepts_response_payload: false,
+        payload: {
+          type: "event_callback",
+          team_id: "TSMOKE",
+          api_app_id: "ASMOKEA",
+          event_id: "Ev" + randomUUID(),
+          event_time: Math.floor(Date.now() / 1000),
+          authorizations: [
+            {
+              enterprise_id: null,
+              team_id: "TSMOKE",
+              user_id: "USMOKEA",
+              is_bot: true,
+              is_enterprise_install: false,
+            },
+          ],
+          event: {
+            type: "message",
+            ts,
+            event_ts: ts,
+            channel: dm,
+            channel_type: "im",
+            user: channelPeer,
+            text: `Reply with exactly this nonce and no other text: ${nonce}`,
+          },
+        },
+      }),
+    );
+    emit({ event: "slack-dm-sent", caller: "A" });
+  };
+  watchFile(file, { interval: 250, persistent: false }, sendPendingMessage);
+}
+
+async function acceptFixtureReply(request, response) {
+  let body = "";
+  for await (const chunk of request) {
+    body += chunk;
+    if (body.length > 65536) {
+      throw new Error("unexpected fixture reply size");
+    }
+  }
+  const reply = body.startsWith("{")
+    ? JSON.parse(body)
+    : Object.fromEntries(new URLSearchParams(body));
+  const accepted = reply.channel === dm;
+  if (accepted && reply.text === channelNonce) {
+    emit({ event: "slack-dm-answered", caller: "A" });
+  }
+  const ts = (Date.now() / 1000).toFixed(6);
+  response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+  response.end(
+    JSON.stringify(
+      accepted
+        ? { ok: true, channel: dm, ts, message: { type: "message", ts, text: reply.text } }
+        : { ok: false, error: "channel_not_found" },
+    ),
+  );
+}
+
 function slackRequest(request, response) {
   if (!slackStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
     return false;
@@ -512,14 +602,44 @@ function slackRequest(request, response) {
       ok: true,
       team: "Smoke",
       team_id: "TSMOKE",
+      app_id: `ASMOKE${suffix}`,
       user: `smoke_${suffix}`,
       user_id: `USMOKE${suffix}`,
       bot_id: `BSMOKE${suffix}`,
       url: "https://smoke.slack.com/",
       is_enterprise_install: false,
     };
-  } else if (method === "apps.connections.open" && token.startsWith("xapp-1-smoke-")) {
+  } else if (
+    method === "apps.connections.open" &&
+    token === `xapp-1-ASMOKE${suffix}-${suffix.toLowerCase()}`
+  ) {
     result = { ok: true, url: `wss://wss-primary.slack.com/socket/${suffix}` };
+  } else if (channelNonce && token === "xoxb-smoke-a" && method === "users.info") {
+    result = {
+      ok: true,
+      user: {
+        id: channelPeer,
+        name: "smoke_user",
+        team_id: "TSMOKE",
+        is_bot: false,
+        profile: { display_name: "smoke_user" },
+      },
+    };
+  } else if (
+    channelNonce &&
+    token === "xoxb-smoke-a" &&
+    (method === "conversations.info" || method === "conversations.open")
+  ) {
+    result = { ok: true, channel: { id: dm, is_im: true, user: channelPeer } };
+  } else if (
+    channelNonce &&
+    token === "xoxb-smoke-a" &&
+    (method === "chat.postMessage" || method === "chat.update")
+  ) {
+    void acceptFixtureReply(request, response).catch(() =>
+      response.end('{"ok":false,"error":"invalid_arguments"}'),
+    );
+    return true;
   } else if (method === "users.list" && token.startsWith("xoxb-smoke-")) {
     result = {
       ok: true,
@@ -630,6 +750,9 @@ server.on("upgrade", (request, socket, head) => {
   ) {
     sockets.handleUpgrade(request, socket, head, (webSocket) => {
       const caller = request.url.endsWith("/B") ? "B" : "A";
+      if (caller === "A") {
+        channelSocket = webSocket;
+      }
       emit({ event: "slack-socket", caller });
       webSocket.send(
         JSON.stringify({
@@ -639,6 +762,9 @@ server.on("upgrade", (request, socket, head) => {
           debug_info: { host: "smoke" },
         }),
       );
+      if (caller === "A") {
+        sendPendingMessage?.();
+      }
     });
     return;
   }

@@ -508,7 +508,7 @@ export async function checkNeverServedGatewayRepair() {
     `${gatewayName}-inactive`,
   );
   const revisionArtifacts = (target: AgentRevision) => [
-    `Secret:${namespace}:harness-secrets-${digest(target.agentId)}-${digest(target.id)}`,
+    `Secret:${namespace}:gateway-secrets-${digest(target.agentId)}-${digest(target.id)}`,
     `ConfigMap:${namespace}:${gatewayName}-rev-${digest(target.id)}`,
   ];
   for (const artifact of revisionArtifacts(revision)) {
@@ -546,7 +546,7 @@ export async function checkNeverServedGatewayRepair() {
 
 export function checkGatewayToolPolicyAdmission() {
   const driver = new KubernetesComputeDriver(options());
-  const { harnessAuth } = routedRevision(driver);
+  const harnessAuth = { method: "planned" } as const;
   const rejectedPolicies: readonly (readonly [OpenClawConfigurationValue, RegExp])[] = [
     [{ allow: ["plugins"] }, /must not grant Gateway administrative tools/],
     [{ allow: ["gateway_exec"] }, /must not grant Gateway administrative tools/],
@@ -564,6 +564,9 @@ export function checkGatewayToolPolicyAdmission() {
     { allow: [] },
     { allow: ["sessions", "diffs"], actions: { sessions: ["patch"] } },
     { allow: ["dashboard"], actions: { dashboard: ["read"] } },
+    // Saved before upstream replaced the `wait` action of `subagents`: the retired
+    // action narrows the grant instead of failing the saved Configuration.
+    { allow: ["subagents"], actions: { subagents: ["list", "wait", "cancel"] } },
   ];
   // The embedded Gateway applies the policy natively too, so it gets the same checks (finding
   // 2688), and Configuration save, which knows no topology, refuses the same policies with the

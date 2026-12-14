@@ -7,33 +7,39 @@ import {
 type Activation = Parameters<typeof waitForOpenShellRevisionActivation>;
 type Completion = Readonly<Record<string, unknown>>;
 
-// Report the operation, even when the Gateway supplied no recognized reason.
-// Never project request values, arbitrary error names or provider text.
-function sandboxFailure(event: Completion) {
+type Observation = { operation: string } | { atCleanup: string };
+
+const multiple: Observation = {
+  atCleanup:
+    " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.",
+};
+
+// Only a recognized operation and status may appear in the QA stage.
+// At cleanup we can also explain why the single completion was insufficient.
+function describeCompletion(event: Completion): Observation {
+  const prefix = " At cleanup, one Worker completion matched the attempt limit, but ";
   const { method, grpcStatus } = event;
   if (
     event.result !== "retry" ||
     (event.outcome !== "retry" && event.outcome !== "permanent") ||
-    event.code !== "DEPENDENCY_UNAVAILABLE" ||
-    (method !== "CreateSandbox" && method !== "AttachSandboxProvider") ||
+    event.code !== "DEPENDENCY_UNAVAILABLE"
+  ) {
+    return { atCleanup: prefix + "its result, outcome or code did not match a dependency retry." };
+  }
+  if (
+    typeof method !== "string" ||
+    !method.trim() ||
     typeof grpcStatus !== "number" ||
     !Number.isInteger(grpcStatus) ||
     grpcStatus < 1 ||
     grpcStatus > 16
   ) {
-    return undefined;
+    return { atCleanup: prefix + "its Gateway method or gRPC status was missing or invalid." };
   }
-  return `${method} (gRPC ${grpcStatus})`;
-}
-
-function missingRequestDetail(completions: number) {
-  if (completions === 0) {
-    return " At cleanup, the test had seen no matching Worker completion at the attempt limit.";
+  if (method !== "CreateSandbox" && method !== "AttachSandboxProvider") {
+    return { atCleanup: prefix + "the test does not report that Gateway method." };
   }
-  if (completions === 1) {
-    return " At cleanup, one Worker completion matched the attempt limit, but it lacked a reportable Gateway method and status.";
-  }
-  return " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.";
+  return { operation: `${method} (gRPC ${grpcStatus})` };
 }
 
 // Only this fresh deployment's Worker calls emit. It reports the last ordinary
@@ -47,8 +53,7 @@ export function observeOptionalActivation(target: {
 }) {
   const { namespaceId, agentId, revisionId, maxAttempts } = target;
   const path = `/namespaces/${namespaceId}/agents/${agentId}/deployments/${revisionId}`;
-  let completions = 0;
-  let observation: string | undefined;
+  let observation: Observation | undefined;
   return {
     emit(event: Completion) {
       if (
@@ -62,8 +67,7 @@ export function observeOptionalActivation(target: {
       ) {
         return;
       }
-      completions++;
-      observation = completions === 1 ? sandboxFailure(event) : undefined;
+      observation = observation ? multiple : describeCompletion(event);
     },
 
     async wait(
@@ -71,7 +75,7 @@ export function observeOptionalActivation(target: {
       options: Activation[1],
       afterCleanup?: (report: () => void) => void,
     ) {
-      let atRead: string | undefined;
+      let atRead: Observation | undefined;
       let matchingFailure = false;
       try {
         return await waitForOpenShellRevisionActivation(waitFor, {
@@ -104,10 +108,12 @@ export function observeOptionalActivation(target: {
             ) {
               return;
             }
-            if (observation) {
-              error.message += ` Worker observed ${observation}.`;
+            if (observation && "operation" in observation) {
+              error.message += ` Worker observed ${observation.operation}.`;
             } else if (afterCleanup) {
-              error.message += missingRequestDetail(completions);
+              error.message +=
+                observation?.atCleanup ??
+                " At cleanup, the test had seen no matching Worker completion at the attempt limit.";
             }
           };
           if (afterCleanup) {
