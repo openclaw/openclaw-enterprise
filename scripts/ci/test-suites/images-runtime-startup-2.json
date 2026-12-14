@@ -101,6 +101,11 @@
     },
     {
       "path": "tests/integration/sandbox-driver-installation-configuration.test.ts",
+      "ownership": {
+        "cases": {
+          "stock Box refuses a projected service account token before deployment": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "guarded stock tenant admission refuses managed Source grants",
         "startup rejects OpenShell network values outside the v0.1 protocol enums",
