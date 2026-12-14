@@ -95,7 +95,7 @@ export async function withImportedPluginMaterial(
   });
   try {
     if (snapshot.deployment) {
-      validateImportedSkillSize(snapshot.deployment.skills);
+      validateImportedSkillSize(snapshot.deployment.importedSkillBytes);
     }
     const payload: ImportedPluginPayload = plans
       ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }

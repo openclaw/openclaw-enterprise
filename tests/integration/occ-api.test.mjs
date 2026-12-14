@@ -2294,11 +2294,29 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       body: { archiveBase64, digest: review.digest, archiveSha256: review.archiveSha256 },
     });
   const v1 = await importedPluginPackage(t, "marker-before-upgrade", { skillName: "oce-google" });
-  const v2 = await importedPluginPackage(t, "marker-after-upgrade", {
-    skillName: "oce-google",
-    executable: false,
-    version: "2.0.0",
-  });
+  // The worker can transfer 8 MiB of imported skills alongside a bundled skill.
+  // Fill the allowance with 32 pages, including the instructions and release marker.
+  const marker = "marker-after-upgrade";
+  const page = "x".repeat(256 * 1024);
+  const v2 = await pluginArchive([
+    [
+      "plugin.json",
+      JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        name: "import-probe",
+        version: "2.0.0",
+      }),
+    ],
+    [
+      "skills/handbook/SKILL.md",
+      "---\nname: handbook\ndescription: Team guide.\n---\n".padEnd(
+        page.length - marker.length,
+        "x",
+      ),
+    ],
+    ["skills/handbook/references/marker.txt", marker],
+    ...Array.from({ length: 31 }, (_, i) => [`skills/handbook/page-${i}.txt`, page]),
+  ]);
   // A publisher reaches JSON parsing. A reader must be refused before the API reads the upload.
   const invalidUpload = { rawBody: "{", headers: { "content-type": "application/json" } };
   for (const route of ["plugin-releases/preview", "plugin-releases"]) {
@@ -2578,6 +2596,24 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   } finally {
     admin.permissions = permissions;
   }
+  // A second import would exceed the transfer limit only while enabled.
+  const saveSkills = (extra) =>
+    controller.request("PATCH", `${nsPath}/agents/${agent.data.id}`, {
+      body: {
+        configurationId: agent.data.configurationId,
+        plugins: {
+          [id]: { enabled: true },
+          "occ-plugin:microsoft-graph@1.0.1": { enabled: true },
+          ...extra,
+        },
+      },
+    });
+  assert.equal((await saveSkills({})).status, 200);
+  const tooLarge = await saveSkills({ [pluginId]: { enabled: true } });
+  assertApiError(tooLarge, 400, "INVALID_REQUEST");
+  assert.match(tooLarge.body.error.message, /combined 8 MiB/);
+  assert.equal((await saveSkills({ [pluginId]: { enabled: false } })).status, 200);
+
   // Installing only the hosted Driver must not confer access to OCC imports.
   controller.fixture.controller.selectDriver("plugin", hosted.id);
   assertApiError(await create(ns.id, "codex", imported), 400, "INVALID_REQUEST");
