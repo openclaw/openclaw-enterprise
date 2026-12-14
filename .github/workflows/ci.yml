@@ -515,10 +515,9 @@ jobs:
     name: First Agent Smoke
     needs: [impact, runtime-artifact]
     if: ${{ needs.impact.outputs.mode == 'full' }}
-    # Local Setup refuses gateway trust unless NetworkPolicies are enforced,
-    # which needs Blacksmith's bridge netfilter kernel; 8 CPUs match the other
-    # heavy k3d/image lanes and speed up Local Setup and multi-Agent startup.
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # Local Setup needs Blacksmith's bridge netfilter kernel to enforce
+    # NetworkPolicies before allowing gateway trust.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
