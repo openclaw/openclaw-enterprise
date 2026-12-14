@@ -1403,19 +1403,15 @@ export function createPluginFields({
     } else {
       setText(feedback, "");
     }
-    const entries = new Map(
-      (catalog?.knownEntries ?? catalog?.entries ?? []).map((entry) => [entry.id, entry]),
-    );
+    const knownEntries = catalog?.knownEntries ?? catalog?.entries ?? [];
+    const entries = new Map(knownEntries.map((entry) => [entry.id, entry]));
     for (const id of Object.keys(values ?? {})) {
       if (!entries.has(id)) {
         entries.set(id, { id, name: id, tools: null });
       }
     }
     const availableIds = new Set(
-      (catalog?.status === "ready"
-        ? catalog.entries
-        : (catalog?.knownEntries ?? catalog?.entries ?? [])
-      ).map((entry) => entry.id),
+      (catalog?.status === "ready" ? catalog.entries : knownEntries).map((entry) => entry.id),
     );
     if (tabs[0].activeId && !availableIds.has(tabs[0].activeId)) {
       clearDetails(tabs[0]);
@@ -1529,14 +1525,18 @@ export function createPluginFields({
           checked: selected.enabled,
           "aria-label": `Enable ${entry.name}`,
         });
-        // Configured can show a saved ID before the catalog supplies its release pin.
-        const needsRelease =
+        // A saved ID alone cannot tell us whether the plugin needs a release pin.
+        const loadHint =
           !selected.enabled &&
-          !entry.releaseSha256 &&
-          (catalog?.checkingCapabilities ||
-            capabilities?.catalog === "combined" ||
-            capabilities?.catalog === "namespace");
-        enabled.dataset.policyUnsupported = String(needsRelease);
+          !knownEntries.includes(entry) &&
+          (catalog?.checkingCapabilities || catalog?.canLoad)
+            ? element(
+                "span",
+                { className: "hint" },
+                "Load this plugin in the catalog to enable it.",
+              )
+            : null;
+        setUnavailable(enabled, Boolean(loadHint), loadHint);
         enabled.addEventListener("change", () =>
           updateSelection(entry.id, (selection) => {
             selection.enabled = enabled.checked;
@@ -1556,13 +1556,7 @@ export function createPluginFields({
             "div",
             { className: "plugin-controls" },
             element("label", { className: "plugin-toggle" }, enabled, "Enable plugin"),
-            needsRelease
-              ? element(
-                  "span",
-                  { className: "hint" },
-                  "Load this plugin in the catalog to enable it.",
-                )
-              : null,
+            loadHint,
             element(
               "button",
               {
