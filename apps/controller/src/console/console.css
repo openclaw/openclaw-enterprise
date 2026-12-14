@@ -725,7 +725,8 @@ p {
 }
 .runtime-debug {
   margin: var(--space-6) var(--space-2) var(--space-3);
-  min-height: 0;
+  /* On short screens, scroll the sidebar before the diagnostics collapse. */
+  min-height: 6lh;
   overflow-y: auto;
   font-size: var(--text-sm);
 }
