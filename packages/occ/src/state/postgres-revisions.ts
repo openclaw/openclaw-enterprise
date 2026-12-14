@@ -662,7 +662,7 @@ export function postgresRevisions(
         owner.servicePrincipalId !== revision.servicePrincipalId ||
         owner.backendId !== revision.backendId ||
         revision.gatewayManagedMode !== owner.gatewayManagedMode ||
-        revision.harness.modelProviderId !== owner.modelProviderId ||
+        revision.harness?.modelProviderId !== owner.modelProviderId ||
         !isDeepStrictEqual(revision.networkProxy, owner.networkProxy) ||
         !harnessAuthMatches(owner.harnessAuth, revision.harnessAuth) ||
         !credentialSourcesMatch(owner, revision, selected, revisionSelections)
