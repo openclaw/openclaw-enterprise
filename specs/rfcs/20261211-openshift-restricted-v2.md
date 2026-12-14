@@ -56,7 +56,8 @@ or move them to a different namespace.
 Provider-owned OpenShell and Strands Box workloads, the Helm Pod-log collector
 that uses `hostPath`, and custom Codex `Localhost` seccomp profiles are outside
 the qualification scope. This proposal does not expand where direct model
-credentials are allowed.
+credentials are allowed. Operators provide any required routing infrastructure
+separately. This proposal does not change that infrastructure.
 
 <a id="design"></a>
 
@@ -193,8 +194,8 @@ the documented Helm workflow and ordinary install permissions.
 The candidate at `87ec3bd3d1` on `feat/restricted-pod-admission` connects the
 renderer, Helm, and Compute. The
 [implementation plan](../plans/20261211-openshift-restricted-v2.md) records the
-test setup, image digests, and results. The implementation is not on this RFC
-branch or on `main`.
+qualification setup and results. The implementation is not on this RFC branch
+or on `main`.
 
 - **OpenShift:** The initialization Job completed migration and bootstrap,
   and the API and worker became Ready under stock `restricted-v2` without
