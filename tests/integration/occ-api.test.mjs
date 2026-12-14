@@ -2508,6 +2508,14 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assert.equal(revision.id, deployed.data.id);
   assert.equal(revision.plugins.importedReleases[pluginId].digest, saved.data.digest);
   assert.equal(JSON.stringify(revision).includes("contentBase64"), false);
+  // The pinned release stays in the stored revision. A revision read returns the same plugin
+  // selection as the deploy response.
+  const read = await controller.request(
+    "GET",
+    `${nsPath}/agents/${agent.data.id}/revisions/${deployed.data.id}`,
+  );
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.deepEqual(read.data.plugins, deployed.data.plugins);
   const release = await controller.fixture.platformState.read((view) =>
     view.pluginReleases.findPinned(ns.id, revision.plugins.importedReleases[pluginId].digest),
   );
