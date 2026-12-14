@@ -1,7 +1,7 @@
 ---
 name: local-dev
 description: Develop OpenClaw Enterprise changes with proportional verification and source-backed flow documentation for non-trivial behavior.
-dependencies: [enterprise-testing, mermaid-diagrams, technical-writing]
+dependencies: [design-review, enterprise-testing, mermaid-diagrams, technical-writing]
 ---
 
 # Local development
@@ -62,7 +62,7 @@ design resolves it and the user approves.
    always complete [image version verification](./references/image-version-verification.md)
    before merging. A green ordinary PR check does not replace this workflow.
 6. Review the resulting path, including failure and cleanup where relevant.
-   For substantial changes, assess [design and readability](../design-review/SKILL.md)
+   For substantial changes, use $design-review to assess design and readability
    separately from correctness. Remove superseded logic within scope.
 7. When publication is authorized, follow the
    [PR policy](../../../CONTRIBUTING.md#prepare-a-pull-request).
@@ -78,19 +78,26 @@ design resolves it and the user approves.
 
 ## Add integration tests
 
-Register new integration scenarios in the QA matrix:
+Choose a [catalog path](../../../scripts/ci/qa-scenarios.json) such as `agent/chat`.
+[Register the test](../../../docs/testing/ci.md#register-a-test-under-a-scenario)
+in its existing lane. Map new titles in `ownership.cases`. Use
+`ownership.scenario` outside Advisory only for a file with one result.
+Keep use cases with their authorized callers. Run both registration checks
+in the linked guide against the target branch.
 
 1. Extend the supported Agent workflow in
    `tests/integration/qa-matrix-real.test.mjs`. Exercise real callers and dependencies,
    including meaningful failure cases. Use owned disposable fixtures and cleanup.
-2. Register the scenario, applicable presets, and required inputs in
+2. Reuse the selector for added checks. Register new selectors, presets and inputs in
    `tests/helpers/qa-selection.mjs`. Update
    [QA manifest](../../../scripts/ci/test-suites/qa-matrix.json) for new inputs, files, or preparation;
    update [hosted credential setup](../../../scripts/ci/qa-matrix-credentials.mjs) when credentials change.
-3. For scenarios in the advisory matrix on `main` and trusted PRs labeled `full-qa`, update
-   `.github/workflows/qa-advisory.yml`. Add the selector to `OCC_TEST_QA_SCENARIOS`
-   with applicable presets/installations, or add a job for a separate lane.
-   Preserve trusted-PR eligibility and scope credentials to the job's environment.
+3. Record each selector in `ownership.selectors`. Match hosted outcomes to
+   [verification stages](../../../scripts/ci/qa-matrix-stages.ts). Keep opt-in
+   cases opt-in. Reuse the [planner's installation](../../../scripts/ci/qa-advisory.mjs),
+   catalogs and cleanup. Explain required isolation in `ownership.isolationReason`.
+   Preview the selection and verify one shared teardown after all users stop,
+   including after failure. Preserve trusted-PR eligibility and credential scope.
 4. Update the [QA scenarios and advisory coverage](../../../docs/testing/ci.md#qa-matrix).
    Follow the [fixture conventions](../../../docs/testing/fixtures-and-scenarios.md)
    and run the selected scenario with its required prerequisites. Verify passing

@@ -475,7 +475,12 @@
       "path": "tests/integration/migration-source-refusal.test.ts"
     },
     {
-      "path": "tests/integration/ci-prepare.test.ts"
+      "path": "tests/integration/ci-prepare.test.ts",
+      "ownership": {
+        "cases": {
+          "CI requires registered scenarios and reuse of existing test fixtures": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-prepare-lane-action.test.ts",

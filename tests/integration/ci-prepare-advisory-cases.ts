@@ -115,7 +115,7 @@ function parseManifest(text: string): { files: { path: string; expectedTests?: u
   };
 }
 
-async function createPrMerge(repo: string, root: string) {
+async function advisorySource(repo: string, root: string) {
   const source = join(root, "source");
   await mkdir(source);
   const git = (cwd: string, ...args: string[]) =>
@@ -140,9 +140,18 @@ async function createPrMerge(repo: string, root: string) {
   await copyManifest("gateway-routing");
   await copyManifest("qa-matrix");
   await copyManifest("dev-up-podman");
-  for (const planner of ["scripts/ci/qa-advisory.mjs", "scripts/ci/qa-runtime-image.mjs"]) {
+  for (const planner of [
+    "scripts/ci/qa-advisory.mjs",
+    "scripts/ci/qa-runtime-image.mjs",
+    "scripts/ci/qa-scenarios.json",
+  ]) {
     await copyFile(join(repo, planner), join(source, planner));
   }
+  return { source, git, full, openshellFiles };
+}
+
+async function createPrMerge(repo: string, root: string) {
+  const { source, git, full, openshellFiles } = await advisorySource(repo, root);
   git(source, "add", ".");
   git(source, "commit", "-m", "base");
   git(source, "checkout", "-b", "feature");
@@ -183,6 +192,108 @@ async function createPrMerge(repo: string, root: string) {
 }
 
 export function registerAdvisoryCases(repo: string) {
+  test("CI requires registered scenarios and reuse of existing test fixtures", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    const manifest = join(source, "scripts/ci/test-suites.json");
+    const original = "tests/integration/chat.test.ts";
+    const extra = "tests/integration/follow-up.test.ts";
+    const register = async (files: object[], prepare = {}) => {
+      await writeFile(
+        manifest,
+        JSON.stringify({
+          lanes: {
+            "qa-matrix": "./test-suites/qa-matrix.json",
+            openshell: "./test-suites/openshell.json",
+            "gateway-routing": "./test-suites/gateway-routing.json",
+            ordinary: { files, prepare },
+          },
+        }),
+      );
+    };
+    const check = (failure?: RegExp) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(repo, "scripts/ci/check-test-ownership.ts"), "HEAD"],
+        {
+          cwd: source,
+          encoding: "utf8",
+        },
+      );
+      assert.equal(result.status, failure ? 1 : 0, result.stderr);
+      if (failure) {
+        assert.match(result.stderr, failure);
+      }
+    };
+
+    // A legacy file has no scenario yet. A PR extends its existing fixture.
+    await mkdir(join(source, "tests/integration"), { recursive: true });
+    const first = 'import {test as check} from "node:test";\ncheck("existing", () => {});\n';
+    await writeFile(join(source, original), first);
+    await register([{ path: original }]);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "base");
+    check();
+    await writeFile(join(source, original), first + 'check("retain history", () => {});\n');
+    check(/missing scenario ownership/);
+    const caller = (scenario: string) => ({
+      path: original,
+      ownership: { cases: { "retain history": scenario } },
+    });
+    await register([caller("agent/caht")]);
+    check(/unknown QA scenario agent\/caht/);
+    await register([caller("first-agent/api")]);
+    check(/unknown QA scenario first-agent\/api/);
+    const shared = caller("agent/chat");
+    await register([shared]);
+    check();
+    // Table-driven tests still need an owner for every new result.
+    await writeFile(
+      join(source, original),
+      first +
+        'for (const [action] of [["retain"], ["erase"]]) { check(`${action} history`, () => {}); }\n',
+    );
+    check(/missing owner for erase history/);
+    await writeFile(join(source, original), first + 'check("retain history", () => {});\n');
+
+    // Placement in the existing lane shares its setup. A separate installation
+    // needs an explicit reason, even when both files have valid owners.
+    await writeFile(join(source, extra), first);
+    await register([shared, { path: extra }]);
+    check(/missing scenario ownership/);
+    const followup = { path: extra, ownership: { scenario: "agent/chat" } };
+    await register([shared, followup]);
+    check();
+    await writeFile(
+      join(source, extra),
+      first +
+        'import {createQaInstallation as provision} from "../helpers/qa-installation.mjs";\n' +
+        'check("follow-up", async (t) => { await provision(t, "compose", "artifacts"); });\n',
+    );
+    check(/reuse an existing fixture/);
+    await writeFile(join(source, extra), first);
+    const separate = { selfProvisionedFiles: [extra] };
+    await register([shared, followup], separate);
+    check(/reuse an existing fixture/);
+    await register(
+      [
+        shared,
+        {
+          path: extra,
+          ownership: { ...followup.ownership, isolationReason: "Requires an empty database" },
+        },
+      ],
+      separate,
+    );
+    check();
+
+    // A valid path alone cannot earn credit without an observable result.
+    const qa = join(source, manifestDirectory, "qa-matrix.json");
+    const suite = JSON.parse(await readFile(qa, "utf8"));
+    suite.files[0].ownership.selectors["console-secrets"].outcomes.unverified = "agent/diagnose";
+    await writeFile(qa, JSON.stringify(suite));
+    check(/must have a verification stage/);
+  });
+
   test("adjacent Advisory jobs cannot run or remove each other's prepared state", async (t) => {
     const directory = await fixture(t);
     const lane = "qa-matrix";
