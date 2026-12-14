@@ -370,11 +370,7 @@ export function renderAgentPlugins(
         return "The account was saved, but the Agent changed. Reload its plugin selections before attaching it.";
       }
       const selection = savedPlugins[slot.pluginId];
-      if (
-        !selection?.enabled ||
-        (selection.driverPolicy?.releaseSha256 !== undefined &&
-          selection.driverPolicy.releaseSha256 !== slot.releaseSha256)
-      ) {
+      if (!selection?.enabled || selection.releaseSha256 !== slot.releaseSha256) {
         return "The account was saved, but the plugin release changed. Reload its plugin selections.";
       }
       if (!matchesSavedPlugin()) {

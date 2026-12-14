@@ -71,10 +71,6 @@ export const platformReadMethods = deepFreeze({
   oauthCredentials: ["findTokenCustody", "listDueOAuthSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
   credentialSources: [
-    "findEgressInstallation",
-    "findRevisionEgressInstallation",
-    "listCredentialPolicyReductions",
-    "isEgressMaterialRejected",
     "findCredentialSource",
     "listCredentialSources",
     "scanReadyTokenServiceSourceIds",

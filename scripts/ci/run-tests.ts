@@ -4,7 +4,7 @@ import { availableParallelism, cpus } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { RequireJournal } from "./cleanup.ts";
+import { advisoryJournal, type RequireJournal } from "./cleanup.ts";
 import { sanitizeError } from "./failure-redaction.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
@@ -1014,6 +1014,15 @@ async function main() {
     if (!laneName || !options.state || !options.results) {
       throw new Error(`run requires <lane>, --state, and --results\n${usage()}`);
     }
+    const job = await advisoryJournal(laneName, options.state, options.results);
+    function requireAdvisoryJournal(present: boolean) {
+      if (!present) {
+        throw new Error("Missing Advisory journal");
+      }
+    }
+    if (job) {
+      requireAdvisoryJournal(job.present);
+    }
     return runLane(
       root,
       manifest,
@@ -1022,6 +1031,8 @@ async function main() {
       resolve(root, options.results),
       options.file,
       testName,
+      // Keep an empty journal through per-file cleanup for the final bound cleanup.
+      job ? requireAdvisoryJournal : undefined,
     );
   }
 

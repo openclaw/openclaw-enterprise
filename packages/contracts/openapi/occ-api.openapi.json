@@ -2082,6 +2082,7 @@
           "approvers": { "$ref": "#/components/schemas/def-2" },
           "driverPolicy": { "additionalProperties": {}, "type": "object" },
           "enabled": { "type": "boolean" },
+          "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
           "toolDefaults": { "$ref": "#/components/schemas/def-4" },
           "tools": {
             "additionalProperties": { "$ref": "#/components/schemas/def-3" },
@@ -2139,7 +2140,7 @@
                   },
                   {
                     "const": "SANDBOX_POLICY_PROTECTED_EXECUTION",
-                    "description": "Protected execution keeps only its Credential Proxy egress policy: Agent network policy additions are refused at save and deploy while the running or next revision is protected, and live application to a protected revision is refused.",
+                    "description": "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
                     "type": "string"
                   },
                   {
@@ -26734,6 +26735,7 @@
                               "name": { "type": "string" },
                               "policyScope": { "const": "enablement_only", "type": "string" },
                               "privacyPolicyUrl": { "type": "string" },
+                              "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                               "remoteId": { "type": "string" },
                               "selectableWithoutTools": { "type": "boolean" },
                               "sourceLabel": { "type": "string" },
@@ -27100,6 +27102,7 @@
                         "name": { "type": "string" },
                         "policyScope": { "const": "enablement_only", "type": "string" },
                         "privacyPolicyUrl": { "type": "string" },
+                        "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                         "remoteId": { "type": "string" },
                         "selectableWithoutTools": { "type": "boolean" },
                         "sourceLabel": { "type": "string" },
@@ -42543,6 +42546,7 @@
                               "name": { "type": "string" },
                               "policyScope": { "const": "enablement_only", "type": "string" },
                               "privacyPolicyUrl": { "type": "string" },
+                              "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                               "remoteId": { "type": "string" },
                               "selectableWithoutTools": { "type": "boolean" },
                               "sourceLabel": { "type": "string" },
@@ -43246,6 +43250,7 @@
                         "name": { "type": "string" },
                         "policyScope": { "const": "enablement_only", "type": "string" },
                         "privacyPolicyUrl": { "type": "string" },
+                        "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                         "remoteId": { "type": "string" },
                         "selectableWithoutTools": { "type": "boolean" },
                         "sourceLabel": { "type": "string" },
@@ -46469,7 +46474,7 @@
                         },
                         "protectedExecution": {
                           "anyOf": [{ "type": "boolean" }, { "type": "null" }],
-                          "description": "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision or the next deploy uses protected or standalone credential execution. The selected Drivers must admit the proposed repository grants and network additions."
+                          "description": "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses standalone credentials. The selected Drivers must admit the proposed repository grants and network additions."
                         },
                         "repositoryApiMaxima": {
                           "description": "Selected repositories eligible for API limits and the maximum Git and API levels permitted by the current bindings and ceilings before applying the Agent's grants. Save and deployment validate the complete policy.",
