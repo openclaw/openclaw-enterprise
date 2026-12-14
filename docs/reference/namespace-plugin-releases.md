@@ -98,7 +98,7 @@ Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125
 
 Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and `occ-plugin`. The directory lists each publication separately. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Unversioned packages use `@unversioned`. API clients select the returned ID. Deployment pins the content digest.
 
-Bundled IDs are reserved. A Namespace and the Installation can publish the same ID with the same digest. A different digest for that ID conflicts wherever the scopes overlap. For an upgrade, publish a new version, select it and deploy a new revision.
+Bundled IDs are reserved. A Namespace and the Installation can publish the same ID with the same digest. A different digest for that ID conflicts wherever the scopes overlap. Within a scope, a declared version stays bound to its digest after unpublishing. Restore the same release or publish a new version for changed content. Unversioned packages can be replaced after unpublishing. Select the new release and deploy a new revision.
 
 To unpublish, send `DELETE` to the chosen base path with `/{digest}` appended. This requires publication permission. The release stays available if published in the other scope. Unpublishing preserves deployed files and leaves credentials and drafts unchanged.
 
