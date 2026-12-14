@@ -14,7 +14,7 @@ import {
   MODEL_CREDENTIAL_REJECTED_DEPLOY_DENIED,
   modelCredentialRejectedAsk,
 } from "./access-reasons.mjs";
-import { agentSaveDenial, agentSaveGap, namespacePath } from "./list.mjs";
+import { agentSaveGap, namespacePath } from "./list.mjs";
 import { runtimeReadDenials } from "./logs.mjs";
 
 type RecoveryTab = "credentials" | "configuration" | "logs";
@@ -31,6 +31,9 @@ interface FailureToShow {
   failedModel: string | undefined;
   agent: AgentRead;
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null;
+  agentEditable: boolean;
+  configurationCheck: string | undefined;
+  credentialAdvice: string | undefined;
   currentLabel: string;
   selectionStale: boolean;
   servingImpact: "replacement-failed" | "selected-failed" | null;
@@ -57,11 +60,12 @@ export function credentialRejectedAsk(
   code: string | null | undefined,
   harnessAuth: { method: string } | null | undefined,
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null | undefined,
+  checkingSources = false,
 ) {
   if (code !== "RUNTIME_AUTHENTICATION_FAILED" || harnessAuth?.method === "runtime") {
     return undefined;
   }
-  const access = credentialFixAccess(harnessAuth, permissions);
+  const access = credentialFixAccess(harnessAuth, permissions, checkingSources);
   if (access) {
     return modelCredentialRejectedAsk(access);
   }
@@ -72,9 +76,13 @@ export function credentialRejectedAsk(
 export function credentialFixAccess(
   harnessAuth: { method: string } | null | undefined,
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null | undefined,
+  checkingSources = false,
 ): CredentialFixAccess | undefined {
   const gap = agentSaveGap(permissions, { harnessAuth });
-  return gap === undefined ? undefined : { gap, deploy: permissions?.deploy };
+  if (!gap || (checkingSources && gap !== "update" && gap !== "configurationRead")) {
+    return undefined;
+  }
+  return { gap, deploy: permissions?.deploy };
 }
 
 export function modelUnavailable(error: AgentDeploymentStatusWire["error"] | undefined) {
@@ -183,6 +191,8 @@ export function createDeploymentRecovery(
       record,
       agent,
       permissions,
+      agentEditable,
+      configurationCheck,
       currentLabel,
       selectionStale,
       servingImpact,
@@ -226,9 +236,8 @@ export function createDeploymentRecovery(
     if (canOpenLogs && !logsAllowed && permissions?.operate === true && !denied.status) {
       logsLabel = `View ${version} runtime status in Logs`;
     }
-    // Agent permissions can support opening a draft; they do not grant Configuration access.
     const configurationId = agent.configurationId;
-    const configurationAvailable =
+    const canCheckConfiguration =
       typeof configurationId === "string" &&
       configurationId.length > 0 &&
       !("configurationReadError" in agent) &&
@@ -244,49 +253,49 @@ export function createDeploymentRecovery(
     const generic = logsAllowed
       ? "Check the failed version’s logs before deploying a new version."
       : "Ask someone with log access to check the failed version’s logs before deploying a new version.";
-    const harnessAuth = "harnessAuth" in agent ? agent.harnessAuth : undefined;
-    const credentialFixAsk = credentialRejectedAsk(code, harnessAuth, permissions);
     const unavailable = modelUnavailable(record?.error);
-    // Deploying again is the whole next step only where OCC's table says so. The draft
-    // it opens builds Deploy new version only from a readable Configuration, so the link waits
-    // for a successful read of it (finding 1931).
-    const deployAgainAllowed =
-      step === "deploy-again" && permissions?.deploy === true && configurationAvailable;
-    const deployAgain = deployAgainAllowed && readableConfigurationId === configurationId;
     const guidance =
       code && Object.hasOwn(DEPLOYMENT_FAILURE_LINKS, code)
         ? DEPLOYMENT_FAILURE_LINKS[code]
         : undefined;
-    // Agent-side saves need Agent update and the source grants each update also checks; the draft
-    // page disables its editors without them (finding 2441). Open Credentials leads to one.
-    const agentEditable =
-      permissions?.update === true && agentSaveDenial(permissions) === undefined;
     // The link opens the Configuration draft. Saving it requires Configuration update
     // and Credential Source operate on each Source the Configuration binds, not with an Agent update
     // (finding 2450). A positive answer is required, as before.
     const configurationEditable =
+      !configurationCheck &&
       permissions?.configurationUpdate === true &&
       permissions.configurationSecretsOperate !== false;
-    // Without them, the draft's only step is Deploy new version, which it builds only from a
-    // readable Configuration, so "Open draft" waits for the same read (finding 1944).
-    const openDraftAllowed =
-      guidance === "configuration" &&
-      configurationAvailable &&
-      !configurationEditable &&
-      permissions?.deploy === true;
-    if ((deployAgainAllowed || openDraftAllowed) && readableConfigurationId !== configurationId) {
+    // Deploy again and the read-only Open draft both need a readable Configuration.
+    // The summary can hide a link, but only the GET records a denied read in the
+    // audit log and lets this tab remember the refusal.
+    const needsDraftRead =
+      permissions?.deploy === true &&
+      (step === "deploy-again" || (guidance === "configuration" && !configurationEditable));
+    if (canCheckConfiguration && needsDraftRead && readableConfigurationId !== configurationId) {
       checkConfigurationReadable(configurationId);
     }
+    // The current permission summary can still rule out links after a successful read.
+    const configurationAvailable =
+      canCheckConfiguration && permissions?.configurationRead !== false;
+    const canDeployFromDraft =
+      configurationAvailable && needsDraftRead && readableConfigurationId === configurationId;
+    const deployAgain = step === "deploy-again" && canDeployFromDraft;
     const canOpenConfiguration =
       guidance === "configuration" &&
       configurationAvailable &&
-      (configurationEditable || (openDraftAllowed && readableConfigurationId === configurationId));
+      (configurationEditable || canDeployFromDraft);
     const modelLabel = failure.failedModel
       ? `Model ${failure.failedModel}`
       : "The configured model";
+    const modelStep =
+      configurationCheck ??
+      modelRecoveryStep(
+        canOpenConfiguration && configurationEditable,
+        canOpenConfiguration && permissions?.deploy === true,
+      );
     const failureText = unavailable
-      ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelRecoveryStep(canOpenConfiguration && configurationEditable, canOpenConfiguration && permissions?.deploy === true)}`
-      : (credentialFixAsk ?? errorMessage);
+      ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelStep}`
+      : (failure.credentialAdvice ?? errorMessage);
     const runtimeImpact = selectionStale
       ? `${currentLabel} was the last known selection. Its runtime`
       : `${currentLabel} is still selected, but its runtime`;

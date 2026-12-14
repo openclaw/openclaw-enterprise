@@ -15,7 +15,10 @@ type DeviceChallenge = Pick<
   Static<typeof AgentDeviceAuthorizationResponse>["data"],
   "session" | "verificationUrl" | "userCode" | "expiresAt" | "intervalSeconds"
 > &
-  ({ status: "pending" } | { status: "ready"; source: CredentialSourceReference });
+  (
+    | { status: "pending"; recovery?: "retry" | "cancel" }
+    | { status: "ready"; source: CredentialSourceReference }
+  );
 
 // Without a confirmed session reference, the Console can neither poll nor cancel that start.
 // Keep this outcome in the form draft so restoring it does not offer a duplicate sign-in.
@@ -123,8 +126,14 @@ export function createDeviceLogin({
   let disabled = false;
   let busy = false;
   let timer: number | undefined;
+  // A rebuilt editor needs the recovery action, never the server's error text.
   let error = "";
-  let pollDenied = false;
+  if (login?.status === "pending" && login.recovery) {
+    error =
+      login.recovery === "retry"
+        ? deviceLoginDenied("poll", agentId !== undefined)
+        : "This login cannot continue. Cancel it and start a new login.";
+  }
   // Why this Installation cannot start a device login: its capabilities say so, or a start was
   // refused with 501. Sign in then stays unavailable, described by this reason (finding 2991).
   let refusal: string | null = null;
@@ -142,7 +151,7 @@ export function createDeviceLogin({
     signIn,
   );
   const start = button("Sign in with OAuth", () => void begin());
-  const retry = button("Retry login check", () => void poll());
+  const retry = button("Retry login check", () => void poll("retry"));
   const cancel = button("Cancel login", () => void discard());
   const section = element(
     "div",
@@ -176,7 +185,7 @@ export function createDeviceLogin({
       signIn.removeAttribute("href");
     }
     start.hidden = Boolean(challenge);
-    retry.hidden = !pollDenied || challenge?.status !== "pending";
+    retry.hidden = challenge?.status !== "pending" || challenge.recovery !== "retry";
     cancel.hidden = !challenge;
     cancel.textContent = challenge?.status === "ready" ? "Clear selection" : "Cancel login";
     status.textContent =
@@ -206,7 +215,7 @@ export function createDeviceLogin({
         control === start && refused ? status : null,
       );
     }
-    if (active && !disabled && !busy && !error && login?.status === "pending") {
+    if (active && !disabled && !busy && !error && login?.status === "pending" && !login.recovery) {
       timer = window.setTimeout(() => void poll(), login.intervalSeconds * 1_000);
     }
     onStateChange?.(login, busy);
@@ -216,7 +225,6 @@ export function createDeviceLogin({
     const sessionId = login?.status === "pending" ? login.session.id : undefined;
     login = readLogin(result, context.namespaceId, sessionId);
     error = "";
-    pollDenied = false;
     onChange?.(login.status === "ready" ? login.source : null);
   }
 
@@ -224,8 +232,9 @@ export function createDeviceLogin({
     const failure = requestFailure(cause);
     const denial = namedDenial(cause);
     const sourceCreationDenied = step === "poll" && denial?.includes("CredentialSource create");
-    if (step === "poll") {
-      pollDenied = failure.status === 403 && !sourceCreationDenied;
+    if (step === "poll" && login?.status === "pending") {
+      const recovery = failure.status === 403 && !sourceCreationDenied ? "retry" : "cancel";
+      login = { ...login, recovery };
     }
     if (failure.status === 401) {
       context.onExpired();
@@ -303,13 +312,13 @@ export function createDeviceLogin({
     }
   }
 
-  async function poll() {
-    if (busy || disabled || !active || login?.status !== "pending") {
+  async function poll(action?: "retry") {
+    if (busy || disabled || !active || login?.status !== "pending" || login.recovery !== action) {
       return;
     }
     if (Date.parse(login.expiresAt) <= Date.now()) {
       error = "This login expired. Cancel it and start a new login.";
-      pollDenied = false;
+      login = { ...login, recovery: "cancel" };
       update();
       return;
     }

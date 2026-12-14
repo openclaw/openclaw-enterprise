@@ -689,6 +689,7 @@ export function createChannelCredentialsPanel({
   readOnly = () => false,
   readOnlyReason = () => CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   bindingsToReplace = () => null,
+  readConfiguration,
   onReadDenied,
   onConfigurationChange,
   onChange,
@@ -705,6 +706,7 @@ export function createChannelCredentialsPanel({
   readOnly?(): boolean;
   readOnlyReason?(): string;
   bindingsToReplace?(): readonly string[] | null;
+  readConfiguration(id: string): Promise<Configuration | null>;
   onReadDenied(error: unknown, receipt: HTMLElement): void;
   onConfigurationChange?(configuration: Configuration): void;
   onChange(): void;
@@ -922,11 +924,13 @@ export function createChannelCredentialsPanel({
       if (section.inert || !canEnter() || !validateFields([...form.elements]) || !canSave()) {
         return;
       }
-      const refusal = channelReplaceRefusal(
-        bindingsToReplace(),
-        state.configuration.secretBindings,
-        draft.secretBindings,
-      );
+      const replacementRefusal = () =>
+        channelReplaceRefusal(
+          bindingsToReplace(),
+          state.configuration.secretBindings,
+          draft.secretBindings,
+        );
+      const refusal = replacementRefusal();
       if (refusal) {
         error.textContent = refusal;
         return;
@@ -953,7 +957,7 @@ export function createChannelCredentialsPanel({
         const configurationPath = `${namespacePath(context.namespaceId)}/configurations/${encodeURIComponent(state.configuration.id)}`;
         const [freshAgent, freshConfiguration] = await Promise.all([
           context.request(path).then(responseFields),
-          context.request(configurationPath).then(responseFields),
+          readConfiguration(state.configuration.id),
         ]);
         if (!context.isCurrent()) {
           return;
@@ -962,11 +966,15 @@ export function createChannelCredentialsPanel({
           freshAgent.id !== state.agent.id ||
           freshAgent.namespaceId !== context.namespaceId ||
           freshAgent.configurationId !== state.configuration.id ||
-          freshConfiguration.id !== state.configuration.id ||
-          freshConfiguration.namespaceId !== context.namespaceId ||
-          freshConfiguration.generation !== state.configuration.generation
+          freshConfiguration?.generation !== state.configuration.generation
         ) {
           carryChoices();
+          return;
+        }
+        if (readOnly() || replacementRefusal()) {
+          state.draftSeed = structuredClone(draft);
+          state.saveMessage =
+            "Channel credentials were not saved. Check your access and try again.";
           return;
         }
         mutationStarted = true;

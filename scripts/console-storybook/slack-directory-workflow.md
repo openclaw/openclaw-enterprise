@@ -6,6 +6,8 @@ Open **Pages / Create Agent / Create a Slack credential before the Agent exists*
 
 **Slack credential creation refused** shows a simulated definite denial. **Slack credential creation unconfirmed** simulates a 409: the token is cleared, a persistent notice directs the operator to check Credential Sources and the credential owner, and another create is blocked until page reload. **Flows / Create with Slack Credential Sources** applies an existing app Source and a newly created bot Source.
 
+Follow **Pages / Agent detail / Check access after replacing a Slack Credential Source**. The story fails the second access check. Select **Reset story** if you trigger it early by refreshing or returning to the browser tab.
+
 Open **Pages / Create Agent / New form**. On the **Configuration** tab, add `channels.slack` to the Configuration JSON with `enabled` set to `true`, `appToken` set to the literal `${SLACK_APP_TOKEN}`, and `botToken` set to the literal `${SLACK_BOT_TOKEN}`. These are non-secret references, so do not enter real tokens. Press Tab to apply the JSON. Keep the draft unsaved.
 
 - Focus **Disable Slack** and press Space. The card says **Disabled**, stops asking for credentials, and keeps both token references in the JSON. Focus returns to **Edit Slack**, which remains available and describes the updated Slack status.

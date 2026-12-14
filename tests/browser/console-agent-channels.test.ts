@@ -880,12 +880,22 @@ describe("Agent channels", { concurrency: 3 }, () => {
           `Channels tab moved from ${initialTop} to ${top}`,
         );
       };
-      const unconfirmed = /Could not check your edit access\. Select Refresh to try again\./;
+      // Refocus rechecks the displayed bindings. Retry and Refresh check edit access
+      // before loading this unchanged draft, with no outstanding Source check.
+      const unconfirmedSources =
+        /Could not check access to the saved Credential Sources\. Select Refresh to try again\./;
+      const unconfirmedEdit = /Could not check your edit access\. Select Refresh to try again\./;
       const unconfirmedDraft = "Draft · Edit access unconfirmed";
       const denial = /Your access does not include editing this Configuration/;
-      const expectUnconfirmed = async () => {
+      const expectConfirmed = async () => {
         const copy = await panel.innerText();
-        assert.match(copy, unconfirmed);
+        assert.doesNotMatch(copy, unconfirmedSources);
+        assert.doesNotMatch(copy, unconfirmedEdit);
+      };
+      const expectUnconfirmed = async (scope: "sources" | "edit") => {
+        const copy = await panel.innerText();
+        assert.match(copy, scope === "sources" ? unconfirmedSources : unconfirmedEdit);
+        assert.doesNotMatch(copy, scope === "sources" ? unconfirmedEdit : unconfirmedSources);
         assert.doesNotMatch(
           copy,
           /Your access does not include|read-only with your access|ask an Installation administrator/i,
@@ -896,7 +906,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
 
       unavailable = true;
       await recheck(503);
-      await expectUnconfirmed();
+      await expectUnconfirmed("sources");
       await expectAnchor();
       assert.equal(
         await hasFocus(tab),
@@ -906,7 +916,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
 
       await recheck(200, true);
       await edit.waitFor();
-      assert.doesNotMatch(await panel.innerText(), unconfirmed);
+      await expectConfirmed();
       assert.equal(await draftEntry.textContent(), "Draft · Editable Configuration");
       await expectAnchor();
       assert.equal(await hasFocus(tab), true);
@@ -918,20 +928,21 @@ describe("Agent channels", { concurrency: 3 }, () => {
       t.after(restore);
       await recheck(200, false);
       assert.match(await panel.innerText(), denial);
+      await expectConfirmed();
       assert.equal(await edit.count(), 0);
       assert.equal(await hasFocus(tab), true, "focus returns to the selected tab after denial");
       unavailable = true;
       await recheck(503);
-      await expectUnconfirmed();
+      await expectUnconfirmed("sources");
       await page.getByRole("tab", { name: "Configuration", exact: true }).click();
       await page.getByRole("tabpanel", { name: "Configuration", exact: true }).waitFor();
       assert.equal(await draftEntry.textContent(), unconfirmedDraft);
       await tab.click();
-      await panel.getByText(unconfirmed).waitFor();
-      await expectUnconfirmed();
+      await panel.getByText(unconfirmedSources).waitFor();
+      await expectUnconfirmed("sources");
       await recheck(200, false);
       assert.match(await panel.innerText(), denial);
-      assert.doesNotMatch(await panel.innerText(), unconfirmed);
+      await expectConfirmed();
       assert.equal(await draftEntry.textContent(), "Draft · Read-only Configuration");
       assert.equal(await edit.count(), 0);
       assert.equal(pathRequests(requests, "GET", permissionsPath).length, 5);
@@ -955,7 +966,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
       unavailable = true;
       await checkPermissions(() => retry.click(), 503);
       assert.equal((await recoveredAgentRead).status(), 200);
-      await expectUnconfirmed();
+      await expectUnconfirmed("edit");
       assert.equal(pathRequests(requests, "GET", permissionsPath).length, 6);
 
       // Refresh must wait for a current answer, even when the account really has edit access.
@@ -971,13 +982,13 @@ describe("Agent channels", { concurrency: 3 }, () => {
         failedRefresh.release();
       }, 503);
       await waitForEnabled(refresh);
-      await expectUnconfirmed();
+      await expectUnconfirmed("edit");
       assert.equal(pathRequests(requests, "GET", permissionsPath).length, 7);
 
       await checkPermissions(() => refresh.click(), 200, true);
       await waitForEnabled(refresh);
       await waitForEnabled(edit);
-      assert.doesNotMatch(await panel.innerText(), unconfirmed);
+      await expectConfirmed();
       assert.doesNotMatch(await panel.innerText(), denial);
       assert.equal(await draftEntry.textContent(), "Draft · Editable Configuration");
       assert.equal(pathRequests(requests, "GET", permissionsPath).length, 8);
@@ -1014,11 +1025,12 @@ describe("Agent channels", { concurrency: 3 }, () => {
       // Use the settled scroll range. A shorter page can make the old screen position unreachable.
       unavailable = true;
       await recheck(503);
-      await expectUnconfirmed();
+      await expectUnconfirmed("sources");
       const unconfirmedTop = await expectSettledAnchor(bottom.top, "unavailable access");
       assert.equal(await hasFocus(tab), true);
       await recheck(200, true);
       await waitForEnabled(edit);
+      await expectConfirmed();
       await expectSettledAnchor(unconfirmedTop, "confirmed access");
       assert.equal(await hasFocus(tab), true);
       assert.equal(pathRequests(requests, "GET", permissionsPath).length, 10);

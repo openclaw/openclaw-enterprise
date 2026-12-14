@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ServerResponse } from "node:http";
 import test, { type TestContext } from "node:test";
 import type { Page, Locator, Route } from "playwright";
 import {
@@ -8,6 +9,7 @@ import {
   type ResourceKind,
 } from "../../packages/contracts/src/index.ts";
 
+import type { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
@@ -25,10 +27,12 @@ import {
   AGENT_READ,
   accessibleDescription,
   apiRequests,
+  asksBeforeUnload,
   authorizationDenials,
   denyRevisionRead,
   detailUrl,
   expectReachableReason,
+  expireSessions,
   grantInstallationAdministration,
   hasFocus,
   holdRequests,
@@ -38,6 +42,7 @@ import {
   newPage,
   nonAuthWriteRequests,
   recordLayoutShifts,
+  revokeMemberGrant,
   shortId,
   stopAgentButton,
   takeLayoutShifts,
@@ -2401,6 +2406,120 @@ test("Refresh sharing after administration is granted again rereads access, then
   await waitForEnabled(remove);
 });
 
+// Hold the real lists after authorization. The older answer must never populate
+// the selector or cancel a newer read, even when the newer answer has settled.
+const inventoryOrders = {
+  pending: "ignores a foreground list while the revoked list is pending",
+  settled: "ignores a foreground list after the revoked list settles",
+  foreground: "lets a later foreground list replace the revoked list",
+  regrant: "restores current Namespaces on Refresh sharing after regrant",
+};
+
+for (const [order, title] of Object.entries(inventoryOrders)) {
+  test(`Access revoke ${title}`, { timeout: 60_000 }, async (t) => {
+    const name = "Member team";
+    const { fixture, page, requests, revoke, regrant, namespaceId } =
+      await openAsRevocableAdministrator(t, name, "draft");
+    const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+    const selector = page.locator("#namespace-selector");
+    const choices = () => selector.locator("option").allTextContents();
+    // Include the fixture's bootstrap inventory before adding the administrator-only team.
+    const baseline = await fixture.request("GET", "/namespaces");
+    assert.equal(baseline.status, 200);
+    assert.ok(Array.isArray(baseline.data));
+    const initial: string[] = baseline.data.map((row: NamespaceFixture) => row.name);
+    assert.ok(initial.includes(name));
+    assert.deepEqual(
+      await choices(),
+      initial.sort((a, b) => a.localeCompare(b)),
+    );
+    const other = await fixture.createNamespace("Administered team", { ready: true });
+    const url = fixture.origin + "/namespaces";
+    const holdList = () =>
+      holdRequests(t, page, url, { once: true, method: "GET", afterServer: true });
+    const refocus = () => page.evaluate(() => globalThis.window.dispatchEvent(new Event("focus")));
+    const roles = `${url}/${namespaceId}/iam/roles`;
+    const policy = await holdRequests(t, page, roles, { once: true, method: "GET" });
+    const audited = authorizationDenials(fixture.auditSink).length;
+    const sent = requests.length;
+    await waitForEnabled(panel.getByRole("button", { name: "Share Agent", exact: true }));
+    await panel.getByLabel("Existing person’s Principal ID").fill("prn_regrant-share-target");
+    await panel.getByRole("checkbox").check();
+    await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+    await policy.requested;
+
+    const older = order === "pending" || order === "settled" ? await holdList() : null;
+    const foreground = older ? page.waitForRequest(url) : null;
+    if (older) {
+      await refocus();
+      const allowed = await older.requested;
+      assert.ok(allowed);
+      assert.equal(allowed.status(), 200);
+      assert.ok((await allowed.json()).data.some((row: NamespaceFixture) => row.id === other.id));
+    }
+    revoke();
+    const correction = await holdList();
+    const correcting = page.waitForRequest(url);
+    const refused = responseTo(page, "GET", roles);
+    policy.release();
+    assert.equal((await refused).status(), 403);
+    const member = await correction.requested;
+    const request = await correcting;
+    assert.ok(member);
+    assert.equal(member.status(), 200);
+    assert.deepEqual(
+      (await member.json()).data.map((row: NamespaceFixture) => row.id),
+      [namespaceId],
+    );
+    await panel
+      .getByText("Sharing policy requires Installation administration.", { exact: false })
+      .waitFor();
+    assert.deepEqual(await choices(), ["Unavailable"]);
+
+    if (older && foreground) {
+      if (order === "pending") {
+        older.release();
+        assert.equal(await (await foreground).response(), null);
+        assert.deepEqual(await choices(), ["Unavailable"]);
+      }
+      correction.release();
+      assert.equal((await request.response())?.status(), 200);
+      await selector.locator(`option[value="${namespaceId}"]`).waitFor({ state: "attached" });
+      if (order === "settled") {
+        older.release();
+        assert.equal(await (await foreground).response(), null);
+      }
+    } else {
+      const current = responseTo(page, "GET", url);
+      if (order === "regrant") {
+        regrant();
+        await panel.getByRole("button", { name: "Refresh sharing", exact: true }).click();
+        await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
+      } else {
+        await refocus();
+      }
+      assert.equal((await current).status(), 200);
+      await selector.locator(`option[value="${namespaceId}"]`).waitFor({ state: "attached" });
+      correction.release();
+      assert.equal(await request.response(), null, "the newer read supersedes the old");
+    }
+    await waitForIdleFetches(page);
+    assert.equal(await selector.inputValue(), namespaceId);
+    const expected = order === "regrant" ? [...initial, other.name] : [name];
+    assert.deepEqual(
+      await choices(),
+      expected.sort((a, b) => a.localeCompare(b)),
+    );
+    const configuration = page.getByRole("tab", { name: "Configuration", exact: true });
+    await configuration.click();
+    assert.equal(await configuration.getAttribute("aria-selected"), "true");
+    assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+    const after = requests.slice(sent);
+    assert.deepEqual(nonAuthWriteRequests(after), []);
+    assert.equal(after.filter(({ path }) => path === "/namespaces").length, 2);
+  });
+}
+
 test("Refresh sharing while still revoked sends no policy read and adds no audited refusal", async (t) => {
   const { fixture, page, requests, panel, audited, ...opened } = await shareRefusedAfterRevoke(
     t,
@@ -2493,6 +2612,63 @@ test("A revoke the Access tab settles takes away administrator controls without 
   );
 });
 
+test("Access revoke keeps a refocused Agent usable", { timeout: 60_000 }, async (t) => {
+  const { fixture, page, requests, revoke, agentUrl, namespaceId } =
+    await openAsRevocableAdministrator(t, "Member team", "draft");
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await waitForIdleFetches(page);
+
+  // Hold the real policy refusal until refocus has started checking this same Agent on Access.
+  const listUrl = fixture.origin + "/namespaces";
+  const roles = `${listUrl}/${namespaceId}/iam/roles`;
+  const hold = (url: string) =>
+    holdRequests(t, page, url, { once: true, method: "GET", afterServer: true });
+  const policy = await hold(roles);
+  const foreground = await hold(listUrl);
+  const audited = authorizationDenials(fixture.auditSink).length;
+  const sent = requests.length;
+  revoke();
+  await page.getByRole("tab", { name: "Access", exact: true }).click();
+  assert.equal((await policy.requested)?.status(), 403);
+  const started = page.waitForRequest(listUrl);
+  await page.evaluate(() => globalThis.window.dispatchEvent(new Event("focus")));
+  const [request, member] = await Promise.all([started, foreground.requested]);
+  assert.ok(member);
+  assert.equal(member.status(), 200);
+  assert.deepEqual(
+    (await member.json()).data.map((row: NamespaceFixture) => row.id),
+    [namespaceId],
+  );
+
+  const refused = responseTo(page, "GET", roles);
+  policy.release();
+  assert.equal((await refused).status(), 403);
+  await page.waitForURL((url) => url.searchParams.get("tab") === "configuration");
+  foreground.release();
+  assert.equal(await request.response(), null, "ending administration supersedes the list");
+  await waitForIdleFetches(page);
+  await page.getByText(ACCESS_TAB_UNAVAILABLE, { exact: true }).waitFor();
+  const selector = page.locator("#namespace-selector");
+  assert.equal(await selector.inputValue(), namespaceId);
+  assert.equal(await selector.isEnabled(), true);
+
+  const rechecked = requests.slice(sent).some(({ method, path }) => {
+    return method === "GET" && fixture.origin + path === agentUrl;
+  });
+
+  // The shell can recover while its child tabs stay inert. Exercise a member's actual control.
+  const plugins = page.getByRole("tab", { name: "Plugins", exact: true, includeHidden: true });
+  const inert = await plugins.evaluate((tab) => tab.closest("[inert]") !== null);
+  assert.ok(!inert, "refocused Agent tabs must leave inert state");
+  await plugins.click({ timeout: 5_000 });
+  await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  const after = requests.slice(sent);
+  assert.ok(rechecked, "the surviving Agent must pass foreground admission");
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+  assert.deepEqual(nonAuthWriteRequests(after), []);
+});
+
 // Finding 2917. An administrator reads every Namespace, so the selector of a page loaded under
 // administration lists them all. Once the Access tab's recheck settled that a revoked
 // administrator no longer administers the Installation, the selector kept the Namespaces only
@@ -2577,6 +2753,283 @@ test("A revoke the Access tab settles drops the Namespaces only administration c
   assert.equal(await heading.count(), 0);
   assert.equal(listReads(sent).length, 1);
 });
+
+// Let the server authorize the permissions answer before withdrawing the member
+// grants. The draft then really fails, whichever reply the browser receives first.
+const revokeCases = {
+  draft: "retires the Agent when the draft answers first",
+  list: "retires the Agent when the list answers first",
+  retained: "keeps the denial receipt when the Namespace remains readable",
+  refocus: "keeps the member selector when a draft denial retires the refocused Agent",
+  malformed: "keeps an unrelated draft when a Namespace row is malformed",
+  expired: "expires the session even when the late 401 body breaks",
+  refresh: "ignores an older list after regrant and Refresh",
+  navigation: "cancels the old list even after returning to the same Agent",
+  replacement: "does not expire a new sign-in by the same account",
+  interrupted: "hides old choices when the list fails before the denial",
+};
+
+type ListHandler = Parameters<ReturnType<typeof createFastifyApp>["get"]>[1]["handler"];
+
+for (const [scenario, title] of Object.entries(revokeCases)) {
+  test(`Access revoke ${title}`, { timeout: 60_000 }, async (t) => {
+    let interruptedBody: ServerResponse | undefined;
+    t.after(() => {
+      interruptedBody?.destroy();
+    });
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "Member team", {
+      async onSend(
+        request: Parameters<ListHandler>[0],
+        reply: Parameters<ListHandler>[1],
+        payload: unknown,
+      ) {
+        if (scenario !== "expired" || request.url !== "/namespaces" || reply.statusCode !== 401) {
+          return payload;
+        }
+        // Deliver real expiry headers, then interrupt the body only after Chromium sees them.
+        assert.ok(typeof payload === "string" && payload.length > 10);
+        reply.hijack();
+        interruptedBody = reply.raw;
+        for (const [key, value] of Object.entries(reply.getHeaders())) {
+          if (value !== undefined) {
+            reply.raw.setHeader(key, value);
+          }
+        }
+        reply.raw.setHeader("content-length", Buffer.byteLength(payload));
+        reply.raw.writeHead(401);
+        reply.raw.write(payload.slice(0, 10));
+        return new Promise<void>((resolve) => {
+          reply.raw.once("close", resolve);
+        });
+      },
+    });
+    const other = await fixture.createNamespace("Administered team", { ready: true });
+    const agent = await fixture.createAgent(namespace.id, "Member team Agent", nativeValues("x"));
+    const account = await fixture.createNamespaceMember("revoked-order", namespace.id, AGENT_READ);
+    const { page, requests, revoke } = await loginAsRevocableAdministrator(t, fixture, account, {
+      namespaceId: namespace.id,
+      agentId: agent.id,
+      version: "draft",
+    });
+    const access = page.getByRole("tab", { name: "Access", exact: true });
+    const heading = page.getByRole("heading", { name: agent.name, exact: true });
+    const selector = page.locator("#namespace-selector");
+    const choices = () => selector.locator("option").allTextContents();
+    const editor = page.getByLabel("Configuration JSON", { exact: true });
+    const otherAgent = page.getByRole("link", { name: "Other Agent", exact: true });
+    if (scenario === "malformed") {
+      // Keep an independent unsaved draft. No draft in the denied Agent should survive.
+      await fixture.createAgent(other.id, "Other Agent", nativeValues("saved"));
+      await selector.selectOption(other.id);
+      await otherAgent.click();
+      await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+      await editor.fill(JSON.stringify(nativeValues("edited")));
+      await selector.selectOption(namespace.id);
+      await page.getByRole("link", { name: agent.name, exact: true }).click();
+      await heading.waitFor();
+      assert.equal(await asksBeforeUnload(page), true);
+    }
+    await access.click();
+    await page.getByText("Current policy loaded.", { exact: true }).waitFor();
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+    await waitForIdleFetches(page);
+    assert.ok((await choices()).includes("Administered team"));
+    assert.equal(await heading.isVisible(), true);
+
+    const listUrl = fixture.origin + "/namespaces";
+    const root = `${listUrl}/${namespace.id}`;
+    const permissionsUrl = `${root}/agents/${agent.id}/permissions`;
+    const draftUrl = `${root}/configurations/${agent.configurationId}`;
+    const holdAnswer = (url: string) =>
+      holdRequests(t, page, url, { once: true, method: "GET", afterServer: true });
+    const permissions = await holdAnswer(permissionsUrl);
+    const list = await holdRequests(t, page, listUrl, {
+      once: true,
+      method: "GET",
+      afterServer: scenario === "interrupted",
+      loseResponse: scenario === "interrupted",
+      fulfill: scenario === "malformed" ? { status: 200, json: { data: [{}] } } : null,
+    });
+    const draft = await holdAnswer(draftUrl);
+    const listRequest = page.waitForRequest(
+      (request) => request.url() === listUrl && request.method() === "GET",
+    );
+    const sent = requests.length;
+    revoke();
+    await access.click();
+    const [answer, request, capturedList] = await Promise.all([
+      permissions.requested,
+      listRequest,
+      list.requested,
+    ]);
+    assert.ok(answer);
+    assert.equal(answer.status(), 200);
+    assert.equal((await answer.json()).data.configurationRead, true);
+    const retained = scenario === "retained" || scenario === "refocus";
+    if (retained) {
+      revokeMemberGrant(fixture, "revoked-order", ["read", "configuration"]);
+    } else {
+      memberRole(fixture, "revoked-order").permissions = [];
+    }
+    const allowed = responseTo(page, "GET", permissionsUrl);
+    permissions.release();
+    const permissionReply = await allowed;
+    assert.equal(permissionReply.status(), 200);
+    assert.equal((await permissionReply.json()).data.configurationRead, true);
+    const denial = await draft.requested;
+    assert.ok(denial);
+    assert.equal(denial.status(), 403);
+    assert.equal((await denial.json()).error.code, "FORBIDDEN");
+
+    const receipt = page.getByText("You no longer have access to this Configuration.", {
+      exact: true,
+    });
+    const unavailable = page.getByText("Namespace unavailable", { exact: true });
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    if (scenario === "interrupted") {
+      assert.equal(capturedList?.status(), 200);
+      list.release();
+      assert.equal(await request.response(), null);
+      await waitForIdleFetches(page, { except: new URL(draftUrl).pathname });
+    }
+    // Keep both lists and the real draft refusal pending. Capture the exact request
+    // so cancellation fails the assertion instead of waiting for a response event.
+    let inventory = { release: list.release, request };
+    if (scenario === "refocus") {
+      const next = await holdAnswer(listUrl);
+      const started = page.waitForRequest(listUrl);
+      await page.evaluate(() => globalThis.window.dispatchEvent(new Event("focus")));
+      const [foreground, memberList] = await Promise.all([started, next.requested]);
+      assert.equal(memberList?.status(), 200);
+      inventory = { release: next.release, request: foreground };
+    }
+    if (scenario !== "list") {
+      const denied = responseTo(page, "GET", draftUrl);
+      draft.release();
+      assert.equal((await denied).status(), 403);
+      await receipt.waitFor();
+      assert.equal(await heading.count(), 0);
+      assert.deepEqual(await choices(), ["Unavailable"]);
+      assert.equal(await refresh.isEnabled(), true);
+      assert.deepEqual(nonAuthWriteRequests(requests.slice(sent)), []);
+    }
+
+    if (scenario === "expired") {
+      expireSessions(fixture);
+      list.release();
+      const expired = await request.response();
+      assert.ok(expired);
+      assert.equal(expired.status(), 401);
+      assert.ok(interruptedBody);
+      interruptedBody.destroy();
+      await assert.rejects(
+        expired.body(),
+        (error: unknown) => error instanceof Error && expired.request().failure() !== null,
+        "the 401 body must be interrupted",
+      );
+      await page.getByText("Your session has expired.", { exact: true }).waitFor();
+      assert.equal(await receipt.count(), 0);
+      return;
+    }
+    if (scenario === "replacement") {
+      await page.locator(".sidebar .account-toggle").click();
+      await page.getByRole("menuitem", { name: "Sign out", exact: true }).first().click();
+      await page.getByLabel("Email", { exact: true }).fill(account.credentials.email);
+      await page.getByLabel("Password").fill(account.credentials.password);
+      grantInstallationAdministration(fixture, account.principal);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.getByRole("heading", { name: "Agents", exact: true }).waitFor();
+      list.release();
+      await waitForIdleFetches(page);
+      assert.equal(await request.response(), null, "sign-out must cancel the old session's GET");
+      assert.ok((await choices()).includes("Administered team"));
+      return;
+    }
+    if (scenario === "refresh" || scenario === "navigation") {
+      grantInstallationAdministration(fixture, account.principal);
+      if (scenario === "refresh") {
+        await refresh.click();
+      } else {
+        const before = page.url();
+        await page
+          .locator("nav")
+          .getByRole("link", { name: "Agents", exact: true })
+          .first()
+          .click();
+        await page.getByRole("link", { name: agent.name, exact: true }).waitFor();
+        await page.goBack();
+        await page.waitForURL(before);
+      }
+      await heading.waitFor();
+      list.release();
+      await waitForIdleFetches(page);
+      assert.equal(await request.response(), null, "the replacement must cancel the old read");
+      assert.equal(await heading.isVisible(), true);
+      assert.ok((await choices()).includes("Administered team"));
+      return;
+    }
+    if (scenario === "refocus") {
+      list.release();
+      assert.equal(await request.response(), null, "refocus supersedes the correction");
+      assert.deepEqual(await choices(), ["Unavailable"]);
+    }
+    if (scenario !== "interrupted") {
+      inventory.release();
+      const reply = await inventory.request.response();
+      assert.ok(reply, "The Namespace list was cancelled when the draft was denied");
+      assert.equal(reply.status(), 200);
+      const { data } = await reply.json();
+      if (retained) {
+        assert.deepEqual(data, [namespace]);
+      } else if (scenario === "malformed") {
+        assert.deepEqual(data, [{}]);
+      } else {
+        assert.deepEqual(data, []);
+        await unavailable.waitFor();
+      }
+    }
+    if (scenario === "list") {
+      // Page retirement can cancel delivery of the already verified server refusal.
+      draft.release();
+    }
+    await waitForIdleFetches(page);
+    const removed = scenario === "draft" || scenario === "list";
+    assert.equal(await unavailable.isVisible(), removed);
+    assert.equal(await receipt.isVisible(), !removed);
+    const view = page
+      .locator(".content [aria-busy]")
+      .filter({ has: removed ? unavailable : receipt });
+    assert.equal(await view.getAttribute("aria-busy"), "false");
+    assert.equal(await heading.count(), 0);
+    assert.deepEqual(await choices(), [retained ? "Member team" : "Unavailable"]);
+    if (retained) {
+      assert.equal(await selector.inputValue(), namespace.id);
+      assert.equal(await selector.isEnabled(), true);
+      assert.equal(await refresh.isEnabled(), true);
+    }
+    assert.deepEqual(nonAuthWriteRequests(requests.slice(sent)), []);
+    for (const url of [permissionsUrl, draftUrl, listUrl]) {
+      const reads = requests
+        .slice(sent)
+        .filter(({ method, path }) => method === "GET" && fixture.origin + path === url);
+      assert.equal(reads.length, scenario === "refocus" && url === listUrl ? 2 : 1);
+    }
+    if (scenario === "malformed") {
+      assert.equal(await asksBeforeUnload(page), true, "the other Agent's edits survive");
+    }
+    grantInstallationAdministration(fixture, account.principal);
+    await refresh.click();
+    await heading.waitFor();
+    assert.ok((await choices()).includes("Administered team"));
+    if (scenario === "malformed") {
+      await selector.selectOption(other.id);
+      await otherAgent.click();
+      await editor.waitFor();
+      assert.equal(await editor.inputValue(), JSON.stringify(nativeValues("edited")));
+      assert.deepEqual(nonAuthWriteRequests(requests.slice(sent)), []);
+    }
+  });
+}
 
 // Finding 2917, review cases. She reads two Namespaces, and her own sorts after the other, so a
 // reread that kept only the first readable Namespace would lose her page. A Backends refusal

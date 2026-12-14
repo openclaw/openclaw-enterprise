@@ -278,6 +278,10 @@ export const repositoryBackendFixture = Object.freeze({
   drivers: Object.freeze({ repo: "console-repository-driver" }),
 });
 
+export function repositoryFixtureOptions() {
+  return { backends: [...backendFixtures, repositoryBackendFixture], repositoryCredentials: true };
+}
+
 export async function createRepositoryLaunchFixture(
   t: TestContext,
   buildRepositories: (namespaceId: string) => readonly GitHubRepositoryRegistration[],
@@ -288,8 +292,7 @@ export async function createRepositoryLaunchFixture(
 ) {
   const fixture = await createConsoleAppFixture(t, {
     defaultPresets: [defaultCodexPreset],
-    backends: [...backendFixtures, repositoryBackendFixture],
-    repositoryCredentials: true,
+    ...repositoryFixtureOptions(),
     modelSources: true,
     // This fixture selects a plain Dedicated receiver with no Sandbox or Proxy.
     dedicatedModelDelivery: () => "direct",
@@ -328,7 +331,7 @@ export async function createRepositoryLaunchFixture(
   };
 }
 
-function repositoryPolicyDriver(
+export function repositoryPolicyDriver(
   repositories: readonly GitHubRepositoryRegistration[],
   installationNamespaceId?: string,
 ) {

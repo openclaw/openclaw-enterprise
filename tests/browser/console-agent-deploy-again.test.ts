@@ -36,6 +36,7 @@ import {
   showDeploymentTab,
 } from "./console-deployment-activity-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
+import { trackSettledFetches, waitForSettledFetches } from "./console-fetch-accounting.ts";
 import { replyWithDifferentAgentId } from "./console-agents-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
@@ -135,23 +136,25 @@ async function failedRedeploy(
 
 const recoveryOf = (page: Page) => page.getByRole("region", { name: "Deployment needs attention" });
 
-// Records whether a Deploy again link was ever in the page, so a link shown and then withdrawn
-// still fails. Install it before the page loads.
-function watchDeployAgain() {
-  const observed = Object.assign(globalThis, { deployAgainSeen: false });
-  const check = () => {
-    for (const node of globalThis.document.querySelectorAll(".deployment-recovery a")) {
-      if (node.textContent === "Deploy again") {
-        observed.deployAgainSeen = true;
+// Install before navigation so a recovery link that flashes and disappears still fails.
+function watchRecoveryLink(label: string) {
+  const observed = Object.assign(globalThis, { recoveryLinkSeen: false });
+  const matches = (node: Node) => node instanceof HTMLAnchorElement && node.textContent === label;
+  new globalThis.MutationObserver((changes) => {
+    // The actions can be replaced again before the observer runs.
+    for (const { target, addedNodes } of changes) {
+      if (target instanceof Element && target.closest(".deployment-recovery")) {
+        observed.recoveryLinkSeen ||= Array.from(addedNodes).some(matches);
       }
     }
-  };
-  new globalThis.MutationObserver(check).observe(globalThis.document, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-  });
+    observed.recoveryLinkSeen ||= Array.from(
+      globalThis.document.querySelectorAll(".deployment-recovery a"),
+    ).some(matches);
+  }).observe(globalThis.document, { childList: true, subtree: true, characterData: true });
 }
+
+const recoveryLinkSeen = (page: Page) =>
+  page.evaluate((): unknown => Reflect.get(globalThis, "recoveryLinkSeen"));
 
 // The failed deployment's own message says to deploy again; the page's 503 answer for a read.
 const unavailable = apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later.");
@@ -186,7 +189,7 @@ for (const tab of ["configuration", "logs", "channels"]) {
       { auditSink },
     );
     const deployer = await deployerWithoutConfiguration(fixture, namespace);
-    await page.addInitScript(watchDeployAgain);
+    await page.addInitScript(watchRecoveryLink, "Deploy again");
     const permissions = page.waitForResponse((response) =>
       response.url().endsWith(`/agents/${agent.id}/permissions`),
     );
@@ -212,10 +215,7 @@ for (const tab of ["configuration", "logs", "channels"]) {
     await nextFrames(page);
     assert.equal(await logs.getAttribute("class"), "button button--primary");
     assert.equal(await recovery.getByRole("link", { name: "Deploy again" }).count(), 0);
-    assert.equal(
-      await page.evaluate((): unknown => Reflect.get(globalThis, "deployAgainSeen")),
-      false,
-    );
+    assert.equal(await recoveryLinkSeen(page), false);
     const denials: unknown = authorizationDenials(auditSink, "openclaw.configurations.read");
     assert.ok(Array.isArray(denials));
     assert.equal(denials.length, 1);
@@ -232,7 +232,7 @@ test("A failed Configuration read leaves Deploy again hidden and is not repeated
   await page.route(configurationUrl, (route) =>
     route.request().method() === "GET" ? route.fulfill(unavailable) : route.fallback(),
   );
-  await page.addInitScript(watchDeployAgain);
+  await page.addInitScript(watchRecoveryLink, "Deploy again");
   const requests = apiRequests(page, fixture.origin);
   const configurationRead = responseTo(page, "GET", configurationUrl);
 
@@ -256,10 +256,7 @@ test("A failed Configuration read leaves Deploy again hidden and is not repeated
   const configurationPath = new URL(configurationUrl).pathname;
   assert.equal(pathRequests(requests, "GET", configurationPath).length, 1);
   assert.equal(await logs.getAttribute("class"), "button button--primary");
-  assert.equal(
-    await page.evaluate((): unknown => Reflect.get(globalThis, "deployAgainSeen")),
-    false,
-  );
+  assert.equal(await recoveryLinkSeen(page), false);
 });
 
 // On the draft, its own Configuration read decides: a read that fails for another reason than a
@@ -272,7 +269,7 @@ test("The draft offers no Deploy again when its Configuration read fails", async
   await page.route(configurationUrl, (route) =>
     route.request().method() === "GET" ? route.fulfill(unavailable) : route.fallback(),
   );
-  await page.addInitScript(watchDeployAgain);
+  await page.addInitScript(watchRecoveryLink, "Deploy again");
   const configurationRead = responseTo(page, "GET", configurationUrl);
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -284,10 +281,7 @@ test("The draft offers no Deploy again when its Configuration read fails", async
   await nextFrames(page);
   assert.equal(await logs.getAttribute("class"), "button button--primary");
   assert.equal(await recovery.getByRole("link", { name: "Deploy again" }).count(), 0);
-  assert.equal(
-    await page.evaluate((): unknown => Reflect.get(globalThis, "deployAgainSeen")),
-    false,
-  );
+  assert.equal(await recoveryLinkSeen(page), false);
 });
 
 // Deploy again waits for that read: while it is held the banner offers Logs, and only its success
@@ -393,7 +387,7 @@ test("Recovery offers no Deploy again when the caller's permission answer fails"
     `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
     (route) => route.fulfill(unavailable),
   );
-  await page.addInitScript(watchDeployAgain);
+  await page.addInitScript(watchRecoveryLink, "Deploy again");
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const recovery = recoveryOf(page);
@@ -404,10 +398,7 @@ test("Recovery offers no Deploy again when the caller's permission answer fails"
   await nextFrames(page);
   assert.equal(await logs.getAttribute("class"), "button button--primary");
   assert.equal(await recovery.getByRole("link", { name: "Deploy again" }).count(), 0);
-  assert.equal(
-    await page.evaluate((): unknown => Reflect.get(globalThis, "deployAgainSeen")),
-    false,
-  );
+  assert.equal(await recoveryLinkSeen(page), false);
 });
 
 // A startup model check failure sends the caller to the draft's Configuration. A deployer without
@@ -422,16 +413,7 @@ test("A deployer who cannot read the Configuration gets no Open draft", async (t
     { auditSink, code: "RUNTIME_MODEL_PROBE_FAILED" },
   );
   const deployer = await deployerWithoutConfiguration(fixture, namespace);
-  await page.addInitScript(() => {
-    const observed = Object.assign(globalThis, { openDraftSeen: false });
-    new globalThis.MutationObserver(() => {
-      for (const node of globalThis.document.querySelectorAll(".deployment-recovery a")) {
-        if (node.textContent === "Open draft") {
-          observed.openDraftSeen = true;
-        }
-      }
-    }).observe(globalThis.document, { childList: true, subtree: true, characterData: true });
-  });
+  await page.addInitScript(watchRecoveryLink, "Open draft");
   const permissions = page.waitForResponse((response) =>
     response.url().endsWith(`/agents/${agent.id}/permissions`),
   );
@@ -455,11 +437,11 @@ test("A deployer who cannot read the Configuration gets no Open draft", async (t
   const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
   await logs.waitFor();
   // The link used to render with Logs, before any Configuration read.
-  assert.equal(await page.evaluate((): unknown => Reflect.get(globalThis, "openDraftSeen")), false);
+  assert.equal(await recoveryLinkSeen(page), false);
   await nextFrames(page);
   assert.equal(await logs.getAttribute("class"), "button button--primary");
   assert.equal(await recovery.getByRole("link", { name: "Open draft" }).count(), 0);
-  assert.equal(await page.evaluate((): unknown => Reflect.get(globalThis, "openDraftSeen")), false);
+  assert.equal(await recoveryLinkSeen(page), false);
   const denials: unknown = authorizationDenials(auditSink, "openclaw.configurations.read");
   assert.ok(Array.isArray(denials));
   assert.equal(denials.length, 1);
@@ -506,6 +488,73 @@ test("Open draft waits for the Configuration read to succeed", async (t) => {
   read.release();
   await openDraft.waitFor();
 });
+
+// A grant can land between the permission summary and the Configuration read.
+// Recovery waits for the page to confirm the grant on refocus before offering the link.
+for (const [code, label] of [
+  ["DEPENDENCY_UNAVAILABLE", "Deploy again"],
+  ["RUNTIME_MODEL_PROBE_FAILED", "Open draft"],
+] as const) {
+  test(`${label} waits for fresh permission after Configuration read is granted`, async (t) => {
+    const { fixture, namespace, agent, active, page, configurationUrl } = await failedRedeploy(
+      t,
+      `${label} granted`,
+      { code },
+    );
+    const deployer = await deployerWithoutConfiguration(fixture, namespace);
+    const permissionsUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`;
+    const readPermission = async () => {
+      const response = await responseTo(page, "GET", permissionsUrl);
+      assert.equal(response.status(), 200);
+      const answer = permissionData(await response.json());
+      assert.ok("deploy" in answer && "configurationRead" in answer);
+      assert.equal(answer.deploy, true);
+      return answer.configurationRead;
+    };
+    await page.addInitScript(watchRecoveryLink, label);
+    await trackSettledFetches(page);
+    const read = await holdRequests(t, page, configurationUrl, { method: "GET", once: true });
+    const opening = readPermission();
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
+      deployer.credentials,
+    );
+    assert.equal(await opening, false);
+    await read.requested;
+    grantRole(fixture.policy, deployer.principal.id, {
+      id: "read-draft",
+      namespaceId: namespace.id,
+      resource: { kind: "configuration", id: agent.configurationId },
+      permissions: { configuration: ["read"] },
+    });
+    const configuration = responseTo(page, "GET", configurationUrl);
+    read.release();
+    assert.equal((await configuration).status(), 200, "Configuration GET status");
+    await waitForSettledFetches(page, new URL(configurationUrl).pathname, 1);
+    await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
+    const recovery = recoveryOf(page);
+    const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
+    const shortcut = recovery.getByRole("link", { name: label, exact: true });
+    assert.equal(await logs.getAttribute("class"), "button button--primary");
+    assert.equal(await shortcut.count(), 0);
+    assert.equal(await recoveryLinkSeen(page), false);
+
+    const recheck = await holdRequests(t, page, permissionsUrl, { method: "GET", once: true });
+    await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
+    await recheck.requested;
+    assert.equal(await recoveryLinkSeen(page), false);
+    const fresh = readPermission();
+    recheck.release();
+    assert.equal(await fresh, true);
+    await shortcut.waitFor();
+    assert.equal(await recoveryLinkSeen(page), true);
+    await shortcut.click();
+    await page.waitForURL((url) => url.searchParams.get("revision") === "draft");
+    await page.getByRole("button", { name: "Deploy new version" }).waitFor();
+  });
+}
 
 // While v2 deploys, v1 is still the current version. Right after Deploy new version the page
 // selected v2 and called it "Historical" beside "Selected version v1" until the deployment

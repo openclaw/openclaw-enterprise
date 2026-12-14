@@ -69,6 +69,7 @@ import {
 import { createDraftStore } from "./drafts.mjs";
 import { renderRuntimeImages } from "./runtime-images.mjs";
 import {
+  namespaceNameProblem,
   NO_READABLE_NAMESPACES,
   renderNamespaces,
   type NamespacePageContext,
@@ -171,9 +172,14 @@ app.querySelector(":scope > .startup-recovery")?.remove();
 const lifetime = createViewLifetime();
 let session: Session | null = null;
 let namespaces: Namespace[] = [];
-function setNamespaces(readable: readonly Namespace[]) {
-  namespaces = sorted(readable);
+let namespaceRead: { controller: AbortController; accepted: Promise<boolean> } | null = null;
+let namespaceChoicesUnconfirmed = false;
+
+function cancelNamespaceRead() {
+  namespaceRead?.controller.abort();
+  namespaceRead = null;
 }
+
 let namespaceId: string | null = null;
 let observabilityUrl: string | null = null;
 // Set while the last Backends read was denied, so Retry and Refresh do not show the Namespace
@@ -520,6 +526,96 @@ function namespacePermissionsRead(options?: RequestOptions): Promise<NamespacePe
       );
 }
 
+// An incomplete row cannot prove another Namespace (and its unsaved drafts) gone.
+// Check the whole inventory before using even the first choice.
+function isNamespaceList(value: unknown): value is Namespace[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  const ids = new Set<string>();
+  for (const row of value) {
+    const { id, name, status, createdAt, existingNamespace } = responseFields(row);
+    if (
+      typeof id !== "string" ||
+      !/^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) ||
+      ids.has(id) ||
+      typeof name !== "string" ||
+      !name ||
+      name !== name.trim() ||
+      namespaceNameProblem(name) ||
+      (status !== "provisioning" &&
+        status !== "ready" &&
+        status !== "failed" &&
+        status !== "deleting") ||
+      typeof createdAt !== "string" ||
+      !Number.isFinite(Date.parse(createdAt)) ||
+      new Date(createdAt).toISOString() !== createdAt ||
+      (existingNamespace !== undefined &&
+        (typeof existingNamespace !== "string" ||
+          !/^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/.test(existingNamespace)))
+    ) {
+      return false;
+    }
+    ids.add(id);
+  }
+  return true;
+}
+
+async function readNamespaces(isCurrent: () => boolean, options: RequestOptions = {}) {
+  const readable = await request("/namespaces", {
+    ...options,
+    expectedStatus: 200,
+    preserveStatusOnBodyError: (status) => status === 401,
+  });
+  if (options.signal?.aborted || !isCurrent()) {
+    return false;
+  }
+  if (!isNamespaceList(readable)) {
+    throw new Error("Invalid collection response");
+  }
+  clearRetainedViewsOutsideNamespaces(readable);
+  namespaceChoicesUnconfirmed = false;
+  namespaces = sorted(readable);
+  return true;
+}
+
+// Dispatch order governs admission. Keep the latest result even after it settles so
+// an older foreground check can finish against the replacement without a third GET.
+function startNamespaceRead(isCurrent: () => boolean, outlivesView = false) {
+  cancelNamespaceRead();
+  const controller = new AbortController();
+  const accepted = readNamespaces(isCurrent, { outlivesView, signal: controller.signal });
+  namespaceRead = { controller, accepted };
+  return namespaceRead;
+}
+
+async function confirmNamespaces(
+  isCurrent: () => boolean,
+  read?: ReturnType<typeof startNamespaceRead>,
+) {
+  // Before a route mounts, only the page load can read this inventory.
+  if (!read && mountedRouteKey === null) {
+    await readNamespaces(isCurrent);
+    return;
+  }
+  read ??= startNamespaceRead(isCurrent);
+  while (isCurrent()) {
+    try {
+      if ((await read.accepted) && read === namespaceRead) {
+        return;
+      }
+    } catch (error) {
+      if (read === namespaceRead) {
+        throw error;
+      }
+    }
+    if (!namespaceRead || read === namespaceRead) {
+      throw new Error("Namespace access could not be confirmed");
+    }
+    read = namespaceRead;
+  }
+}
+
 function forgetInstallationAccess() {
   try {
     sessionStorage.removeItem(installationAccessStorageKey);
@@ -540,10 +636,10 @@ function settleNotAdministrator() {
   observabilityOwner = sessionOwnerKey(session);
   shellUI.dropAdministrationLinks();
   if (ended) {
+    rereadNamespacesAfterAdministrationChange();
     for (const handler of mountedViewState?.administrationEnded ?? []) {
       handler();
     }
-    void rereadNamespacesAfterAdministration();
   }
 }
 
@@ -576,37 +672,68 @@ async function recheckAdministration() {
   observabilityOwner = null;
   installationAdmin = null;
   administrationConfirmed = true;
+  rereadNamespacesAfterAdministrationChange();
 }
 
 // An administrator reads every Namespace, so the selector of a page loaded under administration
 // kept the Namespaces only administration could read until Refresh (finding 2917). Administration
-// ending reads the list once more: a member may list Namespaces, so the read audits nothing. The
+// ending or returning reads it again. A member may list Namespaces without an audited denial. The
 // selector keeps a Namespace still readable; a Namespace-scoped page whose Namespace is gone
-// settles as a refocus finds it gone. A failed read keeps the list; Refresh reads it again. A page
+// settles as a refocus finds it gone. A failed read leaves choices hidden until Refresh. A page
 // load in flight reads the list itself: the answer can settle after the page that asked was left,
 // and a Backends refusal settles it within its own load.
-async function rereadNamespacesAfterAdministration() {
+function rereadNamespacesAfterAdministrationChange() {
   if (mountedRouteKey === null) {
     return;
   }
+  // Hide the old choices before any handler retires the page. Keep the inventory
+  // for comparison until a complete replacement proves which grants ended.
+  if (installationAdmin === false) {
+    namespaceChoicesUnconfirmed = true;
+    shellUI.updateNamespaces([]);
+  }
+  startMountedNamespaceRead();
+}
+
+// A refocus can supersede the administration read just before a draft denial retires
+// the editor. The latest list still owns the selector and expiry for this session and page.
+function startMountedNamespaceRead() {
+  const revoked = installationAdmin === false;
   const owner = sessionOwnerKey(session);
-  const active = lifetime.capture();
-  let readable: unknown;
+  const start = route();
+  // Access may return to Configuration on this Agent. Leaving the page or replacing
+  // the list still cancels the read, even after a denied draft retired the editor.
+  const currentList = () => {
+    const now = route();
+    return (
+      owner !== null &&
+      owner === sessionOwnerKey(session) &&
+      (installationAdmin === false) === revoked &&
+      now.feature === start.feature &&
+      now.namespace === start.namespace &&
+      now.agentId === start.agentId
+    );
+  };
+  const list = startNamespaceRead(currentList, true);
+  void updateMountedNamespaces(list, currentList);
+  return list;
+}
+
+async function updateMountedNamespaces(
+  list: ReturnType<typeof startNamespaceRead>,
+  currentList: () => boolean,
+) {
   try {
-    readable = await request("/namespaces");
-  } catch {
+    if (!(await list.accepted) || list !== namespaceRead || !currentList()) {
+      return;
+    }
+  } catch (error) {
+    // The API client handles expiry for the original view only.
+    if (list === namespaceRead && currentList() && requestFailure(error).status === 401) {
+      showExpiredLogin();
+    }
     return;
   }
-  if (
-    !lifetime.isCurrent(active) ||
-    owner === null ||
-    owner !== sessionOwnerKey(session) ||
-    !Array.isArray(readable)
-  ) {
-    return;
-  }
-  clearRetainedViewsOutsideNamespaces(readable);
-  setNamespaces(readable);
   const current = route();
   if (
     (current.feature === "agents" || current.feature === "credentials") &&
@@ -614,7 +741,7 @@ async function rereadNamespacesAfterAdministration() {
   ) {
     clearRetainedViewsForNamespace(namespaceId);
     resetReads();
-    namespaceUnavailablePanel(renderShell(current.feature, false, { page: null }).view);
+    showUnavailableNamespace(current.feature);
     return;
   }
   shellUI.updateNamespaces(namespaces);
@@ -958,6 +1085,13 @@ function loginDestination(current: Route) {
 const shellUI = createShell({ app, pages, route, pageUrl, navigate, loadPage, logout });
 shellUI.setLeaveGuard((options) => Boolean(leaveGuard?.(options)));
 const { publicPanel, renderRows, switchNamespace } = shellUI;
+
+function showUnavailableNamespace(feature: Page) {
+  const shell = renderShell(feature, false, { page: null });
+  namespaceUnavailablePanel(shell.view);
+  shell.refresh.disabled = false;
+  shell.view.setAttribute("aria-busy", "false");
+}
 
 // The page names a Namespace the reader cannot read. Switch Namespace focuses the header's
 // selector, which is disabled when no Namespace is readable (a member whose only grant was
@@ -1573,16 +1707,21 @@ function markMountedRoute(current: Route) {
 }
 
 function resetReads({
+  keepMountedList = false,
   retainView = false,
   returnControl = null,
   keepShell = false,
   retainedScrollY,
 }: {
+  keepMountedList?: boolean;
   retainView?: boolean;
   returnControl?: Element | null;
   keepShell?: boolean;
   retainedScrollY?: number | undefined;
 } = {}) {
+  if (!keepMountedList) {
+    cancelNamespaceRead();
+  }
   const resumeDrafts = drafts.suspend();
   if (mountedViewState) {
     mountedViewState.deferredConfigurationFocus?.cancel.abort();
@@ -1660,7 +1799,7 @@ function renderShell(
   shownAgentScope = agentScope;
   const shell = shellUI.renderShell(feature, {
     session,
-    namespaces,
+    namespaces: namespaceChoicesUnconfirmed ? [] : namespaces,
     namespaceId,
     observabilityUrl,
     debug: readDebugPreference(),
@@ -1685,6 +1824,7 @@ function clearPrivate() {
   session = null;
   backendsDenied = false;
   namespaces = [];
+  namespaceChoicesUnconfirmed = false;
   namespaceId = null;
   observabilityUrl = null;
   observabilityOwner = null;
@@ -2131,7 +2271,13 @@ async function loadPage({
     return;
   }
   if (tabNavigation) {
+    const previous = mountedRouteKey;
     markMountedRoute(current);
+    // A refused Access recheck can switch tabs while refocus holds this Agent inert.
+    // The old route cannot release the view. Admit the new tab in place before enabling it.
+    if (resumePending && mountedViewState?.view.inert && previous !== mountedRouteKey) {
+      trackResume(revalidateMountedAgent(current));
+    }
     return;
   }
   // Same-version tab changes stay in the mounted page. Leaving it during a pending write
@@ -2711,15 +2857,10 @@ async function loadPage({
     // installationAccess below for how it is asked).
     const recalled =
       owner && observabilityOwner !== owner ? recalledInstallationAccess(owner) : null;
-    const readable = await request("/namespaces");
+    await confirmNamespaces(() => lifetime.isCurrent(active));
     if (!lifetime.isCurrent(active)) {
       return;
     }
-    if (!Array.isArray(readable)) {
-      throw new Error("Invalid collection response");
-    }
-    clearRetainedViewsOutsideNamespaces(readable);
-    setNamespaces(readable);
     accessResolved = true;
     if (recalled) {
       observabilityUrl = recalled.url;
@@ -3599,7 +3740,8 @@ async function loadPage({
           sorted,
           onRemoved(namespace) {
             clearRetainedViewsForNamespace(namespace.id);
-            setNamespaces(namespaces.filter((item) => item.id !== namespace.id));
+            cancelNamespaceRead();
+            namespaces = namespaces.filter((item) => item.id !== namespace.id);
             if (namespaceId === namespace.id) {
               namespaceId =
                 (
@@ -3609,7 +3751,9 @@ async function loadPage({
                 )?.id ?? null;
               replaceUrl(pageUrl("namespaces"));
             }
-            shellUI.updateNamespaces(namespaces);
+            if (!namespaceChoicesUnconfirmed) {
+              shellUI.updateNamespaces(namespaces);
+            }
           },
         },
         items,
@@ -3986,7 +4130,8 @@ function showAgentReadFailure(
   }: { receipt?: HTMLElement; confirmAgentPermissions?: boolean } = {},
 ) {
   const { status, requestId } = requestFailure(error);
-  resetReads();
+  // Retire the editor. Only the pending selector read can finish on this page.
+  resetReads({ keepMountedList: true });
   if (isAccessRefusal(status)) {
     clearRetainedViewsForNamespace(selectedNamespace);
   }
@@ -4012,6 +4157,7 @@ function showAgentReadFailure(
   if (status === 403) {
     shell.refresh.disabled = false;
   }
+  shell.view.setAttribute("aria-busy", "false");
   return shell.view;
 }
 
@@ -4232,24 +4378,12 @@ async function revalidateMountedAgent(current: Route) {
       return;
     }
     checking = "namespaces";
-    const readable = await request("/namespaces");
+    await confirmNamespaces(isCurrent, startMountedNamespaceRead());
     if (!isCurrent()) {
       return;
     }
-    if (!Array.isArray(readable)) {
-      throw new Error("Invalid collection response");
-    }
-    clearRetainedViewsOutsideNamespaces(readable);
     session = resolvedSession;
-    setNamespaces(readable);
-    if (!namespaces.some((item) => item.id === selectedNamespace)) {
-      clearRetainedViewsForNamespace(selectedNamespace);
-      resetReads();
-      namespaceUnavailablePanel(renderShell("agents", false, { page: null }).view);
-      return;
-    }
     checking = "detail";
-    shellUI.updateNamespaces(namespaces);
     const readDetails = async () => {
       const readStartedAt = performance.now();
       const freshAgent = await request(path).catch(detailFailure);
@@ -4275,15 +4409,15 @@ async function revalidateMountedAgent(current: Route) {
       ) {
         return { ...rechecked, reload: true };
       }
+      const selected =
+        current.url.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
+      const snapshotPath =
+        selected === "draft"
+          ? `${namespacePath}/configurations/${encodeURIComponent(agent.configurationId)}`
+          : `${path}/revisions/${encodeURIComponent(selected)}`;
+      const snapshotWasReadable = state.readablePaths.has(snapshotPath);
       if (current.url.searchParams.get("tab") !== "workspace") {
-        const selected =
-          current.url.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
-        const snapshotPath =
-          selected === "draft"
-            ? `${namespacePath}/configurations/${encodeURIComponent(agent.configurationId)}`
-            : `${path}/revisions/${encodeURIComponent(selected)}`;
         const previousSnapshotRead = state.reads.get(snapshotPath);
-        const snapshotWasReadable = state.readablePaths.has(snapshotPath);
         // A refusal this page already showed, or this tab already settled, for a read it never had.
         const refusalSettled =
           snapshotWasReadable === false &&
@@ -4382,6 +4516,17 @@ async function revalidateMountedAgent(current: Route) {
             return { ...rechecked, reload: true };
           }
         }
+        if (selected === "draft") {
+          return { ...rechecked, draft: snapshot };
+        }
+      } else if (selected === "draft" && snapshotWasReadable) {
+        // Workspace shares its permission answer with parked editors. Check their saved
+        // bindings first, without loading a draft or version history for Workspace alone.
+        const draft = await request(snapshotPath).catch(detailFailure);
+        if (draft === undefined || responseFields(draft).configurationReadError !== undefined) {
+          return { ...rechecked, reload: true };
+        }
+        return { ...rechecked, draft };
       }
       return rechecked;
     };

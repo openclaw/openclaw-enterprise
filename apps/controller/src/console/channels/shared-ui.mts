@@ -69,6 +69,7 @@ type SectionCopy = Partial<
     string
   >
 >;
+type SectionAccess = { readOnly: boolean; copy: SectionCopy; disableRefusal: string | null };
 
 export interface ChannelSectionOptions {
   values: ChannelValues;
@@ -78,6 +79,7 @@ export interface ChannelSectionOptions {
   copy?: SectionCopy;
   // Why Disable would be refused before any request; the button is shown disabled with it.
   disableRefusal?: string | null;
+  refreshAccess?(): SectionAccess | undefined;
   savedNotice?: string;
   onSave(values: ChannelValues, secrets: BindingUpdate): Promise<void>;
   onStateChange?(status: SaveState): void;
@@ -94,7 +96,7 @@ interface ChannelState extends ChannelSectionOptions {
   reloadRequired: boolean;
   carriedDraft?: ChannelDraft | null;
   captureDraft?(): ChannelDraft;
-  rerender(): void;
+  rerender(reason?: "dismiss"): void;
   onStateChange(status: SaveState): void;
 }
 
@@ -777,6 +779,10 @@ function openDrawer(
   const keepFocus = () => {
     const active = globalThis.document.activeElement;
     if (!active || active === globalThis.document.body || !active.isConnected) {
+      if (state.readOnly) {
+        focusSaveOutcome(section, [], section.querySelector<HTMLElement>(".channel-heading p"));
+        return;
+      }
       [...section.querySelectorAll<HTMLButtonElement>(".channel-actions button")]
         .find((node) => node.textContent.endsWith(` ${provider.name}`) && !node.disabled)
         ?.focus();
@@ -989,6 +995,9 @@ function openDrawer(
     "close",
     () => {
       dialog.remove();
+      if (!section.querySelector("dialog[open]")) {
+        state.rerender("dismiss");
+      }
       keepFocus();
     },
     { once: true },
@@ -1010,6 +1019,7 @@ export function renderChannelSection(
     savedNotice = "",
     copy = {},
     disableRefusal = null,
+    refreshAccess,
     drawerContext,
   }: ChannelSectionOptions,
   providers: readonly ChannelProvider[],
@@ -1032,9 +1042,15 @@ export function renderChannelSection(
     outcomeUnknown: false,
     reloadRequired: false,
     error: element("div", { "aria-live": "polite" }),
-    rerender: () => render(),
+    rerender: render,
   };
-  function render() {
+  function render(reason?: "dismiss") {
+    const access = refreshAccess?.();
+    if (access) {
+      Object.assign(state, access);
+    } else if (reason === "dismiss") {
+      return;
+    }
     section.replaceChildren(
       element(
         "div",
@@ -1046,10 +1062,10 @@ export function renderChannelSection(
           element(
             "p",
             { className: "muted" },
-            readOnly
-              ? (copy.readOnlyDescription ??
+            state.readOnly
+              ? (state.copy.readOnlyDescription ??
                   "These are the viewed version’s immutable channel settings.")
-              : (copy.editableDescription ??
+              : (state.copy.editableDescription ??
                   "Save and Disable update only the shared Configuration draft. They do not stop or disable a running Agent or change deployed versions."),
           ),
         ),
