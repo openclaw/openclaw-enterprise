@@ -380,7 +380,13 @@
       "path": "tests/conformance/openshell-gateway-wire.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-staged-credential-proxy.test.ts"
+      "path": "tests/conformance/openshell-staged-credential-proxy.test.ts",
+      "ownership": {
+        "cases": {
+          "native Proxy isolates model and Graph Plugin delivery and rotates only the selected Source": "drivers/sandbox/openshell/rotate-credential",
+          "native Proxy isolates a retained model route on its executable from Graph Plugin delivery and rotates only the selected Source": "drivers/sandbox/openshell/rotate-credential"
+        }
+      }
     },
     {
       "path": "tests/conformance/openshell-git-callback-observer.test.ts",
@@ -644,7 +650,12 @@
       "path": "tests/integration/git-hooks.test.ts"
     },
     {
-      "path": "tests/integration/occ-api.test.mjs"
+      "path": "tests/integration/occ-api.test.mjs",
+      "ownership": {
+        "cases": {
+          "bundled plugins check Agent mode, MCP tool selection and Compute support before deployment": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/occ-api-first-deployment-guarded.test.ts",

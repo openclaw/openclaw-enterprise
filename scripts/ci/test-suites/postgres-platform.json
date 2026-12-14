@@ -134,7 +134,12 @@
       "expectedTests": [
         "saved Agent catalog discovery releases the database connection while reading Configuration",
         "a dedicated Agent saves HTTP skill and multi-server MCP selections and admits them with its required model"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "a dedicated Agent saves HTTP skill and multi-server MCP selections and admits them with its required model": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-deployment-inventory.test.ts",
@@ -270,7 +275,12 @@
         "the worker removes an unpublished OAuth client after interrupted creation",
         "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
         "revoking a browser session while rotation waits prevents the secret from reaching its Driver"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "an administrator creates a manual OAuth template and preserves saved destination versions": "credentials/manage-source"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-agent-update-authority.test.ts",

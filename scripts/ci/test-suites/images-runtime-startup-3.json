@@ -33,7 +33,14 @@
         "runtime image recovers a lost workspace node hello and reconnects with saved credentials",
         "runtime image reaps descendants during workspace node and Codex restarts",
         "runtime image omits inactive Slack approvers and checks native compatibility before gateway launch"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "the dedicated worker isolates Google Workspace MCP servers and tools alongside Slack": "drivers/plugin/use-tool",
+          "the native Gateway discovers the Microsoft Graph instructions with Slack selected alongside it": "drivers/plugin/use-tool",
+          "the node skill policy admits only the selected Microsoft Graph instructions": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-image-node-state-permissions.test.ts",
