@@ -87,7 +87,7 @@ graph TD
 
 `internal/occcli/installation_upgrade.go:installationUpgradeCommand` calls
 `scripts/upgrade-production:main`. `report_status` compares local evidence; plan
-checks profile, images and HEAD. `profile_input` requires colocated profile/receipt;
+checks profile, images, HEAD and the saved Worker count. `profile_input` requires colocated profile/receipt;
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
 Operators authenticate receipts; resume and migration apply recover journaled
 digests. Preview shows target/CA; apply and resume recheck approval.
@@ -163,7 +163,8 @@ before startup Jobs or shutdown (resume skips this; keep the freeze).
 `preflight_startup` dry-runs Certificate admission before Jobs (45s timeout, 30s
 webhook); failure retains protected diagnostics and blocks shutdown.
 
-`scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs (candidate images,
+`scripts/upgrade-startup-preflight.ts` requires one replica per rendered writer.
+It builds single-Pod Jobs (candidate images,
 credentials, mounts, deadline, zero retries). UID changes, multiple children or
 Job failure override Pod success; refusals report an unstarted Pod's last Warning.
 
@@ -407,6 +408,8 @@ requires no Agents or Secrets.
 
 - 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
 
+- 2026-12-06 21:22: Check target replicas before shutdown. (authoring-run/c065877f-d88d-4cf4-bfef-15de92a60575 - d809aba530a1d9ba605d263161a04041f7bca815)
+
 - 2026-12-06 11:35: Trace the shared fleet deadline. (authoring-run/275e08e2-59f2-4dbf-8d0d-a0d32e0096b0 - 2101621165cbf746928e07ce0b195b7a63ec27ff)
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
@@ -440,13 +443,5 @@ requires no Agents or Secrets.
 - 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
 
 - 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
-
-- 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
-
-- 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-24 03:54: Preserve writer stop evidence. (authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4 - 7f069277c2659c8f2fc5f46b702e6062a852c3b0)
-
-- 2026-11-24 03:23: Guard separate apply. (authoring-run/12c5a182-c126-478a-a686-f210351f21be - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
 
 [History](coordinated-production-upgrade/history.md)

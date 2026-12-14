@@ -6,6 +6,12 @@ from the reviewed release checkout root after completing the
 Use the [chart procedure](production-upgrade.md#apply-other-installation-changes)
 for protected Installation settings.
 
+An image upgrade must bring back one API replica and one Worker replica.
+If the release sets `worker.replicaCount` to zero, finish or recover the staged
+installation first. Scaling the live Deployment leaves the Helm setting
+unchanged. Verify the release and refresh the saved baseline before planning
+the upgrade again.
+
 The offline plan rejects [preprovisioned Namespace canaries](../../reference/drivers/kubernetes-compute/preprovisioned-namespace.md)
 because their chart omits the initialization Job. Manage their database upgrades separately.
 
