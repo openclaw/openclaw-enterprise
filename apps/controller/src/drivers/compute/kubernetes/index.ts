@@ -1672,6 +1672,8 @@ const GATEWAY_PRIVATE_STATE_CATEGORIES = Object.freeze([
   ["client", "/home/node/.openclaw/client"],
   ["agent", "/home/node/.openclaw/agents/main/agent"],
   ["media", "/home/node/.openclaw/media"],
+  // Pending SQLite deliveries reference these copies independently of the media cache.
+  ["delivery-queue-media", "/home/node/.openclaw/delivery-queue-media"],
   // Session records retain linked worktree paths and their shared Git metadata.
   ["worktrees", "/home/node/.openclaw/worktrees"],
   ["worktree-sources", "/home/node/.openclaw/worktree-sources"],
