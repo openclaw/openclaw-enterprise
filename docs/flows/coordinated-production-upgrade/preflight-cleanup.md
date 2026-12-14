@@ -1,7 +1,7 @@
 ---
 created: "2026-11-11"
-updated: "2026-11-22"
-last_updated_session: "authoring-run/ac4e2468-e42e-4789-abc3-09c92e35b753"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/8ea86829-9ab8-4625-873c-8fa504527d98"
 ---
 
 # Interrupted preflight cleanup flow
@@ -110,9 +110,10 @@ any recorded child. `scripts/upgrade-startup-preflight.ts:remaining` checks
 whether original consumers remain. Pod labels are not the ownership authority.
 
 A failed DELETE requires a successful absence read before cleanup can proceed.
-Consumers must disappear within the polling deadline. An unknown Job create,
-failed read, remaining consumer or identity conflict retains all dependencies,
-even when other acknowledged Jobs were removed successfully.
+Consumers must disappear within the polling deadline. If cleanup cannot reset
+the child Pod observation file, it cannot confirm that the consumers are gone.
+An unknown Job create, failed read, remaining consumer or identity conflict
+retains all dependencies, even if cleanup removed other acknowledged Jobs.
 
 After confirmed consumer cleanup, the same function deletes acknowledged
 Secrets and NetworkPolicies using their original UID preconditions. Accepted
@@ -137,8 +138,12 @@ reconciling database, release and workload state. Cleanup never authorizes resum
 
 ## Debugging and Verification
 
-- Inspect the printed result path and `preflight-cleanup.err` beside it. An
-  `unknown` entry identifies the attempt and slot that lack an acknowledgement.
+- Read the result at the printed path. An `unknown` entry identifies the
+  attempt and slot that lack an acknowledgement.
+- Cleanup opens `preflight-cleanup.err` before it writes observations. If the
+  helper warns that it could not write the log, the file can be missing or
+  incomplete. Preserve the evidence and check pending operations against the
+  original UID receipts.
 - Compare original parameters and registered plans without editing them. Missing
   or conflicting facts require operator reconciliation, not a regenerated UID.
 - Command fixtures can verify argument restrictions, durable ordering and refusal
@@ -158,6 +163,8 @@ reconciling database, release and workload state. Cleanup never authorizes resum
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 06:59: Explain recovery when the cleanup log is unavailable. (authoring-run/8ea86829-9ab8-4625-873c-8fa504527d98 - c44862336a6bc05ad7dd66f57ecf22f2d1b6bcb1)
 
 - 2026-11-22 20:10: Correct the cleanup result source pointer. (authoring-run/ac4e2468-e42e-4789-abc3-09c92e35b753 - bc82a1499fa335fa57e96634a0ff64ff5b82fede)
 

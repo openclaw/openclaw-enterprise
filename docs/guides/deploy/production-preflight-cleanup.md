@@ -72,7 +72,7 @@ the result's path. It keeps original receipts and earlier results unchanged.
 | Result                                       | Meaning                                                                                  | Next action                                                                                                |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Exit `0`, `complete: true`                   | Every recorded resource requiring cleanup is confirmed absent, with no uncertain create. | Return to the [upgrade recovery procedure](production-upgrade-recovery.md).                                |
-| Exit `1`, `complete: false`                  | A create is uncertain or resource cleanup could not be confirmed.                        | Inspect `unknown` and `preflight-cleanup.err` in this invocation's directory; reconcile before proceeding. |
+| Exit `1`, `complete: false`                  | A create is uncertain or resource cleanup could not be confirmed.                        | Check `unknown` and [reconcile the incomplete result](#understand-an-incomplete-result) before proceeding. |
 | Exit `2`                                     | Inputs, lock acquisition or original evidence failed validation.                         | Correct the supported inputs, or follow manual reconciliation. Do not alter identity evidence.             |
 | Interrupted invocation or no complete result | Cleanup has not been established.                                                        | Settle its processes and remote operations before any new attempt.                                         |
 
@@ -89,6 +89,13 @@ credential material. Retain the receipt with the evidence; keep the original
 kubeconfig.
 
 ## Understand an incomplete result
+
+Read `preflight-cleanup.err` in this invocation's directory if available. If
+the helper warns that it could not write the log, the file can be missing or
+incomplete. Preserve the original evidence. Check pending operations against
+the UIDs in the original identity receipts. If a started create has no
+receipt or you cannot confirm the outcome, follow
+[manual reconciliation](#reconcile-unsupported-or-uncertain-evidence).
 
 Before a create can start, the helper saves a complete attempt plan and registers
 it in the root journal, then saves that slot's started marker. A planned slot

@@ -454,10 +454,26 @@ export function registerStartupPreflightCases({
             /reconcile the original Job create before starting another check/,
           );
           assert.ok(existsSync(join(f.evidence, ".upgrade-lock")));
-          await assert.rejects(
-            f.cleanup("--previous-process-settled", "--evidence-unrestored"),
-            /preflight cleanup is incomplete/,
+          // No create was acknowledged, so cleanup has a result but no resource log.
+          const failure = await runForFailure(
+            f.cleanup,
+            "--previous-process-settled",
+            "--evidence-unrestored",
           );
+          assert.equal(failure.code, 1);
+          const attempt = (await readdir(f.evidence, { withFileTypes: true })).find(
+            (entry) => entry.isDirectory() && entry.name.startsWith("preflight-cleanup."),
+          );
+          assert.ok(attempt);
+          const directory = join(f.evidence, attempt.name);
+          const result = join(directory, "preflight-cleanup-result.json");
+          assert.equal(readJsonObject(await readFile(result, "utf8"), result).complete, false);
+          await assert.rejects(stat(join(directory, "preflight-cleanup.err")), { code: "ENOENT" });
+          assert.match(failure.stderr, /preflight cleanup is incomplete/);
+          assert.ok(failure.stderr.includes(result));
+          assert.match(failure.stderr, /original UID receipts/);
+          assert.doesNotMatch(failure.stderr, /preflight-cleanup\.err/);
+          assert.ok(existsSync(join(f.evidence, ".upgrade-lock")));
           const preflight = requireRecoveryPreflight(await f.state());
           assert.equal(Object.keys(evidenceObject(preflight.jobs, "retained Jobs")).length, 1);
           assert.deepEqual(preflight.deleted ?? [], []);

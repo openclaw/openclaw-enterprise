@@ -996,7 +996,11 @@ if ((cleanup_only)); then
     '{version: 1, complete: $complete, unknown: .unknown}' <<<"$cleanup_state" \
     >"$evidence_dir/preflight-cleanup-result.json"
   if ((cleanup_status)); then
-    warn "preflight cleanup is incomplete; inspect $evidence_dir/preflight-cleanup-result.json and preflight-cleanup.err. Original upgrade lock and history are unchanged."
+    cleanup_log_hint=
+    if [[ -f "$evidence_dir/preflight-cleanup.err" && ! -L "$evidence_dir/preflight-cleanup.err" ]]; then
+      cleanup_log_hint=" Check preflight-cleanup.err in the same directory if readable."
+    fi
+    warn "preflight cleanup is incomplete. Inspect $evidence_dir/preflight-cleanup-result.json and any original UID receipts. Reconcile uncertain creates.${cleanup_log_hint} Original upgrade lock and history are unchanged."
   else
     warn "recorded preflight Kubernetes resources are gone; result: $evidence_dir/preflight-cleanup-result.json. This does not authorize upgrade resume or remove the original upgrade lock."
   fi
