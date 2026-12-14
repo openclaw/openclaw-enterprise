@@ -627,6 +627,7 @@ export function pluginImportScenarios(draft: string) {
     pluginImport: {
       ...namespacePublisher,
       pluginImport: "namespace",
+      observabilityDenied: true,
       name: "Publish a Namespace plugin",
       description:
         "A Namespace publisher can preview and publish a package without access to an Agent.",
