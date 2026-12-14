@@ -564,6 +564,16 @@ test(
         "staged Agent audit delivery",
         () => state.auditDelivery.health().queuedEvents === 0,
       );
+    // The HTTP queue forwards each denial to State before its request result.
+    // State alone can be idle while the HTTP queue still holds those events.
+    const waitForRequestResult = (requestId: string) =>
+      waitUntil("staged Agent request result audit", async () => {
+        const result = await pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE action='openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId'=$1",
+          [requestId],
+        );
+        return result.rows.length > 0;
+      });
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -1058,7 +1068,7 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedEnrollment.json().meta.requestId);
     const enrollmentDenial = await pool.query(
       `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
@@ -1576,10 +1586,13 @@ test(
       assert.ok(mutations.rows.some((row) => row.action === action && row.actor_id === actorId));
     }
     assert.ok(logs.length > 0, "the actual API logger must have emitted records");
-    const requestAudit = await pool.query(
-      "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
-      [namespaceId],
-    );
+    const requestAudit = await waitFor("durable HTTP request audit record", async () => {
+      const result = await pool.query(
+        "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
+        [namespaceId],
+      );
+      return result.rows[0].count > 0 ? result : undefined;
+    });
     assert.ok(requestAudit.rows[0].count > 0, "durable HTTP request audit must be enabled");
     // Production composition must admit the actual selected Sandbox and native delivery Proxy,
     // rather than relying on a test-supplied qualification callback.
@@ -1957,7 +1970,7 @@ test(
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedSelection.json().meta.requestId);
     const selectionDenial = await pool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
@@ -3712,7 +3725,14 @@ test(
         await request("POST", `${mixedWithdrawal}/withdraw`, undefined, 202);
         nativeTransport.effectivePolicyPermissive = true;
         try {
-          await withWorker(runtime, async () => {
+          const readConfirmation = async () => {
+            const { rows } = await pool.query(
+              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
+              [namespaceId, mixedAgent.id],
+            );
+            return rows;
+          };
+          const checkWithdrawal = async () => {
             await waitFor("the mixed Proxy withdrawal to remain unconfirmed", async () => {
               const status = await request("GET", `${mixedWithdrawal}/withdrawal`, undefined, 200);
               return status.state === "pending" && status.reason === "DEPENDENCY_UNAVAILABLE"
@@ -3779,15 +3799,26 @@ test(
               ),
               "per-Agent revocation does not claim Source-owned Provider custody was erased",
             );
-            await waitForAudit();
-            const { rows: confirmation } = await pool.query(
-              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
-              [namespaceId, mixedAgent.id],
+            await waitUntil(
+              "credential withdrawal confirmation audit",
+              async () => (await readConfirmation()).length > 0,
             );
-            assert.deepEqual(confirmation, [
-              { actor_id: principal.id, revision_id: mixedRevision.id },
-            ]);
+          };
+          // The Worker owns a separate audit queue. Its shutdown must finish delivery
+          // before the final read can rule out a second confirmation.
+          let auditShutdownTimedOut = false;
+          await withWorker(runtime, checkWithdrawal, undefined, (event) => {
+            if (
+              event.event === "audit.delivery_health" &&
+              event.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT"
+            ) {
+              auditShutdownTimedOut = true;
+            }
           });
+          assert.equal(auditShutdownTimedOut, false, "Worker audit delivery timed out at shutdown");
+          assert.deepEqual(await readConfirmation(), [
+            { actor_id: principal.id, revision_id: mixedRevision.id },
+          ]);
         } finally {
           nativeTransport.effectivePolicyPermissive = false;
           nativeTransport.sandboxCleanupRefused = false;
@@ -5401,6 +5432,7 @@ test(
                 deploymentEffects(id, target, directNamespaceId),
               ),
             );
+          await waitForAudit();
           const before = await effects();
           const blocker = await pool.connect();
           let deploying: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
@@ -5817,7 +5849,7 @@ test(
           403,
           manualGrantApp,
         );
-        await waitForAudit();
+        await waitForRequestResult(spDeniedDeploy.meta.requestId);
         const spDenialAudit = await pool.query(
           `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
                   details->>'action' AS action,
@@ -6634,6 +6666,7 @@ test(
               [{ ...head, path: "/v1/contacts" }, contacts],
             ]) {
               await editCrm(destinations);
+              await waitForAudit();
               const before = await deploymentEffects(crmSource.id, codexAgent, directNamespaceId);
               const shadowed = await directRequest(
                 "POST",

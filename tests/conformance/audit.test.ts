@@ -2034,7 +2034,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
   const auditEnabled = { plugins: { entries: { "oce-runtime-audit": { enabled: true } } } };
   const pluginConfig = {
     nodeId: "node-1",
-    servers: { srv: { ok_tool: "allow", blocked_tool: "deny" } },
+    servers: { srv: { ok_tool: "allow", "Read.Note": "allow", blocked_tool: "deny" } },
   };
 
   // A missing or failing recorder cannot change the actual managed-tool policy.
@@ -2188,9 +2188,15 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
   t.after(() => hooks.deregister());
   const { default: runtimeAuditPlugin } =
     await import("../../deploy/runtime/managed-runtime-audit/index.mjs");
+  const requested: unknown[] = [];
   const { openRevisionSink, endpointUrl, queueDirectory } = await runtimeAuditSinkFixture(
     t,
-    () => 204,
+    (_path, body) => {
+      if (body.action === "openclaw.runtime.tool_call.requested") {
+        requested.push(body.toolName);
+      }
+      return 204;
+    },
   );
   const setupToken = randomBytes(32).toString("base64url");
   const initSink = await openRevisionSink("rev_mcp_allow", setupToken);
@@ -2301,8 +2307,19 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
           );
           return;
         }
-        // Missing observation identity cannot block a call; enforcement remains with tool policy.
-        return await beforeHook({ toolName }, { sessionId: "s1", runId: "r1" });
+        const result = await beforeHook(
+          { toolName, toolCallId: "call1" },
+          { sessionId: "s1", runId: "r1" },
+        );
+        if (toolName === "srv_read_note") {
+          await failClosedPolicy.handle({
+            nodeId: "node-1",
+            params: { server: "srv", tool: "Read.Note" },
+            pluginConfig,
+            invokeNode: async () => ({ ok: true, payload: { content: [] } }),
+          });
+        }
+        return result;
       } finally {
         await service.stop();
       }
@@ -2313,7 +2330,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
   assert.ok(runtimeAuditPlugin.id === "oce-runtime-audit");
   // When allowed via plugins.allow, "allow" tool skips gateway before_tool_call, "deny" tool does NOT skip.
   assert.equal(
-    await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_ok_tool"),
+    await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_read_note"),
     undefined,
   );
   assert.equal(
@@ -2322,6 +2339,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
   );
   // When oce-managed-mcp-policy is excluded from plugins.allow, even "allow" tool is NOT skipped.
   assert.equal(await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool"), undefined);
+  assert.deepEqual(requested, ["srv:Read.Note", "srv_blocked_tool", "srv_ok_tool"]);
   await runBeforeHook(["oce-runtime-audit"], "exec", "throw");
   await runBeforeHook(["oce-runtime-audit"], "exec", "missing");
 });

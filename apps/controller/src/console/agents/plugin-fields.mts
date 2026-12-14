@@ -645,20 +645,7 @@ export function createPluginFields({
     }
     const toolNames = selectedToolNames(selected, slot);
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
-    // MCP aliases are case-insensitive. A renamed tool needs a fresh selection
-    // after the user removes the old name and its approval.
-    const savedNames = new Map(toolNames.map((name) => [name.toLowerCase(), name]));
-    const listed = discovered.map((tool) => {
-      const saved = savedNames.get(tool.id.toLowerCase());
-      return saved && saved !== tool.id
-        ? {
-            ...tool,
-            available: false,
-            unavailableReason: `Disable ${saved} before enabling ${tool.id}.`,
-          }
-        : tool;
-    });
-    const discoveredIds = new Set(listed.map((tool) => tool.id));
+    const discoveredIds = new Set(discovered.map((tool) => tool.id));
     const savedIds = new Set([...toolNames, ...Object.keys(serverPolicies(selected, slot))]);
     const unavailable: Tool[] = [...savedIds]
       .filter((id) => !discoveredIds.has(id))
@@ -671,7 +658,7 @@ export function createPluginFields({
       }));
     return {
       picker,
-      managed: { slot, sourceId, canDiscover, tools: [...listed, ...unavailable], toolNames },
+      managed: { slot, sourceId, canDiscover, tools: [...discovered, ...unavailable], toolNames },
     };
   }
 
@@ -689,7 +676,7 @@ export function createPluginFields({
         return;
       }
       const allowed = new Set(selectedToolNames(selection, slot));
-      const tools = { ...serverPolicies(selection, slot) };
+      let tools = serverPolicies(selection, slot);
       if ("enabled" in change) {
         if (change.enabled) {
           if (!managed.canDiscover || policy.releaseSha256 !== slot.releaseSha256) {
@@ -708,7 +695,8 @@ export function createPluginFields({
         if (!allowed.has(change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
           return;
         }
-        tools[change.toolId] = { approval: change.approval };
+        // A raw MCP name such as "__proto__" must remain a data property.
+        tools = { ...tools, [change.toolId]: { approval: change.approval } };
       } else {
         delete tools[change.toolId];
       }

@@ -10,7 +10,7 @@ import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/g
 import {
   mcpInstall,
   managedMcpInstalls,
-  bundledReleases,
+  bundledImages,
   type ManagedMcpInstall,
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -54,7 +54,7 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
-type ManagedInstall = (typeof bundledReleases)[number];
+type ManagedInstall = (typeof bundledImages)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -91,7 +91,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     "both",
   );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
-  for (const install of bundledReleases) {
+  for (const install of bundledImages) {
     await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
       await checkSelection(createFixture, install, { enabled: true });
@@ -423,7 +423,7 @@ export async function checkCodexImportedSkills(
     renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
   );
   assert.doesNotMatch(JSON.stringify(gateway.container.volumeMounts), /codex-plugin-source/);
-  assert.doesNotMatch(JSON.stringify(gateway.pod.initContainers ?? []), /prepare-imported-plugins/);
+  assert.match(JSON.stringify(gateway.pod.initContainers ?? []), /prepare-imported-plugins/);
   const { pod, container } = templateContainer(
     renderedRecord(fixture.read("Deployment", fixture.agentName).spec, "Harness spec").template,
   );
@@ -498,7 +498,9 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     // Each case has one managed account. In the mixed deployment Slack uses it,
     // while the imported skill connects to the public docs server.
     const useInventory = install.id === release?.install.id;
-    const toolNames = useInventory ? ["inventory_read"] : [search];
+    const toolNames = useInventory
+      ? ["2_read", "Read", "read", "read.note", "x".repeat(128)]
+      : [search];
     const servers = {
       ...(useInventory && { inventory: { sourceId: pluginSourceId, toolNames } }),
       docs: { sourceId: null, toolNames: ["search"] },
@@ -555,6 +557,15 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     const runtime = renderedRecord(JSON.parse(manifest), "sandbox manifest");
     assert.ok(typeof runtime.nativePluginArchive === "string");
     assert.equal(runtime.nativePluginChunks, undefined);
+    const gateway = templateContainer(
+      renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
+    );
+    assert.equal(
+      renderedRecords(gateway.pod.initContainers, "Gateway init containers").some(
+        ({ name }) => name === "prepare-imported-plugins",
+      ),
+      release === mixed,
+    );
     const installed = renderedRecords(runtime.nativePlugins, "native plugins");
     const plugin = installed.find(({ digest }) => digest === install.digest);
     assert.ok(plugin);
@@ -604,7 +615,7 @@ async function checkImportedSelection(
 ) {
   const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills);
   const publicOnly = access === "public";
-  const tools = ["inventory_read", "inventory_update"];
+  const tools = ["inventory_read", "inventory.read", "2_update", "x".repeat(128)];
   const selection = {
     enabled: true,
     driverPolicy: {
@@ -613,7 +624,7 @@ async function checkImportedSelection(
         [inventory.name]: {
           sourceId: publicOnly ? null : pluginSourceId,
           toolNames: tools,
-          ...(!publicOnly && { tools: { inventory_update: { approval: "all_actions" } } }),
+          ...(!publicOnly && { tools: { "inventory.read": { approval: "all_actions" } } }),
         },
         ...(access === "both" && {
           docs: {
@@ -703,6 +714,7 @@ async function checkImportedSelection(
     }),
     files,
     env: {
+      OPENCLAW_NATIVE_WORKER_PROFILE: "dedicated-native",
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
       OPENCLAW_PLUGIN_RUNTIME_MANIFEST: mountedPath,
     },
@@ -713,11 +725,18 @@ async function checkImportedSelection(
     servers: {
       oce_mcp_inventory: {
         inventory_read: "allow",
-        inventory_update: publicOnly ? "allow" : "ask",
+        "inventory.read": publicOnly ? "allow" : "ask",
+        "2_update": "allow",
+        ["x".repeat(128)]: "allow",
       },
       ...(access === "both" && { oce_mcp_docs: { search: "ask" } }),
     },
   });
+  const grants = asRecord(asRecord(config.tools)?.gatewayPolicy)?.allow;
+  assert.ok(Array.isArray(grants));
+  for (const alias of ["inventory_read", "inventory_read_2", "tool_2_update", "x".repeat(46)]) {
+    assert.ok(grants.includes("oce_mcp_inventory_" + alias), alias);
+  }
   if (publicOnly) {
     assert.partialDeepStrictEqual(config, {
       plugins: {
