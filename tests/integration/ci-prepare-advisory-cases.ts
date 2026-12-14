@@ -228,12 +228,25 @@ export function registerAdvisoryCases(repo: string) {
     // A legacy file has no scenario yet. A PR extends its existing fixture.
     await mkdir(join(source, "tests/integration"), { recursive: true });
     const first = 'import {test as check} from "node:test";\ncheck("existing", () => {});\n';
+    const useHelper = 'import { register } from "./history.ts";\nregister();\n';
+    await writeFile(
+      join(source, "tests/integration/history.ts"),
+      `import { test } from "node:test";
+       export function register() {
+         const title = "retain history";
+         test(title, async (t) => {
+           await t.test("show the previous message", () => {});
+         });
+       }`,
+    );
     await writeFile(join(source, original), first);
     await register([{ path: original }]);
     git(source, "add", ".");
     git(source, "commit", "-m", "base");
     check();
-    await writeFile(join(source, original), first + 'check("retain history", () => {});\n');
+    // Importing an unchanged helper adds its cases to the caller. A local
+    // constant names the same case as a literal in the manifest.
+    await writeFile(join(source, original), first + useHelper);
     check(/missing scenario ownership/);
     const caller = (scenario: string) => ({
       path: original,
@@ -284,6 +297,27 @@ export function registerAdvisoryCases(repo: string) {
       ],
       separate,
     );
+    check();
+
+    // Dropping a supporting result from the manifest must fail while the
+    // caller still runs it. Removing that caller retires both registrations.
+    await writeFile(join(source, original), first + useHelper);
+    await register([
+      {
+        path: original,
+        ownership: {
+          ...shared.ownership,
+          supportingChecks: { "show the previous message": "agent/chat" },
+        },
+      },
+      followup,
+    ]);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "register the history checks");
+    await register([shared, followup]);
+    check(/missing owner for show the previous message/);
+    await writeFile(join(source, original), first);
+    await register([{ path: original }, followup]);
     check();
 
     // A valid path alone cannot earn credit without an observable result.

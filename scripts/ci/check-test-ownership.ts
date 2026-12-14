@@ -8,7 +8,7 @@ import { planAdvisory } from "./qa-advisory.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import catalog from "./qa-scenarios.json" with { type: "json" };
 import { isRecord, record } from "./records.ts";
-import { declarations, importers } from "./test-declarations.ts";
+import { isTestSource, reachable, testModule } from "./test-declarations.ts";
 import { loadTestSuites } from "./test-suites.ts";
 
 const manifest = "scripts/ci/test-suites.json";
@@ -43,7 +43,7 @@ type Entry = {
     cases?: Record<string, unknown>;
     outcomeChecks?: Record<string, unknown>;
     supportingChecks?: Record<string, unknown>;
-    conditionalChecks?: Record<string, { scenario: string }>;
+    conditionalChecks?: Record<string, { scenario: string; stages?: string[]; requires: string[] }>;
     selectors?: Record<string, Record<string, unknown>>;
     sharesCasesAndChecksWith?: string;
     isolationReason?: string;
@@ -142,7 +142,7 @@ function checkSelectors(selectors: Record<string, Record<string, unknown>>, file
   }
 }
 
-function ownedCases({ file, lane }: Registration, files: Index) {
+function ownedCases({ file, lane }: Registration, files: Index, validate = true) {
   let owner = file.ownership;
   if (owner?.sharesCasesAndChecksWith !== undefined) {
     const shared = files.get(owner.sharesCasesAndChecksWith);
@@ -152,18 +152,29 @@ function ownedCases({ file, lane }: Registration, files: Index) {
     );
     owner = shared.file.ownership;
   }
-  const names = new Set<string>();
+  const names = new Map<string, boolean>();
+  function add(name: string, required = true) {
+    assert.ok(name && !names.has(name), `Duplicate case in ${file.path}: ${name}`);
+    names.set(name, required);
+  }
   for (const group of [owner?.cases, owner?.outcomeChecks, owner?.supportingChecks]) {
     for (const [name, value] of Object.entries(group ?? {})) {
-      assert.ok(name && !names.has(name), `Duplicate case in ${file.path}: ${name}`);
-      names.add(name);
-      checkOwner(value, owner?.targetWorkflow, `${file.path} / ${name}`);
+      add(name);
+      if (validate) {
+        checkOwner(value, owner?.targetWorkflow, `${file.path} / ${name}`);
+      }
     }
   }
   for (const [name, check] of Object.entries(file.ownership?.conditionalChecks ?? {})) {
-    assert.ok(!names.has(name), `Duplicate conditional check in ${file.path}: ${name}`);
-    names.add(name);
-    checkOwner(check.scenario, undefined, name);
+    for (const stage of check.stages ?? [""]) {
+      add(
+        name.replace("${stage}", stage),
+        !check.requires.includes("OCC_TEST_VAULT_CONFIGURATION_FILE"),
+      );
+    }
+    if (validate) {
+      checkOwner(check.scenario, undefined, name);
+    }
   }
   return names;
 }
@@ -191,49 +202,78 @@ function previousFiles(base: string, changed: Set<string>, current: Record<strin
 
 // Legacy cases move in their own PRs. Compare the tested tree with its base so
 // a new title in an existing file cannot silently inherit a missing registration.
-type Change = { added: (string | null)[]; removed: (string | null)[]; setup: boolean };
+type Change = { added: (string | null)[]; removed: Set<string | null>; setup: boolean };
 
-function changes(base: string, changed: Set<string>, files: Index) {
+function changes(base: string, changed: Set<string>, files: Index, previous: Index) {
   const changes = new Map<string, Change>();
-  const helpers = new Set<string>();
+  const sources = [...changed].filter(isTestSource);
+  if (!sources.length) {
+    return changes;
+  }
   const prior = new Set(git("ls-tree", "-r", "--name-only", "-z", base, "--", "tests").split("\0"));
-  for (const path of changed) {
-    if (!path.startsWith("tests/") || !/\.(?:mjs|ts)$/.test(path) || !existsSync(path)) {
+  const cache = new Map<string, ReturnType<typeof testModule>>();
+  function read(path: string, before = false) {
+    const fromGit = before && changed.has(path);
+    const key = fromGit ? `${base}:${path}` : path;
+    let item = cache.get(key);
+    if (!item) {
+      if (fromGit) {
+        item = testModule(path, prior.has(path) ? git("show", key) : "");
+      } else {
+        item = testModule(path, existsSync(path) ? readFileSync(path, "utf8") : "");
+      }
+      cache.set(key, item);
+    }
+    return item;
+  }
+  const reached = new Set<string>();
+  for (const path of files.keys()) {
+    const after = reachable(path, read);
+    for (const key of after.keys()) {
+      reached.add(key);
+    }
+    const before = previous.has(path)
+      ? reachable(path, (key) => read(key, true))
+      : new Map<string, ReturnType<typeof testModule>>();
+    if (previous.has(path) && !sources.some((key) => after.has(key) || before.has(key))) {
       continue;
     }
-    const current = declarations(path, readFileSync(path, "utf8"));
-    const old = declarations(path, prior.has(path) ? git("show", `${base}:${path}`) : "");
-    const added = current.names.filter((name) => {
-      const index = old.names.indexOf(name);
-      if (index === -1) {
-        return true;
-      }
-      old.names.splice(index, 1);
-      return false;
-    });
-    const setup = current.installationCalls > old.installationCalls;
-    if (added.length || old.names.length || setup) {
-      changes.set(path, { added, removed: old.names, setup });
-      if (!files.has(path)) {
-        helpers.add(path);
+    const current = [...after.values()].map((item) => item.read());
+    const old = [...before.values()].map((item) => item.read());
+    const names = old.flatMap((item) => item.names);
+    const removed = new Set(old.flatMap((item) => [...item.names, ...item.checks]));
+    for (const item of current) {
+      for (const name of [...item.names, ...item.checks]) {
+        removed.delete(name);
       }
     }
+    const added = current
+      .flatMap((item) => item.names)
+      .filter((name) => {
+        const index = names.indexOf(name);
+        if (index === -1) {
+          return true;
+        }
+        names.splice(index, 1);
+        return false;
+      });
+    const setup = [...after].some(
+      ([key, item]) =>
+        item.read().installationCalls > (before.get(key)?.read().installationCalls ?? 0),
+    );
+    changes.set(path, { added, removed, setup });
   }
-  const callers = importers([...files.keys()], helpers);
-  for (const helper of helpers) {
-    const entries = callers.get(helper);
-    const source = changes.get(helper)!;
+  for (const helper of sources) {
+    if (reached.has(helper) || !existsSync(helper)) {
+      continue;
+    }
+    const current = read(helper).read();
+    const old = read(helper, true).read();
     assert.ok(
-      entries?.size || (!source.added.length && !source.setup),
+      current.names.every((name) => old.names.includes(name)) &&
+        current.installationCalls <= old.installationCalls,
       `No registered test imports ${helper}`,
     );
-    for (const entry of entries ?? []) {
-      const change = changes.get(entry) ?? { added: [], removed: [], setup: false };
-      change.added.push(...source.added);
-      change.removed.push(...source.removed);
-      change.setup ||= source.setup;
-      changes.set(entry, change);
-    }
   }
   return changes;
 }
@@ -257,7 +297,7 @@ function checkRegistrations(base: string) {
   const files = index(lanes);
   const previous = previousFiles(base, changed, lanes);
   const knownLanes = new Set([...previous.values()].map(({ lane }) => lane));
-  const edits = changes(base, changed, files);
+  const edits = changes(base, changed, files, previous);
 
   for (const [path, registration] of files) {
     const { file, lane, selfProvisioned } = registration;
@@ -268,10 +308,16 @@ function checkRegistrations(base: string) {
     );
     const change = edits.get(path);
     const names = new Set([...(change?.added ?? []), ...extra]);
-    // Changing metadata alone must not drop a previously registered title.
-    for (const title of Object.keys(old?.file.ownership?.cases ?? {})) {
-      if (!change?.removed.includes(title)) {
+    // Compare effective cases, including inherited and conditional evidence.
+    // A retired owner can disappear from today's catalog.
+    const cases = ownedCases(registration, files);
+    for (const [title, required] of old ? ownedCases(old, previous, false) : []) {
+      if (!change?.removed.has(title)) {
         names.add(title);
+        assert.ok(
+          !required || cases.get(title) !== false,
+          `${path}: required check became optional: ${title}`,
+        );
       }
     }
     const moved = old?.lane !== lane;
@@ -287,7 +333,13 @@ function checkRegistrations(base: string) {
         `${path}: reuse an existing fixture or explain isolation in ownership.isolationReason`,
       );
     }
-    if (!owner && !old?.file.ownership && !moved && !names.size) {
+    if (
+      !owner &&
+      !old?.file.ownership?.scenario &&
+      !old?.file.ownership?.selectors &&
+      !moved &&
+      !names.size
+    ) {
       continue;
     }
     assert.ok(owner, `${path}: missing scenario ownership in ${lane}`);
@@ -304,7 +356,6 @@ function checkRegistrations(base: string) {
       );
       continue;
     }
-    const cases = ownedCases(registration, files);
     if (owner.scenario !== undefined) {
       assert.ok(
         typeof owner.scenario === "string" && !cases.size,

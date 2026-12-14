@@ -1,12 +1,48 @@
-import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import ts from "typescript-compiler-api";
+
+// Resolve a literal const in its lexical scope. Parameters and other local
+// bindings hide outer constants, even if their values cannot be resolved.
+function literal(value: ts.Expression | undefined) {
+  if (value && ts.isStringLiteralLike(value)) {
+    return value.text;
+  }
+  if (!value || !ts.isIdentifier(value)) {
+    return;
+  }
+  for (let scope = value.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some((p) => p.name.getText() === value.text)) {
+      return;
+    }
+    if (ts.isForOfStatement(scope) && ts.isVariableDeclarationList(scope.initializer)) {
+      return;
+    }
+    if (!ts.isSourceFile(scope) && !ts.isBlock(scope)) {
+      continue;
+    }
+    for (const statement of scope.statements) {
+      if (!ts.isVariableStatement(statement)) {
+        continue;
+      }
+      const list = statement.declarationList;
+      const local = list.declarations.find((item) => item.name.getText() === value.text);
+      if (local) {
+        const init = local.initializer;
+        const text = init && ts.isAsExpression(init) ? init.expression : init;
+        return list.flags & ts.NodeFlags.Const && text && ts.isStringLiteralLike(text)
+          ? text.text
+          : undefined;
+      }
+    }
+  }
+}
 
 // Resolve table-driven titles such as the Podman failure cases. Never run
 // the generator. Other computed titles need an owner for the entire family.
 function titles(title: ts.Expression | undefined, loop?: ts.ForOfStatement) {
-  if (title && ts.isStringLiteralLike(title)) {
-    return [title.text];
+  const name = literal(title);
+  if (name !== undefined) {
+    return [name];
   }
   if (
     !loop ||
@@ -49,11 +85,14 @@ function titles(title: ts.Expression | undefined, loop?: ts.ForOfStatement) {
 
 // Read registrations without loading any test code, fixtures or credentials.
 // A subtest inside a registered case inherits that case's caller and fixture.
-export function declarations(path: string, source: string) {
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+function declarations(path: string, source: string) {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const tests = new Set(["test", "it"]);
   const namespaces = new Set<string>();
   const names: (string | null)[] = [];
+  const checks: string[] = [];
+  const staged = new Map<string, { index: number; prefix: string; suffix: string }[]>();
+  const calls: ts.CallExpression[] = [];
   const setup = new Set(["createQaInstallation", "prepareQaPluginCatalogs"]);
   let installationCalls = 0;
   for (const statement of file.statements) {
@@ -89,6 +128,34 @@ export function declarations(path: string, source: string) {
       }
     }
   }
+  // Child checks inherit their parent. Track them separately so removing
+  // metadata alone cannot retire a required Advisory result.
+  function check(title: ts.Expression) {
+    const name = literal(title);
+    if (name !== undefined) {
+      checks.push(name);
+      return;
+    }
+    if (!ts.isTemplateExpression(title) || title.templateSpans.length !== 1) {
+      return;
+    }
+    // The first-Agent proof calls a local function with each revision stage.
+    const span = title.templateSpans[0]!;
+    for (let parent = title.parent; parent; parent = parent.parent) {
+      if (!ts.isFunctionDeclaration(parent) || !parent.name) {
+        continue;
+      }
+      const index = parent.parameters.findIndex(
+        (p) => p.name.getText() === span.expression.getText(),
+      );
+      if (index >= 0) {
+        const group = staged.get(parent.name.text) ?? [];
+        group.push({ index, prefix: title.head.text, suffix: span.literal.text });
+        staged.set(parent.name.text, group);
+        return;
+      }
+    }
+  }
   function visit(node: ts.Node, loop?: ts.ForOfStatement) {
     if (ts.isCallExpression(node)) {
       let callee = node.expression;
@@ -110,47 +177,55 @@ export function declarations(path: string, source: string) {
           ["test", "it"].includes(callee.name.text))
       ) {
         names.push(...titles(node.arguments[0], loop));
+      } else if (
+        node.arguments.length >= 2 &&
+        ((ts.isPropertyAccessExpression(callee) && callee.name.text === "test") ||
+          (ts.isIdentifier(callee) && callee.text === "outcome"))
+      ) {
+        check(node.arguments[0]!);
+      } else if (ts.isIdentifier(callee)) {
+        calls.push(node);
       }
     }
     const parent = ts.isForOfStatement(node) ? node : loop;
     ts.forEachChild(node, (child) => visit(child, parent));
   }
   visit(file);
-  return { names, installationCalls };
+  for (const call of calls) {
+    for (const { index, prefix, suffix } of staged.get(call.expression.getText()) ?? []) {
+      const stage = literal(call.arguments[index]);
+      if (stage !== undefined) {
+        checks.push(prefix + stage + suffix);
+      }
+    }
+  }
+  return { names, checks, installationCalls };
 }
 
-// A test entry can delegate registration to a module shared by several files.
-// Follow static local imports only when a changed helper declares cases.
-export function importers(entries: string[], helpers: Set<string>) {
-  const parents = new Map<string, Set<string>>();
-  if (!helpers.size) {
-    return parents;
-  }
-  const dependencies = new Map<string, string[]>();
-  function visit(path: string, entry: string) {
-    const users = parents.get(path) ?? new Set();
-    if (users.has(entry)) {
-      return;
-    }
-    users.add(entry);
-    parents.set(path, users);
-    let imports = dependencies.get(path);
-    if (!imports) {
-      imports = ts
-        .preProcessFile(readFileSync(path, "utf8"))
-        .importedFiles.map(({ fileName }) => join(dirname(path), fileName))
-        .filter(
-          (target) =>
-            target.startsWith("tests/") && /\.(?:ts|mjs)$/.test(target) && existsSync(target),
-        );
-      dependencies.set(path, imports);
-    }
-    for (const target of imports) {
-      visit(target, entry);
+export function isTestSource(path: string) {
+  return path.startsWith("tests/") && /\.(?:ts|mjs)$/.test(path);
+}
+
+// Cache import edges for every entry but parse declarations only for affected
+// entries. A new import can register tests from an unchanged helper.
+export function testModule(path: string, source: string) {
+  const imports = ts
+    .preProcessFile(source)
+    .importedFiles.map(({ fileName }) => join(dirname(path), fileName))
+    .filter(isTestSource);
+  let result: ReturnType<typeof declarations> | undefined;
+  return { imports, read: () => (result ??= declarations(path, source)) };
+}
+
+export function reachable(entry: string, read: (path: string) => ReturnType<typeof testModule>) {
+  const modules = new Map<string, ReturnType<typeof testModule>>();
+  function visit(path: string) {
+    if (!modules.has(path)) {
+      const item = read(path);
+      modules.set(path, item);
+      item.imports.forEach(visit);
     }
   }
-  for (const entry of entries) {
-    visit(entry, entry);
-  }
-  return parents;
+  visit(entry);
+  return modules;
 }
