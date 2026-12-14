@@ -2303,9 +2303,119 @@ require_settled_initializers() {
     "$evidence_dir/current-initialization-pods.json" >/dev/null || die "an initialization Pod is still active; wait for it to terminate before $purpose."
 }
 
+set_read_deadline() {
+  local sampled epoch
+  # Translate the existing Bash deadline once. Retry if the second changes
+  # while reading the wall clock, so starting a supervisor never adds time.
+  read_deadline=0
+  while ((SECONDS < deadline)); do
+    sampled=$SECONDS
+    epoch=$(date +%s)
+    if ((SECONDS == sampled)); then
+      read_deadline=$((epoch + deadline - sampled))
+      break
+    fi
+  done
+}
+
+# Keep stdout on fd 3 so a deadline can be reported separately from every native
+# exit code (including 124) and from the exact reply bytes.
+deadline_read() {
+  local on_timeout=$1 result
+  shift
+  result=$(
+    python3 -I -S - "$read_deadline" "$@" <<'PYTHON'
+import os, signal, subprocess, sys, time
+
+deadline = int(sys.argv[1])
+interrupted = 0
+
+
+def interrupt(signum, frame):
+    global interrupted
+    interrupted = signum
+
+
+# Only the wait loop can signal or reap the child. Keep its process group ID
+# reserved even if the caller ignored SIGCHLD or an interrupt arrives at spawn.
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, interrupt)
+
+if interrupted:
+    sys.exit(128 + interrupted)
+if time.time() >= deadline:
+    print("timeout")
+    sys.exit(0)
+try:
+    # Descendants must inherit the evidence and journal locks, even if this
+    # supervisor dies. Only the supervisor can publish the completed reply.
+    os.set_inheritable(3, False)
+    child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             close_fds=False, start_new_session=True)
+except OSError as error:
+    print(error, file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+
+while not interrupted:
+    remaining = deadline - time.time()
+    if remaining <= 0:
+        break
+    try:
+        output, _ = child.communicate(timeout=min(remaining, 0.2))
+    except subprocess.TimeoutExpired:
+        continue
+    if interrupted:
+        sys.exit(128 + interrupted)
+    code = child.returncode
+    if code:
+        sys.exit(code if code > 0 else 128 - code)
+    if time.time() < deadline:
+        with os.fdopen(3, "wb") as reply:
+            reply.write(output)
+        if interrupted:
+            sys.exit(128 + interrupted)
+        print("ok")
+    else:
+        print("timeout")
+    sys.exit(0)
+
+# The session leader is still waitable, so this cannot target a reused PID.
+try:
+    os.killpg(child.pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+child.stdout.close()
+try:
+    child.wait(timeout=1)
+except subprocess.TimeoutExpired:
+    pass
+if interrupted:
+    sys.exit(128 + interrupted)
+print("timeout")
+PYTHON
+  ) || return
+  case "$result" in
+    ok) ;;
+    timeout) "$on_timeout" ;;
+    *) die "Could not confirm the read outcome." ;;
+  esac
+} 3>&1
+
+helm_status_timeout() {
+  die "Timed out reading Helm status $phase" 124
+}
+
 require_unchanged_helm_status() {
   local phase="${2:-before submission; API and worker remain stopped; this attempt made no candidate writes; investigate before continuing.}"
-  helm status "$release" "${helm_args[@]}" --output json >"$1" ||
+  local -a status_command=(helm status "$release" "${helm_args[@]}" --output json)
+  if (($# > 1)); then
+    # Stop guards share the current quiescence budget with the previews.
+    local read_deadline
+    set_read_deadline
+    status_command=(deadline_read helm_status_timeout "${status_command[@]}")
+  fi
+  "${status_command[@]}" >"$1" ||
     die "Could not read Helm status $phase" "$?"
   # Helm 4 includes live resources that change during quiescence. Compare
   # every other release field before stopping workloads or submitting changes.
@@ -2313,6 +2423,9 @@ require_unchanged_helm_status() {
     (del(.info.resources)) == ($observed[0] | del(.info.resources))
   ' "$1" >/dev/null ||
     die "the Helm release changed $phase"
+  if (($# > 1)) && ((SECONDS >= deadline)); then
+    helm_status_timeout
+  fi
 }
 
 migration_secret_identities() {
@@ -3922,89 +4035,11 @@ fi
 
 # deployment-status reads both the deployment and the Agent. Limit the whole
 # command to the remaining fleet wait, preserving any shorter OCC request limit.
-# Keep stdout on fd 3 so a deadline can be reported separately from every native
-# exit code (including 124) and from the exact reply bytes.
 fleet_read() {
-  local on_timeout=$1 result
+  local on_timeout=$1
   shift
-  result=$(
-    python3 -I -S - "$read_deadline" "${occ_json[@]}" "$@" <<'PYTHON'
-import os, signal, subprocess, sys, time
-
-deadline = int(sys.argv[1])
-interrupted = 0
-
-
-def interrupt(signum, frame):
-    global interrupted
-    interrupted = signum
-
-
-# Only the wait loop can signal or reap the child. Keep its process group ID
-# reserved even if the caller ignored SIGCHLD or an interrupt arrives at spawn.
-signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-    signal.signal(sig, interrupt)
-
-if interrupted:
-    sys.exit(128 + interrupted)
-if time.time() >= deadline:
-    print("timeout")
-    sys.exit(0)
-try:
-    # Descendants must inherit the evidence and journal locks, even if this
-    # supervisor dies. Only the supervisor can publish the completed reply.
-    os.set_inheritable(3, False)
-    child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             close_fds=False, start_new_session=True)
-except OSError as error:
-    print(error, file=sys.stderr)
-    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
-
-while not interrupted:
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        break
-    try:
-        output, _ = child.communicate(timeout=min(remaining, 0.2))
-    except subprocess.TimeoutExpired:
-        continue
-    if interrupted:
-        sys.exit(128 + interrupted)
-    code = child.returncode
-    if code:
-        sys.exit(code if code > 0 else 128 - code)
-    if time.time() < deadline:
-        with os.fdopen(3, "wb") as reply:
-            reply.write(output)
-        if interrupted:
-            sys.exit(128 + interrupted)
-        print("ok")
-    else:
-        print("timeout")
-    sys.exit(0)
-
-# The session leader is still waitable, so this cannot target a reused PID.
-try:
-    os.killpg(child.pid, signal.SIGKILL)
-except ProcessLookupError:
-    pass
-child.stdout.close()
-try:
-    child.wait(timeout=1)
-except subprocess.TimeoutExpired:
-    pass
-if interrupted:
-    sys.exit(128 + interrupted)
-print("timeout")
-PYTHON
-  ) || return
-  case "$result" in
-    ok) ;;
-    timeout) "$on_timeout" ;;
-    *) die "Could not confirm the OCC read outcome." ;;
-  esac
-} 3>&1
+  deadline_read "$on_timeout" "${occ_json[@]}" "$@"
+}
 
 # A failing CLI can still print a complete status. Publish the snapshot only
 # after the command succeeds and its output contains one known deployment state.
@@ -4090,17 +4125,7 @@ active_timeout() {
 
 pending=$target_count
 if ((target_count > 0)); then
-  # Translate the existing Bash deadline once. Retry if the second changes
-  # while reading the wall clock, so starting a supervisor never adds time.
-  read_deadline=0
-  while ((SECONDS < deadline)); do
-    sampled=$SECONDS
-    epoch=$(date +%s)
-    if ((SECONDS == sampled)); then
-      read_deadline=$((epoch + deadline - sampled))
-      break
-    fi
-  done
+  set_read_deadline
   progress "Waiting for Agent revisions and Pods to become ready."
 fi
 # A timeout can stop a sweep before it reaches all previously polled Agents.

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-14
-last_updated_session: authoring-run/b21390da-8b9f-4c81-bdb7-781af6b2e582
+last_updated_session: authoring-run/8816dced-df82-415a-9a18-942e03feb546
 ---
 
 # Production image upgrade flow
@@ -257,14 +257,14 @@ Stopped Workers require private `worker-stop-confirmed.json` (attempt,
 UID, generation) before Agent Stop. Preserve PATCH inputs. Skip Worker PATCH and inventory.
 
 For [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing),
-check Worker patch access, preview running writers’ PATCHes and recheck Helm
-before Agent Stop. Verify recorded Stops on resume. Recheck receipt, Deployment
-UIDs, generations and replicas.
+before Agent Stop verify Worker patch access, preview running writers’ PATCHes
+and recheck Helm. Resume verifies Stops. Recheck receipt, Deployment UIDs,
+generations and replicas.
 
-Running Workers require named patch checks (denials block, inconclusive warns)
-and fresh inventory (changes require recorded Stops). Preview Worker shutdown
-before stopping both writers. Require zero preview replicas. Recheck Helm after
-previews. Release drift blocks further stops.
+Running Workers need named patch checks (denials block, inconclusive warns)
+and fresh inventory (changes require recorded Stops). Writer shutdown requires
+a zero-replica Worker preview then Helm recheck.
+Both checks honor quiescence deadlines. Drift or timeout blocks further stops.
 
 PATCHes test UID, fresh resource version, and replicas; `observe_stopped_writer`
 confirms zero original API replicas before Worker shutdown (conflicts may leave
@@ -398,6 +398,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-14 18:04: Bound Helm checks. (authoring-run/8816dced-df82-415a-9a18-942e03feb546 - 161c6687ce726c6fe73bbc6ccb4093959b3bcb7c)
 - 2026-12-14 15:36: Check Helm before shutdown. (authoring-run/b21390da-8b9f-4c81-bdb7-781af6b2e582 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
