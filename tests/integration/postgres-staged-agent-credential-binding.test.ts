@@ -6735,14 +6735,17 @@ test(
         async () => {
           const host = "inference.models.svc.cluster.local";
           const nextHost = "replacement.models.svc.cluster.local";
-          const destinations = [host, nextHost].map((name) => post(name, 443, "/v1/**"));
+          const destinations = [
+            post(host, 443, "/responses"),
+            post(nextHost, 443, "/team/ai/chat/completions"),
+          ];
           const template = await createTemplate("Inference", undefined, destinations);
           const source = await createStaticSource("Inference key", {
             connectionTemplateId: template.id,
           });
           const settings = {
             displayName: "Internal inference",
-            baseUrl: `https://${host}/v1`,
+            baseUrl: `https://${host}`,
             protocol: "openai-responses",
             connectionTemplateId: template.id,
             models: [
@@ -6858,7 +6861,7 @@ test(
           assert.deepEqual(original.credentialDeployment?.bindings, [
             modelBinding(source.id, "codex"),
           ]);
-          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/v1/responses");
+          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/responses");
           assert.deepEqual(original.credentialDeployment?.networkAccessPolicy.allowed, [route]);
           assert.deepEqual(original.credentialDeployment?.injectionPolicies, [
             {
@@ -6870,7 +6873,7 @@ test(
           // A later deployment gets the new route. Recovery of the old one keeps the original.
           const replacement = {
             ...settings,
-            baseUrl: `https://${nextHost}/v1`,
+            baseUrl: `https://${nextHost}/team/ai`,
             protocol: "openai-completions",
           };
           await request(
@@ -6910,7 +6913,7 @@ test(
           );
           const revision = await deploy(second.id);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [
-            modelRequest(ANY_EXECUTABLE, nextHost, 443, "/v1/chat/completions"),
+            modelRequest(ANY_EXECUTABLE, nextHost, 443, "/team/ai/chat/completions"),
           ]);
           assert.partialDeepStrictEqual(revision.configuration, {
             models: {

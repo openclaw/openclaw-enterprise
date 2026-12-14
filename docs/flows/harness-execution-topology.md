@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
 updated: 2026-12-14
-last_updated_session: authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5
+last_updated_session: authoring-run/36fdcc48-f923-46f9-be4e-8aae8ac09aaa
 ---
 
 # Harness Execution Topology Flow
@@ -69,8 +69,10 @@ Gateway tools can read the key. Custom images declare native-worker support.
 For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md),
 `prepareHarnessDeployment` checks the Source’s Template ID.
 `apps/controller/src/drivers/compute/model-provider.ts:resolveKubernetesModelProvider`
-projects catalog rows and route. OCC checks the current Template and snapshots
-the provider ID, settings and credential policies.
+projects the models and route.
+`packages/contracts/src/model-providers.ts:inferenceKeyDestination` appends
+the operation to the base URL. OCC checks Template approval for that request
+and records the provider ID, settings and credential policies on the revision.
 
 For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the revision’s WebSocket address, token and peer certificate references together. The Gateway uses the listener for that revision even when a custom Configuration omits the URL or names another server.
 
@@ -161,12 +163,11 @@ Renewal and cleanup preserve exact ownership.
 
 `internal/occdev/kubernetes.go:writeInstallation` permits Node and pinned Codex model egress. Native workers connect outbound without an app-server endpoint. Compute binds `dedicated-native` with `inference: "worker"`; a missing or disconnected Harness fails without Gateway inference. Exact callbacks and session admission scope transport to the Agent.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:nativeRuntimeConfiguration`
-projects `models.providers.openai` and an environment SecretRef. It retains
-normalized model HTTPS endpoints (port 443, paths ending in `/v1`), using the first
-as provider default. Invalid URLs fail admission. The managed Source path
-requires an approved model preset and the corresponding admitted credential
-projection. Compute prepares the Sandbox and the Worker checks Source access
-before asking Credential Proxy to configure delivery. See the
+projects `models.providers.openai` and an environment SecretRef. It preserves
+HTTPS base paths on port 443 and defaults to the first model’s URL.
+Invalid URLs fail admission. Managed Sources require the preset or Template
+to approve the request. Compute prepares the Sandbox and the Worker
+rechecks Source access before Credential Proxy sets up delivery. See the
 [credential Source lifecycle](credential-source-lifecycle.md#3-prepare-credential-delivery).
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:NATIVE_WORKER_ENTRYPOINT`
 writes capacity/isolation settings and Driver-provided `OPENCLAW_WORKSPACE_DIR`;
@@ -350,6 +351,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-14 20:17: Trace custom inference paths. (authoring-run/36fdcc48-f923-46f9-be4e-8aae8ac09aaa - 101c642546648c1fce37bef4f829a3f18b5af7cb)
 - 2026-12-14 19:00: Trace admission of a saved Model Provider. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 
 - 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)

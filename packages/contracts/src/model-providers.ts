@@ -51,13 +51,13 @@ export interface ModelProviderView extends ModelProvider {
 export function normalizeInferenceBaseUrl(value: string): string {
   // Reject URL parser rewrites before interpreting a credential destination.
   if (
-    !/^https:\/\/[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*\/v1\/?$/.test(value) ||
+    !/^https:\/\/[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(value) ||
     value.split("/").some((segment) => segment === "." || segment === "..") ||
     !URL.canParse(value)
   ) {
     throw new ConnectionTemplateValidationError(
       "baseUrl",
-      "Choose an exact HTTPS inference base URL ending in /v1.",
+      "Choose an HTTPS inference base URL without credentials, a query, or a fragment.",
     );
   }
   const url = new URL(value);
@@ -83,7 +83,9 @@ export function inferenceKeyDestination(baseUrl: string, protocol: InferenceProt
     method: "POST" as const,
     host: url.hostname,
     port: Number(url.port || 443),
-    path: url.pathname + (protocol === "openai-responses" ? "/responses" : "/chat/completions"),
+    path:
+      url.pathname.replace(/\/$/u, "") +
+      (protocol === "openai-responses" ? "/responses" : "/chat/completions"),
   };
 }
 

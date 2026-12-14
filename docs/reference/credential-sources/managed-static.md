@@ -29,9 +29,10 @@ enforces HTTPS.
 
 ### Custom OpenAI-compatible endpoints
 
-On OpenShell, a static Source enrolled with an approved Static Template can authenticate a Dedicated Codex or Dedicated OpenClaw Agent against a custom HTTPS
-OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
-Installation-wide or belong to the Agent's Namespace.
+On OpenShell, a static Source with an approved Static Template can authenticate
+a Dedicated Codex or Dedicated OpenClaw Agent at a custom OpenAI-compatible
+HTTPS endpoint. The Template must be Installation-wide or belong to the
+Agent's Namespace.
 
 OCE’s OpenShell integration currently checks for a DNS hostname. A Template can list
 a private IPv4 address, but OCE rejects the IP literal during credential policy

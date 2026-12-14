@@ -396,7 +396,7 @@ export function renderModelProviders(context: Context) {
     function syncTemplates() {
       const matching: ConnectionTemplate[] = [];
       baseUrl.setCustomValidity("");
-      preview.textContent = "Enter the HTTPS endpoint ending in /v1.";
+      preview.textContent = "Enter the HTTPS base URL without the API operation.";
       if (baseUrl.value) {
         try {
           const current = route();
@@ -412,7 +412,9 @@ export function renderModelProviders(context: Context) {
             ...templates.filter((t) => modelProviderRequestApproved(current, t.current)),
           );
         } catch {
-          baseUrl.setCustomValidity("Enter an exact HTTPS base URL ending in /v1.");
+          baseUrl.setCustomValidity(
+            "Enter an HTTPS base URL without credentials, a query, or a fragment.",
+          );
         }
       }
       template.replaceChildren(

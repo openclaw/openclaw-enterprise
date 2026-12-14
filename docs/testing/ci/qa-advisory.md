@@ -92,7 +92,7 @@ Use the [scratch fixture](../openshell.md#openshell). TokenService deletes the
 
 Set `OCC_TEST_QA_INSTALLATION=kubernetes`, `OCC_TEST_QA_PRESET=all` and
 `OCC_TEST_QA_SCENARIOS=harness-overrides`. Supply distinct authorized HTTPS base
-URLs (DNS, port 443, ending in `/v1`) in `OCC_TEST_QA_HARNESS_ENDPOINT_A` and
+URLs (DNS, port 443) in `OCC_TEST_QA_HARNESS_ENDPOINT_A` and
 `_B`, protected key paths in `OCC_TEST_QA_HARNESS_KEY_FILE_A` and `_B`, and a
 shared model in `OCC_TEST_QA_HARNESS_MODEL`.
 

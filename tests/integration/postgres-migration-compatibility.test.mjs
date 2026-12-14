@@ -1938,6 +1938,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preModelProviders"],
+      [145, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3914,6 +3915,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preModelProviders"],
+      [145, "preModelProviderBasePaths"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6839,6 +6841,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preModelProviders"],
+      [145, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7029,6 +7032,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preModelProviders"],
+      [145, "preModelProviderBasePaths"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7778,6 +7782,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preModelProviders"],
+      [145, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7987,6 +7992,9 @@ test(
             WHERE cmd.classid = 'pg_proc'::regclass
               AND cmd.objid = 'occ.guard_control_plane_audit_append()'::regprocedure
           ) THEN RETURN; END IF;`;
+        } else if (history === "preModelProviderBasePaths") {
+          // Abort after the URL check changes. A retry must see the original constraint and receipts.
+          rollbackEvent = "ddl_command_end";
         } else if (history === "preModelProviders") {
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
