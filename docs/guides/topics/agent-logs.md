@@ -17,15 +17,13 @@ SSH Compute, and Drivers that own their runtime logging (`runtimeLogging:
    lists each container's state and recent warning Events. Last termination
    shows the current exit for a terminated container, otherwise its prior exit.
    A failed refresh keeps the cards and says when they were last observed.
-3. In **Source**, choose **Gateway**, **Agent (Harness)** for dedicated execution,
-   or **Sandbox (policy decisions)** (see [Sandbox source](#sandbox-source)).
-   If **Gateway** or **Agent (Harness)** lists multiple streams, choose
-   **Pod / container**.
-   A successful init container does not establish that the main process succeeded.
-   While no Harness Pod is ready, the Gateway logs failed connections to it
-   (`ECONNREFUSED`); the console then points you to the **Agent (Harness)**
-   source for the cause (such as a failed model probe), or to Deployment
-   activity when the Harness Pod does not exist yet.
+3. Choose **Gateway**, **Agent (Harness)** or [**Sandbox (policy decisions)**](#sandbox-source)
+   under **Source**. Managed OpenShell omits **Agent (Harness)**.
+   For multiple streams, select **Pod / container**. A successful init container
+   doesn't prove the main process started.
+   If the Gateway logs `ECONNREFUSED` for a Kubernetes-owned Harness,
+   check **Agent (Harness)** for startup failures. If its Pod is missing, open
+   **Deployment activity**.
 4. Select **Follow** to poll for new lines every 2 seconds. Following pauses while
    the browser tab is hidden or you scroll up, and stops after a permission denial.
 5. For a restarted **Gateway** or **Agent (Harness)** container, select

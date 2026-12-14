@@ -9,7 +9,7 @@ import { protectedText } from "./qa-secrets.ts";
 import { validateExplicitK3dLoopbackContext } from "./kubernetes-real.ts";
 import { createOpenShellKubernetesFixture } from "./openshell-kubernetes-real.mjs";
 
-async function prepareInstallation(context, input, selection) {
+async function prepareInstallation(context, input, selection, workspaceMode) {
   // Validate file-supplied path segments before reading credentials or contacting the cluster.
   assert.ok(
     typeof input.namespaceId === "string" &&
@@ -118,6 +118,24 @@ async function prepareInstallation(context, input, selection) {
     assert.ok(!["failed", "cancelled"].includes(status.status), `Deployment ${status.status}`);
     return status.status === "succeeded";
   });
+  if (workspaceMode === "managed") {
+    const runtime = await api(
+      "GET",
+      `${base}/agents/${agent.id}/deployments/${revision.id}/runtime`,
+    );
+    assert.equal(runtime.revisionId, revision.id);
+    assert.deepEqual(
+      runtime.sources.filter(({ kind }) => kind === "container").map(({ id }) => id),
+      ["gateway"],
+    );
+    assert.equal(runtime.harness?.state, "running");
+    const live = runtime.pods.filter(({ phase }) => phase !== "Failed" && phase !== "Succeeded");
+    assert.deepEqual(
+      live.map(({ role, phase, ready }) => [role, phase, ready]),
+      [["gateway", "Running", true]],
+    );
+    assert.equal((await api("GET", `${base}/agents/${agent.id}`)).activeRevisionId, revision.id);
+  }
   const turn = async () => {
     const pods = await fixture.resources("pods", input.gatewayNamespace);
     const pod = pods.find(
@@ -191,6 +209,7 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     context,
     input,
     { kubeconfigPath, kubernetesContext },
+    workspaceMode,
   );
   const pods = await fixture.resources("pods", harnessNamespace);
   const candidates = pods.filter(
@@ -217,7 +236,7 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     ),
   );
   assert.equal(metadata.uid, owner.uid);
-  const name = metadata.annotations?.["openshell.ai/sandbox-name"];
+  const name = metadata.labels?.["openshell.ai/sandbox-name"];
   assert.ok(name);
   const current = await gateway.getSandbox({ workspace, name }, signal());
   assert.ok(current?.id);
@@ -246,7 +265,8 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
             serviceExposures: [],
             spec: {
               command: ["/bin/true"],
-              policy: current.spec.policy,
+              // This probe attaches no Providers. A live credential binding fails before Driver admission.
+              policy: { ...current.spec.policy, network_policies: {} },
               template: {
                 image: current.spec.template.image,
                 driver_config: {

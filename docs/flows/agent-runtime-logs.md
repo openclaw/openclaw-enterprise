@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-13"
+last_updated_session: "authoring-run/2c6388a2-bcc0-4aa0-82bc-b7116a5c5de7"
 ---
 
 # Agent runtime logs flow
@@ -88,6 +88,18 @@ includes each Pod's 100 newest eligible Events, excluding settled
 `FailedScheduling` PVC retries. `container` comes from `involvedObject.fieldPath`
 (`null` for Pod Events). OCC observes Harness status separately. Sandbox logs require Compute
 placement lookup and the provisioning Driver’s `readSandboxLogs`.
+
+Gateway logs remain readable after a Sandbox Driver configuration change.
+For a Kubernetes-owned Dedicated Harness, Compute keeps the `agent` source
+and reports `NO_POD` if its Pod is missing. For an OpenShell-managed Harness,
+`runtimeLogContainers` checks the saved storage mode and Sandbox Driver
+registration before listing `gateway` as the only container source.
+
+For a Dedicated Harness with a Sandbox and no `agent` source, OCC requires
+the Sandbox Driver to own workspace storage and report Harness status.
+`AgentRuntimeObservations.describeAgentRuntime` returns Harness state `unknown`
+with code `UNAVAILABLE` if either requirement fails or the selected Compute
+or Sandbox Driver changes during the read.
 
 Container log reads set `{ source, events: false }`. Kubernetes `runtimeLogStep`
 gives Pod and Event operations five-second deadlines.
@@ -276,7 +288,11 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 
 ## Changelog
 
+- 2026-12-13 00:48: Explain how Harness ownership determines the log sources and runtime status. (authoring-run/2c6388a2-bcc0-4aa0-82bc-b7116a5c5de7 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
+
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+
+- 2026-12-04 21:13: Describe managed Harness status and log reads after Sandbox reconfiguration. (authoring-run/a4348015-d543-4600-8587-20a95e98c11d - 8b063c72867dfbe486aa50164dba0b7b32b9104f)
 
 - 2026-11-29 02:15: Explain how Follow scrolls during text selection. (authoring-run/cb397d4b-8f7b-4840-ab13-d0dd640f6e0d - bec40fef3fe06b08a984fe21905f32af76c287ee)
 
@@ -327,30 +343,5 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 - 2026-10-16 19:09: Retain Pods unless proven older. (codex/01a10a81-070c-7aa3-97d0-fbce8f285d4d - 646709121b8ad092df151d16cd4ca6a6c523e34d)
 
 - 2026-10-16 13:46: Require Pod candidate recency. (authoring-run/75d1c4b0-a13f-4188-9aec-3adb7fa43164 - 591feb34bdbaaf7f316607347a02f7335ee816c0)
-
-- 2026-10-15 20:56: Label container exports. (authoring-run/5d925828-f306-4469-bedb-9c60bc9c6def - 7041b4c11a1bc9109fbb150beac2f8bc430474a6)
-
-- 2026-10-15 22:11: Merge main; preserve both flows. (authoring-run/8e4e2c2d-907a-411c-96f0-f882c1118e6d - 20d9edc976cc)
-
-- 2026-10-15 10:38: Verify Podless Harness recency; unknown ordering retains active. (authoring-run/7163351c-af75-410f-bd45-a2809e178c9e - c1a15e2e953c)
-
-- 2026-10-15 09:08: Select newer provider Harness status before version Pods exist. (authoring-run/7163351c-af75-410f-bd45-a2809e178c9e - 422cb3fe407204d4add49ea8494f0fd0ce49be52)
-
-- 2026-10-15 09:25: Honor HTTP-date Retry-After in CLI follow. (authoring-run/613fa018-dc4e-4c4d-b05b-f2f8f79e3244 - 422cb3fe407204d4add49ea8494f0fd0ce49be52)
-- 2026-10-15 16:14: Move OpenShell decision parsing into its Driver; redact shared metadata. (authoring-run/43cb74b9-e1fe-4fc2-adde-9d932b061d7c - a28596ab8)
-
-- 2026-10-13: Key cursor hashes; `v1` cursors expire. (#2274)
-
-- 2026-10-12 11:55: Advertise and select actual main and init container streams with container-bound audit views. (authoring-run/adccd418-cf61-4fbb-b3ba-0fcad194d907 - 040e7498ecd89e0e565af71f234776ecfaad2186)
-
-- 2026-10-11: Reject impossible OpenShell timestampMessage values before gRPC. (#2146)
-
-- 2026-10-11 09:48: Refuse impossible or offset Kubernetes Pod and Event times. (fix-1096 - 839b0c90cb1c54d7ed70eb23229bd117f25278be)
-
-- 2026-10-11 15:20: Reject malformed or impossible Compute Driver timestamps at the runtime-description boundary. (authoring-run/b5dc3ace-2767-4645-9b89-e30d18fa3184 - 2a1eae472d6a820a574cdbcb75dd7d31e3619a68)
-
-- 2026-10-11 09:10: Reject sub-second runtime-log `--since` before any API request. (issue-2114 - 724b37bd1630f0b066bb2cbc23e3e965d172f9a7)
-
-- 2026-10-11 08:15: Distinguish an omitted runtime-log `--since` from an explicit zero and refuse the latter before any API request. (issue-2109 - 731db98bbbc8e5296571e64130ac62482413520e)
 
 [Agent runtime logs documentation history](agent-runtime-logs/history.md) preserves the earlier dated entries.

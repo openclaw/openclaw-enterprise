@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-10
-last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
+updated: 2026-12-13
+last_updated_session: authoring-run/2c6388a2-bcc0-4aa0-82bc-b7116a5c5de7
 ---
 
 # Production image upgrade flow
@@ -348,9 +348,13 @@ See [Doctor recovery](../guides/deploy/production-upgrade-recovery.md#correct-a-
 
 ### 6. Hand off application verification
 
-`verify_agent_continuity` checks observed provider Harnesses remain running.
+`verify_agent_continuity` checks the selected Agent before and after a
+controller-only upgrade. The active revision and Compute roles must match.
 Each role needs one Running, Ready Pod. Replacement UIDs and completed init
 containers qualify. Eight results leave uniqueness unknown.
+Observed provider Harnesses must remain running. With managed OpenShell,
+both checks require a Ready Gateway Pod and a
+[running Harness](agent-runtime-logs.md#2-describe-the-runtime).
 
 After controller and Helm checks, `scripts/upgrade-deployment-identity.py:verify_completion`
 requires both rollout UIDs and generations, each with one updated, available
@@ -358,7 +362,7 @@ replica. Preserve failed observations and reconcile writes.
 Resume skips successful Helm and refuses after `completed`.
 
 [Verify the release](../guides/deploy/production-upgrade.md#verify-the-release).
-The [Console check](../release/container-promotion.md#verify-the-served-console)
+The [served Console check](../release/container-promotion.md#verify-the-served-console)
 accepts an image-bound digest.
 
 ### Read-only export after a split-layout refusal
@@ -396,6 +400,8 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-13 00:48: Distinguish Gateway readiness from OpenShell Harness status during upgrade verification. (authoring-run/2c6388a2-bcc0-4aa0-82bc-b7116a5c5de7 - 01fb35f3b80ad8547facf92b15ad95f548519d77)
+
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 
@@ -411,6 +417,8 @@ requires no Agents or Secrets.
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
+- 2026-12-04 19:55: Explain which workload the continuity check observes in OpenShell service mode. (authoring-run/a0481a72-1dba-4c95-a315-ada0260292d4 - d715cd7e6b160e5d1a42d4e79ad60356a68e62d2)
+
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
@@ -424,29 +432,5 @@ requires no Agents or Secrets.
 - 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
 
 - 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
-
-- 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
-
-- 2026-12-02 01:18: Trace fleet read timeouts and recovery. (authoring-run/312190b3-82c8-42d6-9e6b-9e7787bbc921 - a72d6803853e6dc7467d279a24b375de99486914)
-
-- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
-
-- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a748-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
-
-- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
-
-- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
-
-- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
-
-- 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
-
-- 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-24 03:54: Preserve writer stop evidence. (authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4 - 7f069277c2659c8f2fc5f46b702e6062a852c3b0)
-
-- 2026-11-24 03:23: Guard separate apply. (authoring-run/12c5a182-c126-478a-a686-f210351f21be - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
 
 [History](coordinated-production-upgrade/history.md)
