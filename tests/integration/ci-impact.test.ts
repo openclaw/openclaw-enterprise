@@ -2038,9 +2038,17 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
     );
   }
   const images = present(jobs["image-lanes-same-sha"]);
+  // The four-vCPU Startup 2 qualification used the ordinary shared runtime.
+  // Full Integration can also build from source on its qualified eight-vCPU runner.
   for (const { lane } of array(images.strategy.matrix.include).map(record)) {
-    assert.equal(runnerFor(images, text(lane)), ciRunners.get(text(lane)), text(lane));
+    const name = text(lane);
+    assert.equal(
+      runnerFor(images, name),
+      name === "images-runtime-startup-2" ? "blacksmith-8vcpu-ubuntu-2404" : ciRunners.get(name),
+      name,
+    );
   }
+  assert.equal(ciRunners.get("images-runtime-startup-2"), "blacksmith-4vcpu-ubuntu-2404");
 });
 
 test("Suite Audit and Static Checks runs the audit and every check the lanes skip", () => {
@@ -2071,10 +2079,12 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
   assert.equal(staticChecks.needs, undefined, "start alongside CI Impact");
   assert.equal(staticChecks.if, undefined, "every selection needs these checks");
   assert.equal(staticChecks["continue-on-error"], undefined);
+  const ownershipCommand = 'node scripts/ci/check-test-ownership.ts "$BASE"';
   const commands = [
     "bash scripts/ci/setup-tools.sh workflows",
     "actionlint .github/workflows/*.yml",
     "node scripts/ci/run-tests.ts audit",
+    ownershipCommand,
     ...skipped.flatMap(({ run }) =>
       run === "pnpm lint" ? ["pnpm lint --concurrency 2"] : present(run).split(" && "),
     ),
@@ -2092,6 +2102,18 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
     assert.equal(step["continue-on-error"], undefined, step.name ?? "workflow step");
   }
   assert.ok(present(present(workflow.jobs["ci-required"]).needs).includes("static-checks"));
+  // A synchronize event also has a "before" SHA. It names the previous PR
+  // head, so using it would skip additions in earlier commits of this PR.
+  const audit = present(checks.find((step) => step.run === ownershipCommand));
+  const base = present(audit.env.BASE).replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  const event = { before: "earlier", merge_group: { base_sha: "queue-base" } };
+  for (const [event_name, expected] of [
+    ["pull_request", "HEAD^1"],
+    ["push", "earlier"],
+    ["merge_group", "queue-base"],
+  ]) {
+    assert.equal(evaluateInContext(base, { github: { event_name, event } }), expected);
+  }
 });
 
 test("every formatting check provisions pinned Bun and scans without a formatter cache", () => {
@@ -3300,6 +3322,14 @@ test("a test-only change selects the lanes that list its files", async (t) => {
         ["checks-baseline-1", "checks-baseline-2"],
       ],
       [editTest("tests/integration/postgres-a.test.mjs"), ["postgres"]],
+      [
+        ({ put }) =>
+          put(
+            "tests/integration/postgres-a.test.mjs",
+            'import { createSecretKey } from "node:crypto";\ncreateSecretKey(Buffer.alloc(16)).export ();\n',
+          ),
+        ["postgres"],
+      ],
       [
         withEdit("tests/integration/postgres-b.test.mjs", ({ put }) =>
           put("docs/testing.md", "Notes on tests/integration/postgres-b.test.mjs.\n"),

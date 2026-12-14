@@ -247,8 +247,8 @@ the error, the caret must stay visible. Leave the corrected draft unsaved.
 
 Open **Inspect Namespace repository limits** in **Pages / Agent detail**. Open
 **View network limits** and check both repository entries. Open **Manage rules**
-to verify that the Agent has no saved repository policy. Its earlier deployment
-requires creating a new Agent for scoped access.
+to verify that the Agent has no saved repository policy. Check that the dialog
+says repository policy saves are unavailable.
 
 **Save Agent repository access and narrow a grant** simulates the legacy
 editor. Configure new grants in the Agent draft.

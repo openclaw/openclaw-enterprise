@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-11"
-last_updated_session: "authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/ef12d718-a611-455f-ac60-a0b127205b17"
 ---
 
 # Agent sandbox policy flow
@@ -159,11 +159,16 @@ revision policy snapshots. PUT uses Read Committed
 to observe revocations during IAM lock waits. Live application refuses
 explicit lists.
 
+For Agents with a `protected` revision, the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
+checks Stop, pending work and repository selections under lock. It withdraws
+nonempty lists, then removes the empty list. Each change advances the policy
+version and preserves additions and application evidence.
+
 On the Source-backed path, an authorized operator edits Git access in the Agent
 draft. Removing the selections requests withdrawal from the active revision
-and leaves independently admitted model access in place. OCC and the Worker
-reject earlier unscoped Git history through `supportsScopedRepositoryHistory`.
-A supported standalone model-only history can add Git after Stop.
+and leaves independently admitted model access in place. An existing Agent
+can add Git regardless of its prior revisions. For an active managed
+revision, `refuseActiveStagedReplacement` requires Stop first.
 Deployment rechecks the scope and enforcing Driver identities before saving
 the revision. Git uses a repository-scoped HTTPS credential helper with
 OpenShell's placeholder.
@@ -214,8 +219,8 @@ reuses the Channel handoff transaction and its lock. The IAM reads after the
 lock wait see permission changes committed by the
 previous lock holder, even when the connection defaults to Repeatable Read.
 A platform dependency failure returns a retryable `503 DEPENDENCY_UNAVAILABLE`
-with bounded request diagnostics. An incompatible Compute topology or an
-unscoped revision history returns `409 RESOURCE_CONFLICT` with recovery
+with bounded request diagnostics. An incompatible Compute topology
+returns `409 RESOURCE_CONFLICT` with recovery
 instructions. Credential check failures use the Channel credential response.
 Authorization denials still return `403 FORBIDDEN`.
 
@@ -341,6 +346,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-14 13:32: Trace native Git admission and automatic policy reset. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 - 2026-12-11 11:12: Trace the shared ceiling lock in deployment admission and Channel policy preview. (authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd - b49a2c7cfb)
 

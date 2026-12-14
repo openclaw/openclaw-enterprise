@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-14
-last_updated_session: authoring-run/600455b5-4074-4620-8a8b-98224ab96d87
+last_updated_session: authoring-run/dd1ed940-60d6-4b40-a3c1-1deacbfa2262
 ---
 
 # Agent Plugin Deployment Flow
@@ -95,19 +95,19 @@ The [directory](../../apps/controller/src/console/plugin-directory.mts) lists pu
 
 [Hosted Codex](../reference/drivers/plugin-bundled.md#selection-and-catalogs) rejects redirects and credential echoes. [`discoveryAccount`](../../apps/controller/src/drivers/plugin/index.ts) rejects model keys. After TokenService resolution, OCC checks cancellation and rechecks grants, catalog, Source and owner before dispatch.
 
-Managed MCP requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). [Public discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` anonymously. OCC checks tool ownership. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`. Changing access clears tools. Bundles and imports share `managedMcp.approval`.
+Enabling a release pins `releaseSha256`. Disconnecting preserves that pin.
+
+Discovery and saved connections share `sourceId`. Null means [anonymous access](../../apps/controller/src/connections/mcp-tool-discovery.ts), including `tools/list`. Omit disconnected servers. Managed access requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). OCC verifies ownership and rejects duplicate IDs (`503 PLUGIN_DISCOVERY_INVALID_RESPONSE`). Changing access clears tools. Bundles and imports share `managedMcp.approval`.
 
 [OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request.
 
-[Console](../../apps/controller/src/console/agents/plugins.mts) stages the [popup](../../apps/controller/src/console/agents/plugin-connection.mts) Source by nonce or rechecks Agent and slot before PATCH. GET verifies cross-tab or uncertain attachments without saving drafts. Retry, account changes or Save cancel attachment.
+[Console](../../apps/controller/src/console/agents/plugins.mts) stages the [popup](../../apps/controller/src/console/agents/plugin-connection.mts) Source by nonce or rechecks Agent and slot before PATCH. GET confirms attachments without saving drafts. Retry, switching accounts or Save cancels attachment.
 
-The [picker](../../apps/controller/src/console/agents/plugin-fields.mts) applies matching switches in one draft edit. Disabling MCP tools removes their approvals from the selected server.
+The [picker](../../apps/controller/src/console/agents/plugin-fields.mts) edits matching tools together. Disabling tools clears their approvals.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
-On saved Agents, `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs, preserving both tabs on failure or cancellation. Success hides the button. Reload with an eligible Source.
-
-**Recheck accounts** revisits empty slots. Both rechecks cancel discovery, clear results and preserve drafts and approvers. `409 AGENT_DELETING` blocks recovery.
+On saved Agents, `403` clears **Add** and tools. **Recheck access** verifies Driver, policy, release, bindings and Sources. **Recheck accounts** revisits empty slots. Both cancel discovery, clear results and preserve drafts and approvers. `409 AGENT_DELETING` blocks recovery.
 
 `apps/controller/src/drivers/plugin/hosted-catalog.ts:catalogEntry` accepts omitted
 `requires_local_executor`. `true` requires skills. Details reject unmatched
@@ -134,7 +134,7 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 OCC checks `operate`, Template and slot eligibility for [selected Sources](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority, intersects reviewed requests with the Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) resolves each catalog ID and applies `driverPolicy.servers` to both bundles and imports. Deploying an MCP-only plugin requires at least one tool. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
+The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) omits idle servers from credentials and revisions. [Both stores](../../packages/occ/src/state/platform-state.ts) check active selections against the locked draft. MCP-only plugins require a tool. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
 
 - **Microsoft Graph.** [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects Graph methods and paths with Template destinations. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) checks the binding against the release. `binary: "/**"` lets any process use the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
 - **Google.** Gateway loads the skill. [Discovery](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) stays public. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
@@ -327,7 +327,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-14 18:26: Trace idle servers. (authoring-run/dd1ed940-60d6-4b40-a3c1-1deacbfa2262 - f1bb067bf578939e4693e9fe26f1cd76bd89d42e)
 - 2026-12-14 18:11: Trace imported Codex skills to the Gateway reader. (authoring-run/600455b5-4074-4620-8a8b-98224ab96d87 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
-- 2026-12-14 18:02: Trace public MCP startup and discovery checks. (authoring-run/75eb0528-617e-467a-b436-baf163b8ad76 - 82773cbc23a01dbf26b67f341f3c24e84feb58dd)
 
 [Earlier entries](agent-plugins/history.md)

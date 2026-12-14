@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
-import type { TestContext } from "node:test";
-import { gitCommandBodies } from "../helpers/openshell-online-git-journey.mjs";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { IAMPermissionSchema } from "../../packages/contracts/src/api/resources.ts";
 import type { ControllerWorkState } from "../../packages/occ/src/index.ts";
-import { asRecord } from "../../packages/utils/src/index.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 
 export const workState = Type.Union([
@@ -61,10 +58,6 @@ export const stopActorBinding = Type.Object({
   resource_id: nullableText,
   permissions: Type.Array(IAMPermissionSchema),
 });
-const egressInstallation = Type.Object({
-  installation: Type.Object({ plan: Type.Unknown(), sandboxId: Type.String() }),
-});
-
 const auditKind = Type.Union([Type.Literal("mutation"), Type.Literal("authorization_denial")]);
 const auditOutcome = Type.Union([
   Type.Literal("success"),
@@ -124,63 +117,4 @@ export async function readWorkResult(
 
 export function readMaintenanceResult(row: unknown) {
   return checkProjection(maintenanceRow, row, "maintenance work");
-}
-
-export async function readEgressInstallation(fixture: RevisionFixture, revisionId: string) {
-  const rows = await readRows(
-    fixture.observerPool,
-    egressInstallation,
-    "SELECT installation FROM occ.egress_installations WHERE revision_id=$1",
-    [revisionId],
-  );
-  assert.equal(rows.length, 1, "one egress installation belongs to the revision");
-  const row = required(rows[0], "missing revision egress installation").installation;
-  assert.ok(asRecord(row.plan), "egress installation has a persisted plan");
-  return row;
-}
-
-export function readGitDecision(input: unknown) {
-  return checkProjection(
-    Type.Object({
-      decision: Type.Union([Type.Literal(1), Type.Literal(2)]),
-      reason_code: Type.Optional(Type.String()),
-    }),
-    input,
-    "online Git decision",
-  );
-}
-
-const gitWorld = Type.Object({
-  id: Type.Optional(Type.String()),
-  writes: Type.Integer({ minimum: 0 }),
-  version: Type.Integer({ minimum: 0 }),
-  modelFailed: Type.Boolean(),
-  denyPlatformProfile: Type.Optional(Type.Boolean()),
-  profileReads: Type.Array(Type.String()),
-  detaches: Type.Array(Type.Unknown()),
-  reports: Type.Array(Type.Tuple([Type.String(), Type.String(), Type.String()])),
-  addRetainedEndpoint: Type.Function([Type.String()], Type.Void()),
-});
-
-export function readGitWorld(value: unknown) {
-  return checkProjection(gitWorld, value, "controlled Gateway");
-}
-
-export async function readGitFetchCommands(context: TestContext, pushRef: string) {
-  const commands = asRecord(await gitCommandBodies(context, pushRef));
-  assert.ok(
-    commands && Buffer.isBuffer(commands.fetch),
-    "expected a Git upload-pack request Buffer",
-  );
-  const uploadPack = commands.uploadPack;
-  assert.ok(typeof uploadPack === "function", "expected the Git upload-pack command");
-  return {
-    fetch: commands.fetch,
-    uploadPack(input: Buffer) {
-      assert.ok(Buffer.isBuffer(input), "expected a Git upload-pack input Buffer");
-      const reply: unknown = uploadPack(input);
-      assert.ok(Buffer.isBuffer(reply), "expected a Git upload-pack reply Buffer");
-      return reply;
-    },
-  };
 }

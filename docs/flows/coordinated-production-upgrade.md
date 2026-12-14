@@ -172,10 +172,11 @@ labels. Separate mode (`--require-current`) requires `migration.checked-for-inst
 After cleanup, rechecked migrator and CA Secret identities are recorded.
 
 `--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-[0095/0097 preflight](production-startup.md) refuses cutover/OAuth blockers before
-shutdown and runs the legacy Proxy settlement check in a read-only transaction
-(rechecked before removing old Sources). Cleanup advice requires a failed Job
-whose sole migration event confirms refusal.
+Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
+settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
+On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
+lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
+Apply rechecks under lock.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
@@ -400,6 +401,8 @@ requires no Agents or Secrets.
 
 - 2026-12-14 18:04: Bound Helm checks. (authoring-run/8816dced-df82-415a-9a18-942e03feb546 - 161c6687ce726c6fe73bbc6ccb4093959b3bcb7c)
 - 2026-12-14 15:36: Check Helm before shutdown. (authoring-run/b21390da-8b9f-4c81-bdb7-781af6b2e582 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
+- 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 
@@ -444,13 +447,5 @@ requires no Agents or Secrets.
 - 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
 
 - 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
-
-- 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
-
-- 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-24 03:54: Preserve writer stop evidence. (authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4 - 7f069277c2659c8f2fc5f46b702e6062a852c3b0)
-
-- 2026-11-24 03:23: Guard separate apply. (authoring-run/12c5a182-c126-478a-a686-f210351f21be - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
 
 [History](coordinated-production-upgrade/history.md)

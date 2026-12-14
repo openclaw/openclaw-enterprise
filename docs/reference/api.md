@@ -9050,6 +9050,7 @@ Example request
 | `data.plugins[].name` | `string` | Yes | — |
 | `data.plugins[].policyScope` | `"enablement_only"` | No | — |
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
+| `data.plugins[].releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
 | `data.plugins[].sourceLabel` | `string` | No | — |
@@ -9159,6 +9160,7 @@ Example request
 | `data.name` | `string` | Yes | — |
 | `data.policyScope` | `"enablement_only"` | No | — |
 | `data.privacyPolicyUrl` | `string` | No | — |
+| `data.releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
 | `data.sourceLabel` | `string` | No | — |
@@ -12397,6 +12399,7 @@ Example request
 | `data.plugins[].name` | `string` | Yes | — |
 | `data.plugins[].policyScope` | `"enablement_only"` | No | — |
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
+| `data.plugins[].releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
 | `data.plugins[].sourceLabel` | `string` | No | — |
@@ -12620,6 +12623,7 @@ Example request
 | `data.name` | `string` | Yes | — |
 | `data.policyScope` | `"enablement_only"` | No | — |
 | `data.privacyPolicyUrl` | `string` | No | — |
+| `data.releaseSha256` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
 | `data.sourceLabel` | `string` | No | — |
@@ -13303,7 +13307,7 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.policy.repositoryNetworkPolicy[].apiLimits.pull_requests` | `"none" or "read" or "write"` | No | — |
 | `data.policy.repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.policy.version` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
-| `data.protectedExecution` | `boolean or null` | Yes | Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision or the next deploy uses protected or standalone credential execution. The selected Drivers must admit the proposed repository grants and network additions. |
+| `data.protectedExecution` | `boolean or null` | Yes | Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses standalone credentials. The selected Drivers must admit the proposed repository grants and network additions. |
 | `data.repositoryApiMaxima` | `array<object>` | No | max items: 32; Selected repositories eligible for API limits and the maximum Git and API levels permitted by the current bindings and ceilings before applying the Agent's grants. Save and deployment validate the complete policy. |
 | `data.repositoryApiMaxima[].access` | `"read" or "write"` | Yes | — |
 | `data.repositoryApiMaxima[].issues` | `"none" or "read" or "write"` | Yes | — |

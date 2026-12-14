@@ -6981,7 +6981,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
+    revision: Pick<AgentRevision, "executionAdmission" | "credentialDeployment"> &
       Partial<
         Pick<
           AgentRevision,
@@ -6991,9 +6991,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     source?: SelectedDriverRegistration | "stored",
   ): void {
     assertExecutionAdmission(revision);
-    if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-      throw new DependencyUnavailableError("This revision uses retired protected egress.");
-    }
     if (revision.executionAdmission.mode === "standalone") {
       const proxy = this.credentialDeploymentProxyDriver;
       if (
@@ -7109,9 +7106,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     try {
       return await withComputeAbortSignal(signal, async () => {
-        if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-          return "unknown";
-        }
+        assertExecutionAdmission(revision);
         if (revision.repositoryCredentials !== undefined) {
           if (!isNativeStagedRepositoryRevision(revision)) {
             return "unknown";
@@ -7210,7 +7205,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (
       revision.executionAdmission.mode !== "standalone" ||
       revision.executionAdmission.version !== 8 ||
-      revision.egressPlan !== undefined ||
       !deployment ||
       deployment.bindings.length === 0 ||
       !(sandbox instanceof StrandsBoxSandboxDriver) ||
@@ -8197,7 +8191,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
           repositoryMaterial: repositoryConsumer?.role === "agent" ? repositoryMaterial : undefined,
           nativeRuntime,
           provider: true,
-          codexLaunch,
+          codexLaunch:
+            node === undefined
+              ? codexLaunch
+              : { ...codexLaunch, withNode: true, workspaceSetup: workspaceSetup !== undefined },
         });
         const requirements = this.sandboxRequirements(
           node === undefined
@@ -8207,10 +8204,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
                 ca: node.ca,
                 native: nativeRuntime !== undefined,
                 revision,
-                workspaceSetup,
                 setupFile: false,
                 provider: true,
-                codexLaunch,
               }),
           revision.agentId,
           this.scratchAdmission(revision).binding,
@@ -8644,7 +8639,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         if (nativeRuntime === undefined) {
           this.addWorkspaceNode(agentDeployment, node.name, node.ca, revision, nodeSetupFile);
         } else {
-          this.addNativeWorker(agentDeployment, node.name, node.ca, workspaceSetup);
+          this.addNativeWorker(agentDeployment, node.name, node.ca);
         }
       }
       await context?.harnessStartupCredential?.authorize(this.operationSignal());
@@ -9134,7 +9129,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             if (nativeRuntime === undefined) {
               this.addWorkspaceNode(replacement, node.name, node.ca, revision, nodeSetupFile);
             } else {
-              this.addNativeWorker(replacement, node.name, node.ca, workspaceSetup);
+              this.addNativeWorker(replacement, node.name, node.ca);
             }
           }
           if (nodeSetupFile) {
@@ -10217,14 +10212,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
         `plugin-runtime-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`,
         this.pluginRuntimeOwnership(revision),
         gatewayNamespace,
-      );
-    }
-    if (revision.egressPlan !== undefined) {
-      await this.deleteOwnedNamespacedResource(
-        "Secret",
-        this.executionReleaseSecretName(revision),
-        this.pluginRuntimeOwnership(revision),
-        await this.controlNamespace(revision.namespaceId),
       );
     }
     await this.deleteOwnedNamespacedResource(
@@ -13205,9 +13192,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                         : "/home/node/workspace",
                     )) +
                   (nativeRuntime === undefined
-                    ? codexLaunchEntrypoint(
-                        input.codexLaunch ?? { providerOwned: input.provider, protected: false },
-                      )
+                    ? codexLaunchEntrypoint(input.codexLaunch ?? { providerOwned: input.provider })
                     : nativeWorkerEntrypoint(inlineMcp)),
               ),
             ],
@@ -13957,7 +13942,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   private harnessLaunchWithNode<
-    T extends Pick<HarnessLaunchDescription, "environment" | "command" | "retainedDirectories">,
+    T extends Pick<HarnessLaunchDescription, "environment" | "retainedDirectories">,
   >(
     launch: T,
     input: {
@@ -13965,10 +13950,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       readonly ca?: string | undefined;
       readonly native: boolean;
       readonly revision?: AgentRevision | undefined;
-      readonly workspaceSetup?: WorkspaceSetup | undefined;
       readonly setupFile: boolean;
       readonly provider: boolean;
-      readonly codexLaunch?: CodexLaunch | undefined;
     },
   ): T {
     const defaults = asRecord(asRecord(input.revision?.configuration.agents)?.defaults);
@@ -14039,28 +14022,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
           environment: "OPENCLAW_NODE_STATE_DIR",
         },
       ],
-      // Native workers already run the node. Reuse the revision's exact worker
-      // command, including its workspace verifier and admitted MCP capabilities.
-      command: input.native
-        ? launch.command
-        : [
-            ...RUNTIME_WRAPPER_COMMAND,
-            ...nodeProgramArguments(
-              (input.workspaceSetup === undefined
-                ? ""
-                : workspaceSetupVerifier(
-                    input.workspaceSetup,
-                    input.provider
-                      ? { environment: "OPENCLAW_WORKSPACE_DIR" }
-                      : "/home/node/workspace",
-                  )) +
-                codexLaunchEntrypoint({
-                  ...(input.codexLaunch ?? { providerOwned: input.provider, protected: false }),
-                  withNode: true,
-                  workspaceSetup: input.workspaceSetup !== undefined,
-                }),
-            ),
-          ],
     };
   }
 
@@ -14085,12 +14046,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     deployment: ManagedKubernetesObject,
     name: string,
     ca: string | undefined,
-    workspaceSetup: WorkspaceSetup | undefined,
   ): void {
     this.addHarnessNode(deployment, {
       name,
       ca,
-      workspaceSetup,
       native: true,
       setupFile: false,
       provider: false,
@@ -14103,7 +14062,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
   ): void {
     const node = this.harnessLaunchWithNode(
       {
-        command: [],
         environment: [],
         retainedDirectories: [],
       },
@@ -17007,7 +16965,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       ) === true;
     return {
       providerOwned,
-      protected: false,
       ...(needsNativePluginFiles(revision) && { nativePlugins: true }),
       ...(prefix === PROXY_CODEX_LAUNCH && { explicitProxy: true }),
       ...(sandbox?.implementation === "strands-box" && { strandsBox: true }),
@@ -17092,7 +17049,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.options.runtime === undefined ||
       revision.harness.id !== "codex" ||
       revision.harness.mode !== "dedicated" ||
-      revision.egressPlan !== undefined ||
       sandbox?.provisionHarness !== undefined
     ) {
       return undefined;
@@ -17377,12 +17333,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         openaiBaseUrl,
         this.publicGithubReadForRevision(revision),
       );
-      if (
-        standaloneWebSearch &&
-        runtime?.kind === "codex" &&
-        runtime.modelEndpoint !== undefined &&
-        runtime.providerTools !== "none"
-      ) {
+      if (standaloneWebSearch && runtime?.kind === "codex" && runtime.modelEndpoint !== undefined) {
         runtime = {
           ...runtime,
           modelEndpoint: { ...runtime.modelEndpoint, supportsStandaloneWebSearch: true },
@@ -18750,10 +18701,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   private credentialDeploymentTargetName(revision: AgentRevision): string {
     return `credential-target-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
-  }
-
-  private executionReleaseSecretName(revision: AgentRevision): string {
-    return `compute-release-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
   }
 
   private async sandboxTransportVerifier(

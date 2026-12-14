@@ -130,6 +130,14 @@ test(
     let expectedToken: string;
     const tokenRequests: { grant: string | null; resources: string[]; scopes: string[] }[] = [];
     const sharedCalls = new Set<string>();
+    const slackToolNames = [
+      "slack_search_public",
+      "slack_read_emoji",
+      "slack.search",
+      "x".repeat(55),
+      "case_collision",
+      "CASE_COLLISION",
+    ];
     let peerEchoesBearer = false;
     // Control the external HTTP responses. Both approved peers and an unrelated
     // host advertise a common scope from one issuer. OCC must verify each recipient.
@@ -246,14 +254,7 @@ test(
                 peerMethods.push(method);
                 toolNames = peerEchoesBearer
                   ? [authorization.slice("Bearer ".length)]
-                  : [
-                      "slack_search_public",
-                      "slack_read_emoji",
-                      "slack.search",
-                      "x".repeat(55),
-                      "case_collision",
-                      "CASE_COLLISION",
-                    ];
+                  : slackToolNames;
               }
               if (method === "GET") {
                 return new Response(null, { status: 405 });
@@ -727,7 +728,7 @@ test(
     assert.equal(prospectiveDiscovery.statusCode, 200, prospectiveDiscovery.body);
     assert.deepEqual(
       prospectiveDiscovery.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     assert.ok(peerMethods.length > 0, "the controlled MCP peer received authenticated requests");
     let discoveredDescriptions = 0;
@@ -857,9 +858,9 @@ test(
       plugins: {
         [slack.id]: {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
-            servers: { [slack.slotId]: { sourceId: account, toolNames: ["slack_search_public"] } },
+            servers: { [slack.slotId]: { sourceId: account, tools: { slack_search_public: {} } } },
           },
         },
       },
@@ -996,7 +997,7 @@ test(
     assert.equal(prospectiveTools.statusCode, 200, prospectiveTools.body);
     assert.deepEqual(
       prospectiveTools.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     assert.ok(peerMethods.length > 0);
     assert.ok(
@@ -1041,17 +1042,13 @@ test(
       ...body.plugins,
       [graph.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: graph.digest,
-          credentials: { account: graphSource.id },
-        },
+        releaseSha256: graph.digest,
+        driverPolicy: { credentials: { account: graphSource.id } },
       },
       [google.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: googleSource.id },
-        },
+        releaseSha256: google.digest,
+        driverPolicy: { credentials: { account: googleSource.id } },
       },
     };
     await grant("credential_source", googleSource.id);
@@ -1083,18 +1080,16 @@ test(
       [graph.id]: plugins[graph.id]!,
       [supersededId]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: "54609a14162c4770b62dbcd0d0f88091c1765e23d6b7db4c189fd82cd3826638",
-          credentials: { account: googleSource.id },
-        },
+        releaseSha256: "54609a14162c4770b62dbcd0d0f88091c1765e23d6b7db4c189fd82cd3826638",
+        driverPolicy: { credentials: { account: googleSource.id } },
       },
     };
     await pool.query(
       `UPDATE occ.agents
        SET plugins = (plugins - $1) || jsonb_build_object($2::text, jsonb_build_object(
             'enabled', true,
+            'releaseSha256', $5::text,
             'driverPolicy', jsonb_build_object(
-              'releaseSha256', $5::text,
               'credentials', jsonb_build_object('account', $6::text))))
        WHERE namespace_id=$3 AND id=$4`,
       [
@@ -1102,7 +1097,7 @@ test(
         supersededId,
         namespaceId,
         agentId,
-        superseded[supersededId].driverPolicy.releaseSha256,
+        superseded[supersededId].releaseSha256,
         googleSource.id,
       ],
     );
@@ -1167,7 +1162,7 @@ test(
     // persisted prior release and require capabilities to stop claiming a verified binding.
     const setSavedRelease = (release: string) =>
       pool.query(
-        `UPDATE occ.agents SET plugins=jsonb_set(plugins, ARRAY[$1, 'driverPolicy', 'releaseSha256'], to_jsonb($2::text), false)
+        `UPDATE occ.agents SET plugins=jsonb_set(plugins, ARRAY[$1, 'releaseSha256'], to_jsonb($2::text), false)
        WHERE namespace_id=$3 AND id=$4`,
         [slack.id, release, namespaceId, agentId],
       );
@@ -1191,7 +1186,7 @@ test(
     await setSavedRelease(slack.digest);
     assert.deepEqual(
       delegatedTools.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     const updated = await memberPatch({ configurationId, pluginApprovers: [] });
     assert.equal(updated.statusCode, 200, updated.body);
@@ -1577,10 +1572,8 @@ test(
     assert.equal(discovered.body.includes(importedSecret), false);
     const selectedImport = (digest: string, selectedSource: string, name: string) => ({
       enabled: true,
-      driverPolicy: {
-        releaseSha256: digest,
-        servers: { probe: { sourceId: selectedSource, toolNames: [name] } },
-      },
+      releaseSha256: digest,
+      driverPolicy: { servers: { probe: { sourceId: selectedSource, tools: { [name]: {} } } } },
     });
     const saveImport = (pluginId: string, digest: string, source: string, name: string) =>
       inject(
@@ -1696,11 +1689,11 @@ test(
         plugins: {
           [pair.id]: {
             enabled: true,
+            releaseSha256: pair.digest,
             driverPolicy: {
-              releaseSha256: pair.digest,
               servers: {
-                probe: { sourceId: importedSourceId, toolNames: ["get_allowed"] },
-                secondary: { sourceId, toolNames: ["slack_search_public"] },
+                probe: { sourceId: importedSourceId, tools: { get_allowed: {} } },
+                secondary: { sourceId, tools: { slack_search_public: {} } },
               },
             },
           },
@@ -1932,6 +1925,34 @@ test(
         }
         assert.equal(JSON.stringify(revision).includes(importedSecret), false);
 
+        // Turning off the last tool leaves the saved account available for editing.
+        // The new revision must not project the account or discard the skill.
+        const off = selectedImport(mixed.digest, importedSourceId, "get_allowed");
+        off.driverPolicy.servers.probe.tools = {};
+        const edited = await inject(
+          "PATCH",
+          `${path}/agents/${id}`,
+          {
+            configurationId: configuration.json().data.id,
+            plugins: { ...plugins, [mixed.id]: off },
+          },
+          app,
+        );
+        assert.equal(edited.statusCode, 200, edited.body);
+        assert.deepEqual(edited.json().data.plugins[mixed.id], off);
+        const withoutTools = await deployImport(id);
+        assert.deepEqual(withoutTools.plugins?.plugins, {
+          ...plugins,
+          [mixed.id]: { enabled: true, releaseSha256: mixed.digest },
+        });
+        assert.equal(withoutTools.plugins?.importedReleases?.[mixed.id]?.digest, mixed.digest);
+        assert.ok(
+          withoutTools.credentialDeployment?.bindings.some(
+            ({ consumer, sourceRef }) => consumer.kind === "plugin" && sourceRef.id === sourceId,
+          ),
+        );
+        assert.ok(!JSON.stringify(withoutTools).includes(importedSourceId));
+
         // An existing revision can still load its pin after both publications disappear.
         const hidden = await inject("DELETE", "/plugin-releases/" + mixed.digest, undefined, app);
         assert.equal(hidden.statusCode, 204, hidden.body);
@@ -2156,11 +2177,11 @@ test(
         plugins: {
           [sharedRelease.id]: {
             enabled: true,
+            releaseSha256: sharedRelease.digest,
             driverPolicy: {
-              releaseSha256: sharedRelease.digest,
               servers: {
-                probe: { sourceId: shared, toolNames: ["list_items"] },
-                secondary: { sourceId: shared, toolNames: ["get_item"] },
+                probe: { sourceId: shared, tools: { list_items: {} } },
+                secondary: { sourceId: shared, tools: { get_item: {} } },
               },
             },
           },

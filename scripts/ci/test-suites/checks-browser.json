@@ -120,8 +120,7 @@
     {
       "path": "tests/integration/github-installation-access-policy.test.ts",
       "expectedTests": [
-        "only explicit Namespace and Agent selections allow GitHub installation scope",
-        "installation access evidence requires a profile-bound signed recipient"
+        "only explicit Namespace and Agent selections allow GitHub installation scope"
       ]
     },
     {

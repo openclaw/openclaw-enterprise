@@ -19,7 +19,6 @@ import {
   type PluginReleaseMap,
   type PluginRevisionState,
   type PluginDesiredSelection,
-  type PluginToolPolicy,
   type ConnectionEndpoint,
   type ConnectionTemplateVersion,
   type StoredCredentialSource as CredentialSource,
@@ -34,6 +33,7 @@ import {
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
 import { hostedMcpEndpoint, importedResourceMatches, validMcpSlot } from "./import-mcp-url.ts";
+import { isManagedMcpToolName } from "./mcp-tool-name.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
@@ -477,38 +477,28 @@ export function credentialConsumers(releases: readonly PluginRelease[]) {
   ];
 }
 
-const serverTools = Type.Optional(
-  Type.Record(
-    Type.String(),
-    Type.Object(
-      {
-        approval: Type.Union([Type.Literal("none"), Type.Literal("all_actions")]),
-      },
-      { additionalProperties: false },
-    ),
-  ),
+const mcpToolPolicy = Type.Object(
+  { approval: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("all_actions")])) },
+  { additionalProperties: false },
 );
-
-const access = { toolNames: Type.Array(Type.String()), tools: serverTools };
 const mcpBindings = Type.Record(
   Type.String(),
-  Type.Union([
-    Type.Object(
-      { sourceId: Type.String({ pattern: "^cs_" }), ...access },
-      { additionalProperties: false },
-    ),
-    Type.Object({ public: Type.Literal(true), ...access }, { additionalProperties: false }),
-  ]),
+  Type.Object(
+    {
+      sourceId: Type.Union([Type.String({ pattern: "^cs_" }), Type.Null()]),
+      tools: Type.Record(Type.String(), mcpToolPolicy),
+    },
+    { additionalProperties: false },
+  ),
   { additionalProperties: false },
 );
 
 const bindingPolicy = Type.Object(
   {
-    releaseSha256: Type.String(),
     credentials: Type.Optional(singleSlot(Type.String({ pattern: "^cs_" }))),
     servers: Type.Optional(mcpBindings),
   },
-  { additionalProperties: false, minProperties: 2 },
+  { additionalProperties: false, minProperties: 1 },
 );
 
 // Source authorization reads these references before OCC loads a release.
@@ -527,6 +517,26 @@ function componentBindings({
   return driverPolicy;
 }
 
+// Keep idle accounts on the draft for discovery. Only enabled tools need a live server.
+export function revisionSelections(selections: PluginDesiredState): PluginDesiredState {
+  const active = { ...selections };
+  for (const [id, selection] of Object.entries(selections)) {
+    if (!isManagedPluginId(id) || !selection.driverPolicy?.servers) {
+      continue;
+    }
+    const { driverPolicy, ...plugin } = selection;
+    const { credentials, servers } = componentBindings(selection);
+    const connected = Object.entries(servers ?? {}).filter(
+      ([, server]) => Object.keys(server.tools).length,
+    );
+    active[id] =
+      connected.length || credentials
+        ? { ...plugin, driverPolicy: { ...driverPolicy, servers: Object.fromEntries(connected) } }
+        : plugin;
+  }
+  return active;
+}
+
 export function selectedBindings({ selection }: { selection: PluginDesiredSelection }) {
   // Compute also checks selections owned by other Plugin Drivers.
   const policy = selection.driverPolicy;
@@ -539,7 +549,7 @@ export function selectedBindings({ selection }: { selection: PluginDesiredSelect
     bindings[slot] = { default: sourceId };
   }
   for (const [slot, binding] of Object.entries(servers ?? {})) {
-    if ("sourceId" in binding) {
+    if (binding.sourceId !== null) {
       bindings[slot] = { default: binding.sourceId };
     }
   }
@@ -551,15 +561,17 @@ export type ResolvedPlugin = ReturnType<typeof resolvePlugin>;
 export function resolvePlugin(release: PluginRelease, selection: PluginDesiredSelection) {
   if (
     typeof selection.enabled !== "boolean" ||
-    Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
+    Object.keys(selection).some(
+      (key) => key !== "enabled" && key !== "driverPolicy" && key !== "releaseSha256",
+    )
   ) {
     throw new ConfigurationHarnessError(
       `The ${release.name} package supports enablement and component bindings.`,
     );
   }
-  if (selection.driverPolicy && selection.driverPolicy.releaseSha256 !== release.digest) {
+  if (selection.enabled && selection.releaseSha256 !== release.digest) {
     throw new ConfigurationHarnessError(
-      `The ${release.name} release has changed. Select the account again for the current release.`,
+      `The ${release.name} release has changed or is missing its digest. Select the plugin again.`,
     );
   }
   const { credentials, servers: slots = {} } = componentBindings(selection);
@@ -585,13 +597,13 @@ export function resolvePlugin(release: PluginRelease, selection: PluginDesiredSe
       return [];
     }
     const install = mcpInstall(release, server);
-    const sourceId = "sourceId" in binding ? binding.sourceId : undefined;
+    const sourceId = binding.sourceId ?? undefined;
     if (!sourceId && !install.publicAccess) {
       throw new ConfigurationHarnessError(
         "An MCP server that declares a bearer credential requires a Source.",
       );
     }
-    const tools = mcpToolSelection(install, binding.toolNames, binding.tools);
+    const tools = mcpToolSelection(install, binding.tools);
     // An empty public draft has no reason to open a network route.
     return !sourceId && !tools.toolNames.length ? [] : [{ install, slot, sourceId, ...tools }];
   });
@@ -696,28 +708,6 @@ export function deploymentForRevision(state?: PluginRevisionState) {
   return planPluginDeployment(state?.plugins, state?.importedReleases, "deployment");
 }
 
-function managedMcpToolNameFits(install: ManagedMcpInstall, name: unknown): name is string {
-  return (
-    typeof name === "string" &&
-    /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
-    `oce_mcp_${install.server}_${name}`.length <= 64
-  );
-}
-
-/** Discovery must offer only tool names that the reviewed Plugin can actually deploy. */
-export function deployableManagedMcpToolNames(
-  install: ManagedMcpInstall,
-  names: readonly string[],
-) {
-  const candidates = [...new Set(names)].filter((name) => managedMcpToolNameFits(install, name));
-  const counts = new Map<string, number>();
-  for (const name of candidates) {
-    const folded = name.toLowerCase();
-    counts.set(folded, (counts.get(folded) ?? 0) + 1);
-  }
-  return new Set(candidates.filter((name) => counts.get(name.toLowerCase()) === 1));
-}
-
 if (
   new Set(bundledImages.map(({ runtimeName }) => runtimeName)).size !== bundledImages.length ||
   new Set(managedMcpInstalls.map(({ endpoint }) => `${endpoint.host}:${endpoint.port}`)).size !==
@@ -730,33 +720,18 @@ if (
 
 function mcpToolSelection(
   install: ManagedMcpInstall,
-  selected: readonly string[],
-  tools?: Readonly<Record<string, PluginToolPolicy>>,
+  tools: Record<string, Static<typeof mcpToolPolicy>>,
 ) {
-  // Literal names keep the OpenClaw alias stable and the OpenShell glob exact.
-  if (
-    !selected.every((name) => managedMcpToolNameFits(install, name)) ||
-    new Set(selected.map((name) => name.toLowerCase())).size !== selected.length
-  ) {
+  const selected = Object.keys(tools);
+  if (!selected.every(isManagedMcpToolName)) {
     throw new ConfigurationHarnessError(
-      `Select distinct literal ${install.name} tool names whose OpenClaw aliases fit within 64 characters.`,
+      `Select distinct literal ${install.name} tool names of 1 to 128 letters, digits, dots, underscores or hyphens.`,
     );
-  }
-  const approvalToolNames: string[] = [];
-  for (const [name, tool] of Object.entries(tools ?? {})) {
-    if (!selected.includes(name)) {
-      throw new ConfigurationHarnessError(
-        `Select an enabled ${install.name} tool and choose no approval or human approval for each override.`,
-      );
-    }
-    if (tool.approval === "all_actions") {
-      approvalToolNames.push(name);
-    }
   }
   return {
     toolNames: selected,
-    approvalToolNames,
-    hasOverrides: Object.keys(tools ?? {}).length > 0,
+    approvalToolNames: selected.filter((name) => tools[name]!.approval === "all_actions"),
+    hasOverrides: selected.some((name) => tools[name]!.approval !== undefined),
   };
 }
 
@@ -770,24 +745,17 @@ export interface ManagedMcpBinding {
 }
 
 function checkMcpConflicts(bindings: readonly ManagedMcpBinding[], servers: Set<string>) {
-  const tools = new Set<string>();
   const endpoints = new Map<string, boolean>();
   for (const binding of bindings) {
-    const { install, toolNames } = binding;
+    const { install } = binding;
     if (servers.has(install.server)) {
       throw new ConfigurationHarnessError(
         `Two enabled MCP packages use the same worker server name: ${install.server}.`,
       );
     }
     servers.add(install.server);
-    for (const name of toolNames) {
-      const alias = `oce_mcp_${install.server}_${name}`.toLowerCase();
-      if (tools.has(alias)) {
-        throw new ConfigurationHarnessError(
-          `Two selected MCP tools use the same Gateway name: ${alias}. Deselect one of them.`,
-        );
-      }
-      tools.add(alias);
+    if (!binding.toolNames.length) {
+      continue;
     }
     // The proxy has one credential authority per host/port. Public-only routes can share it.
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
