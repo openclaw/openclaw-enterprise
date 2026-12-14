@@ -115,7 +115,7 @@ Compute verifies the digest and generates a local `oce-imports` marketplace. Eac
 
 A Kubernetes Deployment mounts read-only ConfigMaps. OpenShell receives the compressed package in `runtime.json` and limits each runtime file to 64 KiB. The uncompressed file map must fit within 16 MiB. Strands Box cannot deliver local plugins.
 
-Before serving, Codex checks the effective policy, active skills and selected MCP tools. A mismatch blocks readiness. Codex reads supporting files from its native plugin cache. Hosted apps and remote marketplace loading stay off.
+Before serving, Codex checks the effective policy, active skills and selected MCP tools. A mismatch blocks readiness. Codex reads supporting files from its native plugin cache. The Gateway also registers the skills read-only so `skills_read` accepts the same `plugin:skill` name and a path relative to `SKILL.md`. Hosted apps and remote marketplace loading stay off.
 
 ### Dedicated OpenClaw
 
