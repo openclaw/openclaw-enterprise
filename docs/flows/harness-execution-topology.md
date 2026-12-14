@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
 updated: 2026-12-14
-last_updated_session: authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d
+last_updated_session: authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9
 ---
 
 # Harness Execution Topology Flow
@@ -111,6 +111,13 @@ separately reads saved launch facts for cleanup and public-reader withdrawal.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
 checks ownership, routing preconditions and Deployment authorization.
+
+Compute rejects newer or conflicting Gateway revisions. Deployment and
+Service updates require the observed UID and `resourceVersion`. The same
+read determines the Service selector. Compute creates missing objects with
+POST and transfers its fields to the Apply manager before caching a later
+Apply. Conflicts require a fresh read.
+
 `apps/controller/src/drivers/compute/kubernetes/applied-manifests.ts:AppliedManifests.apply`
 skips writes when canonical digest and fresh UID match a verified apply for that
 plane/resource, and either
@@ -312,6 +319,8 @@ removal.
 
 - Placement, immutable policy and conflicts:
   `node --test tests/conformance/configuration-occ.test.ts`.
+- Check delayed Gateway writes with
+  `node --test --test-name-pattern='delayed Gateway writes' tests/conformance/kubernetes-compute.test.mjs`.
 - Guarded activation and recovery:
   `node --test tests/integration/postgres-worker-agent-revision.test.mjs` with an explicitly
   provisioned application-role PostgreSQL database.
@@ -346,10 +355,6 @@ removal.
 
 ## Changelog
 
-- 2026-12-14 12:22: Remove retired Codex startup settings. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
-
-- 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)
-- 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
-- 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)
+- 2026-12-14 15:01: Guard shared Gateway writes during replacement. (authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9 - e924021564)
 
 [Earlier changes](harness-execution-topology/history.md).
