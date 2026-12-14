@@ -5,7 +5,10 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
-import { SandboxNetworkGrantsSchema } from "@openclaw-enterprise/contracts";
+import {
+  modelProviderBrowserModules,
+  SandboxNetworkGrantsSchema,
+} from "@openclaw-enterprise/contracts";
 
 import { templateDraftProblem } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
@@ -189,21 +192,21 @@ const CONSOLE_ASSETS = new Map([
   [
     "/console/model-provider-contract.mjs",
     {
-      path: new URL("../../../packages/contracts/src/model-providers.ts", import.meta.url),
+      path: modelProviderBrowserModules.modelProviders,
       contentType: "text/javascript; charset=utf-8",
     },
   ],
   [
     "/console/connection-template-contract.mjs",
     {
-      path: new URL("../../../packages/contracts/src/connection-templates.ts", import.meta.url),
+      path: modelProviderBrowserModules.connectionTemplates,
       contentType: "text/javascript; charset=utf-8",
     },
   ],
   [
     "/console/request-path.mjs",
     {
-      path: new URL("../../../packages/contracts/src/request-path.ts", import.meta.url),
+      path: modelProviderBrowserModules.requestPath,
       contentType: "text/javascript; charset=utf-8",
     },
   ],
