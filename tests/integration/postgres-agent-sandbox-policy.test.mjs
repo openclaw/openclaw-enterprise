@@ -1,4 +1,4 @@
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
@@ -18,7 +18,6 @@ import {
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import { waitFor } from "../helpers/wait-for.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -806,11 +805,13 @@ test(
     assert.equal((await inject("GET", base)).statusCode, 403);
     const refused = await inject("PUT", base, { expectedVersion: 2, additions: [grant] });
     assert.equal(refused.statusCode, 403, refused.body);
-    await waitUntil("policy denial records", () => state.auditDelivery.health().queuedEvents === 0);
-    const denial = await pool.query(
-      "SELECT actor_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND details#>>'{__occAuditMetadata,authorization,resource,id}' = $1",
-      [original.id],
-    );
+    const denial = await waitFor("policy denial records", async () => {
+      const result = await pool.query(
+        "SELECT actor_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND details#>>'{__occAuditMetadata,authorization,resource,id}' = $1",
+        [original.id],
+      );
+      return result.rowCount > 0 ? result : undefined;
+    });
     assert.ok(denial.rowCount > 0, "the exact-resource authorization denial must be attributable");
 
     const other = await deployAgent("Independent policy authority");
