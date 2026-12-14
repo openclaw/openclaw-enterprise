@@ -103,7 +103,7 @@ export function registerInitialWorkspaceCases(): void {
       const { filesystem } = sandbox.spec?.policy as {
         filesystem: { read_only: string[]; read_write: string[] };
       };
-      assert.equal(filesystem.read_only.includes("/opt"), harnessId === "openclaw");
+      assert.ok(filesystem.read_only.includes("/opt"));
       assert.ok(filesystem.read_write.includes("/opt/oce/managed"));
       assert.ok(!filesystem.read_write.includes("/opt"));
       const home = "/opt/oce/managed/private/home";

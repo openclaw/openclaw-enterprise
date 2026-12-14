@@ -69,13 +69,13 @@ drivers:
         networkPolicies: []
 ```
 
-For Dedicated OpenClaw in managed service mode, the default policy allows
-reads and execution throughout `/opt`. The runtime image keeps Yarn root-owned
+The default OpenShell filesystem policy lets both Codex and OpenClaw read
+and execute files throughout `/opt`. The runtime image keeps Yarn root-owned
 at `/opt/yarn-v<version>` and optional tools under `/opt/devtools`.
 
 **Keep secrets outside `/opt` in custom images and mounts.** The read grant
-adds no write permissions. The existing write grant for `/opt/oce/managed`
-still applies, including the Harness home at `/opt/oce/managed/private/home`.
+adds no write permissions. Managed OpenShell keeps its existing write grant
+for `/opt/oce/managed`, including the Harness home at `/opt/oce/managed/private/home`.
 Workers share the Harness user's access to that directory.
 
 An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
