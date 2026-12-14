@@ -14,18 +14,19 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`postgres-azure-workload-identity`](../../scripts/ci/test-suites/postgres-azure-workload-identity.json): see [Azure PostgreSQL tests](postgresql.md#azure-workload-identity-connections).
 - [`ssh-host`](../../scripts/ci/test-suites/ssh-host.json): requires a disposable Linux/systemd host. Its optional model selector adds provider execution. See [SSH tests](ssh.md).
 - [`plugin-model`](../../scripts/ci/test-suites/plugin-model.json): requires a disposable cluster with Envoy Gateway and cert-manager, its Gateway CA certificate and key, an authorized Codex account, an immutable Agent image and three distinct scenario databases. See [plugin tests](plugins.md#native-runtime-prerequisites).
-- Run [`openshell-token-service-git-agent`](../../scripts/ci/test-suites/openshell-token-service-git-agent.json) on a disposable Installation with OCC TokenService, native Credential Proxy, OpenShell, a managed Workspace route, and the selected Dedicated Codex runtime and Gateway images. Prepare a ready Codex OAuth Source, a GitHub App Client, and two approved private repositories. Authorize the test to create and remove a unique branch in the selected disposable repository. The selected repository needs an initial commit, and its registry entry and installation must allow Contents write. Set `DISPOSABLE_WRITE_REPOSITORY` (with the manifest prefix) to its exact `owner/name`.
-
-  The suite deploys a Contributor and a Reader with distinct write and read tokens. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
-
-  For the TCP check, choose a free port on a private IPv4 address of the test runner, reachable from the Sandbox. Configure a DNS name resolving to that address and allow `/usr/bin/curl` to reach that exact name and port in the Installation network ceiling. Supply the three `TCP_CONTROL_*` manifest inputs. The test opens a credential-free listener, confirms an admitted request reaches it, and checks whether a direct workload socket reaches the same listener.
-
-  Supply loopback OCC and OpenShell management URLs, the service key, and management mTLS files as listed in the manifest. The service key needs permission to create, configure, deploy and delete the test Agents and their test resources. Use genuine credentials only with their intended issuers and repositories.
+- For [`openshell-token-service-git-agent`](../../scripts/ci/test-suites/openshell-token-service-git-agent.json),
+  follow the [OpenShell setup](openshell.md#model-and-git-on-the-same-agent).
+  Authorize branch creation and removal only in the disposable write repository.
 
   ```sh
   node scripts/ci/run-tests.ts run openshell-token-service-git-agent --lifecycle complete \
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
   ```
+
+  For [public reads](openshell.md#model-and-git-on-the-same-agent), use
+  `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY`. For strict
+  checks, remove GitHub passthrough, set `sandboxNetworkPolicyDefaults: []`
+  before deploying and set the test variable to `off`.
 
 - For the read-only public Repository metadata case, use two public repositories
   in the same prepared Installation and add `/usr/bin/curl` and `api.github.com:443`
@@ -38,7 +39,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     tests/integration/openshell-token-service-git-agent-real.test.ts
   ```
 
-- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable [managed OpenShell Installation](../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution). Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
+- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable [managed OpenShell Installation](../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution). Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Check that the selected private read succeeds. With public reads enabled, expect OpenShell to allow discovery of the omitted repository and Git to report an authentication challenge. In strict mode, expect OpenShell to deny that discovery. Use the prefixed variables in the manifest. This lane and the renewal lane below also accept the public repository setting for mixed reads.
 
 - Run [`openshell-token-service-git-renewal-agent`](../../scripts/ci/test-suites/openshell-token-service-git-renewal-agent.json)
   to check automatic renewal in a running Dedicated OpenClaw Sandbox. Allow
@@ -48,7 +49,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   1. Set up a disposable [managed OpenShell Installation](../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution).
      Configure [GitHub App custody](../reference/credential-sources/openshell.md#github-app-custody). Check
      [Sandbox storage permissions](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
-     and remove any default network rule that overlaps the managed GitHub
+     and remove any custom network rule that overlaps the managed GitHub
      routes. If a private CA signs the [Envoy certificate](../reference/gateway-routing.md#native-node-endpoint),
      make sure the Sandbox supervisor trusts that CA.
   2. Use an isolated Namespace with a static OpenAI model Source, a registered
@@ -70,11 +71,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   After the original token expires, the test checks that the same Sandbox
   applied the renewed Provider version. It repeats the allowed and denied
-  Git reads, withdraws Git, then checks that Git fails and the model still
-  works. Cleanup removes the test Agent, Configuration and Source. It keeps
-  the model Source and the App Client. If a run fails or stops early, check
-  the disposable Namespace before retrying. Remove any Agent, Configuration
-  or Git Source left by that run.
+  Git reads, withdraws managed Git, then checks that private access fails
+  and the model still works. Cleanup removes the test Agent, Configuration
+  and Source. It keeps the model Source and the App Client. If a run fails
+  or stops early, check the disposable Namespace before retrying. Remove
+  any Agent, Configuration or Git Source left by that run.
 
   To use controlled servers, set the optional variables below with the
   `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_` prefix. Record that result
@@ -88,6 +89,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     `127.0.0.1` with TLS verification for `github.com`. Set
     `NODE_EXTRA_CA_CERTS` for the fixture CA. Configure fixture routing and
     trust separately for the installed controller, Gateway and Sandbox.
+    Serve the public repository on the fixture too, or use the strict setup above.
 
 - Run [`openshell-token-service-pull-request-agent`](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json) once per Dedicated Harness. Reserve the disposable repository through cleanup. See [setup, draft checks and recovery](openshell.md#create-draft-pull-requests).
 
@@ -116,17 +118,29 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`image-pair-qualification`](../../scripts/ci/test-suites/image-pair-qualification.json): requires staged old and new controller and broker images. See [image-pair qualification](docker.md#repository-image-pair-qualification).
 - [Strands listener replacement](../../scripts/ci/test-suites/strands-listener-replacement.json) requires a disposable, active Strands Agent in a loopback k3d cluster, the standard Helm worker, and an authenticated OCC CLI. The test replaces the Harness Pod, checks that both clients refuse its new certificate, and deploys a fresh revision to restore the Agent.
 - [`strands-stock-workspaces`](../../scripts/ci/test-suites/strands-stock-workspaces.json)
-  redeploys two disposable [dedicated-key Agents](../reference/drivers/strands-box.md#stock-launcher-preview).
-  Use one approved self-managed Installation and one OCE-managed Restricted tenant.
+  redeploys two disposable Codex Agents in one approved Installation and OCE-managed tenant.
   Keep stock admission, pinned images, node profiles and NetworkPolicies enforced.
-  Exclude concurrent writers, grant changes, single-Agent pilots and managed Proxy delivery.
+  Exclude concurrent writers, grant changes and single-Agent pilots.
 
+  - **Default.** Leave both optional inputs unset. Use a self-managed Restricted
+    tenant and [dedicated keys](../reference/drivers/strands-box.md#stock-launcher-preview).
+    Bind each Agent to a separate ready static Source with a distinct synthetic key.
+    Omit provider presets and Connection Templates.
+  - **Shared Source.** Use only a build that supports [managed delivery](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+    in a [commissioned tenant](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
+    Independently verify both admission guards, their Deny bindings and writer
+    restrictions on each API server. Use the original approved Deployment for
+    [admission checks](../guides/deploy/strands-box-installation.md).
+    Match server dry runs to audit records. Keep the RuntimeClass exemption off.
+    The test checks the live Namespace, including its UID and v1.36 labels.
+    Set `OCC_TEST_STRANDS_STOCK_SOURCE_ID` to the static OpenAI Source ID shared by both Agents.
+    Set `OCC_TEST_STRANDS_STOCK_GATEWAY` to the Installation's expected Gateway
+    `namespace/name`. Supply both values independently of the observed workloads.
   1. Block external traffic. Serve the stock hostname privately with verified TLS
-     and distinct synthetic keys. Authenticate each Agent and answer readiness
+     and synthetic keys only. Authenticate requests and answer readiness
      probes. Verify arrivals independently.
   2. Enable [file access](../guides/deploy/workspace-routing.md#agent-workspace-files).
-     Bind each Codex Agent to a distinct ready static Source without a
-     provider preset or Connection Template. Seed `USER.md` through
+     Seed `USER.md` through
      `initialWorkspaceFiles` with `Disposable workspace A` or `Disposable workspace B`
      plus one newline. Deploy both.
   3. Supply the manifest inputs, using the peer inputs for B. Use numeric loopback HTTP
@@ -134,7 +148,8 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
      for distinct Namespace service principals. Each needs [read and operate](../reference/agents/workspace-files.md#live-file-access),
      [deploy](../reference/agents/deployment.md#versions-and-deployment), current and
      future revision read, Configuration read and `operate` on its exact model Source.
-     Each Agent principal also needs `operate` on its Source.
+     Shared Source runs also use Agent `operate` to [stop each Agent](../reference/agents/deployment.md#stop-and-resume).
+     Each Agent principal needs `operate` on its Source.
      Exclude access to the other Agent.
   4. Verify the disposable loopback cluster, kubeconfig context and tenant UID.
      The trusted observer reads Pods, Namespace, claims, volumes and listener
@@ -153,9 +168,16 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
   ```
 
-  Expect `403 FORBIDDEN` for cross-Agent API reads and writes. Match the receipt’s
-  request IDs (eight denials, four writes, two deployments) to audit actors,
-  key IDs, actions and targets. Verify actors against the original key responses.
+  With a shared Source, the test stops one Agent at a time. It sends one Stop
+  with `expectedActiveRevisionId` per original Agent revision. Allow two minutes
+  for OCC to clear `activeRevisionId` and two for the original Pod to disappear.
+  The test checks that the peer still runs and the saved Agent still selects
+  the same Source before each deployment. Allow ten minutes per deployment.
+
+  Expect `403 FORBIDDEN` for cross-Agent API reads and writes. Match 14 distinct
+  request IDs (eight denials, four writes, two deployments) or 16 with a shared
+  Source (two additional Stops) to audit actors, key IDs, actions and targets.
+  Verify actors against the original key responses.
   Each replacement Pod must retain its Agent’s claim, volume and edit before new writes. The [file check](../../tests/helpers/strands-stock-workspaces.ts)
   plants markers and checks separate mounts, local UID 1000 and absent peer
   paths (`ENOENT`) in the file node. Check [other isolation boundaries](../flows/strands-box-companion.md#stock-launcher) separately.

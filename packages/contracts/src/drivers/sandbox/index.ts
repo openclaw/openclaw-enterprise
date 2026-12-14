@@ -261,6 +261,10 @@ export interface SandboxDriver extends Driver {
     readonly openclaw: Readonly<Record<HarnessExecutionMode, HarnessExecutionModeSupport>>;
   };
   readonly repositoryAccess?: SandboxRepositoryAccess;
+  /** A provider-owned Harness can receive plugin content inline in its workload files. */
+  readonly supportsInlinePluginFiles?: true;
+  /** Executables qualified for managed MCP credential injection, keyed by Harness ID. */
+  readonly managedMcpBinaries?: Readonly<Record<string, readonly string[]>>;
   /** Provider owns durable Harness storage and reports lifecycle through observeHarness. */
   readonly workspaceStorage?: "provider";
 

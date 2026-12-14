@@ -269,23 +269,15 @@ are proposed.
 
 #### Repository access and direct API Sources
 
-- **Git.** Add `github.com:443` to `policy.network.endpoints`. [Configure the GitHub Backend](../backends.md#github-repository-credentials), approve repositories and set the stopped Agent's `repositoryAccess`. Never attach Installation Sources directly.
-- **GitHub API.** Omit `api.github.com:443` for Git alone. With it, `GET /repos/{owner}/{repo}` reads metadata without credentials. Opening pull requests (`POST /repos/{owner}/{repo}/pulls`) requires Source and Namespace `write`.
-- **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
-- **Issue creation.** With that endpoint and [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService, any process in the revision can use `POST /repos/{owner}/{repo}/issues`. The reviewed selection must permit it; require Issues write on App and Source and Write on every token repo.
-- **Deploy without Git.** [Stop and save `repositories: []`](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent). Keep the Console-managed Client, account and Installation; OCC checks the model Source without adding a Git binding. Direct API rules still apply.
-- **Install without Git.** Omit the GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`.
-- **Direct API Sources.** [Bind a static or manual OAuth Source](../credential-sources.md#bind-a-source-to-an-agent) in `agent.credentialSources`. List each DNS host on port 443. On each host, keep paths disjoint across bindings and public routes, including GitHub. For shell requests, call `/usr/bin/curl` by its approved path with the configured placeholder. Redeploy after adding endpoints to resume renewal.
+- **Git.** Add `github.com:443` to `policy.network.endpoints`, [configure the GitHub Backend](../backends.md#github-repository-credentials), approve repositories and set `repositoryAccess`. Never attach Installation Sources directly. New managed revisions get [public Git reads](../repository-credentials/public-git-reads.md) ([Box differences](../../flows/agent-sandbox-policy.md#strands-box-public-reads)); credentials stay on selected `.git` paths.
+- **GitHub API.** Omit `api.github.com:443` for Git alone. With it, `GET /repos/{owner}/{repo}` reads public metadata; opening pull requests (`POST /repos/{owner}/{repo}/pulls`) requires Source and Namespace `write`.
+- **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the revision can read by name or ID. For reads and [writes](../repository-credentials/access-levels.md#writing-issues-and-pull-requests), Box rejects `%`, `;` or `//`, and after `/issues/` or `/pulls/` rejects `..` or `.+` before another dot (ignoring query strings).
+- **Issue creation.** With that endpoint and [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService, any process can call `POST /repos/{owner}/{repo}/issues` when the reviewed selection allows it (Issues write on App/Source and Write on every token repo).
+- **Deploy without managed Git.** [Stop and save `repositories: []`](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent). Keep the Client, account and Installation; OCC checks the model Source without adding a Git binding. Direct API rules and public Git reads remain; to end the latter, [set `sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission) and retire older revisions.
+- **Install without managed Git.** Omit the GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`. The same opt-out ends public reads.
+- **Direct API Sources.** [Bind a static or manual OAuth Source](../credential-sources.md#bind-a-source-to-an-agent) in `agent.credentialSources`. List each host on port 443 and keep paths disjoint across bindings and public routes, including GitHub. Call `/usr/bin/curl` by full path with the configured placeholder. Redeploy after adding endpoints to resume renewal.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
-- **Network mode.** Stock uses `policy.network.egressMode: public-https-443`:
-  TCP 443, excluding private, reserved and metadata ranges. Add canonical
-  `policy.network.excludedCidrs` for uncovered cluster ranges. Cedar enforces hosts
-  and methods. `pinned-endpoints` (receiver default) forbids `excludedCidrs`
-  and disables downloads. If DNS returns a new IP, Kubernetes blocks it until
-  OCC updates the NetworkPolicy.
-  [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress)
-  require an eligible repository grant. `policy.deploymentNetworkGrants: false`
-  disables downloads for new revisions. Saved revisions keep their rules.
+- **Network mode.** Stock defaults to `policy.network.egressMode: public-https-443` (TCP 443 excluding private, reserved and metadata ranges; add canonical `excludedCidrs` for uncovered cluster ranges; Cedar enforces hosts and methods). `pinned-endpoints` (receiver default) forbids `excludedCidrs`, disables downloads and blocks new DNS IPs until OCC updates the NetworkPolicy. [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress) require an eligible repository grant; `policy.deploymentNetworkGrants: false` disables them for new revisions only.
 
 #### Rotation and retirement limits
 

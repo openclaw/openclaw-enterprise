@@ -340,6 +340,14 @@
                         "label": "Overview"
                       },
                       {
+                        "page": "guides/topics/audit-storage",
+                        "label": "Manage Audit Storage"
+                      },
+                      {
+                        "page": "guides/topics/audit-export",
+                        "label": "Audit Export"
+                      },
+                      {
                         "page": "guides/topics/agent-runtime-audit",
                         "label": "Tool, Approval, and Send Audit"
                       },
@@ -607,6 +615,10 @@
                         "label": "Access Levels"
                       },
                       {
+                        "page": "reference/repository-credentials/public-git-reads",
+                        "label": "Public Git Reads"
+                      },
+                      {
                         "page": "reference/repository-credentials/prepared-native-git",
                         "label": "Prepared Git (Separate)"
                       },
@@ -707,6 +719,10 @@
                   {
                     "page": "guides/deploy/private-registry-images",
                     "label": "Private Images"
+                  },
+                  {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
                   },
                   {
                     "page": "guides/deploy/eks-private-access",
@@ -1371,6 +1387,7 @@
               "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
+              "flows/audit-otlp-export",
               "flows/controller-worker",
               "flows/agent-deployment-diagnostics",
               "flows/agent-runtime-logs",
@@ -1432,6 +1449,7 @@
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
               "flows/agent-sandbox-policy",
+              "reference/settings/installation-network-policy-ceiling",
               "testing/vault"
             ]
           }

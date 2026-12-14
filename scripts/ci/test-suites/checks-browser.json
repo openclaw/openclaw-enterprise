@@ -9,6 +9,7 @@
     "tests/browser/console-namespace-recheck.test.ts",
     "tests/browser/console-namespace-create.test.ts",
     "tests/browser/console-create-agent-member.test.ts",
+    "tests/browser/console-strands-model.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-json-error-feedback.test.ts",
     "tests/browser/console-agent-detail-2.test.ts",
@@ -31,7 +32,6 @@
     "tests/browser/docs-compute-matrix.test.ts",
     "tests/browser/console-namespace-not-ready.test.ts",
     "tests/browser/console-credential-clients.test.ts",
-    "tests/browser/console-namespace-delete.test.ts",
     "tests/browser/console-lifecycle-refusals.test.ts"
   ],
   "files": [
@@ -92,6 +92,14 @@
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+    },
+    {
+      "path": "tests/browser/console-strands-model.test.ts",
+      "expectedTests": [
+        "Managed Box submits the admin's Codex model to guided provisioning",
+        "Managed Box saves a Namespace member's draft at 390px without deploying"
+      ],
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
@@ -157,10 +165,6 @@
     },
     {
       "path": "tests/browser/console-credential-clients.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
-    },
-    {
-      "path": "tests/browser/console-namespace-delete.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

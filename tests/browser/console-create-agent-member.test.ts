@@ -924,13 +924,8 @@ test("a Source creation denial saves neither a Source nor an Agent", async (t) =
   await useDefaultPreset(page);
   await page.getByLabel("Agent name", { exact: true }).fill("Refused Source Agent");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-refused-key");
-  const model = page.getByLabel("Model ID", { exact: true });
-  if (!(await model.isVisible())) {
-    await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
-  }
-  await model.fill("gpt-5.1");
-  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  await page.locator("#credential-source-value").fill("synthetic-refused-key");
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
   const alert = page.getByRole("alert").filter({ visible: true }).first();
   await alert.waitFor();
   assert.ok(

@@ -497,6 +497,7 @@ export async function createConsoleAppFixture(t, options = {}) {
       ? [{ provider: "slack", driver: new SlackChannelDriver(slackAuthStandIn) }]
       : undefined);
   const appOptions = {
+    fetchGithubMarketplace: options.fetchGithubMarketplace,
     metrics: options.metrics,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     workspaceFilesAccess: options.workspaceFilesAccess,
@@ -547,6 +548,9 @@ export async function createConsoleAppFixture(t, options = {}) {
     ...(options.nativeAdminGatewayApiKey === undefined
       ? {}
       : { nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey }),
+    ...(options.discoverMcpAuthorization && {
+      discoverMcpAuthorization: options.discoverMcpAuthorization,
+    }),
     resolveHarness: resolveApprovedHarness,
     createController(installation) {
       /** @type {import("../../packages/occ/src/index.ts").ControllerOptions} */
@@ -564,6 +568,9 @@ export async function createConsoleAppFixture(t, options = {}) {
           dedicatedModelDelivery: options.dedicatedModelDelivery,
         }),
         modelCredentialSourcePresets: options.modelCredentialSourcePresets,
+        ...(options.agentModelGrant === undefined
+          ? {}
+          : { agentModelGrant: options.agentModelGrant }),
         ...(options.modelCredentialPreset === undefined
           ? {}
           : { modelCredentialPreset: options.modelCredentialPreset }),
