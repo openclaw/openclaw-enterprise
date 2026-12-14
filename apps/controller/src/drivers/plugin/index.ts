@@ -371,7 +371,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     const { native } = splitOpenClawSelections(selections);
     this.validate("openclaw", native, defaultApprovers);
-    validateImportedSkillSize(planPluginDeployment(selections, releases, phase).importedSkillBytes);
+    validateImportedSkillSize(planPluginDeployment(selections, releases, phase));
   }
 
   static validateConfiguration(): readonly ErrorDetail[] {

@@ -301,8 +301,8 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
   assert.ok(slack);
   const digest = "a".repeat(64);
   const id = "occ-plugin:team@1.0.0";
-  const resolve = (name: string, tool: string) =>
-    planPluginDeployment(
+  const resolve = (name: string, tool: string) => {
+    const plugins = planPluginDeployment(
       {
         [slack.id]: mcpSelection(slack.digest, {
           [slack.slotId]: { sourceId: "cs_first", toolNames: ["team_read"] },
@@ -320,6 +320,8 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
         },
       },
     );
+    return { servers: plugins.flatMap(({ servers }) => servers) };
+  };
   const second = slack.server + "_team";
   assert.deepEqual(
     resolve(second, "write").servers.map(({ install, sourceId, toolNames }) => [

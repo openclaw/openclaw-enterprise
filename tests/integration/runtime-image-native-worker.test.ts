@@ -683,7 +683,7 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           kind: "openclaw",
           selections: selected ? { [slack.id]: selection } : {},
         };
-        const [binding] = planPluginDeployment(manifest.selections).servers;
+        const [binding] = planPluginDeployment(manifest.selections).flatMap((p) => p.servers);
         // Reach native /readyz on every revision. An Ask-only extension left in
         // the registry with no servers map can otherwise stop the next launch.
         const { containerName } = await runGatewaySmoke(t, "openclaw", {
