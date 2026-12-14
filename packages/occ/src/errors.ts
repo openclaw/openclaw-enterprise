@@ -760,7 +760,7 @@ export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictErr
   constructor(reason: "unscoped_history" | "incompatible_compute") {
     if (reason === "unscoped_history") {
       super(
-        "This Agent has a deployment without a repository policy. Create a new Agent and save its repository policy before its first deployment.",
+        "The controller cannot verify repository access for every earlier deployment of this Agent. Create a new Agent and save its repository policy before its first deployment.",
       );
     } else {
       super(
@@ -786,8 +786,6 @@ const PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES = {
   save: "The active version has a fixed network policy. Clear the saved additions before deploying again.",
   saveRepository:
     "The active version has a fixed network policy. To withdraw an existing repository list, send empty arrays for additions and repositoryNetworkPolicy.",
-  apply:
-    "The active version uses a retired execution plan. Deploy a new version to change its network policy.",
 } as const;
 
 /** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */

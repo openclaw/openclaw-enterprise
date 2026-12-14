@@ -256,8 +256,12 @@ summaries, newest first, 50 to a page (`limit` up to 100). Pass `meta.nextCursor
 as `cursor` for older versions. In the CLI, omit `--cursor` for the first page.
 For older versions, pass the nonempty cursor from the previous page to `--cursor`.
 In the console, **Load older versions** appends the next page to the picker.
-Read the Agent
-revision by ID to get its saved settings. OCC never prunes Agent revisions.
+OCC never prunes Agent revisions. Read a revision by ID for its settings.
+For versions that used the retired `protected` mode, OCC returns
+[metadata only](../../reference/agents.md#unreadable-saved-settings).
+Open the draft and deploy a new version to run the Agent. To add
+[native Git](../../reference/sandbox-policies.md#source-backed-native-git)
+after such a version, create a new Agent.
 
 The **Plugins** tab shows saved Agent selections in the draft and the selections
 stored in a saved version. Save draft plugin policies before deploying;

@@ -33,9 +33,10 @@ OCC records one of two execution decisions for a new Agent revision.
 - `standalone` (version 8) requires a matching
   [staged credential deployment](../../flows/credential-source-lifecycle.md#3-prepare-credential-delivery).
 
-Neither accepts a legacy egress plan. PostgreSQL retains historical
-`protected` snapshots (versions 3–7 and 9), including their original plans.
-The Worker refuses to run them. It never converts them to version 2 or 8.
+Neither accepts a legacy egress plan. PostgreSQL retains the original
+`protected` snapshots (versions 3–7 and 9). OCC returns
+[revision metadata only](../agents.md#unreadable-saved-settings).
+It does not parse the old plan, convert the revision or run it.
 A saved receipt cannot authorize a new request or release an execution.
 
 For an existing installation, [settle outstanding delivery](../../guides/deploy/production-upgrade-credentials.md)

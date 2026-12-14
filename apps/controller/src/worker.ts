@@ -17,6 +17,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
   namespaceCleanupPlan,
+  RetiredRevisionError,
   participantCleanupSkippedDetail,
   supportsScopedRepositoryHistory,
 } from "@openclaw-enterprise/occ";
@@ -2436,7 +2437,9 @@ export class ControllerWorker {
       signal,
       async (unit, queue, agent) => {
         const { namespaceId, agentId, id: revisionId } = revision;
-        const newest = (await unit.revisions.listRevisionMetadata(namespaceId, agentId)).at(-1);
+        const newest = (
+          await unit.revisions.listRevisionMetadata(namespaceId, agentId, { runtimeOnly: true })
+        ).at(-1);
         if (
           newest?.id !== revisionId ||
           claim.revisionId !== revisionId ||
@@ -2764,9 +2767,11 @@ export class ControllerWorker {
     let earlier: readonly Readonly<AgentRevisionMetadata>[] = [];
     if (this.compute.requiresStoppedPredecessors?.(revision) === true) {
       earlier = await this.state.read(async (view) =>
-        (await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)).filter(
-          (candidate) => candidate.revision < revision.revision,
-        ),
+        (
+          await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId, {
+            runtimeOnly: true,
+          })
+        ).filter((candidate) => candidate.revision < revision.revision),
       );
       await this.stopPredecessors(claim, earlier, revision);
     }
@@ -3291,9 +3296,6 @@ export class ControllerWorker {
       const expiry = await this.queue.repositoryExpiryState({ namespaceId, agentId, revisionId });
       if (expiry === undefined || expiry === "retiring") {
         return { withdrawal: "pending" };
-      }
-      if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-        return { withdrawal: "retire-runtime" };
       }
       if (revision.executionAdmission.mode === "standalone") {
         if (!isNativeStagedRepositoryRevision(revision)) {
@@ -4449,15 +4451,6 @@ export class ControllerWorker {
         requireClaimRenewal(await queue.heartbeat(claim));
         await settleWithdrawals(unit, claim);
       }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
-    }
-    if (revision.egressPlan !== undefined) {
-      // Preserve the existing enrollment-retirement transaction for revisions without
-      // Gateway exports, and retain the receipt used by policy cleanup.
-      await this.state.transact(async (state) => {
-        await state.namespaces.lockNamespace(revision.namespaceId);
-        await state.agents.lockAgent(revision.namespaceId, revision.agentId);
-        await state.credentialSources.retireEgressInstallation(revision.namespaceId, revision.id);
-      });
     }
   }
 
@@ -5661,11 +5654,19 @@ export class ControllerWorker {
       const resources = await this.state.read(async (view) => {
         const namespace = await view.namespaces.findNamespace(claim.namespaceId);
         const agent = await view.agents.findAgent(claim.namespaceId, claim.agentId!);
-        const revision = await view.revisions.findRevision(
-          claim.namespaceId,
-          claim.agentId!,
-          claim.revisionId!,
-        );
+        let revision: Readonly<AgentRevision> | undefined;
+        try {
+          revision = await view.revisions.findRevision(
+            claim.namespaceId,
+            claim.agentId!,
+            claim.revisionId!,
+          );
+        } catch (error) {
+          if (error instanceof RetiredRevisionError) {
+            return "retired" as const;
+          }
+          throw error;
+        }
         const previous =
           agent?.activeRevisionId === undefined
             ? undefined
@@ -5676,6 +5677,14 @@ export class ControllerWorker {
               );
         return { namespace, agent, revision, previous };
       });
+      if (resources === "retired") {
+        // Retired snapshots have no runnable configuration or runtime to clean up.
+        await this.finalize(claim, undefined, {
+          outcome: "permanent",
+          code: "EXECUTION_ADMISSION_UNAVAILABLE",
+        });
+        return;
+      }
       const { namespace, agent, revision, previous } = resources;
       claimAgent = agent;
       if (namespace === undefined || agent === undefined || revision === undefined) {
@@ -7318,7 +7327,9 @@ export class ControllerWorker {
         revision.id,
       ),
       newest: (
-        await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
+        await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId, {
+          runtimeOnly: true,
+        })
       ).at(-1),
     }));
     if (
@@ -7461,7 +7472,9 @@ export class ControllerWorker {
           // authority or the candidate. Recheck on both sides of the key read.
           const namespace = await view.namespaces.findNamespace(revision.namespaceId);
           const newest = (
-            await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
+            await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId, {
+              runtimeOnly: true,
+            })
           ).at(-1);
           if (namespace?.status !== "ready" || newest?.id !== revision.id) {
             throw new RepositoryCredentialAuthorityError("REPOSITORY_BINDING_UNAVAILABLE");
@@ -9293,7 +9306,10 @@ export class ControllerWorker {
     return this.state.read(async (view) => {
       const {
         revisions: [newest],
-      } = await view.revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 1 });
+      } = await view.revisions.pageRevisionSummaries(namespaceId, agentId, {
+        limit: 1,
+        runtimeOnly: true,
+      });
       if (newest === undefined) {
         return { kind: requireRetired ? "blocked" : "none" };
       }
@@ -9303,9 +9319,9 @@ export class ControllerWorker {
       const later =
         newest.revision === revision.revision + 1
           ? [newest]
-          : (await view.revisions.listRevisionMetadata(namespaceId, agentId)).filter(
-              (entry) => entry.revision > revision.revision,
-            );
+          : (
+              await view.revisions.listRevisionMetadata(namespaceId, agentId, { runtimeOnly: true })
+            ).filter((entry) => entry.revision > revision.revision);
       const deployments = await view.operations.findWorkByKeys(
         later.map(({ id }) => `agent_revision:${id}:reconcile`),
       );

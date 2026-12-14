@@ -10,7 +10,6 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   assertExecutionAdmission,
-  repositoryGitDeliveryProfile,
   isCanonicalRepositoryNetworkPolicy,
   validPluginApprovers,
   validPluginRevisionState,
@@ -128,91 +127,16 @@ type StoredExecutionAdmission = AgentRevision["executionAdmission"] & {
   readonly repositoryNetworkPolicyVersion?: unknown;
 };
 
-// Migration 0117 retained immutable snapshots. Validate their original plan here,
-// without making any of these versions available to current deployment callers.
-function assertHistoricalAdmission(
-  admission: Extract<AgentRevision["executionAdmission"], { mode: "protected" }>,
-  revision: Pick<
-    AgentRevision,
-    "egressPlan" | "credentialDeployment" | "harnessAuth" | "credentialSources"
-  >,
-): void {
-  const plan = revision.egressPlan;
-  if (
-    ![3, 4, 5, 6, 7, 9].includes(admission.version) ||
-    Object.keys(admission).some((key) => key !== "version" && key !== "mode") ||
-    !plan ||
-    !Array.isArray(plan.routes) ||
-    revision.credentialDeployment !== undefined ||
-    (revision.harnessAuth?.method === "credential_source" &&
-      revision.harnessAuth.tokenServiceInstanceId !== undefined) ||
-    revision.credentialSources?.some((source) => source.tokenServiceInstanceId !== undefined)
-  ) {
-    throw new Error("Invalid historical execution admission.");
-  }
-  const repositoryAdmission = admission.version !== 3;
+// Migration 0117 required these revisions to have no active or pending work.
+// Keep their identity in history without loading their policy into the controller.
+const retiredRevision = `r.admitted_spec #>> '{execution_admission,mode}' = 'protected'`;
+const runtimeFilter = `AND (${retiredRevision}) IS NOT TRUE`;
+const revisionPayload = `${retiredRevision} AS retired,
+  CASE WHEN ${retiredRevision} THEN NULL ELSE r.admitted_spec END AS admitted_spec`;
 
-  if (
-    (plan.policyReductionVersion !== undefined &&
-      !(
-        (plan.policyReductionVersion === 1 && admission.version === 3) ||
-        (plan.policyReductionVersion === 2 && admission.version === 7)
-      )) ||
-    (new Set(plan.routes.map((route) => route.binding.source.source.id)).size > 1 &&
-      plan.policyReductionVersion === undefined)
-  ) {
-    throw new Error("Protected execution requires its admitted policy reduction capability.");
-  }
-  if (admission.version === 7 && plan.policyReductionVersion !== 2) {
-    throw new Error("Reducible repository Git requires reduction version 2.");
-  }
-  const repository = plan.repositoryGit;
-  const profile = repositoryGitDeliveryProfile(repository);
-  const authorization = {
-    3: undefined,
-    4: undefined,
-    5: "online-request",
-    6: "request-hook-observed",
-    7: undefined,
-    9: "network-policy",
-  } as const;
-  if (
-    (repositoryAdmission ? profile === undefined : repository !== undefined) ||
-    authorization[admission.version] !== plan.repositoryGitAuthorization ||
-    (admission.version === 6 && profile !== "github_installation") ||
-    (admission.version === 9 &&
-      (profile !== "github_repository" ||
-        repository?.standingApprovalId !== undefined ||
-        !Number.isSafeInteger(repository?.deadlineWallMs) ||
-        repository!.deadlineWallMs <= 0))
-  ) {
-    throw new Error("Repository Credential Proxy requires its own protected execution admission.");
-  }
-  const source = plan.harnessCredentialSource;
-  if (
-    source !== undefined &&
-    (!repositoryAdmission ||
-      source.method !== "credential_source" ||
-      !source.sourceId ||
-      !source.credentialGatewayId ||
-      !source.sourceType ||
-      (admission.version !== 7 && plan.routes.length !== 0))
-  ) {
-    throw new Error(
-      "Invalid independent Harness credential source in repository execution admission.",
-    );
-  }
-  const owner = plan.driver;
-  if (
-    !owner ||
-    typeof owner.id !== "string" ||
-    !owner.id.trim() ||
-    typeof owner.implementation !== "string" ||
-    !owner.implementation.trim() ||
-    !/^[0-9a-f]{64}$/u.test(owner.configurationId) ||
-    Object.keys(owner).length !== 3
-  ) {
-    throw new Error("Invalid protected Driver registration in execution admission.");
+export class RetiredRevisionError extends SavedConfigurationReadError {
+  constructor() {
+    super("configuration", "This AgentRevision uses a retired execution mode.");
   }
 }
 
@@ -221,7 +145,7 @@ function executionAdmissionFromRow(
   policy: RepositoryNetworkPolicy | undefined,
   revision: Pick<
     AgentRevision,
-    "egressPlan" | "credentialDeployment" | "harness" | "harnessAuth" | "credentialSources"
+    "credentialDeployment" | "harness" | "harnessAuth" | "credentialSources"
   >,
 ): AgentRevision["executionAdmission"] {
   try {
@@ -238,11 +162,7 @@ function executionAdmissionFromRow(
       throw new Error("Invalid persisted repository network policy reader version.");
     }
     const executionAdmission = hasReaderVersion ? admission : stored;
-    if (executionAdmission.mode === "protected") {
-      assertHistoricalAdmission(executionAdmission, revision);
-    } else {
-      assertExecutionAdmission({ executionAdmission, ...revision });
-    }
+    assertExecutionAdmission({ executionAdmission, ...revision });
     return executionAdmission;
   } catch {
     throw new SavedConfigurationReadError(
@@ -256,6 +176,9 @@ function revisionFromRow(
   row: PostgresRow,
   metadata = revisionMetadataFromRow(row),
 ): Readonly<AgentRevision> {
+  if (row.retired === true) {
+    throw new RetiredRevisionError();
+  }
   const admitted = configurationRead("configuration", () => jsonObject(row.admitted_spec)) as {
     configuration_id: AgentRevision["configurationId"];
     configuration_kind: AgentRevision["configurationKind"];
@@ -265,10 +188,9 @@ function revisionFromRow(
     compute: AgentRevision["compute"];
     sandbox_driver_id?: AgentRevision["sandboxDriverId"];
     sandbox_policy?: AgentRevision["sandboxPolicy"];
-    harness_auth: AgentRevision["harnessAuth"] & { readonly protectedExecutionVersion?: number };
+    harness_auth: AgentRevision["harnessAuth"];
     credential_sources?: AgentRevision["credentialSources"];
     credential_deployment?: AgentRevision["credentialDeployment"];
-    egress_plan?: AgentRevision["egressPlan"];
     execution_admission: StoredExecutionAdmission;
     secret_bindings?: AgentRevision["secretBindings"];
     gateway_token_service_instance_id?: AgentRevision["gatewayTokenServiceInstanceId"];
@@ -276,16 +198,16 @@ function revisionFromRow(
     plugin_approvers?: AgentRevision["pluginApprovers"];
     repository_credentials?: AgentRevision["repositoryCredentials"];
   };
-  // The protected marker fences old readers; standalone is fenced by its distinct
-  // execution admission and TokenService snapshot shape instead.
-  const { protectedExecutionVersion, ...harnessAuth } = admitted.harness_auth ?? {};
+  const harnessAuth = admitted.harness_auth;
+  if (Object.hasOwn(admitted, "egress_plan")) {
+    throw new SavedConfigurationReadError("configuration", "Unsupported AgentRevision plan.");
+  }
   const executionAdmission = executionAdmissionFromRow(
     admitted.execution_admission,
     admitted.sandbox_policy?.repositoryNetworkPolicy,
     {
       harness: admitted.harness,
       harnessAuth,
-      ...(admitted.egress_plan === undefined ? {} : { egressPlan: admitted.egress_plan }),
       ...(admitted.credential_deployment === undefined
         ? {}
         : { credentialDeployment: admitted.credential_deployment }),
@@ -294,12 +216,8 @@ function revisionFromRow(
         : { credentialSources: admitted.credential_sources }),
     },
   );
-  // Older readers require an exact Harness-auth shape, rejecting the protected
-  // reader version before handing a revision to Compute. It grants no authority.
-  const protectedAdmission = executionAdmission.mode === "protected";
   if (
     Object.hasOwn(admitted, "service_account") ||
-    protectedExecutionVersion !== (protectedAdmission ? executionAdmission.version : undefined) ||
     !validHarnessAuthSnapshot(harnessAuth, text(row, "namespace_id"))
   ) {
     throw new SavedConfigurationReadError(
@@ -326,7 +244,6 @@ function revisionFromRow(
       ...(admitted.repository_credentials === undefined
         ? {}
         : { repositoryCredentials: admitted.repository_credentials }),
-      ...(admitted.egress_plan === undefined ? {} : { egressPlan: admitted.egress_plan }),
       ...(admitted.plugins === undefined ? {} : { plugins: admitted.plugins }),
       ...(admitted.credential_deployment === undefined
         ? {}
@@ -420,7 +337,6 @@ function revisionFromRow(
       : { repositoryCredentials: admitted.repository_credentials }),
     harnessAuth,
     executionAdmission,
-    ...(admitted.egress_plan === undefined ? {} : { egressPlan: admitted.egress_plan }),
     ...(admitted.credential_deployment === undefined
       ? {}
       : { credentialDeployment: admitted.credential_deployment }),
@@ -466,7 +382,7 @@ export function postgresRevisions(
     const found = decodeQueryRows(
       await client.query(
         `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      ${revisionPayload}, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -483,7 +399,7 @@ export function postgresRevisions(
     const found = decodeQueryRows(
       await client.query(
         `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      ${revisionPayload}, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -531,7 +447,9 @@ export function postgresRevisions(
     },
     listRevisions: async (namespaceId, agentId) =>
       Object.freeze(
-        (await listRevisionRows(namespaceId, agentId)).map((row) => revisionFromRow(row)),
+        (await listRevisionRows(namespaceId, agentId))
+          .filter((row) => row.retired !== true)
+          .map((row) => revisionFromRow(row)),
       ),
     listRevisionsForBrowsing: async (namespaceId, agentId) =>
       Object.freeze((await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow)),
@@ -597,7 +515,7 @@ export function postgresRevisions(
       );
       return decodeQueryRows(found)[0]?.present === true;
     },
-    listRevisionMetadata: async (namespaceId, agentId) =>
+    listRevisionMetadata: async (namespaceId, agentId, { runtimeOnly } = {}) =>
       Object.freeze(
         decodeQueryRows(
           await client.query(
@@ -606,27 +524,33 @@ export function postgresRevisions(
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
                  JOIN occ.namespaces AS n ON n.id = r.namespace_id AND n.deleted_at IS NULL
-                 WHERE r.namespace_id = $1 AND r.agent_id = $2 ORDER BY r.revision_number`,
+                 WHERE r.namespace_id = $1 AND r.agent_id = $2
+                   ${runtimeOnly ? runtimeFilter : ""}
+                 ORDER BY r.revision_number`,
             [namespaceId, agentId],
           ),
         ).map(revisionMetadataFromRow),
       ),
-    pageRevisionSummaries: async (namespaceId, agentId, { before, limit }) => {
+    pageRevisionSummaries: async (namespaceId, agentId, { before, limit, runtimeOnly }) => {
       // The inner query picks the page, plus one row that tells whether older revisions
       // remain; only those rows open their snapshot, once each, for the few top-level fields
       // a summary carries. The admitted_spec CHECK constraint guarantees their shape.
       const found = decodeQueryRows(
         await client.query(
           `SELECT p.id, p.namespace_id, p.agent_id, p.revision_number, p.backend_id, p.development,
-                      p.admitted_at, p.network_proxy_url, p.network_proxy_credential_source_id, s.configuration_id, s.configuration_generation, s.harness
+                      p.admitted_at, CASE WHEN NOT p.retired THEN p.network_proxy_url END AS network_proxy_url,
+                      CASE WHEN NOT p.retired THEN p.network_proxy_credential_source_id END AS network_proxy_credential_source_id,
+                      s.configuration_id, s.configuration_generation,
+                      CASE WHEN p.retired THEN s.harness - 'overrides' - 'configuration' ELSE s.harness END AS harness
                FROM (
                  SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id, r.development,
-                        r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
+                        r.admitted_at, ${retiredRevision} AS retired, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
                  JOIN occ.namespaces AS n ON n.id = r.namespace_id AND n.deleted_at IS NULL
                  WHERE r.namespace_id = $1 AND r.agent_id = $2
                    AND ($3::bigint IS NULL OR r.revision_number < $3::bigint)
+                   ${runtimeOnly ? runtimeFilter : ""}
                  ORDER BY r.revision_number DESC
                  LIMIT $4
                ) AS p

@@ -2,9 +2,6 @@ import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   InitialWorkspaceFiles,
   InspectedPluginPackage,
-  ProtectedEgressSource,
-  EgressInstallation,
-  CredentialPolicyReduction,
   AgentDesiredRuntimeState,
   AgentStatus,
   CredentialSourceState,
@@ -493,7 +490,7 @@ export const credentialSources = occSchema.table(
     name: collatedText("name").notNull(),
     type: text("type").notNull(),
     config: jsonb("config").$type<Readonly<Record<string, string>>>().notNull(),
-    egress: jsonb("egress").$type<ProtectedEgressSource>(),
+    egress: jsonb("egress"),
     driverId: text("driver_id"),
     ownerCapability: text("owner_capability").$type<CredentialSourceOwnerCapability>().notNull(),
     tokenServiceInstanceId: text("token_service_instance_id").references(
@@ -2478,7 +2475,7 @@ export const egressInstallations = occSchema.table(
     namespaceId: text("namespace_id").notNull(),
     revisionId: text("revision_id").notNull(),
     agentId: text("agent_id").notNull(),
-    installation: jsonb("installation").$type<EgressInstallation>().notNull(),
+    installation: jsonb("installation").notNull(),
     retired: boolean("retired").notNull().default(false),
   },
   (table) => [
@@ -2939,8 +2936,8 @@ export const credentialDeliveryReductions = occSchema.table(
     requestId: uuid("request_id"),
     expectedVersion: text("expected_version"),
     observedGeneration: text("observed_generation"),
-    policyRequest: jsonb("policy_request").$type<CredentialPolicyReduction>(),
-    policyObserved: jsonb("policy_observed").$type<EgressInstallation>(),
+    policyRequest: jsonb("policy_request"),
+    policyObserved: jsonb("policy_observed"),
     deliveryBindingId: text("delivery_binding_id").generatedAlwaysAs(
       sql`CASE WHEN policy_request IS NULL THEN binding_id END`,
     ),

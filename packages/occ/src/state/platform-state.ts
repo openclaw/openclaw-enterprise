@@ -704,7 +704,6 @@ export function validStandaloneCredentialDeployment(
     | "harnessAuth"
     | "credentialSources"
     | "plugins"
-    | "egressPlan"
     | "harness"
     | "sandboxDriverId"
     | "sandboxPolicy"
@@ -2701,7 +2700,6 @@ function repositories(
       }
     },
     // In-memory stores cannot contain historical installations.
-    retireEgressInstallation: async () => {},
     findCredentialSource,
     findCredentialWithdrawal,
     listCredentialWithdrawals: async (namespaceId, revisionId) =>

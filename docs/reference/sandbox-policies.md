@@ -52,9 +52,9 @@ validate, save and apply return the same 409 right after authorization. Policy G
 then returns `capability: null` and the cause in `unavailableReason`.
 
 Only a valid `unprotected` v2 revision permits live application. For an active
-`standalone` v8 revision or a historical `protected` revision, GET reports
-`protectedExecution: true`. OCC refuses new network additions and live
-application. An authorized editor can clear saved additions.
+`standalone` v8 revision, GET reports `protectedExecution: true`. OCC refuses
+new network additions and live application. An authorized editor can clear
+saved additions.
 
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,
@@ -209,9 +209,13 @@ policy update retains the saved list. To remove it, follow the
 [withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
+Native Git requires a supported TokenService model Source, a dedicated Harness,
+and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not
+need build-time approval.
 A dedicated Agent with only standalone TokenService model revisions can add
-native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
+native Git after Stop. Use a new Agent for native Git if an earlier version
+had unscoped Git access or used the retired `protected` mode. OCC cannot
+verify Git access from [unreadable settings](agents.md#unreadable-saved-settings).
 Clear the Agent's repository selections to request withdrawal on its running
 revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 

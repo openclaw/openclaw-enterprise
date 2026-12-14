@@ -229,12 +229,6 @@ export function postgresCredentialSources(
         [namespaceId, sourceId, at],
       );
     },
-    retireEgressInstallation: async (namespaceId, revisionId) => {
-      await client.query(
-        "UPDATE occ.egress_installations SET retired = true WHERE namespace_id = $1 AND revision_id = $2 AND NOT retired",
-        [namespaceId, revisionId],
-      );
-    },
     findCredentialSource,
     findCredentialWithdrawal,
     listCredentialWithdrawals: async (namespaceId, revisionId) =>

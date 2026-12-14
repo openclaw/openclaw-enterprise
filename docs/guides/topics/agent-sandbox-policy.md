@@ -23,9 +23,9 @@ under **Policy denials**.
    Choose **Reset legacy repository policy** and confirm with **Reset policy**.
    Reset preserves the ordinary rules saved at that point.
 
-Before
-adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
-If an earlier revision had unscoped Git access, configure native Git on a new Agent.
+Before adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
+Use a new Agent if an earlier revision had unscoped Git access or used the
+retired `protected` mode.
 [GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ## Network denials

@@ -179,7 +179,6 @@ export function bindPlatformUnitOfWork(
       "markCredentialSourceDeleting",
       "markCredentialSourceReady",
       "updateCredentialSourceConfig",
-      "retireEgressInstallation",
       "deleteCredentialSource",
       "hasReferences",
       "findBlockingReference",

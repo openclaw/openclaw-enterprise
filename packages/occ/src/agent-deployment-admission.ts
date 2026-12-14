@@ -1744,9 +1744,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           releases,
         );
       }
-      // Decode every earlier revision: one that is unreadable refuses the deploy here (503,
-      // nothing created), because the worker must decode them all to stop or retire them.
-      const previous = await state.revisions.listRevisions(namespace.id, lockedAgent.id);
+      // Stop and retirement require readable runtime revisions. Retired snapshots
+      // still occupy their original revision numbers and count as prior deployments.
+      const runtimeRevisions = await state.revisions.listRevisions(namespace.id, lockedAgent.id);
+      const previous = await state.revisions.listRevisionMetadata(namespace.id, lockedAgent.id);
       const createdAt = dependencies.timestamp();
       const stagedCredential =
         stagedModel !== undefined ||
@@ -2088,7 +2089,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       };
       if (stagedRepository) {
-        assertScopedRepositoryHistory(previous, true);
+        // An opaque revision cannot prove that earlier Git access was scoped.
+        if (runtimeRevisions.length !== previous.length) {
+          throw new RepositoryPolicyDeploymentConflict("unscoped_history");
+        }
+        assertScopedRepositoryHistory(runtimeRevisions, true);
       }
       if (preview) {
         // The Channel caller starts validation under these locks and rolls back its unit.

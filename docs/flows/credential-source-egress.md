@@ -1,7 +1,7 @@
 ---
 created: "2026-10-14"
 updated: 2026-12-14
-last_updated_session: authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d
+last_updated_session: authoring-run/8962eef1-7419-4574-a323-f1084dcda107
 ---
 
 # Protected credential request flow
@@ -16,15 +16,15 @@ For public metadata, an admitted Sandbox rule permits a GET that returns the ups
 
 `packages/occ/src/agent-deployment-admission.ts:admitPreparedDeployment` selects
 `standalone` v8 for staged credential delivery and `unprotected` v2 otherwise.
-`packages/occ/src/state/postgres-revisions.ts:executionAdmissionFromRow` also
-recognizes [historical snapshots](../reference/credential-sources/protected-inference.md#execution-admission-cutoff)
-when reading an Agent revision.
+For a retired `protected` revision,
+`packages/occ/src/state/postgres-revisions.ts:revisionForBrowsingFromRow`
+returns [metadata and a settings error](../reference/agents.md#unreadable-saved-settings).
+OCC counts it when numbering new versions. If queued work targets that
+revision, the Worker reports `EXECUTION_ADMISSION_UNAVAILABLE` before Compute
+prepares a workload. OCC does not decode the old plan.
 
-Before resolving credentials, `apps/controller/src/worker/revision-inputs.ts:validateExecutionAdmission`
-refuses a `protected` revision, even with an empty route list. Deployment fails
-with `EXECUTION_ADMISSION_UNAVAILABLE` before Compute prepares the workload.
-The Worker also checks that a standalone revision still selects its saved
-credential delivery Driver.
+For a standalone revision, `apps/controller/src/worker/revision-inputs.ts:validateExecutionAdmission`
+checks that the selected credential delivery Driver matches the saved Driver.
 
 The remaining trace and source pointers describe **earlier releases** of
 OpenClaw Control Plane (OCC). See the [historical threat model](../reference/security/credential-proxy.md).
@@ -343,6 +343,7 @@ None.
 
 ## Changelog
 
+- 2026-12-14 12:50: Keep revision history without decoding protected plans. (authoring-run/8962eef1-7419-4574-a323-f1084dcda107 - 5a0251b9a9)
 - 2026-12-14 12:22: Separate current execution admission from the retired protected exchange. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 - Removed the remaining legacy protected execution paths. (NOT_IN_SPEC)
 

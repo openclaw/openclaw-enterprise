@@ -3153,7 +3153,7 @@ test(
           unit.revisions.findRevision(namespaceId, agent.id, deployed.id),
         );
         assert.ok(revision);
-        assert.equal(revision.egressPlan, undefined);
+        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
         const harness = await attachStagedBoxKubernetesHarness(subtest, {
           box: box.drivers,
           namespaceId,

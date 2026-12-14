@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import {
   admitRepositoryNetworkPolicy,
-  assertExecutionAdmission,
   type Agent,
   type AgentRevision,
   type ComputeDriver,
@@ -207,10 +206,8 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       await fixture.state.transactWithQueue(async (unit, queue) => {
         await unit.namespaces.lockNamespace(namespaceId);
         await unit.agents.lockAgent(namespaceId, owner.id);
-        const revision = await unit.revisions.findRevision(namespaceId, owner.id, id);
-        assert.ok(revision);
-        assert.deepEqual(revision.egressPlan, plan);
-        assert.throws(() => assertExecutionAdmission(revision), /unsupported durable execution/);
+        // Replay already queued work by identity. The worker must reject it
+        // even though it can no longer load the old snapshot for execution.
         await queue.enqueue({
           idempotencyKey,
           namespaceId,
@@ -225,6 +222,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       const prepared: string[] = [];
       await fixture.start({
         ...fixture.compute,
+        requiresStoppedPredecessors: () => true,
         validateExecutionAdmission(revision) {
           validated.push(revision.executionAdmission.mode);
         },
@@ -237,10 +235,20 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       const result = await settledRevision(fixture, { id, idempotencyKey });
       assert.equal(result.state, "failed_permanent");
       assert.equal(result.reasonCode, "EXECUTION_ADMISSION_UNAVAILABLE");
+      const status = await fixture.deploymentStatus(owner, { id });
+      assert.equal(status.status, "failed");
+      assert.equal(status.error?.code, result.reasonCode);
       assert.ok(validated.length > 0);
       assert.ok(validated.every((mode) => mode === "unprotected"));
       assert.deepEqual(prepared, [ordinary.id]);
       assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, ordinary.id);
+
+      // An exclusive successor must stop the real predecessor without loading
+      // the retired version as another runtime to stop.
+      const successor = await fixture.revision(owner, 3);
+      await fixture.work(successor, "succeeded");
+      assert.deepEqual(prepared, [ordinary.id, successor.id]);
+      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, successor.id);
     },
   );
   test(

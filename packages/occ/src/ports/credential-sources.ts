@@ -35,7 +35,6 @@ export type CredentialSourceBlockingReference = "reference" | "withdrawal_work";
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
   requestOAuthRevocation(namespaceId: string, sourceId: string, principalId: string): Promise<void>;
   confirmOAuthRevocation(namespaceId: string, sourceId: string, at: string): Promise<void>;
-  retireEgressInstallation(namespaceId: string, revisionId: string): Promise<void>;
   lockCredentialSource(
     namespaceId: string,
     credentialSourceId: string,

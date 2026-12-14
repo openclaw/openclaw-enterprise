@@ -11,6 +11,7 @@ import type { TestContext } from "node:test";
 import {
   admitRepositoryNetworkPolicy,
   type AgentRevision,
+  type AgentRevisionSummaryWire,
   type ComputeDriver,
   type RepositoryNetworkGrant,
   type SandboxNetworkGrant,
@@ -21,6 +22,7 @@ import {
 import {
   AuthorizationDeniedError,
   InMemoryPlatformState,
+  RetiredRevisionError,
   ScopeViolationError,
   type PlatformStateStore,
 } from "../../packages/occ/src/index.ts";
@@ -30,15 +32,27 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 
 type PolicyApp = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
-function storedRevisionWriter(pool: PolicyApp["pool"], originalId: string) {
+function storedRevisionWriter(
+  pool: PolicyApp["pool"],
+  originalId: string,
+  proxy?: { url: string; admission: string },
+) {
   return (candidate: Pick<AgentRevision, "id" | "revision">, spec: Record<string, unknown>) =>
     pool.query(
       `INSERT INTO occ.agent_revisions
-        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,gateway_managed_mode,admitted_at)
+        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,gateway_managed_mode,
+         admitted_at,network_proxy_url,network_proxy_admission)
        SELECT $1,namespace_id,agent_id,$2,backend_id,
-         admitted_spec || $3::jsonb,gateway_managed_mode,now()
+         admitted_spec || $3::jsonb,gateway_managed_mode,now(),$5,$6
        FROM occ.agent_revisions WHERE id=$4`,
-      [candidate.id, candidate.revision, JSON.stringify(spec), originalId],
+      [
+        candidate.id,
+        candidate.revision,
+        JSON.stringify(spec),
+        originalId,
+        proxy?.url,
+        proxy?.admission,
+      ],
     );
 }
 
@@ -113,14 +127,17 @@ async function verifyLiveApplicationSnapshot(
   assert.deepEqual(await readPolicy(), applied);
 }
 
-function protectedSuccessor(revision: AgentRevision, installationId: string): AgentRevision {
+function protectedSuccessor(
+  revision: Omit<AgentRevision, "executionAdmission">,
+  installationId: string,
+) {
   const id = `rev_${randomUUID()}`;
   assert.ok(revision.sandboxDriverId);
   return {
     ...revision,
     id,
     revision: revision.revision + 1,
-    executionAdmission: { version: 3, mode: "protected" },
+    executionAdmission: { version: 3, mode: "protected" } as const,
     egressPlan: {
       id: "repository-policy-protected-plan",
       generation: 1,
@@ -182,7 +199,11 @@ export async function verifyMemoryRepositoryPolicyPersistence(): Promise<void> {
   assert.deepEqual(created.sandboxPolicy?.repositoryNetworkPolicy, denyAll);
 
   const protectedRevision = protectedSuccessor(scoped, installation.id);
-  await assert.rejects(createRevision(protectedRevision), ScopeViolationError);
+  await assert.rejects(
+    // @ts-expect-error An untyped caller can submit a retired admission.
+    createRevision(protectedRevision),
+    ScopeViolationError,
+  );
   assert.equal(await readRevision(protectedRevision.id), undefined);
 }
 
@@ -193,12 +214,73 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   });
   const live = await deployAgent("Live sandbox policy");
   await verifyLiveApplicationSnapshot(state, live.namespace.id, live.agent.id, live.revision.id);
-  const ordinary = await inject(
-    "POST",
-    `/namespaces/${live.namespace.id}/agents/${live.agent.id}/deploy`,
-    { development: true },
+  const installation = await state.loadInstallation();
+  assert.ok(installation);
+  const livePath = `/namespaces/${live.namespace.id}/agents/${live.agent.id}`;
+  // A retired snapshot occupies its original position even though its settings
+  // must no longer be served to the Console or used to admit a successor.
+  const retired = protectedSuccessor(
+    { ...live.revision, sandboxDriverId: "test-sandbox" },
+    installation.id,
   );
+  // The list must omit even the proxy selection stored outside admitted_spec.
+  const insertRetired = storedRevisionWriter(pool, live.revision.id, {
+    url: "https://proxy.example:8443",
+    admission: "retired-proxy-admission",
+  });
+  await insertRetired(retired, {
+    sandbox_driver_id: retired.sandboxDriverId,
+    execution_admission: retired.executionAdmission,
+    harness_auth: { ...live.revision.harnessAuth, protectedExecutionVersion: 3 },
+    egress_plan: retired.egressPlan,
+  });
+  const detail = await inject("GET", `${livePath}/revisions/${retired.id}`);
+  assert.equal(detail.statusCode, 200, detail.body);
+  const { createdAt, ...metadata } = detail.json().data;
+  assert.deepEqual(metadata, {
+    id: retired.id,
+    namespaceId: live.namespace.id,
+    agentId: live.agent.id,
+    revision: 2,
+    development: false,
+    backendId: retired.backendId,
+    configurationReadError: { code: "SAVED_CONFIGURATION_UNREADABLE", field: "configuration" },
+  });
+  // Read access can still target the exact historical record.
+  const iam = `/namespaces/${live.namespace.id}/iam`;
+  const role = await inject("POST", `${iam}/roles`, {
+    name: "Revision history reader",
+    permissions: [{ action: "read", resourceKind: "agent_revision" }],
+  });
+  assert.equal(role.statusCode, 201, role.body);
+  const binding = await inject("POST", `${iam}/access-bindings`, {
+    subjectKind: "identity",
+    subjectId: live.agent.servicePrincipalId,
+    roleId: role.json().data.id,
+    resourceKind: "agent_revision",
+    resourceId: retired.id,
+  });
+  assert.equal(binding.statusCode, 201, binding.body);
+
+  const ordinary = await inject("POST", `${livePath}/deploy`, { development: true });
   assert.equal(ordinary.statusCode, 202, ordinary.body);
+  const history = await inject("GET", `${livePath}/revisions`);
+  assert.equal(history.statusCode, 200, history.body);
+  const summaries = history.json().data as AgentRevisionSummaryWire[];
+  assert.deepEqual(
+    summaries.map(({ id, revision }) => [id, revision]),
+    [
+      [ordinary.json().data.id, 3],
+      [retired.id, 2],
+      [live.revision.id, 1],
+    ],
+  );
+  const { id, version, mode } = retired.harness;
+  assert.equal(summaries[1]?.createdAt, createdAt);
+  assert.deepEqual(summaries[1]?.harness, { id, version, mode });
+  assert.equal(summaries[1]?.networkProxy, undefined);
+  assert.deepEqual(summaries[0]?.harness, live.revision.harness);
+
   const { namespace, agent, revision } = await deployAgent("Repository network policy");
   const readPolicy = () => state.read((view) => view.sandboxPolicies.find(namespace.id, agent.id));
   const readRevision = (revisionId: string) =>
@@ -388,8 +470,6 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   assert.deepEqual(scoped.executionAdmission, revision.executionAdmission);
   assert.deepEqual(scoped.sandboxPolicy?.repositoryNetworkPolicy, admitted);
 
-  const installation = await state.loadInstallation();
-  assert.ok(installation);
   const protectedRevision = protectedSuccessor(scopedUnprotectedRevision, installation.id);
 
   const scope = { sandbox_driver_id: baseSnapshot.driverId, sandbox_policy: scoped.sandboxPolicy };
@@ -431,17 +511,18 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     }),
     { code: "23514", constraint: "agent_revisions_execution_admission" },
   );
-  // Only an older controller could write these rows. The current store must still
-  // verify both reader markers and return the original plan without admitting it.
-  await assert.rejects(createRevision(protectedRevision), ScopeViolationError);
+  // Only an older controller could write these rows. Neither protected format
+  // may enter the current store as an executable revision.
+  await assert.rejects(
+    // @ts-expect-error An untyped caller can submit a retired admission.
+    createRevision(protectedRevision),
+    ScopeViolationError,
+  );
   await insertStoredRevision(protectedRevision, {
     ...protectedSpec,
     execution_admission: { ...protectedRevision.executionAdmission, ...marker },
   });
-  const protectedRead = await readRevision(protectedRevision.id);
-  assert.deepEqual(protectedRead?.executionAdmission, protectedRevision.executionAdmission);
-  assert.deepEqual(protectedRead?.egressPlan, protectedRevision.egressPlan);
-  assert.deepEqual(protectedRead?.sandboxPolicy?.repositoryNetworkPolicy, admitted);
+  await assert.rejects(readRevision(protectedRevision.id), RetiredRevisionError);
 
   // A deployment-scoped Git credential needs a finite admission and a nonempty,
   // marked Sandbox policy in the same immutable revision.
@@ -463,12 +544,16 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     executionAdmission: { version: 9, mode: "protected" } as const,
     repositoryCredentials: credentials,
     egressPlan: {
-      ...successor.egressPlan!,
+      ...successor.egressPlan,
       repositoryGit: credentials,
       repositoryGitAuthorization: "network-policy" as const,
     },
   };
-  await assert.rejects(createRevision(native), ScopeViolationError);
+  await assert.rejects(
+    // @ts-expect-error An older writer can still submit the retired native Git admission.
+    createRevision(native),
+    ScopeViolationError,
+  );
   await insertStoredRevision(native, {
     ...scope,
     execution_admission: { ...native.executionAdmission, ...marker },
@@ -479,9 +564,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   const network = await readStoredSpec(native.id);
   assert.deepEqual(network.execution_admission, { ...native.executionAdmission, ...marker });
   assert.equal(network.harness_auth.protectedExecutionVersion, 9);
-  const readNative = await readRevision(native.id);
-  assert.deepEqual(readNative?.egressPlan, native.egressPlan);
-  assert.deepEqual(readNative?.sandboxPolicy?.repositoryNetworkPolicy, admitted);
+  await assert.rejects(readRevision(native.id), RetiredRevisionError);
 
   // A native draft from before the version split must not claim the standalone
   // version, and an admitted native revision cannot carry standalone custody.
