@@ -130,6 +130,14 @@ test(
     let expectedToken: string;
     const tokenRequests: { grant: string | null; resources: string[]; scopes: string[] }[] = [];
     const sharedCalls = new Set<string>();
+    const slackToolNames = [
+      "slack_search_public",
+      "slack_read_emoji",
+      "slack.search",
+      "x".repeat(55),
+      "case_collision",
+      "CASE_COLLISION",
+    ];
     let peerEchoesBearer = false;
     // Control the external HTTP responses. Both approved peers and an unrelated
     // host advertise a common scope from one issuer. OCC must verify each recipient.
@@ -246,14 +254,7 @@ test(
                 peerMethods.push(method);
                 toolNames = peerEchoesBearer
                   ? [authorization.slice("Bearer ".length)]
-                  : [
-                      "slack_search_public",
-                      "slack_read_emoji",
-                      "slack.search",
-                      "x".repeat(55),
-                      "case_collision",
-                      "CASE_COLLISION",
-                    ];
+                  : slackToolNames;
               }
               if (method === "GET") {
                 return new Response(null, { status: 405 });
@@ -727,7 +728,7 @@ test(
     assert.equal(prospectiveDiscovery.statusCode, 200, prospectiveDiscovery.body);
     assert.deepEqual(
       prospectiveDiscovery.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     assert.ok(peerMethods.length > 0, "the controlled MCP peer received authenticated requests");
     let discoveredDescriptions = 0;
@@ -996,7 +997,7 @@ test(
     assert.equal(prospectiveTools.statusCode, 200, prospectiveTools.body);
     assert.deepEqual(
       prospectiveTools.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     assert.ok(peerMethods.length > 0);
     assert.ok(
@@ -1191,7 +1192,7 @@ test(
     await setSavedRelease(slack.digest);
     assert.deepEqual(
       delegatedTools.json().data.tools.map((tool: { name: string }) => tool.name),
-      ["slack_search_public", "slack_read_emoji"],
+      slackToolNames,
     );
     const updated = await memberPatch({ configurationId, pluginApprovers: [] });
     assert.equal(updated.statusCode, 200, updated.body);

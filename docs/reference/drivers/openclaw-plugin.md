@@ -211,10 +211,14 @@ account disconnected if you need stricter controls. See
   optional credential slot. It has no per-operation approval policy.
 - You can save a Slack account before selecting tools. To deploy, select at least one tool or disable Slack.
   Codex rejects per-tool approval overrides. The OpenClaw worker limit is 128 MCP tools.
-  A generated alias must fit within 64 characters. An approval prompt identifies
+  An approval prompt identifies
   the server and tool but omits arguments. A script with the credential can
   directly call an enabled tool without Gateway approval; the Sandbox separately
   denies unselected tool names.
+- Select tools by their exact MCP names (1–128 letters, digits, dots, underscores or hyphens).
+  `Read`, `read` and `read.note` are independent selections. Codex receives these names in
+  `enabled_tools`. OpenClaw shortens its model-facing aliases to 64 characters and adds
+  suffixes to resolve collisions. Approval rules and credential routes use the original names.
 - On OpenClaw, managed MCP accepts `pluginApprovers` at Agent level only. With the Slack channel enabled, native
   `approvals.plugin.slack.plugins` overrides conflict with managed MCP approval
   and prevent startup. Plugin-wide approval defaults, write-only review, and
