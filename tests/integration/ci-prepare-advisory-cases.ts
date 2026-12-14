@@ -249,8 +249,8 @@ export function registerAdvisoryCases(repo: string) {
       join(source, go),
       'package chat\nimport "testing"\nfunc TestMain(m *testing.M) { m.Run() }\nfunc TestChat(t *testing.T) {}\n/*\nfunc TestComment(t *testing.T) {}\n*/\n',
     );
-    const register = async (cases: object) => {
-      const files = [{ path, ownership: { cases } }];
+    const register = async (ownership: object) => {
+      const files = [{ path, ownership }];
       await writeFile(manifest, JSON.stringify({ lanes: { "checks-browser": { files } } }));
     };
     const generated = `generated: ${imported} :: row.name`;
@@ -258,15 +258,22 @@ export function registerAdvisoryCases(repo: string) {
     const goOwner = { [go]: { cases: { TestChat: "agent/chat" } } };
     const directOwners = { ...goOwner, [sketch]: { scenario: "tooling/publish-docs" } };
     await writeFile(direct, JSON.stringify(directOwners));
-    await register(owners);
+    await register({ cases: owners });
     git(source, "add", ".");
     git(source, "commit", "-m", "baseline");
     check();
-    await register({ resume: "agent/chat" });
+    await register({ cases: { resume: "agent/chat" } });
     check(/missing owner for generated: tests\/browser\/history.mts :: row.name/);
-    await register({ ...owners, orphan: "agent/chat" });
+    await register({ cases: { ...owners, orphan: "agent/chat" } });
     check(/no registration for orphan/);
-    await register(owners);
+    // A file-wide assignment cannot erase a second flow while both still run.
+    await register({ scenario: "agent/chat" });
+    check(/keep case owners/);
+    await writeFile(
+      join(source, imported),
+      'import {test} from "node:test"; test("resume", () => {});',
+    );
+    check();
     await writeFile(direct, JSON.stringify(goOwner));
     check(/chat.test.ts: missing scenario ownership/);
     await writeFile(direct, JSON.stringify(directOwners));
@@ -277,6 +284,36 @@ export function registerAdvisoryCases(repo: string) {
         'func TestReconnect(t *testing.T) { t.Run("retry", func(t *testing.T) {}) }\n',
     );
     check(/missing owner for TestReconnect/);
+  });
+
+  test("CI follows interface sketch registrations through local imports", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    const entry = "scripts/interface-sketches/render.test.ts";
+    const root = dirname(join(source, entry));
+    const direct = join(source, "scripts/ci/baseline-direct.json");
+    const preview = "tooling/publish-docs";
+    await mkdir(join(root, "helpers"), { recursive: true });
+    await writeFile(join(source, "scripts/ci/test-suites.json"), '{"lanes":{}}');
+    await writeFile(
+      join(source, entry),
+      'import "./helpers/register.mts"; import {test} from "node:test"; test("preview", () => {});',
+    );
+    await writeFile(join(root, "helpers/register.mts"), 'import "../assets.ts";');
+    await writeFile(
+      join(root, "assets.ts"),
+      'import {test} from "node:test"; test("asset boundary", () => {});',
+    );
+    const owners = { preview, "asset boundary": "tooling/check-boundaries" };
+    await writeFile(direct, JSON.stringify({ [entry]: { cases: owners } }));
+    git(source, "add", ".");
+    git(source, "commit", "-m", "sketch imports");
+
+    // Both checks run from the same entry. The helper needs no separate job.
+    checkOwnership(repo, source);
+    await writeFile(direct, JSON.stringify({ [entry]: { cases: { preview } } }));
+    checkOwnership(repo, source, /missing owner for asset boundary/);
+    await writeFile(direct, JSON.stringify({ [entry]: { scenario: preview } }));
+    checkOwnership(repo, source, /keep case owners/);
   });
 
   test("CI requires registered scenarios and reuse of existing test fixtures", async (t) => {

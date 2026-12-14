@@ -170,10 +170,13 @@ to the file's `ownership.cases`. For example, both checks below use one flow.
   fixed list of titles, use the family key that the check reports, such as
   `generated: tests/browser/history.mts :: row.name`. All rows under that key
   must support one outcome. Split a generator that tests independent outcomes.
+  Keep case owners while the file still contains tests for different flows.
 - For [Go and interface sketches](../../scripts/ci/baseline-direct.json),
   use the source path as the key and put `scenario` or `cases` directly under
   it. Use Go function names for mixed files. Subtests inherit their parent's
-  owner. Omit files that only provide helpers or `TestMain`.
+  owner. Omit files that only provide helpers or `TestMain`. Assign imported
+  sketch cases to the file that runs them. CI follows relative imports inside
+  `scripts/interface-sketches/`.
 - For other lanes, use `ownership.scenario` only if the whole file belongs
   to one flow. Use `targetWorkflow` set to `end2end` inside `ownership` for
   a cataloged journey. This does not change when it runs.

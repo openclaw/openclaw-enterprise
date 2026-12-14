@@ -191,7 +191,7 @@ function git(...args: string[]) {
 
 // A baseline caller either owns the whole file or assigns each distinct
 // registration to one feature. Neither form changes the runner's file list.
-function checkBaseline(path: string, owner: unknown, names: (string | null)[]) {
+function checkBaseline(path: string, owner: unknown, names: (string | null)[], prior: unknown) {
   assert.ok(isRecord(owner), `${path}: missing scenario ownership`);
   assert.ok(
     Object.keys(owner).every((key) => ["scenario", "cases", "isolationReason"].includes(key)),
@@ -203,6 +203,17 @@ function checkBaseline(path: string, owner: unknown, names: (string | null)[]) {
       `${path}: choose file or case ownership`,
     );
     checkOwner(owner.scenario, undefined, path);
+    // A file can return to one owner after the other flows move or retire.
+    // A metadata-only change must preserve the split for surviving cases.
+    if (isRecord(prior) && isRecord(prior.cases)) {
+      const surviving = new Set<unknown>();
+      for (const name of names) {
+        if (name && Object.hasOwn(prior.cases, name)) {
+          surviving.add(prior.cases[name]);
+        }
+      }
+      assert.ok(surviving.size <= 1, `${path}: keep case owners for distinct scenarios`);
+    }
     return;
   }
   const cases = owner.cases;
@@ -222,8 +233,22 @@ function checkBaseline(path: string, owner: unknown, names: (string | null)[]) {
 
 // Go and interface sketches run outside the Node suite manifests. Read the
 // sources without building packages, starting fixtures or changing build tags.
-function checkDirectTests() {
-  const owners = record(JSON.parse(readFileSync("scripts/ci/baseline-direct.json", "utf8")));
+function checkDirectTests(base: string) {
+  const pathToOwners = "scripts/ci/baseline-direct.json";
+  const owners = record(JSON.parse(readFileSync(pathToOwners, "utf8")));
+  const previous = git("ls-tree", "--name-only", base, "--", pathToOwners)
+    ? record(JSON.parse(git("show", `${base}:${pathToOwners}`)))
+    : {};
+  const sketches = "scripts/interface-sketches/";
+  const cache = new Map<string, ReturnType<typeof testModule>>();
+  function readSketch(path: string) {
+    let item = cache.get(path);
+    if (!item) {
+      item = testModule(path, existsSync(path) ? readFileSync(path, "utf8") : "", sketches);
+      cache.set(path, item);
+    }
+    return item;
+  }
   const paths = git(
     "ls-files",
     "-z",
@@ -232,16 +257,16 @@ function checkDirectTests() {
     "--exclude-standard",
     "--",
     "*_test.go",
-    ":(glob)scripts/interface-sketches/*.test.ts",
+    `:(glob)${sketches}*.test.ts`,
   ).split("\0");
   const remaining = new Set(Object.keys(owners));
   for (const path of paths) {
     if (!path || !existsSync(path)) {
       continue;
     }
-    const source = readFileSync(path, "utf8");
     let names;
     if (path.endsWith(".go")) {
+      const source = readFileSync(path, "utf8");
       // Exclude setup hooks, helpers, comments and sample Go code in raw strings.
       const code = source.replace(
         /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
@@ -254,9 +279,9 @@ function checkDirectTests() {
         continue;
       }
     } else {
-      names = testModule(path, source).read().names;
+      names = [...reachable(path, readSketch).values()].flatMap((item) => item.read().names);
     }
-    checkBaseline(path, owners[path], names);
+    checkBaseline(path, owners[path], names, previous[path]);
     remaining.delete(path);
   }
   assert.equal(remaining.size, 0, `No test source for ${[...remaining].join(", ")}`);
@@ -285,7 +310,7 @@ type Change = { added: (string | null)[]; removed: Set<string | null>; setup: bo
 
 function changes(base: string, changed: Set<string>, files: Index, previous: Index) {
   const changes = new Map<string, Change>();
-  const sources = [...changed].filter(isTestSource);
+  const sources = [...changed].filter((path) => isTestSource(path));
   const prior = new Set(git("ls-tree", "-r", "--name-only", "-z", base, "--", "tests").split("\0"));
   const cache = new Map<string, ReturnType<typeof testModule>>();
   function read(path: string, before = false) {
@@ -308,11 +333,12 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
     if (baseline.has(lane)) {
       // Even a metadata-only edit must cover every existing case, including
       // imported registrations and runtime titles required by the runner.
+      const priorOwner = previous.get(path)?.file.ownership;
       const names =
-        file.ownership?.scenario === undefined
+        file.ownership?.scenario === undefined || priorOwner?.cases
           ? [...after.values()].flatMap((item) => item.read().names)
           : [];
-      checkBaseline(path, file.ownership, [...names, ...(file.expectedTests ?? [])]);
+      checkBaseline(path, file.ownership, [...names, ...(file.expectedTests ?? [])], priorOwner);
     }
     if (!sources.length) {
       continue;
@@ -367,6 +393,7 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
 }
 
 function checkRegistrations(base: string) {
+  checkDirectTests(base);
   const changed = new Set([
     ...git(
       "diff",
@@ -468,7 +495,6 @@ function checkRegistrations(base: string) {
 const [base, ...extra] = process.argv.slice(2);
 assert.ok(base && !extra.length, "Usage: node scripts/ci/check-test-ownership.ts <base>");
 checkCatalog();
-checkDirectTests();
 checkRegistrations(git("rev-parse", "--verify", "--end-of-options", `${base}^{commit}`).trim());
 const plan = planAdvisory({ paths: "all" });
 for (const job of plan.invocations) {
