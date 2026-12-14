@@ -41,7 +41,7 @@ have no supported in-place upgrade command.
       [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
       [Check OIDC values for dollar signs](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
       The helper renders again and runs preflight before Stop.
-- [ ] Classify the release as controller-only, runtime-only, or coordinated.
+- [ ] Choose controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker
       can still restart existing Agent Pods once and interrupt repository-bound
       versions. Runtime upgrades create versions from current Agent and
@@ -49,11 +49,12 @@ have no supported in-place upgrade command.
       Trace inputs to the final runtime stage with
       `grep -nE '^(FROM|COPY)' deploy/runtime/Dockerfile`, including stages
       referenced by `COPY --from`. Changes to those inputs, the pinned OpenClaw
-      commit, or the Codex version require a new runtime image. For example,
-      `apps/controller/src/drivers/repo/github/access/client/` ships in the
-      runtime. The controller image supplies Pod specs such as those in
+      commit, or the Codex version require a new runtime image. The runtime
+      includes `apps/controller/src/drivers/repo/github/access/client/`.
+      The controller image supplies Pod specs such as those in
       `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts`.
       Existing Agents get changes when the controller renders their Pods again.
+- [ ] [Check fresh stock Box workspaces](upgrade-dispositions.md#check-a-fresh-strands-box-workspace).
 - [ ] Upgrade the controller first if it supports the deployed runtime.
       Otherwise, follow the release-specific sequence.
 - [ ] [Check operator access](#check-operator-access) while the incumbent serves traffic.
