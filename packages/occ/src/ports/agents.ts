@@ -15,6 +15,7 @@ import type {
   HarnessExecutionMode,
   PluginApprovers,
   PluginDesiredState,
+  PluginDriver,
   PluginDriverIdentity,
   RepositoryAccess,
   SandboxPolicy,
@@ -36,7 +37,6 @@ export interface WorkspaceSetupRepository extends WorkspaceSetupReadRepository {
 }
 
 export interface SandboxPolicyReadRepository {
-  readonly supportsRepositoryNetworkPolicy?: true;
   find(namespaceId: string, agentId: string): Promise<Readonly<SandboxPolicy> | undefined>;
 }
 
@@ -125,5 +125,6 @@ export interface AgentRevisionRepository extends AgentRevisionReadRepository {
     revision: AgentRevision,
     firstDeploymentDigest?: string,
     selectedPluginBindings?: readonly SelectedPluginBinding[],
+    revisionSelections?: PluginDriver["revisionSelections"],
   ): Promise<Readonly<AgentRevision>>;
 }

@@ -5,7 +5,6 @@ import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
   GitHubAppInstallation,
-  RepositoryNetworkGrant,
   TokenServiceDriver,
   PluginReleaseDetailsQuery,
 } from "@openclaw-enterprise/contracts";
@@ -1866,7 +1865,6 @@ export class OpenClawController {
     namespaceId: string,
     agentId: string,
     facet: SandboxFacet,
-    _resolveHarness?: HarnessResolver,
   ) {
     return this.composition.sandboxPolicyOperations.getAgentSandboxPolicy(
       principalId,
@@ -1900,9 +1898,6 @@ export class OpenClawController {
     facet: SandboxFacet,
     expectedVersion: number,
     additions: readonly SandboxNetworkGrant[],
-    repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[],
-    _resolveHarness?: HarnessResolver,
-    resetLegacyRepositoryPolicy = false,
   ): Promise<Readonly<SandboxPolicy>> {
     return this.composition.sandboxPolicyOperations.updateAgentSandboxPolicy(
       principalId,
@@ -1911,8 +1906,6 @@ export class OpenClawController {
       facet,
       expectedVersion,
       additions,
-      repositoryNetworkPolicy,
-      resetLegacyRepositoryPolicy,
     );
   }
 

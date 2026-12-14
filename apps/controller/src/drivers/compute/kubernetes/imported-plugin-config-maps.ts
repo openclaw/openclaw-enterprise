@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import type { V1Volume } from "@kubernetes/client-node";
-import type { ImportedPluginDelivery, ImportedPluginPayload } from "./imported-plugin-delivery.ts";
-import { importedPluginDeployment } from "./imported-plugin-skills.ts";
+import type {
+  ImportedPluginProjection,
+  ImportedPluginPayload,
+} from "./imported-plugin-delivery.ts";
+import {
+  importedPluginDeployment,
+  type ImportedPluginVerification,
+} from "./imported-plugin-skills.ts";
 
 // Each 768 KiB base64 slice fits one immutable ConfigMap. Split on a quartet
 // boundary so the Gateway can also decode each file independently.
@@ -27,22 +33,25 @@ function projectArchive(prefix: string, volumeName: string, archive: string) {
   return { configMaps, volume };
 }
 
-export function configMapPluginDelivery(
+function gatewayDelivery(
   name: string,
-  payload: ImportedPluginPayload,
-): ImportedPluginDelivery {
+  bytes: Buffer,
+  pins: ImportedPluginVerification,
+): ImportedPluginProjection {
+  const { configMaps, volume } = projectArchive(
+    name,
+    "imported-plugin-source",
+    bytes.toString("base64"),
+  );
+  return {
+    configMaps,
+    pod: (image) => importedPluginDeployment(pins, volume, image),
+  };
+}
+
+export function configMapPluginDelivery(name: string, payload: ImportedPluginPayload) {
   if (payload.kind === "openclaw") {
-    const { pins, bytes } = payload;
-    const { configMaps, volume } = projectArchive(
-      name,
-      "imported-plugin-source",
-      bytes.toString("base64"),
-    );
-    return {
-      target: "gateway",
-      configMaps,
-      pod: (image) => importedPluginDeployment(pins, volume, image),
-    };
+    return { gateway: gatewayDelivery(name, payload.bytes, payload.pins) };
   }
 
   const files = JSON.stringify(payload.files);
@@ -52,8 +61,7 @@ export function configMapPluginDelivery(
   const archive = gzipSync(files).toString("base64");
   const nativePluginArchiveSha256 = createHash("sha256").update(archive).digest("hex");
   const { configMaps, volume } = projectArchive(name + "-codex", "codex-plugin-source", archive);
-  return {
-    target: "agent",
+  const agent: ImportedPluginProjection = {
     configMaps,
     pod: () => ({
       volumes: [volume],
@@ -68,4 +76,10 @@ export function configMapPluginDelivery(
         ? { nativePluginArchiveSha256, nativePluginArchive: archive }
         : { nativePluginArchiveSha256, nativePluginChunks: configMaps.length },
   };
+  if (!payload.gatewaySkills.length) {
+    return { agent };
+  }
+  const bytes = Buffer.from(JSON.stringify(payload.gatewaySkills));
+  const skillsSha256 = createHash("sha256").update(bytes).digest("hex");
+  return { agent, gateway: gatewayDelivery(name, bytes, { skillsSha256 }) };
 }

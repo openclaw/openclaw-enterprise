@@ -194,6 +194,7 @@ import {
   checkCandidateGatewayReplacement,
   checkDedicatedHarnessServiceCutover,
   checkGatewayRolloutReadiness,
+  checkGatewayWriteRaces,
   checkLegacyHarnessServiceDeactivation,
   checkOtherModeRuntimeRetirement,
   checkSurvivingDedicatedPredecessor,
@@ -2037,7 +2038,7 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
   const gatewayService = driver.service(gatewayName, gatewayOwnership, execution, {
     "app.kubernetes.io/name": gatewayName,
   });
-  gatewayService.metadata.uid = "gateway-service-uid";
+  gatewayService.metadata.uid = `${gatewayName}-uid`;
   save(gatewayService);
   const activeRoute = driver.gatewayRoute(oldRevision, gatewayOwnership, execution, gatewayService);
   activeRoute.metadata.uid = "route-uid";
@@ -2258,10 +2259,8 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
         plugins: {
           [google.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: google.digest,
-              credentials: { [slot]: pluginSource.id },
-            },
+            releaseSha256: google.digest,
+            driverPolicy: { credentials: { [slot]: pluginSource.id } },
           },
         },
       },
@@ -5806,7 +5805,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
       plugins: {
         [id]: {
           enabled: true,
-          driverPolicy: { releaseSha256, credentials: { account: second.id } },
+          releaseSha256,
+          driverPolicy: { credentials: { account: second.id } },
         },
       },
     },
@@ -6242,7 +6242,7 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     enabledChannels: [],
     nativeRuntime: { configuration: JSON.stringify(nativeInference) },
   });
-  driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined, undefined);
+  driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined);
   assertExecStringsWithinBudget([gatewayDeployment, workerDeployment]);
   const gateway = gatewayDeployment.spec.template.spec.containers[0];
   const worker = workerDeployment.spec.template.spec.containers[0];
@@ -6836,7 +6836,7 @@ async function exerciseEmbeddedReplacement(scenario) {
       "app.kubernetes.io/name": gatewayName,
     },
   );
-  gatewayService.metadata.uid = "gateway-service-uid";
+  gatewayService.metadata.uid = `${gatewayName}-uid`;
   save(gatewayService);
   const activeRoute = driver.gatewayRoute(
     oldRevision,
@@ -9044,6 +9044,11 @@ for (const embedded of [true, false]) {
 test(
   "dedicated Harness Service selector satisfies the gateway policy during cutover",
   checkDedicatedHarnessServiceCutover,
+);
+
+test(
+  "delayed Gateway writes cannot replace a successor or disable its Service",
+  checkGatewayWriteRaces,
 );
 
 // Agent-scoped policies have one name per Agent. Preparing a successor must not

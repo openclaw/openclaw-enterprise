@@ -23,6 +23,7 @@ import {
   managedMcpSettings,
   managedPluginRequestAllowed,
 } from "../../plugin/managed-catalog.ts";
+import { isManagedMcpToolName } from "../../plugin/mcp-tool-name.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
@@ -286,7 +287,7 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
   if (
     !/^[A-Za-z0-9_./-]{1,128}$/.test(selector.method) ||
     (selector.method === "tools/call") !== (selector.toolName !== undefined) ||
-    (selector.toolName !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(selector.toolName))
+    (selector.toolName !== undefined && !isManagedMcpToolName(selector.toolName))
   ) {
     credentialPolicyFailure();
   }
@@ -465,9 +466,9 @@ export function compileOpenShellCredentialPolicy(
       } catch {
         credentialPolicyFailure();
       }
-      const selected = deployment.servers.find(
-        ({ install }) => install.id === plugin.pluginId && install.slotId === plugin.requirement,
-      );
+      const selected = deployment
+        .find((p) => p.release.id === plugin.pluginId)
+        ?.servers.find(({ install }) => install.slotId === plugin.requirement);
       if (!selected || selected.sourceId !== binding.sourceRef.id) {
         credentialPolicyFailure();
       }

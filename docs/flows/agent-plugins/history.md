@@ -8,6 +8,9 @@ This record preserves the dated changes to the Agent plugin deployment flow. See
 
 ## Changelog
 
+- 2026-12-14 18:02: Trace public MCP startup and discovery checks. (authoring-run/75eb0528-617e-467a-b436-baf163b8ad76 - 82773cbc23a01dbf26b67f341f3c24e84feb58dd)
+- 2026-12-11 22:53: Trace Agent usage in the plugin directory. (authoring-run/5f55445d-3646-40a3-9797-3940b28180b3 - bea38fad4b0dff3d380c830e6643d472ada18472)
+- 2026-12-11 21:54: Trace plugin source review and publication. (authoring-run/3c81ce95-7604-44da-b38f-92e1cbba8751 - 669aa851cc38b29738ed2e9d8d97fe8fa6b42c80)
 - 2026-12-11 08:43: Trace bulk tool selection. (authoring-run/bd04236e-f9f8-4677-9277-762ff6a6c5b6 - 233eac001028c4847f6ae2b28ecdae13c2c0f626)
 - 2026-12-11 07:54: Trace scoped catalog IDs. (authoring-run/8bb1cc85-4069-4ec4-bd3f-f107892e1df4 - 59b1e91c1c20b11b2fb9c3669e2f3216c825ffc4)
 - 2026-12-11 07:52: Trace import IDs and digest checks. (authoring-run/676b3969-8275-4c28-ab09-09c20159216f - 2162737748e6ef785d8832694c87c591f4da138a)

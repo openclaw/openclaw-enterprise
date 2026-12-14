@@ -1,8 +1,8 @@
 import type { NativeRepositoryWithdrawalSession } from "../drivers/repo/github/access/prepared-repository-git.ts";
 import { sameBinding } from "../drivers/repo/access/grant-identity.ts";
 import {
+  assertExecutionAdmission,
   isNativeStagedRepositoryRevision,
-  protectedRepositoryGitAdmission,
 } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -236,12 +236,12 @@ export class RepositoryCredentialLifecycle {
     if (snapshot === undefined) {
       return undefined;
     }
-    const protectedGit = protectedRepositoryGitAdmission(revision.executionAdmission);
-    if (
-      (!protectedGit &&
-        snapshot.bindings.some((binding) => isInstallationRepositoryProfile(binding.profile))) ||
-      (protectedGit && !isDeepStrictEqual(revision.egressPlan?.repositoryGit, snapshot))
-    ) {
+    try {
+      assertExecutionAdmission(revision);
+    } catch {
+      throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
+    }
+    if (snapshot.bindings.some((binding) => isInstallationRepositoryProfile(binding.profile))) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_PROXY_ADMISSION_MISMATCH");
     }
     const repository = live
@@ -377,20 +377,15 @@ export class RepositoryCredentialLifecycle {
           (attempt.phase === "opening" || attempt.phase === "open"),
       );
       if (existing?.phase === "open" && existing.sessionId !== undefined) {
-        const status =
-          existing.brokerProtocol === 2
-            ? {
-                state: "OPEN" as const,
-                sessionId: existing.sessionId,
-                binding: binding.grant,
-                deadlineWallMs: existing.deadlineWallMs,
-              }
-            : await this.dependencies.effect(claim, (signal) =>
-                this.driverFor(revision.repositoryCredentials?.driver).status(
-                  existing.sessionId!,
-                  signal,
-                ),
-              );
+        if (existing.brokerProtocol === 2) {
+          throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
+        }
+        const status = await this.dependencies.effect(claim, (signal) =>
+          this.driverFor(revision.repositoryCredentials?.driver).status(
+            existing.sessionId!,
+            signal,
+          ),
+        );
         if (status === undefined) {
           await this.advance(claim, existing, "invalidated");
         } else {
@@ -443,23 +438,6 @@ export class RepositoryCredentialLifecycle {
     binding: RepositoryCredentialMaterialRef & { readonly deadlineWallMs: number },
   ): Promise<void> {
     await this.authorizedTransaction(claim, revision, async ({ repositorySessions }) => {
-      if (protectedRepositoryGitAdmission(revision.executionAdmission)) {
-        const { sessionId, repositoryRef, deadlineWallMs } = binding;
-        const [attempt] = (
-          await repositorySessions.listRevisionAttempts(revisionOwner(revision))
-        ).filter(
-          (a) =>
-            a.phase === "open" &&
-            a.brokerProtocol === 2 &&
-            a.sessionId === sessionId &&
-            a.repositoryRef === repositoryRef &&
-            a.deadlineWallMs === deadlineWallMs,
-        );
-        if (!attempt || deadlineWallMs <= Date.now()) {
-          throw new RepositoryCredentialAuthorityError("REPOSITORY_SESSION_NO_LONGER_CURRENT");
-        }
-        return;
-      }
       const receipt = await repositorySessions.findBrokerReceiptBySession(binding.sessionId);
       const attempt = receipt && (await repositorySessions.findAttempt(receipt.admissionId));
       if (
@@ -835,12 +813,11 @@ export class RepositoryCredentialLifecycle {
     if (snapshot === undefined || snapshot.authorization === "credential_source") {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
     }
-    const proxy = protectedRepositoryGitAdmission(revision.executionAdmission);
-    const driver = proxy ? undefined : this.driverFor(snapshot.driver);
-    if (driver && driver.durableBrokerReceipts !== true) {
+    const driver = this.driverFor(snapshot.driver);
+    if (driver.durableBrokerReceipts !== true) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_PREPARED_ADMISSION_UNAVAILABLE");
     }
-    if (driver && driver.checkAdmissionReady !== undefined) {
+    if (driver.checkAdmissionReady !== undefined) {
       await this.dependencies.effect(claim, (signal) =>
         driver.checkAdmissionReady!(AbortSignal.any([signal, AbortSignal.timeout(2000)])),
       );
@@ -867,7 +844,7 @@ export class RepositoryCredentialLifecycle {
       if (durationSeconds < 1) {
         throw new RepositoryCredentialAuthorityError("REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED");
       }
-      const attempt = await unit.repositorySessions.createAttempt({
+      return unit.repositorySessions.createAttempt({
         ...revisionOwner(revision),
         ...(predecessor
           ? {
@@ -880,24 +857,12 @@ export class RepositoryCredentialLifecycle {
         durationSeconds,
         deadlineWallMs,
         createdAt: new Date(openedAt).toISOString(),
-        brokerProtocol: proxy ? 2 : 3,
+        brokerProtocol: 3,
       });
-      // OCC creates the opaque session ID and commits both states together. No secret exists
-      // here. Preparation requires the active execution and the verified installation separately.
-      return proxy ? this.advanceIn(unit, attempt, "open", randomUUID()) : attempt;
     });
-    if (proxy) {
-      return {
-        kind: "retained",
-        repositoryRef: binding.repositoryRef,
-        sessionId: attempt.sessionId!,
-        deadlineWallMs: attempt.deadlineWallMs,
-        admissionId: attempt.admissionId,
-      };
-    }
     await this.authorize(claim, revision);
     const opened = await this.dependencies.effect(claim, (signal) =>
-      driver!.open(this.input(attempt, binding), signal),
+      driver.open(this.input(attempt, binding), signal),
     );
     if (opened.kind === "missing") {
       await this.advance(claim, attempt, "invalidated");

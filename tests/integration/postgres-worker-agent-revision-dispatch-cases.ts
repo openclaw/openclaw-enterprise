@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import {
   admitRepositoryNetworkPolicy,
-  assertExecutionAdmission,
   type Agent,
   type AgentRevision,
   type ComputeDriver,
@@ -12,12 +11,14 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { PostgresWorkQueue, type OpenClawController } from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { insertRetiredRevision } from "../helpers/postgres-retired-revision.ts";
 import type {
   RevisionFixture,
   WorkIdentity,
 } from "../helpers/postgres-worker-refused-candidate.ts";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 
 interface DispatchFixture {
   admitInitialRevision: RevisionFixture["admitInitialRevision"];
@@ -28,7 +29,6 @@ interface DispatchFixture {
   compute: RevisionFixture["compute"];
   currentAgent: RevisionFixture["currentAgent"];
   expireClaim: RevisionFixture["expireClaim"];
-  installation: RevisionFixture["installation"];
   namespace: RevisionFixture["namespace"];
   observerPool: RevisionFixture["observerPool"];
   waitForAudit: RevisionFixture["waitForAudit"];
@@ -166,44 +166,13 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         { agent: { executionMode: "dedicated" } },
       );
       const { id: namespaceId } = fixture.namespace;
-      const id = `rev_${randomUUID()}`;
+      const id = await insertRetiredRevision(fixture.observerPool, ordinary.id);
       const idempotencyKey = `agent_revision:${id}:reconcile`;
-      const driver = {
-        id: "openshell",
-        implementation: "openshell",
-        configurationId: "a".repeat(64),
-      };
-      // A selected legacy Proxy could admit a v3 plan with no credential routes.
-      // Persist that historical shape with the normal store and the exact Agent and actor.
-      const protectedRevision = await fixture.state.transactWithQueue(async (unit, queue) => {
+      await fixture.state.transactWithQueue(async (unit, queue) => {
         await unit.namespaces.lockNamespace(namespaceId);
         await unit.agents.lockAgent(namespaceId, owner.id);
-        const previous = await unit.revisions.findRevision(namespaceId, owner.id, ordinary.id);
-        assert.ok(previous);
-        const admission: AgentRevision = {
-          ...previous,
-          id,
-          revision: 2,
-          sandboxDriverId: driver.id,
-          executionAdmission: { version: 3, mode: "protected" },
-          egressPlan: {
-            id: randomUUID(),
-            generation: 1,
-            driver,
-            execution: {
-              installationId: fixture.installation.id,
-              namespaceId,
-              agentId: owner.id,
-              revisionId: id,
-              servicePrincipalId: owner.servicePrincipalId,
-              executionId: randomUUID(),
-            },
-            sandboxDriverId: driver.id,
-            egressDriverId: driver.id,
-            routes: [],
-          },
-        };
-        const revision = await unit.revisions.createRevision(admission);
+        // Replay already queued work by identity. The worker must reject it
+        // even though it can no longer load the old snapshot for execution.
         await queue.enqueue({
           idempotencyKey,
           namespaceId,
@@ -212,15 +181,13 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           actorId: fixture.actor.id,
           availableAt: new Date(0),
         });
-        return revision;
       });
-      assertExecutionAdmission(protectedRevision);
-      assert.equal(protectedRevision.executionAdmission.mode, "protected");
 
       const validated: string[] = [];
       const prepared: string[] = [];
       await fixture.start({
         ...fixture.compute,
+        requiresStoppedPredecessors: () => true,
         validateExecutionAdmission(revision) {
           validated.push(revision.executionAdmission.mode);
         },
@@ -233,51 +200,20 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       const result = await settledRevision(fixture, { id, idempotencyKey });
       assert.equal(result.state, "failed_permanent");
       assert.equal(result.reasonCode, "EXECUTION_ADMISSION_UNAVAILABLE");
+      const status = await fixture.deploymentStatus(owner, { id });
+      assert.equal(status.status, "failed");
+      assert.equal(status.error?.code, result.reasonCode);
       assert.ok(validated.length > 0);
       assert.ok(validated.every((mode) => mode === "unprotected"));
       assert.deepEqual(prepared, [ordinary.id]);
       assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, ordinary.id);
-    },
-  );
-  test(
-    "a queued scoped deployment cannot replace an unscoped revision",
-    requiresPostgres,
-    async (context) => {
-      const fixture = await setup(context, {});
-      const owner = await fixture.agent("legacy-history");
-      const previous = await fixture.revision(owner, 1);
-      await fixture.start(fixture.compute);
-      await fixture.work(previous, "succeeded");
-      await fixture.stop();
-      const { options } = await saveRepositoryPolicy(fixture, owner, []);
-      const candidate = await fixture.revision(owner, 2, options);
-      const calls: string[] = [];
-      await fixture.start({
-        ...fixture.compute,
-        requiresStoppedPredecessors: () => true,
-        async bindAgent() {
-          calls.push("bind");
-        },
-        async prepareRevision(revision, ctx) {
-          calls.push("prepare");
-          return fixture.compute.prepareRevision(revision, ctx);
-        },
-        async stopRevision() {
-          calls.push("stop");
-        },
-        async retireRevision() {
-          calls.push("retire");
-        },
-      });
-      const result = await settledRevision(fixture, candidate);
-      assert.deepEqual(calls, []);
-      assert.equal(result.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
-      assert.deepEqual((await fixture.deploymentStatus(owner, candidate)).error, {
-        code: "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE",
-        message:
-          "This Agent has deployment history without a repository network policy. Save the policy for a new Agent before its first deployment.",
-      });
-      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
+
+      // An exclusive successor must stop the real predecessor without loading
+      // the retired version as another runtime to stop.
+      const successor = await fixture.revision(owner, 3);
+      await fixture.work(successor, "succeeded");
+      assert.deepEqual(prepared, [ordinary.id, successor.id]);
+      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, successor.id);
     },
   );
   for (const deferred of [false, true]) {
@@ -316,6 +252,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         }
         await fixture.start(compute);
         const refused = await settledRevision(fixture, candidate);
+        assert.equal(refused.reasonCode, "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED");
         const evidence = await queue.findWorkAttempt(candidate.idempotencyKey);
         assert.equal(evidence?.candidateNotStarted, deferred ? undefined : true);
         assert.deepEqual(prepared, [previous.id]);
@@ -326,12 +263,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         );
         assert.ok(attempt);
         if (deferred) {
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
           assert.equal(attempt.code, "SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE");
           assert.deepEqual(prepared, [previous.id]);
         } else {
           assert.deepEqual(prepared, [previous.id, previous.id]);
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
         }
         assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
       },
@@ -372,11 +307,17 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         [previous.id, `agent_revision:${previous.id}:repository_cleanup:retire:%`],
       );
       assert.equal(cleanup.rowCount, 1);
-      await fixture.waitForAudit();
-      const supersession = await fixture.observerPool.query(
-        `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
-        [previous.id],
+      const supersession = await waitForAuditRows(
+        fixture.waitForAudit,
+        "supersession audit record",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
+             WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
+            [previous.id],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
       );
       assert.deepEqual(supersession.rows, [{ successor: candidate.id }]);
     },
@@ -648,11 +589,17 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
 
         // Audit the denied authorization itself, not merely the enclosing deploy action.
-        await fixture.waitForAudit();
-        const denied = await fixture.observerPool.query<{ authorization: unknown }>(
-          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-           FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-          [fixture.namespace.id],
+        const denied = await waitForAuditRows(
+          fixture.waitForAudit,
+          "dispatch authorization denial audit",
+          async () => {
+            const result = await fixture.observerPool.query<{ authorization: unknown }>(
+              `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+               FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+              [fixture.namespace.id],
+            );
+            return result.rows.length > 0 ? result : undefined;
+          },
         );
         assert.deepEqual(denied.rows, [
           {

@@ -1530,6 +1530,18 @@ if b"\0" in data:
 sys.stdout.buffer.write(data)'
 }
 
+# Relay only complete, recognized lines from the candidate image. A blocker may
+# have no known Agent, but an automatic cleanup must identify an exact target.
+legacy_proxy_report() {
+  local uuid='[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+  local pattern="Legacy Proxy cleanup: ns_$uuid agt_$uuid Remove retired settings automatically"
+  if [[ "$1" == blocked ]]; then
+    local actions='Stop Agent|Clear saved repository selections|Settle pending work|Settle credential withdrawal|Settle credential delivery|Retire Git credentials with original issuer'
+    pattern+="|Legacy Proxy blocker: (ns_$uuid|-) (agt_$uuid|-) ($actions)"
+  fi
+  LC_ALL=C grep -Ex "$pattern" "$evidence_dir/preflight-migration.log" || true
+}
+
 # All preflight components share UID-bound creation, observation, and cleanup.
 # The migration check keeps the initializer's database identity; API and worker
 # use the candidate configuration and their own startup identities.
@@ -1679,6 +1691,9 @@ run_preflight_jobs() {
             grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
               message="the $component startup preflight succeeded without its result line; no ${writer_qualifier}OCC writer was stopped."
           fi
+          if [[ -z "$message" && "$component" == migration ]] && (( ! migration_check_only )); then
+            legacy_proxy_report checked >&2
+          fi
           if [[ -z "$message" && "$component" == api && -n "$drafts" ]] &&
             grep -qx agent-draft-check-unavailable "$evidence_dir/preflight-api.log"; then
             warn "the selected controller image cannot check Agent drafts before the upgrade; OCC checks each draft when the upgrade deploys it."
@@ -1742,6 +1757,9 @@ run_preflight_jobs() {
             message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == legacy-proxy ]]; then
             message="The selected controller image cannot retire unsettled legacy Proxy delivery (MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING). Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying. If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. If either is unavailable, preserve the database and defer the upgrade. No ${writer_qualifier}Agent or OCC writer was stopped. See preflight-migration.log in $evidence_dir."
+            local details
+            details=$(legacy_proxy_report blocked)
+            [[ -z "$details" ]] || message+=$'\n'"$details"
           elif [[ "$migration_failure" == connections ]]; then
             message="retained OAuth consent or template-backed Sources block migration 0097 (MIGRATION_OAUTH_CONNECTIONS_PENDING). No ${writer_qualifier}OCC writer was stopped. Ask the credential owner to retire affected Sources on the installed release and confirm consent cleanup before retrying. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == oauth ]]; then
@@ -2222,6 +2240,7 @@ check_migration() {
   recheck_migration_release after "$evidence_dir/before-helm-status.json"
   history=$(migration_history_result migration.checked "$evidence_dir/preflight-migration.log") ||
     die "the installed database check did not report one nonempty, recognized migration history. See preflight-migration.log in $evidence_dir."
+  legacy_proxy_report checked >&2
   printf '%s\n' "$history" >"$upgrade_evidence_dir/migration-check-passed"
   printf 'Migration check passed (history: %s). The temporary Job and its Pod are gone. Evidence: %s\n' \
     "$history" "$evidence_dir"
