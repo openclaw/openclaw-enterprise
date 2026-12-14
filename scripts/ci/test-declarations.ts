@@ -176,7 +176,12 @@ function declarations(path: string, source: string) {
           namespaces.has(callee.expression.text) &&
           ["test", "it"].includes(callee.name.text))
       ) {
-        names.push(...titles(node.arguments[0], loop));
+        const title = node.arguments[0];
+        for (const name of titles(title, loop)) {
+          // All rows of a computed registration share an owner. Keep its
+          // source expression separate from literal test titles.
+          names.push(name ?? (title && `generated: ${path} :: ${title.getText()}`) ?? null);
+        }
       } else if (
         node.arguments.length >= 2 &&
         ((ts.isPropertyAccessExpression(callee) && callee.name.text === "test") ||
@@ -203,7 +208,7 @@ function declarations(path: string, source: string) {
 }
 
 export function isTestSource(path: string) {
-  return path.startsWith("tests/") && /\.(?:ts|mjs)$/.test(path);
+  return path.startsWith("tests/") && /\.(?:ts|mts|mjs)$/.test(path);
 }
 
 // Cache import edges for every entry but parse declarations only for affected
@@ -211,7 +216,8 @@ export function isTestSource(path: string) {
 export function testModule(path: string, source: string) {
   const imports = ts
     .preProcessFile(source)
-    .importedFiles.map(({ fileName }) => join(dirname(path), fileName))
+    .importedFiles.filter(({ fileName }) => fileName.startsWith("."))
+    .map(({ fileName }) => join(dirname(path), fileName))
     .filter(isTestSource);
   let result: ReturnType<typeof declarations> | undefined;
   return { imports, read: () => (result ??= declarations(path, source)) };

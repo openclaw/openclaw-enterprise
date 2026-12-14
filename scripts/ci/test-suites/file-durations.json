@@ -272,7 +272,6 @@
     "tests/integration/first-agent-startup.test.ts": 25200,
     "tests/integration/full-integration-coverage.test.ts": 8500,
     "tests/integration/full-integration-preflight.test.ts": 100,
-    "tests/integration/full-integration-reuse.test.ts": 1300,
     "tests/integration/full-integration-schedule.test.ts": 4200,
     "tests/integration/full-integration-workflow.test.ts": 2900,
     "tests/integration/gateway-workspace-readiness.test.ts": 4800,

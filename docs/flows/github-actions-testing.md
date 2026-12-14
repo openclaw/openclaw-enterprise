@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-14 10:13"
-last_updated_session: "authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640"
+updated: "2026-12-14 14:17"
+last_updated_session: "authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5"
 ---
 
 # GitHub Actions testing flow
@@ -61,9 +61,9 @@ graph TD
 `parseArgs` rejects unknown options and repeated `--test-name`.
 `selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
-`static-checks` verifies the checkout.
-`scripts/ci/check-test-ownership.ts:checkRegistrations` checks [new tests](../testing/ci.md#register-a-test-under-a-scenario)
-against the first parent or push or group base.
+`scripts/ci/check-test-ownership.ts:checkRegistrations` compares [new tests](../testing/ci.md#register-a-test-under-a-scenario)
+with the first parent, push base or group base. Static checks also verify all
+[baseline owners](../testing/ci.md#when-baseline-tests-run).
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) uses the event checkout without external service credentials.
 Kubernetes runners require kernel NetworkPolicy enforcement.
 
@@ -75,12 +75,11 @@ retain full CI. Filenames retain leading UTF-8 BOMs.
 and `specs/rfcs/**/*.png`. Generated API references, other images, executables and
 symlinks require full CI.
 
-Registered test edits may include docs and corresponding manifest entries. A possible
-export declaration in either version selects full CI because consumers can compute
-import paths. Method calls such as `.export()` remain eligible.
-Otherwise eligible tests run both trees’ owning lanes, plus `checks-baseline-2` for
-TypeScript or `checks-baseline-1` for fixture-only coverage. Other changes, test-only
-main pushes and remaining events require full CI. Unverifiable inputs fail closed.
+Registered test edits can include docs and matching manifest entries. Possible
+exports in either tree require full CI because consumers can compute imports.
+Calls like `.export()` remain eligible. Run both trees’ lanes plus `checks-baseline-2`
+for TypeScript or `checks-baseline-1` for fixtures alone. Other changes,
+test-only main pushes and other events require full CI. Reject unverifiable inputs.
 
 `CI Required` checks impact, static checks and selected lanes. Others must skip.
 Full/tests aggregate same-source results. Docs omits test artifacts.
@@ -117,12 +116,10 @@ Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environm
 (dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
 Installation and Skipper Git each permit one per branch.
 
-`scripts/ci/full-integration-reuse.ts:validateResults` permits first-attempt `all`
-reuse; otherwise lanes run fresh.
-
-After preflight on `main`, installation QA and Slack Live can overlap.
-With `source_sha`, both queue on Slack Live in either order. Cancellation prevents
-starts. [Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
+Full Integration runs each selected lane independently of CI. After preflight
+on `main`, installation QA and Slack Live can overlap. With `source_sha`, both
+queue on Slack Live in either order. Cancellation prevents starts.
+[Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
 
 Migration and application suites use separate PostgreSQL servers. Each Kubernetes
 fixture lane owns its cluster and PostgreSQL server and verifies NetworkPolicy.
@@ -276,7 +273,6 @@ Root hooks allow two seconds for reports (immediate on cleanup failure), with a
 For a selected Skipper release, `skipper-release.ts:qualifySkipperRelease` also
 requires complete full-scope runner evidence from the exercised owning file,
 alongside the source, image, journey proof and cleanup checks.
-Reused lanes retain separate owners; fresh lanes retain matrix parents.
 `scripts/ci/cleanup.ts:main` records final cleanup. Complete mode retains its
 journal until cleanup. Confirmed loss stops automatic cleanup for reconciliation. Installed Skipper records its own. [Execution evidence](../testing/ci/full-integration.md#results-and-limits)
 requires every lane's required cleanup to pass. Later delivery failures
@@ -305,6 +301,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 14:17: Check baseline ownership and require fresh Full Integration results. (authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5 - d41b1ba0a142ae967045ecc4f581b57bda7f5710)
 
 - 2026-12-14 10:13: Check scenario registration and shared installations. (authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640 - d825db029830d42101dc39b699bfd759c2341a5c)
 

@@ -12,6 +12,12 @@ import { isTestSource, reachable, testModule } from "./test-declarations.ts";
 import { loadTestSuites } from "./test-suites.ts";
 
 const manifest = "scripts/ci/test-suites.json";
+const baseline = new Set([
+  "checks-baseline-1",
+  "checks-baseline-2",
+  "checks-browser",
+  "checks-browser-2",
+]);
 const qa = new Set(catalog.qa);
 const end2end = new Set(catalog.end2end);
 
@@ -183,6 +189,79 @@ function git(...args: string[]) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 }
 
+// A baseline caller either owns the whole file or assigns each distinct
+// registration to one feature. Neither form changes the runner's file list.
+function checkBaseline(path: string, owner: unknown, names: (string | null)[]) {
+  assert.ok(isRecord(owner), `${path}: missing scenario ownership`);
+  assert.ok(
+    Object.keys(owner).every((key) => ["scenario", "cases", "isolationReason"].includes(key)),
+    `${path}: invalid baseline ownership`,
+  );
+  if (owner.scenario !== undefined) {
+    assert.ok(
+      typeof owner.scenario === "string" && owner.cases === undefined,
+      `${path}: choose file or case ownership`,
+    );
+    checkOwner(owner.scenario, undefined, path);
+    return;
+  }
+  const cases = owner.cases;
+  assert.ok(isRecord(cases) && names.length, `${path}: missing case owners`);
+  const expected = new Set(names);
+  for (const name of expected) {
+    assert.ok(
+      name && Object.hasOwn(cases, name) && typeof cases[name] === "string",
+      `${path}: missing owner for ${name}`,
+    );
+    checkOwner(cases[name], undefined, `${path} / ${name}`);
+  }
+  for (const name of Object.keys(cases)) {
+    assert.ok(expected.has(name), `${path}: no registration for ${name}`);
+  }
+}
+
+// Go and interface sketches run outside the Node suite manifests. Read the
+// sources without building packages, starting fixtures or changing build tags.
+function checkDirectTests() {
+  const owners = record(JSON.parse(readFileSync("scripts/ci/baseline-direct.json", "utf8")));
+  const paths = git(
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    "*_test.go",
+    ":(glob)scripts/interface-sketches/*.test.ts",
+  ).split("\0");
+  const remaining = new Set(Object.keys(owners));
+  for (const path of paths) {
+    if (!path || !existsSync(path)) {
+      continue;
+    }
+    const source = readFileSync(path, "utf8");
+    let names;
+    if (path.endsWith(".go")) {
+      // Exclude setup hooks, helpers, comments and sample Go code in raw strings.
+      const code = source.replace(
+        /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+        " ",
+      );
+      names = [...code.matchAll(/^\s*func\s+((?:Test|Fuzz|Example)(?![a-z])[\w]*)\s*\(/gm)]
+        .map((match) => match[1]!)
+        .filter((name) => name !== "TestMain");
+      if (!names.length) {
+        continue;
+      }
+    } else {
+      names = testModule(path, source).read().names;
+    }
+    checkBaseline(path, owners[path], names);
+    remaining.delete(path);
+  }
+  assert.equal(remaining.size, 0, `No test source for ${[...remaining].join(", ")}`);
+}
+
 function previousFiles(base: string, changed: Set<string>, current: Record<string, Lane>) {
   const before = (path: string) => record(JSON.parse(git("show", `${base}:${path}`)));
   const lanes = record(before(manifest).lanes);
@@ -207,9 +286,6 @@ type Change = { added: (string | null)[]; removed: Set<string | null>; setup: bo
 function changes(base: string, changed: Set<string>, files: Index, previous: Index) {
   const changes = new Map<string, Change>();
   const sources = [...changed].filter(isTestSource);
-  if (!sources.length) {
-    return changes;
-  }
   const prior = new Set(git("ls-tree", "-r", "--name-only", "-z", base, "--", "tests").split("\0"));
   const cache = new Map<string, ReturnType<typeof testModule>>();
   function read(path: string, before = false) {
@@ -227,8 +303,20 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
     return item;
   }
   const reached = new Set<string>();
-  for (const path of files.keys()) {
+  for (const [path, { file, lane }] of files) {
     const after = reachable(path, read);
+    if (baseline.has(lane)) {
+      // Even a metadata-only edit must cover every existing case, including
+      // imported registrations and runtime titles required by the runner.
+      const names =
+        file.ownership?.scenario === undefined
+          ? [...after.values()].flatMap((item) => item.read().names)
+          : [];
+      checkBaseline(path, file.ownership, [...names, ...(file.expectedTests ?? [])]);
+    }
+    if (!sources.length) {
+      continue;
+    }
     for (const key of after.keys()) {
       reached.add(key);
     }
@@ -307,19 +395,6 @@ function checkRegistrations(base: string) {
       (name) => !old?.file.expectedTests?.includes(name),
     );
     const change = edits.get(path);
-    const names = new Set([...(change?.added ?? []), ...extra]);
-    // Compare effective cases, including inherited and conditional evidence.
-    // A retired owner can disappear from today's catalog.
-    const cases = ownedCases(registration, files);
-    for (const [title, required] of old ? ownedCases(old, previous, false) : []) {
-      if (!change?.removed.has(title)) {
-        names.add(title);
-        assert.ok(
-          !required || cases.get(title) !== false,
-          `${path}: required check became optional: ${title}`,
-        );
-      }
-    }
     const moved = old?.lane !== lane;
     // New installations require a reviewable incompatibility. Ordinary files
     // reuse the owning lane's preparation and teardown without an extra job.
@@ -332,6 +407,22 @@ function checkRegistrations(base: string) {
         typeof owner?.isolationReason === "string" && owner.isolationReason.trim(),
         `${path}: reuse an existing fixture or explain isolation in ownership.isolationReason`,
       );
+    }
+    if (baseline.has(lane)) {
+      continue;
+    }
+    const names = new Set([...(change?.added ?? []), ...extra]);
+    // Compare effective cases, including inherited and conditional evidence.
+    // A retired owner can disappear from today's catalog.
+    const cases = ownedCases(registration, files);
+    for (const [title, required] of old ? ownedCases(old, previous, false) : []) {
+      if (!change?.removed.has(title)) {
+        names.add(title);
+        assert.ok(
+          !required || cases.get(title) !== false,
+          `${path}: required check became optional: ${title}`,
+        );
+      }
     }
     if (
       !owner &&
@@ -377,6 +468,7 @@ function checkRegistrations(base: string) {
 const [base, ...extra] = process.argv.slice(2);
 assert.ok(base && !extra.length, "Usage: node scripts/ci/check-test-ownership.ts <base>");
 checkCatalog();
+checkDirectTests();
 checkRegistrations(git("rev-parse", "--verify", "--end-of-options", `${base}^{commit}`).trim());
 const plan = planAdvisory({ paths: "all" });
 for (const job of plan.invocations) {
