@@ -73,6 +73,33 @@ A refused Codex PAT revision collects a bounded diagnostic before preserving the
 original failure. See [native permission diagnostics](openshell-permission-diagnostics.md)
 for requirement/grant comparisons, fallback-source observations and proof limits.
 
+## Private inference
+
+The [private model test](../../tests/integration/openshell-private-model-real.test.ts)
+runs a Dedicated Harness against a controlled HTTPS Responses server. Use the
+[OpenShell test prerequisites](openshell.md#openshell) with a local controller
+build. This lane creates a synthetic key and needs no provider account.
+
+```sh
+(
+  set -e
+  run=$(mktemp -d)
+  trap 'node scripts/ci/cleanup.ts --state "$run/state.json"' EXIT
+  node scripts/ci/prepare.ts --lane openshell-private-model --state "$run/state.json"
+  for harness in codex openclaw; do
+    OCC_TEST_OPENSHELL_HARNESS="$harness" node scripts/ci/run-tests.ts run openshell-private-model \
+      --file tests/integration/openshell-private-model-real.test.ts \
+      --state "$run/state.json" --results "$run/$harness.json"
+  done
+)
+```
+
+The server checks the injected key and a tool result over the Service’s
+private IPv4 address and DNS name on port 8443. A port outside the Template
+must fail admission. An unreachable port and a certificate name mismatch
+must fail startup. This test does not check model quality or enforce TLS
+for arbitrary Sandbox clients.
+
 ## Outages
 
 The upstream outage case uses a dedicated Codex Agent, TokenService, and the

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486"
 ---
 
 # Credential source lifecycle flow
@@ -108,7 +108,7 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 OCC checks Source readiness, owner, Namespace, and caller and Agent permissions. Admission uses the locked model Source for both the authentication snapshot and route selection.
 
-OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
+OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OCC derives the exact POST from the protocol and base URL and checks the Static Template. `apps/controller/src/drivers/sandbox/openshell/credential-policy.ts:compileOpenShellCredentialPolicy` keeps the approved DNS name or private IPv4 address and port for both network access and key injection. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
 
@@ -251,6 +251,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
 - 2026-12-11 08:38: Trace OpenShell dispatch. (authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5 - 00dd0c1d7bcbdeb9ac7f173287b3462e959004e6)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)

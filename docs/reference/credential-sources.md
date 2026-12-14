@@ -39,7 +39,7 @@ for implementation details.
 | Refresh and withdrawal  | With OCC custody, Proxy updates delivery copies and checks serving receipts. Scheduled Git maintenance retries pending delivery with the stored token. With OpenShell custody, Proxy checks the Source's Provider. Verify delivery in the running Sandbox. See [retry](#retry-credential-delivery) and [withdrawal](credential-sources/withdrawal.md).                                                                                                                                                                                                                                                                                                                                                                             |
 
 OpenShell may inject a credential into a matching plaintext HTTP request on
-port 443 or a [custom Codex model port](credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+port 443 or a [custom model port](credential-sources/managed-static.md#custom-openai-compatible-endpoints).
 Executable rules include descendant processes. The Provider restricts substitution to
 `Authorization` but cannot enforce an exact Bearer prefix. Sandbox attach, detach, and activation address the
 Sandbox by name. The [Strands Box preview](drivers/strands-box.md#use-a-managed-openai-source)

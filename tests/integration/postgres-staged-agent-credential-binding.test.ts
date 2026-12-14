@@ -6868,6 +6868,7 @@ test(
           const privateHost = "model.tenant.svc.cluster.local";
           const privateTemplate = await createTemplate("Private Codex", namespaceId, [
             post(privateHost, 443, "/v1/responses"),
+            post("10.42.0.12", 8443, "/v1/responses"),
           ]);
           const privateSource = await createStaticSource("Private Codex key", {
             connectionTemplateId: privateTemplate.id,
@@ -6890,6 +6891,19 @@ test(
           assert.deepEqual(privateRevision.credentialDeployment?.networkAccessPolicy.allowed, [
             privateRoute,
           ]);
+
+          // A numeric destination must match the Template as precisely as a Service name.
+          const ipRevision = await deploy(privateAgent.id, responses("https://10.42.0.12:8443/v1"));
+          const ipRoute = modelRequest(ANY_EXECUTABLE, "10.42.0.12", 8443, "/v1/responses");
+          assert.deepEqual(ipRevision.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...ipRoute, presentation: { header: "authorization" } }],
+            },
+          ]);
+          assert.deepEqual(ipRevision.credentialDeployment?.networkAccessPolicy.allowed, [ipRoute]);
+          await assertRefused(privateAgent.id, responses("https://10.42.0.13:8443/v1"));
+          await assertRefused(privateAgent.id, responses("https://10.42.0.12/v1"));
         },
       );
 
@@ -6999,8 +7013,8 @@ test(
             "Shared custom OpenAI-compatible inference",
             undefined,
             [
-              post("llm.example.test", 443, "/v1/responses"),
-              post("llm.example.test", 443, "/v1/chat/completions"),
+              post("172.20.0.8", 9443, "/v1/responses"),
+              post("model.tenant.svc.cluster.local", 8443, "/v1/chat/completions"),
             ],
           );
           const source = await createStaticSource("Shared custom LLM key", {
@@ -7024,7 +7038,7 @@ test(
                   providers: {
                     openai: {
                       api: "openai-completions",
-                      baseUrl: "https://llm.example.test/v1",
+                      baseUrl: "https://model.tenant.svc.cluster.local:8443/v1",
                       models: [
                         {
                           id: "custom-chat",
@@ -7057,7 +7071,12 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/chat/completions"),
+                  ...modelRequest(
+                    ANY_EXECUTABLE,
+                    "model.tenant.svc.cluster.local",
+                    8443,
+                    "/v1/chat/completions",
+                  ),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7066,14 +7085,15 @@ test(
 
           const agentPath = `${base}/agents/${agent.id}`;
           await request("PATCH", agentPath, { configurationId }, 200);
-          const override = responses("https://llm.example.test/v1");
+          const override = responses("https://172.20.0.8:9443/v1");
+          await assertRefused(agent.id, responses("https://172.20.0.8:8443/v1"));
           const overridden = await deploy(agent.id, override);
           assert.deepEqual(overridden.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/responses"),
+                  ...modelRequest(ANY_EXECUTABLE, "172.20.0.8", 9443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7081,7 +7101,7 @@ test(
           ]);
 
           const completionsOnly = await createTemplate("Completions only", namespaceId, [
-            post("llm.example.test", 443, "/v1/chat/completions"),
+            post("172.20.0.8", 9443, "/v1/chat/completions"),
           ]);
           const restricted = await createStaticSource("Completions only key", {
             connectionTemplateId: completionsOnly.id,

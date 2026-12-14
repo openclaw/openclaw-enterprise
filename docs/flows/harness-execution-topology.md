@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-13
-last_updated_session: authoring-run/b71da713-3574-49f3-8d00-41b31135f11c
+updated: 2026-12-14
+last_updated_session: authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486
 ---
 
 # Harness Execution Topology Flow
@@ -162,17 +162,14 @@ Renewal and cleanup preserve exact ownership.
 
 `internal/occdev/kubernetes.go:writeInstallation` permits Node and pinned Codex model egress. Native workers connect outbound without an app-server endpoint. Compute binds `dedicated-native` with `inference: "worker"`; a missing or disconnected Harness fails without Gateway inference. Exact callbacks and session admission scope transport to the Agent.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:nativeRuntimeConfiguration`
-projects `models.providers.openai` and an environment SecretRef. It retains
-normalized model HTTPS endpoints (port 443, paths ending in `/v1`), using the first
-as provider default. Invalid URLs fail admission. The managed Source path
-requires an approved model preset and the corresponding admitted credential
-projection. Compute prepares the Sandbox and the Worker checks Source access
-before asking Credential Proxy to configure delivery. See the
-[credential Source lifecycle](credential-source-lifecycle.md#3-prepare-credential-delivery).
+projects `models.providers.openai` and an environment SecretRef. It validates
+each HTTPS endpoint, preserves its port and normalized `/v1` path, and defaults
+to the first endpoint. The [Source preset or Static Template](credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision)
+must approve the request. The Worker rechecks access before delivery.
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:NATIVE_WORKER_ENTRYPOINT`
 writes capacity/isolation settings and Driver-provided `OPENCLAW_WORKSPACE_DIR`;
 Compute and Sandbox supply private temporary directories.
-`apps/controller/src/drivers/sandbox/openshell/driver.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots provide models/credentials and authorized workspaces, without an inference file, grant catalog or retired `nativeInferenceConfig`.
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots supply models, credentials and authorized workspaces.
 
 Embedded OpenClaw combines identity and model credentials. Scoped worker permissions deliver Secrets and enrollment; Gateways receive no controller or Harness Kubernetes credentials.
 
@@ -351,6 +348,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
 - 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
 - 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)

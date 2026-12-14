@@ -3628,14 +3628,10 @@ function nativeRuntimeConfiguration(
       );
     }
     const endpoint = normalizeOpenAiBaseUrl(baseUrl as string);
-    if (
-      endpoint === undefined ||
-      openAiBaseUrlRewritesIpv4(baseUrl as string) ||
-      new URL(endpoint).port !== ""
-    ) {
+    if (endpoint === undefined || openAiBaseUrlRewritesIpv4(baseUrl as string)) {
       throw createError(
         `${setting}.baseUrl`,
-        "(or models.providers.openai.baseUrl) must be an HTTPS endpoint on port 443 ending in /v1 without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
+        "(or models.providers.openai.baseUrl) must be an HTTPS endpoint ending in /v1 without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
       );
     }
     if (authMethod !== "credential_source" && endpoint !== "https://api.openai.com/v1") {

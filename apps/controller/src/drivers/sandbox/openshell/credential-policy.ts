@@ -4,6 +4,7 @@ import {
   ANY_EXECUTABLE,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  isApprovedDestinationHost,
   isStandardHttpMethod,
   validateInjectionRules,
   pathCovered,
@@ -267,7 +268,6 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
     !(publicHost
       ? isLabelGlob(request.host)
       : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host)) ||
-    !/[a-z]/i.test(request.host) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
     !port ||
@@ -299,9 +299,9 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
   };
 }
 
-function checkedHttpRequest(request: ExecutableRequest, publicHost = false) {
-  const checked = checkedRequest(request, publicHost);
-  if (checked.protocol !== "rest") {
+function checkedPublicRequest(request: ExecutableRequest) {
+  const checked = checkedRequest(request, true);
+  if (checked.protocol !== "rest" || !/[a-z]/i.test(request.host)) {
     credentialPolicyFailure();
   }
   return checked;
@@ -476,6 +476,13 @@ export function compileOpenShellCredentialPolicy(
     }
     for (const request of requests) {
       requireExecutable(request);
+      // Only model Templates can approve a private IPv4 literal for credential delivery.
+      if (
+        !/[a-z]/i.test(request.host) &&
+        (binding.consumer.kind !== "model" || !isApprovedDestinationHost(request.host))
+      ) {
+        credentialPolicyFailure();
+      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
@@ -728,7 +735,7 @@ function openShellPublicRoutes(
   >();
   for (const request of networkOnly) {
     requireExecutable(request);
-    const { method, path, port } = checkedHttpRequest(request, true);
+    const { method, path, port } = checkedPublicRequest(request);
     if (
       routes.some(
         (route) =>

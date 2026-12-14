@@ -6867,6 +6867,10 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
       .sort(),
   );
 
+  // Numeric model hosts follow the same address rules as the approved Template.
+  for (const address of ["127.0.0.1", "192.0.2.1", "10.0.0.01"]) {
+    refused(policyWith([anyRoute(address, "/v1/responses")]), address);
+  }
   // A private Template model route on a cluster-local host renders for every process too, and
   // the saved exact rule a live workflow keeps for that host loses its only port.
   const privateHost = "model.tenant.svc.cluster.local";
@@ -6922,6 +6926,10 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: "/v2/public" },
   };
+  refused(
+    policyWith([model], [], [{ ...publicRequest, host: "10.0.0.1" }]),
+    "an unrelated network-only route cannot opt into a private model destination",
+  );
   assert.deepEqual(
     compileOpenShellCredentialPolicy(policyWith([model], [], [publicRequest])).publicRoutes.map(
       ({ binary, path }) => [binary, path],

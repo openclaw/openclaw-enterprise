@@ -224,6 +224,7 @@ export {
   ConnectionTemplateValidationError,
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
+  isApprovedDestinationHost,
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
