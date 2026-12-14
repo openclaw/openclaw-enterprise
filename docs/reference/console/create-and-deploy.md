@@ -156,6 +156,11 @@ If the Console cannot confirm a ChatGPT OAuth sign-in started, it blocks another
 start in that form. Without the session reference it cannot poll or cancel the
 attempt. Follow [interrupted sign-in recovery](../../guides/deploy/credential-lifecycle.md#recover-an-interrupted-codex-sign-in).
 
+Before retrying guided provisioning, check whether someone deleted the Agent.
+If you are unsure, ask the Namespace administrator. Once deletion finishes,
+OCE removes the request. If you resubmit the same request ID in that Namespace,
+OCE can start a new job with the same status URL.
+
 **Retry provisioning request** targets the accepted job, or resends the same
 request ID and Source references if admission was unconfirmed. An invalid Agent
 or version ID, or a changed or missing known version, leaves **Outcome unknown**
@@ -181,7 +186,8 @@ Configuration stays saved. A fresh draft can save another.
 An unknown Agent response may mean a successful save; the form hides rejection
 actions. Check the **Agents** list and any displayed Configuration ID's
 [exact Configuration](../configuration.md#create-read-update-and-delete) before
-starting again.
+starting again. For [initial workspace files](../agents/workspace-files.md#initial-contents-at-creation),
+check the original submission too.
 
 Repository discovery, default and custom access levels, policy checks, and save
 recovery are in [Choose repository access in the console](repository-access.md).
