@@ -2,6 +2,7 @@ import type {
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
 } from "@openclaw-enterprise/contracts";
+import { ConfigurationHarnessError, configurationSettingMessage } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
 export const REPOSITORY_CLIENT_BIN = "/opt/oce/repository-credentials/bin";
@@ -25,7 +26,7 @@ function object(
     return {};
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`Repository credentials require ${path} to be an object.`);
+    throw new ConfigurationHarnessError(configurationSettingMessage(path, "must be an object"));
   }
   return value as OpenClawConfigurationDocument;
 }
@@ -41,8 +42,8 @@ function projectExec(
     paths !== undefined &&
     (!Array.isArray(paths) || paths.some((entry) => typeof entry !== "string"))
   ) {
-    throw new Error(
-      `Repository credentials require ${path}.pathPrepend to be an array of strings.`,
+    throw new ConfigurationHarnessError(
+      configurationSettingMessage(`${path}.pathPrepend`, "must be an array of strings"),
     );
   }
   return {
@@ -121,8 +122,8 @@ function includeSkill(
   const load = object(skills.load, "skills.load");
   const extraDirs = load.extraDirs ?? [];
   if (!Array.isArray(extraDirs) || extraDirs.some((dir) => typeof dir !== "string")) {
-    throw new Error(
-      "Repository credentials require skills.load.extraDirs to be an array of strings.",
+    throw new ConfigurationHarnessError(
+      configurationSettingMessage("skills.load.extraDirs", "must be an array of strings"),
     );
   }
   const agents = object(configuration.agents, "agents");

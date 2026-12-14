@@ -17,6 +17,7 @@ import {
   registerFilesystemConfigurationCredentialCase,
 } from "./configuration-http-lifecycle-cases.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
+import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { DockerComputeDriver } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import { SshComputeDriver } from "../../apps/controller/src/drivers/compute/ssh/index.ts";
 import test from "node:test";
@@ -2254,6 +2255,60 @@ test("Configuration save, Agent save and Kubernetes deployment refuse a plugin p
   });
   await updateSaved(context, agent.item, startable);
   await deployAccepted(context, agent.agentPath);
+});
+
+test("a saved Configuration that overflows the Gateway snapshot cannot replace a dedicated Agent", async () => {
+  const storage = new KubernetesConfigurationDriver({ authentication: { mode: "inCluster" } });
+  const computeDriver = kubernetesRulesOn(
+    "compute-gateway-size",
+    { gatewayRuntime: true, privateStatus: true },
+    ...configurationRules,
+    "resolveHarnessConfiguration",
+    "admitRevision",
+    "requiresStoppedPredecessors",
+  );
+  const context = await fixture({
+    configurationDriver: {
+      ...createConfigurationBackend(),
+      validateSize: (values) => storage.validateSize(values),
+      validate: (configuration) => storage.validate(configuration),
+    },
+    computeDriver: {
+      ...computeDriver,
+      requiresAgentRuntimeCredentials: true,
+      async getAgentRuntimeCredentialStatus() {
+        return { transportConfigured: true };
+      },
+      async provisionAgentRuntimeCredentials() {
+        assert.fail("the Agent already has runtime credentials");
+      },
+    },
+  });
+  const values = createHarnessConfiguration("codex", "gpt-5");
+  const { agentPath, item } = await storedRowAgent(context, values, {
+    name: "Gateway size",
+    secretName: "gateway-size-key",
+    executionMode: "dedicated",
+  });
+  const { id, agentId, namespaceId } = (await deployAccepted(context, agentPath)).body.data;
+  await context.controller.transact((state) =>
+    state.agents.compareAndSetActiveRevision(namespaceId, agentId, undefined, id),
+  );
+  const large = { ...values, messages: { responsePrefix: "" } };
+  // Leave room for OCC defaults. The Compute projection must be what crosses the limit.
+  large.messages.responsePrefix = "x".repeat(
+    1_048_576 - 512 - Buffer.byteLength(JSON.stringify(large)),
+  );
+  await updateSaved(context, item, large);
+  assertRefused(
+    await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+    "The rendered Gateway ConfigMap exceeds 1 MiB. Shorten the Agent configuration and redeploy.",
+  );
+  await assertRevisionIds(context, agentPath, [id]);
+  await context.platformState.read(async (view) => {
+    assert.equal((await view.agents.findAgent(namespaceId, agentId)).activeRevisionId, id);
+    assert.equal(await view.agents.findPredecessorReplacement(namespaceId, agentId), undefined);
+  });
 });
 
 test("Configuration save and Kubernetes deployment refuse a Dedicated Codex Configuration without the gateway password its workspace node needs", async () => {

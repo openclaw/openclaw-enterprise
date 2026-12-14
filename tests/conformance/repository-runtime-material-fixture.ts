@@ -12,6 +12,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { encodeRepositoryCredentialSessionFiles } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { gatewayAuditTarget } from "./kubernetes-dedicated-deploy-fixture.ts";
 
 import type {
   AgentRevision,
@@ -85,6 +86,7 @@ type MaterialFixtureOptions = Pick<
   DriverSelection,
   "preparedRepositoryIngress" | "sandboxDriver"
 > & {
+  auditCaBundle?: string;
   repositoryBroker?: boolean;
   repositoryNamespace?: string;
   repositoryPodLabels?: Record<string, string>;
@@ -326,6 +328,18 @@ export async function fixture(
         ? {}
         : { preparedRepositoryIngress: options.preparedRepositoryIngress }),
       ...(options.sandboxDriver === undefined ? {} : { sandboxDriver: options.sandboxDriver }),
+      ...(options.auditCaBundle === undefined
+        ? {}
+        : {
+            gatewayRuntimeAuditTarget: gatewayAuditTarget(options.auditCaBundle),
+            gatewayRuntimeAudit: {
+              async register() {},
+              async remove() {},
+              async exists() {
+                return false;
+              },
+            },
+          }),
     },
   );
   // Fixture failures are final; skip the driver's API retry waits.

@@ -100,18 +100,18 @@ is limited to the documented local OpenShell profile. See
 Omission selects the verification runtime. Storage requirements are defined in
 [storage and credentials](storage-and-credentials.md).
 
-| Setting                                 | Type         | Requirement | Value, default, and constraints                                                                                                                                                                             |
-| --------------------------------------- | ------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime.transportSecretPrefix`         | string       | Required    | Must form a DNS-safe Secret name with `-` and a 12-character suffix.                                                                                                                                        |
-| `runtime.gatewayStorageClassName`       | string       | Required    | DNS-safe StorageClass name for private RWO Gateway disks with filesystem locking and durability.                                                                                                            |
-| `runtime.gatewayStorageSizeGiB`         | integer      | Optional    | `1`–`65536` GiB, default `10`. Choose before creating claims and keep fixed until they are removed; see [Gateway storage](storage-and-credentials.md#gateway-storage).                                      |
-| `runtime.nodeSelector`                  | string map   | Optional    | Compute-owned Harness and embedded Pod placement. Omission adds no selector. OpenShell does not forward it.                                                                                                 |
-| `runtime.gatewayNodeSelector`           | string map   | Optional    | Required for dedicated real Gateways, including their state initializer. Use separate trusted and tenant node pools.                                                                                        |
-| `runtime.nativeOpenClawSessionCapacity` | integer      | Optional    | `1`–`1024`, default `8` retained native session workers per AgentRevision Sandbox.                                                                                                                          |
-| `runtime.codexSeccompProfile`           | string       | Optional    | Relative localhost profile installed on every eligible node. Omission uses `RuntimeDefault`.                                                                                                                |
-| `runtime.modelProvider`                 | object       | Optional    | Default OpenAI-compatible provider for new revisions. Requires `protocol` and `baseUrl`; see [model providers](model-provider.md).                                                                          |
-| `runtime.channelEgress`                 | object       | Optional    | Managed fleet, listener range, reserved OCC and inspection ports, exclusions, installed `upstreamProxies`, and optional `proxyTrust`. See [channel egress](channel-egress.md#upstream-proxy-configuration). |
-| `runtime.scratchVolumes`                | object array | Optional    | Exclusive per-Agent bindings to existing scratch PVCs. Omission adds no scratch mount; see [scratch volumes](#scratch-volumes).                                                                             |
+| Setting                                 | Type         | Requirement | Value, default, and constraints                                                                                                                                                                                                    |
+| --------------------------------------- | ------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime.transportSecretPrefix`         | string       | Required    | Must form a DNS-safe Secret name with `-` and a 12-character suffix.                                                                                                                                                               |
+| `runtime.gatewayStorageClassName`       | string       | Required    | DNS-safe StorageClass name for private RWO Gateway disks with filesystem locking and durability.                                                                                                                                   |
+| `runtime.gatewayStorageSizeGiB`         | integer      | Optional    | `1`–`65536` GiB, default `10`. Choose before creating claims and keep fixed until they are removed; see [Gateway storage](storage-and-credentials.md#gateway-storage) and [Gateway session retention](#gateway-session-retention). |
+| `runtime.nodeSelector`                  | string map   | Optional    | Compute-owned Harness and embedded Pod placement. Omission adds no selector. OpenShell does not forward it.                                                                                                                        |
+| `runtime.gatewayNodeSelector`           | string map   | Optional    | Required for dedicated real Gateways, including their state initializer. Use separate trusted and tenant node pools.                                                                                                               |
+| `runtime.nativeOpenClawSessionCapacity` | integer      | Optional    | `1`–`1024`, default `8` retained native session workers per AgentRevision Sandbox.                                                                                                                                                 |
+| `runtime.codexSeccompProfile`           | string       | Optional    | Relative localhost profile installed on every eligible node. Omission uses `RuntimeDefault`.                                                                                                                                       |
+| `runtime.modelProvider`                 | object       | Optional    | Default OpenAI-compatible provider for new revisions. Requires `protocol` and `baseUrl`; see [model providers](model-provider.md).                                                                                                 |
+| `runtime.channelEgress`                 | object       | Optional    | Managed fleet, listener range, reserved OCC and inspection ports, exclusions, installed `upstreamProxies`, and optional `proxyTrust`. See [channel egress](channel-egress.md#upstream-proxy-configuration).                        |
+| `runtime.scratchVolumes`                | object array | Optional    | Exclusive per-Agent bindings to existing scratch PVCs. Omission adds no scratch mount; see [scratch volumes](#scratch-volumes).                                                                                                    |
 
 Stopping a hosted native session releases its slot; saved history does not consume
 capacity. OpenClaw does not retire idle paired-node workers, so size capacity
@@ -124,6 +124,53 @@ validation. Credential Sources retain separate destination authorization.
 Only the Harness receives its key. For dedicated Codex, transport uses the
 authenticated app server and fail-closed HTTP; see
 [Harness execution](../../harness-execution.md).
+
+### Gateway session retention
+
+With `runtime` configured, Kubernetes Compute sets an omitted
+`session.maintenance.maxDiskBytes` in the Gateway's `openclaw.json` to half the
+configured claim size, capped at OpenClaw's 10 GiB default.
+
+| `runtime.gatewayStorageSizeGiB` | Derived `session.maintenance.maxDiskBytes` |
+| ------------------------------- | ------------------------------------------ |
+| `1`                             | `"512mb"`                                  |
+| `10` (default)                  | `"5120mb"` (`5 GiB`)                       |
+| `20`–`65536`                    | `"10240mb"` (`10 GiB`)                     |
+
+Compute preserves explicit values (including `false` to disable the budget),
+other session settings and the stored Configuration and revision.
+If `highWaterBytes` exceeds the derived `maxDiskBytes`, OpenClaw clamps it to
+that limit. Cleanup then targets the same threshold that triggers it. Lower
+`highWaterBytes` or set a higher `maxDiskBytes` to restore the gap.
+
+Compute reuses recognized snapshots, including those that predate the budget.
+If such a snapshot is missing, repair recreates it with the derived budget for
+the same revision without a new deployment. Changing the configured claim size
+can cause [deployment failures](../../../guides/topics/agent-troubleshoot.md).
+
+- If a retained snapshot has a different derived budget, Compute reports
+  `REVISION_SNAPSHOT_CONFLICT` before checking the claim.
+- Before writing a derived budget to a new or missing snapshot, Compute refuses
+  a mismatched retained claim with `KUBERNETES_OWNERSHIP_CONFLICT`.
+
+Restore the original [storage settings](storage-and-credentials.md#gateway-storage).
+Deploy a new version after a failed deployment.
+Running Pods keep their mount and any [writable copy](managed-native-configuration.md)
+until replacement.
+
+Deployment admission and snapshot creation check that the rendered JSON and
+any execution cluster CA together fit in 1 MiB. If they exceed the limit,
+shorten the Configuration and redeploy.
+
+OpenClaw checks `maxDiskBytes` periodically. Active sessions, the embedded
+workspace, media, skills and worktrees can still fill the claim. For many
+distinct sessions, such as stateless
+[`POST /agents/:agentId/chat`](../../agent-http-chat.md#session-storage) turns
+without `user`, consider lowering `session.maintenance.maxEntries` from
+OpenClaw's default of 5,000. Sessions archived by
+this cap (`active-session-cap`) become eligible for disk-budget eviction
+alongside unreferenced history and artifacts. Age-based archival
+(`pruneAfter`) alone does not make sessions eligible.
 
 ### Scratch volumes
 

@@ -152,13 +152,21 @@ function atLeast(left: unknown, right: unknown): boolean {
     : Number(leftPrimitive) >= Number(rightPrimitive);
 }
 
-function expectedGatewayDocument(snapshot: GatewaySnapshot): WireObject {
+export function expectedGatewayDocument(
+  snapshot: GatewaySnapshot,
+  nativeRuntime?: { defaultSessionBudget: string },
+): WireObject {
   const configuration = snapshot.configuration;
   const configuredGateway = field(configuration, "gateway");
   const configuredAuth = optionalField(configuredGateway, "auth");
   const configuredProxy = optionalField(configuredAuth, "trustedProxy");
   const allowUsers = optionalField(configuredProxy, "allowUsers") ?? [];
-  const requiresScopes = array(allowUsers).some((user) => user !== "occ-workspace-files");
+  const http = spread(optionalField(configuredGateway, "http"));
+  const endpoints = spread(http.endpoints);
+  const chat = spread(endpoints.chatCompletions);
+  const requiresScopes =
+    (nativeRuntime !== undefined && chat.enabled !== false) ||
+    array(allowUsers).some((user) => user !== "occ-workspace-files");
   const configuredAgents = field(configuration, "agents");
   const configuredDefaults = optionalField(configuredAgents, "defaults");
   const configuredEntries = optionalField(configuredAgents, "entries");
@@ -185,6 +193,14 @@ function expectedGatewayDocument(snapshot: GatewaySnapshot): WireObject {
       : {}),
     gateway: {
       ...spread(configuredGateway),
+      ...(nativeRuntime !== undefined
+        ? {
+            http: {
+              ...http,
+              endpoints: { ...endpoints, chatCompletions: { enabled: true, ...chat } },
+            },
+          }
+        : {}),
       // Compute renders an all-interfaces listener for an omitted or auto bind.
       bind: "lan",
       trustedProxies: ["127.0.0.1/32"],
@@ -196,7 +212,7 @@ function expectedGatewayDocument(snapshot: GatewaySnapshot): WireObject {
           ...spread(configuredProxy),
           ...(requiresScopes
             ? {
-                // Human identities require the scopes header; machine-only access does not.
+                // Native HTTP chat requires scopes even for the shared machine identity.
                 requiredHeaders: [
                   ...array(optionalField(configuredProxy, "requiredHeaders") ?? []),
                   ...(array(optionalField(configuredProxy, "requiredHeaders") ?? []).some(
@@ -221,6 +237,14 @@ function expectedGatewayDocument(snapshot: GatewaySnapshot): WireObject {
       },
     },
   };
+  if (nativeRuntime !== undefined) {
+    const session = spread(document.session);
+    const maintenance = spread(session.maintenance);
+    document.session = {
+      ...session,
+      maintenance: { maxDiskBytes: nativeRuntime.defaultSessionBudget, ...maintenance },
+    };
+  }
   const provider = field(snapshot.harness.configuration, "modelProvider");
   if (snapshot.harness.id === "openclaw" && provider !== undefined) {
     const models = document.models;

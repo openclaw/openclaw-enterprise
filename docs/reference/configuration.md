@@ -14,14 +14,16 @@ trusted startup YAML, not in Agent Configurations.
 - To set platform options, see [Installation startup configuration](#installation-startup-configuration)
   and [controller and PostgreSQL settings](settings.md).
 
-Every Agent Configuration has the required, immutable `kind: "agent"`. Its
-`values` holds the native OpenClaw document, including `env`, `file`, and `exec`
-SecretRefs. The optional `secretBindings` field maps Gateway environment variables to
-ready static Credential Sources in the same Namespace. The selected TokenService
-stores the values separately. A reviewed Configuration Driver, bundled or installed, stores
-the native document in development and production. The bundled Kubernetes Driver stores
-`values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
-UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
+Agent Configurations require immutable `kind: "agent"`. Native OpenClaw
+`values` can include `env`, `file`, and `exec` SecretRefs. Optional
+`secretBindings` map Gateway environment variables to ready static Credential
+Sources in the same Namespace. The TokenService stores credentials separately.
+
+The selected Configuration Driver stores the document. The Kubernetes Driver
+stores `values` as `openclaw.json` in a ConfigMap and rejects saves of 1 MiB
+or more of UTF-8 JSON with `400 INVALID_REQUEST`. Kubernetes Compute also refuses
+deployment if the Gateway snapshot exceeds 1 MiB including rendered defaults
+and any execution cluster CA.
 
 The default Configuration POST/PATCH limit is 6,488,064 bytes,
 6 × (1 MiB + 32 KiB), allowing six-byte JSON escapes throughout.
@@ -248,10 +250,11 @@ OCE isolates the Agent and has no Gateway approval screen. Unless `tools.exec`
 sets `security` or `ask`, OCC defaults `tools.exec.mode` to `"full"` and, in that
 mode, `tools.exec.strictInlineEval` to `false`. With a channel enabled, OCC
 also sets an unset [`session.dmScope`](configuration/secrets.md#direct-message-sessions)
-to `"per-account-channel-peer"`.
-Later Configuration updates change no running gateway or existing version
-until the next deployment. Deleting a Configuration still referenced by an Agent
-returns `409`.
+to `"per-account-channel-peer"`. With `runtime`, Kubernetes Compute derives an unset
+[session disk budget](drivers/kubernetes-compute/configuration.md#gateway-session-retention)
+only in the Gateway snapshot.
+Later updates affect only subsequent deployments. Deleting a referenced
+Configuration returns `409`.
 
 Database constraints require the supported Configuration kind, a positive
 generation, matching Agent ownership, and a valid immutable saved version

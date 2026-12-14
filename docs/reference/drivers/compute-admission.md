@@ -43,6 +43,17 @@ bundled Kubernetes Compute, Configuration save already checked the channel
 Secret bindings (below). A stored
 Agent that fails a check still reads; its next update must fix the pair.
 
+## Revision admission
+
+Before saving a revision, OCC calls the optional `admitRevision` hook. The
+Driver can return private data for `compute.admission` or refuse deployment.
+
+Kubernetes Compute raises `ConfigurationHarnessError` if the UTF-8 bytes of
+the [rendered Gateway JSON](kubernetes-compute/configuration.md#gateway-session-retention)
+and any execution cluster CA together exceed 1 MiB. It also raises this error
+for malformed tool or skill settings required by the selected runtime. OCC
+returns `400 INVALID_REQUEST` with the Driver's message.
+
 ## Immutable runtime inputs
 
 After `admitRevision`, OCC may call `snapshotRuntimeInputs` on the admitted

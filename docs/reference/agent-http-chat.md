@@ -51,6 +51,25 @@ each independent turn can trigger an additional provider request. To disable
 utility routing, see
 [Stop background model requests](../guides/agent-http-chat.md#stop-background-model-requests).
 
+### Session storage
+
+Omitting `user` starts a new Gateway session for each turn. With `runtime`
+configured and the default `session.store` path, Kubernetes Compute persists the
+native `main` Agent's session database on the
+[Gateway claim](drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
+A custom path such as `custom/history.sqlite` resolves under `/home/node/.openclaw`
+on the Pod's `emptyDir`. An embedded Gateway can also route chat to another
+native Agent whose default database is Pod-local. Pod replacement discards
+sessions stored in either Pod-local database.
+
+Compute derives an omitted `session.maintenance.maxDiskBytes` from
+`runtime.gatewayStorageSizeGiB` even when the database uses Pod-local storage.
+For high-volume stateless calls, consider lowering `session.maintenance.maxEntries`
+from OpenClaw's default of 5,000 so older sessions become eligible for eviction
+sooner. OpenClaw protects active sessions and those archived only by age
+(`pruneAfter`). See
+[Gateway session retention](drivers/kubernetes-compute/configuration.md#gateway-session-retention).
+
 ## Availability and failures
 
 After authentication, lookup and exact-Agent authorization, OCC first checks for

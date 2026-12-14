@@ -57,6 +57,7 @@ import {
   createEnvoyWorkspaceGatewayPlan,
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { assertKubernetesOtelLogs, reportFailedModelTurn } from "./harness-topology-otel.ts";
+import { expectedGatewayDocument } from "./kubernetes-compute-observations.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { assertDedicatedSkillSourceLifecycle } from "./dedicated-skill-source-lifecycle.ts";
 import { withSkillPolicyRestore } from "./skill-policy-restore.ts";
@@ -2031,6 +2032,9 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     slack,
     nativeOptions,
   );
+  if (options.sessionMaintenance !== undefined) {
+    launchValues.session = { maintenance: options.sessionMaintenance };
+  }
   if (publicGithubRead !== undefined) {
     launchValues.plugins.entries.codex.config.appServer.networkProxy = {
       enabled: true,
@@ -3241,7 +3245,7 @@ const gatewayPrivatePaths = [
   ["skill-library", "/home/node/.openclaw/skill-library"],
 ];
 
-async function assertGatewayPrivateResources(topology) {
+async function assertGatewayPrivateResources(topology, submittedMaintenance) {
   const name = `gateway-state-${hash(topology.agent.id)}`;
   const claim = await resource("persistentvolumeclaim", name, topology.gatewayPlacement);
   assert.deepEqual(
@@ -3259,6 +3263,33 @@ async function assertGatewayPrivateResources(topology) {
     topology.gatewayPod.spec.volumes.find(({ name }) => name === "openclaw-gateway-state"),
     { name: "openclaw-gateway-state", persistentVolumeClaim: { claimName: name } },
   );
+  // Only the rendered snapshot and the running Gateway get the 10 GiB claim's default.
+  assert.deepEqual(
+    topology.revision.configuration.session,
+    submittedMaintenance === undefined ? undefined : { maintenance: submittedMaintenance },
+  );
+  const defaultSessionBudget = "5120mb";
+  const expectedMaintenance = { maxDiskBytes: defaultSessionBudget, ...submittedMaintenance };
+  const snapshotName = `gateway-${hash(topology.agent.id)}-rev-${hash(topology.revision.id)}`;
+  const snapshot = await resource("configmap", snapshotName, topology.gatewayPlacement);
+  assert.equal(snapshot.immutable, true);
+  const rendered = JSON.parse(snapshot.data["openclaw.json"]);
+  if (topology.mode === "embedded") {
+    // Only the embedded cases here use the fixture's single-cluster proxy settings.
+    assert.deepEqual(
+      rendered,
+      expectedGatewayDocument(topology.revision, { defaultSessionBudget }),
+    );
+  } else {
+    assert.deepEqual(rendered.session.maintenance, expectedMaintenance);
+  }
+  const mountedMaintenance = await execNode(
+    topology.gatewayPlacement,
+    topology.gatewayPod.metadata.name,
+    `const config = JSON.parse(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
+     process.stdout.write(JSON.stringify(config.session.maintenance));`,
+  );
+  assert.deepEqual(JSON.parse(mountedMaintenance), expectedMaintenance);
   assert.deepEqual(
     topology.gatewayPod.spec.containers[0].volumeMounts
       .filter(({ name }) => name === "openclaw-gateway-state")
