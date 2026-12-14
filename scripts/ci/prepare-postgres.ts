@@ -18,14 +18,12 @@ const databasePrefixes = {
 
 type DatabaseKind = keyof typeof databasePrefixes;
 type DatabasePreparationOptions = {
-  initialization?: "migrate" | "schema-only";
   kind?: DatabaseKind;
   label: string;
   requireExistingServer?: boolean;
   template?: string | undefined;
 };
 type DatabaseCreationOptions = {
-  schemaOnly?: boolean;
   kind: DatabaseKind;
   label: string;
   source?: string | undefined;
@@ -44,6 +42,8 @@ type PostgresAdminStep = {
   statements: readonly string[];
   stage: "postgres-settings" | "database-create" | "database-schema";
 };
+export type PostgresPreparationFailureReason =
+  "docker-subnet-exhausted" | "postgres-connection-refused" | "workspace-node-check-failed";
 
 function databaseName(kind: DatabaseKind, label: string) {
   return ownedName(databasePrefixes[kind], label, { maxLength: 63, separator: "_" });
@@ -97,8 +97,18 @@ async function postgresAdmin(
       statements,
     });
   } catch (error) {
-    if (error instanceof Error && stage !== "postgres-settings") {
-      Object.assign(error, { code: "CI_PREPARATION_COMMAND_FAILED", stage });
+    if (error instanceof Error) {
+      if (stage !== "postgres-settings") {
+        Object.assign(error, { code: "CI_PREPARATION_COMMAND_FAILED", stage });
+      } else if (
+        asRecord(error)?.failure === "connect" &&
+        asRecord(error.cause)?.code === "ECONNREFUSED"
+      ) {
+        Object.assign(error, {
+          prepareFailureReason:
+            "postgres-connection-refused" satisfies PostgresPreparationFailureReason,
+        });
+      }
     }
     throw error;
   }
@@ -145,7 +155,7 @@ export function createPostgresPreparation(
   repositoryRoot: string,
   { addResource, writeState, markResourceReady }: PreparationJournal,
 ) {
-  const composePostgresFile = join(repositoryRoot, "compose.postgres.yaml");
+  const composePostgresFile = join(repositoryRoot, "compose.postgres.ci.yaml");
 
   async function ensurePostgresServer(
     statePath: string,
@@ -200,12 +210,17 @@ export function createPostgresPreparation(
     resource.initSqlCreated = true;
     await writeState(statePath, state);
     await chmod(initSql, 0o644);
+    const docker = process.env.OCC_DOCKER_BIN ?? "docker";
+    const podman = basename(docker) === "podman";
+    // Podman Compose uses an empty host port for engine-assigned loopback publication.
+    const composeEnv = {
+      OPENCLAW_CI_POSTGRES_PORT: podman ? "" : "0",
+      OPENCLAW_CI_POSTGRES_INIT_SQL: initSql,
+    };
     try {
-      await execFile(
-        process.env.OCC_DOCKER_BIN ?? "docker",
-        dockerArgsForPostgres(resource, "up", "-d", "--wait"),
-        { env: { OCC_POSTGRES_PORT: "0", OPENCLAW_CI_POSTGRES_INIT_SQL: initSql } },
-      );
+      await execFile(docker, dockerArgsForPostgres(resource, "up", "-d", "--wait"), {
+        env: composeEnv,
+      });
     } catch (error) {
       const output = asRecord(error);
       if (
@@ -221,26 +236,28 @@ export function createPostgresPreparation(
           `Retain the state if cleanup fails. On a shared host, ask the host administrator ` +
           `to coordinate cleanup of confirmed abandoned projects with their owners; ` +
           `do not prune shared networks or volumes. See docs/testing/postgresql.md#subnet-pool-exhaustion.`;
+        Object.assign(error, {
+          prepareFailureReason:
+            "docker-subnet-exhausted" satisfies PostgresPreparationFailureReason,
+        });
       }
       throw error;
     }
-    const docker = process.env.OCC_DOCKER_BIN ?? "docker";
     // Standalone podman-compose does not accept a service argument to ps.
-    const lookup =
-      basename(docker) === "podman"
-        ? await execFile(docker, [
-            "ps",
-            "--no-trunc",
-            "--filter",
-            `label=com.docker.compose.project=${resource.name}`,
-            "--filter",
-            "label=com.docker.compose.service=postgres",
-            "--format",
-            "{{.ID}}",
-          ])
-        : await execFile(docker, dockerArgsForPostgres(resource, "ps", "-q", "postgres"), {
-            env: { OCC_POSTGRES_PORT: "0", OPENCLAW_CI_POSTGRES_INIT_SQL: initSql },
-          });
+    const lookup = podman
+      ? await execFile(docker, [
+          "ps",
+          "--no-trunc",
+          "--filter",
+          `label=com.docker.compose.project=${resource.name}`,
+          "--filter",
+          "label=com.docker.compose.service=postgres",
+          "--format",
+          "{{.ID}}",
+        ])
+      : await execFile(docker, dockerArgsForPostgres(resource, "ps", "-q", "postgres"), {
+          env: composeEnv,
+        });
     const container = lookup.stdout.trim();
     if (!/^[a-f0-9]{64}$/.test(container)) {
       throw new Error("Expected one owned PostgreSQL container for port discovery.");
@@ -305,13 +322,7 @@ export function createPostgresPreparation(
   async function createAndMigrateDatabase(
     statePath: string,
     state: PreparationState,
-    {
-      kind = "ci",
-      label,
-      requireExistingServer = false,
-      template,
-      initialization = "migrate",
-    }: DatabasePreparationOptions,
+    { kind = "ci", label, requireExistingServer = false, template }: DatabasePreparationOptions,
   ): Promise<PreparedDatabase> {
     const existingServer = postgresResource(state);
     if (requireExistingServer && !existingServer) {
@@ -328,21 +339,14 @@ export function createPostgresPreparation(
       throw new Error("Invalid ready PostgreSQL server in CI state.");
     }
     const server = { name: record.name, port: record.port };
-    if (initialization === "schema-only" && template !== undefined) {
-      throw new Error("A baseline-owned migration cannot copy a current schema template.");
-    }
-    let source: string | undefined;
-    if (initialization !== "schema-only") {
-      source =
-        template === undefined
-          ? await laneTemplateDatabase(statePath, state, server, kind)
-          : templateDatabase(state, server, template);
-    }
+    const source =
+      template === undefined
+        ? await laneTemplateDatabase(statePath, state, server, kind)
+        : templateDatabase(state, server, template);
     return createDatabase(statePath, state, server, {
       kind,
       label,
       source,
-      schemaOnly: initialization === "schema-only",
     });
   }
 
@@ -378,7 +382,7 @@ export function createPostgresPreparation(
     statePath: string,
     state: PreparationState,
     server: PostgresServer,
-    { kind, label, source, laneTemplate, schemaOnly = false }: DatabaseCreationOptions,
+    { kind, label, source, laneTemplate }: DatabaseCreationOptions,
   ): Promise<PreparedDatabase> {
     const name = databaseName(kind, label);
     const resource = addResource(state, "postgres-database", {
@@ -410,12 +414,10 @@ export function createPostgresPreparation(
         ],
         stage: "database-schema",
       });
-      if (!schemaOnly) {
-        await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", ["pnpm", "db:migrate"], {
-          env: { OCC_MIGRATION_DATABASE_URL: migrationUrl },
-          stage: "database-migrate",
-        });
-      }
+      await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", ["pnpm", "db:migrate"], {
+        env: { OCC_MIGRATION_DATABASE_URL: migrationUrl },
+        stage: "database-migrate",
+      });
     }
     await markResourceReady(statePath, state, resource);
     return {

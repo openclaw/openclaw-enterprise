@@ -13,6 +13,9 @@ import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import { ManagedOpenShellSandbox } from "../../../sandbox/openshell/managed.ts";
 import { ConfigurationFailure, OwnershipFailure } from "../failures.ts";
 
+/** How long a stop waits for a revision's workload Pods to end. */
+export const WORKLOAD_TERMINATION_TIMEOUT_MS = 120_000;
+
 export interface HarnessNamespace {
   readonly name: string;
   readonly plane: "control" | "execution";
@@ -138,7 +141,7 @@ export class KubernetesHarnessRuntime<Workload> {
   }
 }
 
-/** Operator OpenShell and external providers use their existing Sandbox capability. */
+/** A provider Sandbox implements Harness lifecycle through its Sandbox capability. */
 export class SandboxHarnessRuntime<Workload> {
   readonly kind = "sandbox" as const;
   readonly workspace: HarnessWorkspace<Workload>;

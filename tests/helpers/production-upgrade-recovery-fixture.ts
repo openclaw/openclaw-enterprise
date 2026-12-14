@@ -9,7 +9,9 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { startFakePostgres } from "./fake-postgres-server.ts";
 import { bashString, commandShim, startCommandServer } from "./fixture-command-server.ts";
+import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { listen } from "./listen.ts";
+import { createDoctorPodFixture } from "./upgrade-doctor-observations.ts";
 import { createRecoveryCommandHandler } from "./production-upgrade-recovery-commands.ts";
 import { evidenceFiles } from "./production-upgrade-recovery-evidence.ts";
 import { runPreflight, testCertificate } from "./production-upgrade-recovery-render.ts";
@@ -63,7 +65,6 @@ type ChartValues = Record<string, unknown> & {
 
 type ComputeConfiguration = Record<string, unknown> & {
   network: Record<string, unknown>;
-  gatewayRouting: Record<string, unknown> & { gatewayName: string };
   runtime: Record<string, unknown>;
 };
 
@@ -77,14 +78,17 @@ type RecoveryChart = {
   values?(values: ChartValues): Record<string, unknown>;
   installation(installation: ChartInstallation): Record<string, unknown>;
   configMaps?: Record<string, { data: Record<string, string> }>;
+  environmentSecrets?: Record<string, Record<string, string>>;
 };
 
 type PluginDrivers = Record<string, unknown> | readonly unknown[];
 
 export type RecoveryFixtureOptions = {
   agent?: boolean;
+  agentExecutionMode?: "dedicated" | "embedded";
   release?: string;
   candidates?: boolean;
+  valuesExtension?: "json" | "yaml";
   controllerOnly?: boolean;
   channelTransition?: boolean;
   continuity?: { before: object; after: object } | null;
@@ -136,10 +140,12 @@ type RecoverySeed = {
   realChart: boolean;
   startupCheck: boolean;
   kubeconfig: string | null;
+  openShellTestToken: string | null;
   initActive: boolean;
 } & Pick<
   RecoveryFixtureOptions,
   | "agent"
+  | "agentExecutionMode"
   | "capabilityReplies"
   | "configurationValues"
   | "continuity"
@@ -164,6 +170,7 @@ type RecoverySeed = {
     preflight?: RecoveryState;
     recoveryCandidateResources?: readonly object[];
     themeConfigMaps: NonNullable<RecoveryChart["configMaps"]>;
+    environmentSecrets: NonNullable<RecoveryChart["environmentSecrets"]>;
   };
 
 function assertChartValues(value: unknown): asserts value is ChartValues {
@@ -182,12 +189,8 @@ function assertChartValues(value: unknown): asserts value is ChartValues {
 function assertChartInstallation(value: unknown): asserts value is ChartInstallation {
   const drivers = asRecord(asRecord(value)?.drivers);
   const configuration = asRecord(asRecord(drivers?.compute)?.configuration);
-  const routing = asRecord(configuration?.gatewayRouting);
   assert.ok(
-    configuration &&
-      asRecord(configuration.network) &&
-      asRecord(configuration.runtime) &&
-      typeof routing?.gatewayName === "string",
+    configuration && asRecord(configuration.network) && asRecord(configuration.runtime),
     "expected the production example Installation Compute configuration",
   );
 }
@@ -427,6 +430,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       agent = false,
       release = "oce",
       candidates = false,
+      valuesExtension = "json",
       controllerOnly = false,
       channelTransition = false,
       continuity = null,
@@ -436,6 +440,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       workerPlacement = "container",
       collector = null,
       chart = null,
+      agentExecutionMode = chart ? "dedicated" : "embedded",
       preflightResults = null,
       recoveryHooks = false,
       initializationResources,
@@ -465,6 +470,8 @@ export function createRecoveryFixture(tools: RecoveryTools) {
     }: RecoveryFixtureOptions = {},
   ) {
     const directory = await mkdtemp(join(tmpdir(), "occ-upgrade-recovery-"));
+    const valuesFile = `values.${valuesExtension}`;
+    const candidateValuesFile = `candidate-${valuesFile}`;
     const bin = join(directory, "bin");
     await mkdir(bin);
     const commands: string[] = [];
@@ -479,6 +486,17 @@ export function createRecoveryFixture(tools: RecoveryTools) {
         const { command, args } = request;
         commands.push(command);
         if (channelTransition && command === "occ" && args.includes("agent")) {
+          if (args.includes("revision") && args.includes("--check-retain-harness-overrides")) {
+            request.io.stdout(
+              JSON.stringify({
+                namespaceId: "ns_test",
+                agentId: "agt_test",
+                id: "rev_old",
+                canRetainHarnessOverrides: true,
+              }),
+            );
+            return request.io.exit(0);
+          }
           if (args.includes("stop")) {
             // End the accepted control at the real helper's guarded Stop submission.
             stopRequests.push(args);
@@ -627,6 +645,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     });
     let installationKey = "installation.yaml";
     let api: Awaited<ReturnType<typeof kubernetesApi>> | null = null;
+    let openShellTestToken: string | null = null;
     if (chart) {
       // The release's example values and Installation, rendered by the real chart.
       const example = async (name: string): Promise<unknown> =>
@@ -660,9 +679,6 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         kubernetesNetworkPolicies,
         executionCluster,
       );
-      // The example's Gateway namespace must follow this fixture's Helm release.
-      compute.gatewayRouting.gatewayNamespace = "system";
-      exampleValues.gatewayRouting.gatewayName = compute.gatewayRouting.gatewayName;
       compute.authentication = {
         mode: "kubeconfig",
         kubeconfigPath: api.kubeconfig,
@@ -671,15 +687,22 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       if (executionCluster) {
         // The experimental two-cluster profile: the same kubeconfig selects the
         // execution stand-in, with documentation-range endpoint CIDRs.
-        compute.gatewayRouting.hostname = "gateway.example.test";
-        exampleValues.gatewayRouting.hostname = compute.gatewayRouting.hostname;
+        exampleValues.gatewayRouting.private = {
+          ...asRecord(exampleValues.gatewayRouting.private),
+          hostname: "gateway.example.test",
+        };
         compute.executionCluster = {
           authentication: {
             mode: "kubeconfig",
             kubeconfigPath: api.kubeconfig,
             context: "execution",
           },
-          harnessRouting: { ...compute.gatewayRouting, hostname: "harness.example.test" },
+          harnessRouting: {
+            gatewayName: "oce-agent-gateways",
+            gatewayNamespace: "system",
+            envoyNamespace: "envoy-gateway-system",
+            hostname: "harness.example.test",
+          },
           network: {
             dns: compute.network.dns,
             harnessEndpointCidrs: ["192.0.2.2/32"],
@@ -687,6 +710,21 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
             pluginStatusProxySourceCidrs: ["192.0.2.2/32"],
           },
         };
+      }
+      if (agent && agentExecutionMode === "dedicated" && !executionCluster) {
+        // Automatic deployments need a Sandbox. Managed OpenShell is single-cluster
+        // and owns Harness identity, so Compute must not project ServicePrincipals.
+        compute.servicePrincipalCredentials = { mode: "disabled" };
+        const { backend, drivers } = createCredentialProxyInstallationConfiguration();
+        openShellTestToken = join(directory, "openshell-test-token");
+        await writeFile(openShellTestToken, "fixture-only");
+        // The image runs as a different user. Only this synthetic file is mounted.
+        await chmod(openShellTestToken, 0o644);
+        backend[0].configuration.auth.path = openShellTestToken;
+        exampleInstallation.backend = backend;
+        exampleInstallation.drivers.sandbox = drivers.sandbox;
+        exampleInstallation.drivers.credential_proxy = drivers.credential_proxy;
+        exampleInstallation.drivers.token_service = drivers.token_service;
       }
       // Apply case-specific changes after constructing a consistent release baseline.
       const chartValues = chart.values ? chart.values(exampleValues) : exampleValues;
@@ -727,13 +765,16 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         }),
       };
     }
+    const runtimePod = createDoctorPodFixture(runtime);
     const state = {
       release,
       continuity,
       realChart: Boolean(chart),
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
+      environmentSecrets: chart?.environmentSecrets ?? {},
       kubeconfig: api?.kubeconfig ?? null,
+      openShellTestToken,
       preflightResults,
       recoveryHooks,
       initializationResources,
@@ -776,6 +817,11 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       worker: 1,
       controller,
       agent,
+      agentExecutionMode,
+      ...(agent &&
+        agentExecutionMode === "dedicated" && {
+          revisionPods: [runtimePod(), runtimePod({ containerName: "agent" })],
+        }),
       workerPlacement,
       simulatePair,
       capabilityReplies,
@@ -806,7 +852,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     for (const [name, content] of Object.entries({
       kubeconfig: "cluster-config",
       key: "key",
-      "values.json": values,
+      [valuesFile]: values,
       "installation.json": installation,
     })) {
       await writeFile(join(directory, name), content, { mode: 0o600 });
@@ -823,10 +869,10 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         const current = list(drivers.plugin ?? [], "installed Plugin drivers");
         drivers.plugin = [
           ...current,
-          { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+          { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
         ];
       }
-      await writeFile(join(directory, "candidate-values.json"), JSON.stringify(candidateValues), {
+      await writeFile(join(directory, candidateValuesFile), JSON.stringify(candidateValues), {
         mode: 0o600,
       });
       await writeFile(
@@ -846,7 +892,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       "--release",
       release,
       "--values",
-      join(directory, "values.json"),
+      join(directory, valuesFile),
       "--installation",
       join(directory, "installation.json"),
       ...(controllerOnly ? ["--controller-image", newController] : ["--runtime-image", runtime]),
@@ -855,7 +901,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       ...(candidates
         ? [
             "--candidate-values",
-            join(directory, "candidate-values.json"),
+            join(directory, candidateValuesFile),
             "--candidate-installation",
             join(directory, "candidate-installation.json"),
           ]

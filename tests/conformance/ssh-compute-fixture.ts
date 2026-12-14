@@ -78,6 +78,7 @@ export function revision(
     id: `${agentId}-rev-${number}`,
     namespaceId: tenant.id,
     agentId,
+    development: true,
     revision: number,
     gatewayManagedMode: false,
     backendId: null,
@@ -444,7 +445,6 @@ export type SshFixture = Awaited<ReturnType<typeof fixture>>;
 
 export const runtimeContext: ComputeRevisionContext = {
   harnessAuth: { method: "runtime" },
-  secretEnvironment: [],
 };
 
 // Seed snapshots whose original admission rules are no longer available. The Driver's

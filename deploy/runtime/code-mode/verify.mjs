@@ -60,7 +60,7 @@ async function evaluate(program) {
   const closed = once(host, "close");
   const sessionId = "package-verification";
   let executableMappings;
-  let shutdown = false;
+  let phase = "ready";
   send(host, {
     type: "connection/hello",
     supportedVersions: [1],
@@ -70,19 +70,23 @@ async function evaluate(program) {
   try {
     for await (const frame of frames(host)) {
       if (frame.type === "connection/ready") {
+        assert.equal(phase, "ready", "unexpected Code Mode ready frame");
         // An emulator would map its own translated code; only a native process qualifies.
         assert.equal(
           readlinkSync(`/proc/${host.pid}/exe`),
           realpathSync(program),
           "Code Mode qualification requires native ARM64 execution, not user-mode emulation",
         );
+        phase = "open";
         send(host, {
           type: "operation/request",
           id: 1,
           request: { method: "session/open", sessionId },
         });
       } else if (frame.type === "operation/response" && frame.id === 1) {
+        assert.equal(phase, "open", "Code Mode acknowledged open before it was requested");
         assert.equal(frame.result.status, "ok");
+        phase = "result";
         send(host, {
           type: "operation/request",
           id: 2,
@@ -99,25 +103,28 @@ async function evaluate(program) {
           },
         });
       } else if (frame.type === "execute/initialResponse" && frame.id === 2) {
+        assert.equal(phase, "result", "Code Mode returned a result before execution was requested");
         assert.equal(frame.result.status, "ok");
         const result = frame.result.value.Result;
         assert.equal(result.error_text, null);
         assert.deepEqual(result.content_items, [{ type: "input_text", text: "42" }]);
         executableMappings = anonymousExecutableMappings(host.pid);
+        phase = "shutdown";
         send(host, {
           type: "operation/request",
           id: 3,
           request: { method: "session/shutdown", sessionId },
         });
       } else if (frame.type === "operation/response" && frame.id === 3) {
+        assert.equal(phase, "shutdown", "Code Mode acknowledged shutdown before it was requested");
         assert.equal(frame.result.status, "ok");
-        shutdown = true;
+        phase = "done";
         host.stdin.end();
       }
     }
     assert.deepEqual(await closed, [0, null]);
     assert.ok(
-      executableMappings !== undefined && shutdown,
+      executableMappings !== undefined && phase === "done",
       `${program} exited before returning a result and acknowledging shutdown`,
     );
     return executableMappings;

@@ -1,66 +1,93 @@
+import type { GitHubAppIntegration } from "./ports/github-app.ts";
+import { discoverGitHubRepositories, requireLiveClient } from "./github-discovery.ts";
+import { GIT_SOURCE_GRACE_MS } from "./ports/credential-sources.ts";
+import { driverOperation } from "./driver-operation.ts";
+import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
-  isName,
   isSourceProviderPresetId,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AuditEvent,
-  type CredentialGatewayDriver,
   type CredentialSource,
+  type StaticCredentialSource,
   type CredentialSourceMetadata,
   type CredentialSourceReference,
-  type EgressRef,
+  type GitHubAppInstallationCredentialSource,
   type Namespace,
-  type OAuthRefreshTokenIssuer,
-  type ResourceRef,
+  type PluginDriver,
   type SourceProviderPresetId,
+  type GitHubAppRepositorySelection,
+  type StaticSourceRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
-  type TokenService,
   type TokenServiceDriver,
-  type TokenServiceRegistration,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
-  CREDENTIAL_GATEWAY_TIMEOUT_MS,
-  credentialGatewayOperation,
-  type CredentialSourceDrivers,
-} from "./credential-source-drivers.ts";
-import {
   credentialSourceMetadata,
+  githubAppCredentialSourceMetadata,
   credentialSourceRef,
   isManagedTokenServiceSource,
 } from "./credential-source-metadata.ts";
-import { auditUncommittedCredentialEffect } from "./credential-source-operations.ts";
 import {
+  AuthorizationDeniedError,
+  CredentialSourceConfigError,
+  CredentialDeliveryFailedError,
   CredentialWithdrawalInProgressError,
   DependencyUnavailableError,
   DriverSelectionError,
   NamespaceNotReadyError,
+  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
   RetryLaterError,
   ScopeViolationError,
-  TokenServiceRegistrationRefusedError,
 } from "./errors.ts";
-import { accessBindingsTargeting, type RemovedAccessBinding } from "./iam-policy-cleanup.ts";
+import { removedAccessBinding, type RemovedAccessBinding } from "./iam-policy-cleanup.ts";
+import {
+  gitHubSelectionPermission,
+  staleRepositoryPolicy,
+  type LoadRepositoryPolicy,
+} from "./live-repository-policy.ts";
+import { selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { TokenServiceInstance } from "./ports/token-service.ts";
-import { lockNamespace, namespaceIdentity } from "./resource-scope.ts";
+import { publicNamespaceShape } from "./ports/namespaces.ts";
+import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
+
+type CreateStaticCredentialSourceInput = Omit<
+  StaticSourceRegistrationInput,
+  "namespaceId" | "config"
+> & {
+  readonly providerPreset?: string;
+  readonly connectionTemplateId?: string;
+};
+
+interface CreateGitHubAppSourceInput {
+  readonly type: "github-app-installation";
+  readonly name: string;
+  readonly credentialClientId: string;
+  readonly installationId?: string;
+  readonly repositoryRefs: readonly string[];
+}
+
+export type CreateManagedCredentialSourceInput =
+  CreateStaticCredentialSourceInput | CreateGitHubAppSourceInput;
+
+export interface DeploymentGitHubAppSource {
+  readonly credentialClientId: string;
+  readonly scope: GitHubAppRepositorySelection;
+  readonly policyVersion?: string;
+  readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
+}
 
 export type UpdateManagedCredentialSourceInput =
-  | (SourceUpdate & { readonly providerPreset?: SourceProviderPresetId | null })
+  | (SourceUpdate & { readonly providerPreset?: string | null })
   | {
-      readonly providerPreset: SourceProviderPresetId | null;
+      readonly providerPreset: string | null;
       readonly secret?: never;
       readonly lifecycleConfig?: never;
     };
-
-/**
- * A Credential Gateway must finish any effect of an aborted registration within
- * CREDENTIAL_GATEWAY_TIMEOUT_MS after the abort. Until this long after `createdAt`, an absent
- * gateway copy does not prove that no late create is still in flight, so the record is kept.
- */
-const CREDENTIAL_REGISTRATION_FENCE_MS = 2 * CREDENTIAL_GATEWAY_TIMEOUT_MS + 10_000;
 
 function assertManagedSourceLifecycleSettings(settings: Readonly<Record<string, string>>): void {
   if (Object.hasOwn(settings, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) {
@@ -70,19 +97,18 @@ function assertManagedSourceLifecycleSettings(settings: Readonly<Record<string, 
 
 function assertSourceProviderPreset(value: unknown): asserts value is SourceProviderPresetId {
   if (!isSourceProviderPresetId(value)) {
-    throw new ScopeViolationError("Choose an approved source provider preset.");
+    throw new CredentialSourceConfigError(
+      SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+      "Choose an approved credential source provider preset.",
+    );
   }
 }
 
 function managedSourceConfig(
-  source: Readonly<CredentialSource>,
+  source: Readonly<StaticCredentialSource>,
   input: UpdateManagedCredentialSourceInput,
 ): Readonly<Record<string, string>> {
-  const config = { ...(input.lifecycleConfig?.settings ?? source.config) };
-  const approved = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
-  if (input.lifecycleConfig !== undefined && approved !== undefined) {
-    config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] = approved;
-  }
+  const config = { ...source.config };
   if (input.providerPreset === null) {
     delete config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
   } else if (input.providerPreset !== undefined) {
@@ -92,42 +118,83 @@ function managedSourceConfig(
 }
 
 interface ManagedCredentialSourceDependencies {
+  readonly liveRepositoryPolicy: () => LoadRepositoryPolicy | undefined;
+  readonly installationId: string;
   readonly transactions: Pick<
     ControllerTransactions,
-    "transact" | "registerRollback" | "requireIndependentMutation"
+    "read" | "transact" | "requireIndependentMutation"
   >;
-  readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
-  readonly sourceDrivers: Pick<
-    CredentialSourceDrivers,
-    "credentialNamespace" | "credentialSourceOwner" | "refreshDriverForSource"
+  readonly authority: Pick<
+    ControllerAuthority,
+    "authorize" | "authorizationDecision" | "holdAuthority"
   >;
-  readonly assertCredentialSourceOwnerSelected: () => void;
-  readonly bindCreator: (
-    state: PlatformUnitOfWork,
-    principalId: string,
-    resource: ResourceRef & { readonly namespaceId: string },
-  ) => Promise<void>;
-  readonly lockNamespaceForPolicyDelete: (
-    state: PlatformUnitOfWork,
-    principalId: string,
-    resource: ResourceRef & { readonly namespaceId: string },
-  ) => Promise<Readonly<Namespace>>;
-  readonly selectedTokenServiceDriver: () => TokenServiceDriver;
+  readonly iamPolicy: Pick<IAMPolicyOperations, "bindCreator">;
   readonly clock: () => Date;
-  readonly timestamp: () => string;
-  readonly nextSourceId: () => string;
+  readonly selectedTokenServiceDriver: () => TokenServiceDriver;
+  readonly pluginDrivers: () => readonly PluginDriver[];
+  readonly retireDelivery: (
+    namespace: Readonly<Namespace>,
+    source: CredentialSourceReference,
+    signal: AbortSignal,
+  ) => Promise<void>;
   readonly tokenServiceTimeoutMs: number;
-  readonly driverOperation: <T>(operation: () => Promise<T>) => Promise<T>;
-  readonly isCommitOutcomeUnknown: (error: unknown) => boolean;
-  readonly connectionTokenIssuer: () => Pick<OAuthRefreshTokenIssuer, "retire">;
-  readonly preparedIssuer: (ref: EgressRef) => NonNullable<ReturnType<TokenService["issuer"]>>;
 }
 
-export function createManagedCredentialSources<ConsentToken extends symbol>(
-  dependencies: ManagedCredentialSourceDependencies,
-  pendingConnection: ConsentToken,
-) {
+export function createManagedCredentialSources(dependencies: ManagedCredentialSourceDependencies) {
   let tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
+
+  let github: { owner: TokenServiceDriver; integration: GitHubAppIntegration } | undefined;
+
+  function bindGitHubApp(owner: TokenServiceDriver, integration: GitHubAppIntegration) {
+    github = { owner, integration };
+  }
+
+  function githubApp(instanceId?: string) {
+    if (!github || github.owner !== ownedTokenServiceDriver(instanceId)) {
+      throw new DependencyUnavailableError("The GitHub App integration is unavailable.");
+    }
+    return github.integration;
+  }
+
+  function githubOptions() {
+    const app = github?.owner.clientScopes["github-app"] ? githubApp() : undefined;
+    const live = dependencies.liveRepositoryPolicy() !== undefined;
+    return {
+      githubDiscovery: live ? app?.limits : undefined,
+      githubAppRegistration: live ? undefined : app?.configured?.registration,
+    };
+  }
+
+  async function verifyGitHubMembership(
+    clientId: string,
+    installationId: string,
+    signal: AbortSignal,
+    actorId: string,
+    beforeRead: (state: PlatformUnitOfWork) => Promise<void>,
+  ): Promise<ReadonlyMap<string, string>> {
+    // Commit confirmed losses even when the initiating operation is refused.
+    dependencies.transactions.requireIndependentMutation("GitHub discovery");
+    const discovered = await dependencies.transactions.transact(
+      async (state) => {
+        const client = await state.credentialClients.lockForGitHubReview(clientId);
+        requireLiveClient(client);
+        await beforeRead(state);
+        return discoverGitHubRepositories(
+          state,
+          client,
+          installationId,
+          githubApp,
+          signal,
+          actorId,
+        );
+      },
+      { readCommitted: true },
+    );
+    if (discovered instanceof Error) {
+      throw discovered;
+    }
+    return discovered.paths;
+  }
 
   async function activateTokenServiceInstance(
     driverId: string,
@@ -144,6 +211,7 @@ export function createManagedCredentialSources<ConsentToken extends symbol>(
       }),
     );
     tokenServiceInstance = selected;
+    github = undefined;
     return selected.id;
   }
 
@@ -174,259 +242,381 @@ export function createManagedCredentialSources<ConsentToken extends symbol>(
     return owner;
   }
 
-  async function createManagedCredentialSource(
+  // Manual creation has no Agent draft. Resolve the caller's choices under
+  // the same Client lock used to check GitHub and retain that policy version.
+  async function reviewManualGitHubScope(
+    principalId: string,
+    collection: CredentialSourceReference,
+    input: CreateGitHubAppSourceInput,
+  ) {
+    const { namespaceId } = collection;
+    const { credentialClientId, installationId, repositoryRefs } = input;
+    const load = dependencies.liveRepositoryPolicy();
+    if (!load) {
+      const configured = githubApp().configured;
+      if (installationId || !configured) {
+        staleRepositoryPolicy();
+      }
+      return { scope: configured.resolveScope(namespaceId, repositoryRefs) };
+    }
+    if (!installationId) {
+      staleRepositoryPolicy();
+    }
+    let reviewed: { scope: GitHubAppRepositorySelection; policyVersion: string } | undefined;
+    const current = await verifyGitHubMembership(
+      credentialClientId,
+      installationId,
+      AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
+      principalId,
+      async (state) => {
+        await dependencies.authority.authorize(principalId, "create", collection);
+        const policy = await load(state, namespaceId, credentialClientId, installationId);
+        if (!policy || (await exactNamespace(state, namespaceId)).status !== "ready") {
+          staleRepositoryPolicy();
+        }
+        const permissions = new Set<string>();
+        for (const id of repositoryRefs) {
+          const option = policy.options.get(id);
+          if (!option) {
+            staleRepositoryPolicy();
+          }
+          permissions.add(gitHubSelectionPermission(option));
+        }
+        if (permissions.size !== 1) {
+          throw new ResourceStateConflictError(
+            "Select repositories with the same permissions for one GitHub Source.",
+          );
+        }
+        reviewed = { scope: policy.resolveScope(repositoryRefs), policyVersion: policy.version };
+      },
+    );
+    if (
+      !reviewed ||
+      reviewed.scope.repositories.some(
+        ({ repositoryId, repository }) => !repositoryId || current.get(repositoryId) !== repository,
+      )
+    ) {
+      staleRepositoryPolicy();
+    }
+    await dependencies.authority.authorize(principalId, "create", collection);
+    return reviewed;
+  }
+
+  async function enrollManagedCredentialSource(
     principalId: string,
     namespaceId: string,
-    input: Omit<SourceRegistrationInput, "sourceRef" | "tokenServiceInstanceId"> & {
-      readonly name: string;
-      readonly providerPreset?: SourceProviderPresetId;
-    },
+    input:
+      | CreateManagedCredentialSourceInput
+      | (DeploymentGitHubAppSource & {
+          readonly type: "deployment";
+          readonly name: string;
+        }),
     audit: (resource: CredentialSourceReference, phase?: "registration_started") => AuditEvent,
   ): Promise<Readonly<CredentialSourceMetadata>> {
     dependencies.transactions.requireIndependentMutation("Credential source creation");
     namespaceIdentity(namespaceId);
-    let reservation:
-      | {
-          readonly owner: TokenServiceDriver;
-          readonly ref: CredentialSourceReference;
-          readonly instanceId: string;
-        }
-      | undefined;
-    try {
-      await dependencies.transactions.transact(async (state) => {
-        await dependencies.authority.holdAuthority(state);
-        const target = { kind: "credential_source" as const, id: namespaceId, namespaceId };
-        await dependencies.authority.authorize(principalId, "create", target);
-        const namespace = await lockNamespace(state, namespaceId);
-        await dependencies.authority.authorize(principalId, "create", target);
-        if (!isName(input.name)) {
-          throw new ScopeViolationError("The credential source name is invalid.");
-        }
-        if (namespace.status !== "ready") {
-          throw new NamespaceNotReadyError();
-        }
-        assertManagedSourceLifecycleSettings(input.lifecycleConfig.settings);
-        if (input.providerPreset !== undefined) {
-          assertSourceProviderPreset(input.providerPreset);
-        }
-        const owner = ownedTokenServiceDriver();
-        const instanceId = currentTokenServiceInstanceId();
-        const source = await state.credentialSources.createCredentialSource({
-          id: dependencies.nextSourceId(),
-          namespaceId,
-          name: input.name,
-          type: input.lifecycleConfig.type,
-          ownerCapability: "token_service",
-          tokenServiceInstanceId: instanceId,
-          state: "registering",
-          config:
-            input.providerPreset === undefined
-              ? {}
-              : { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: input.providerPreset },
-          secrets: {},
-          createdAt: dependencies.timestamp(),
-        });
-        const ref = credentialSourceRef(source);
-        await dependencies.bindCreator(state, principalId, ref);
-        // Custody can outlive an uncertain owner response, so commit attributable intent
-        // with the source identity and creator binding before the owner can receive material.
-        await state.audit.append(audit(ref, "registration_started"));
-        reservation = { owner, ref, instanceId };
-      });
-    } catch (error) {
-      const pending = reservation;
-      if (!dependencies.isCommitOutcomeUnknown(error) || pending === undefined) {
-        throw error;
+    const collection: CredentialSourceReference = {
+      kind: "credential_source",
+      id: namespaceId,
+      namespaceId,
+    };
+    const staticInput = input.type === "static" ? input : undefined;
+    const owner = await dependencies.transactions.transact(async (state) => {
+      await dependencies.authority.holdAuthority(state);
+      await dependencies.authority.authorize(principalId, "create", collection);
+      const namespace = await lockNamespace(state, namespaceId);
+      if (namespace.status !== "ready") {
+        throw new NamespaceNotReadyError();
       }
-      try {
-        await dependencies.transactions.transact(async (state) => {
-          await lockNamespace(state, namespaceId);
-          const source = await state.credentialSources.lockCredentialSource(
-            namespaceId,
-            pending.ref.id,
+      if (staticInput) {
+        assertManagedSourceLifecycleSettings(staticInput.lifecycleConfig.settings);
+        if (
+          staticInput.providerPreset !== undefined &&
+          !isSourceProviderPresetId(staticInput.providerPreset)
+        ) {
+          throw new CredentialSourceConfigError(
+            SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+            "Choose an approved credential source provider preset.",
           );
-          if (source === undefined) {
-            return;
-          }
-          if (
-            !isManagedTokenServiceSource(source) ||
-            source.tokenServiceInstanceId !== pending.instanceId ||
-            source.state !== "registering" ||
-            source.registration !== undefined ||
-            source.registrationDispatchedAt !== undefined
-          ) {
-            throw new ResourceStateConflictError("The reservation changed before recovery.");
-          }
-          await state.credentialSources.deleteCredentialSource(namespaceId, source.id);
-        });
-      } catch {
-        throw new DependencyUnavailableError(
-          `The TokenService reservation ${pending.ref.id} could not be reconciled. Inspect that registration before retrying.`,
+        }
+      }
+      if (
+        staticInput?.connectionTemplateId !== undefined &&
+        staticInput.providerPreset !== undefined
+      ) {
+        throw new ResourceStateConflictError(
+          "A Connection Template Source cannot use a model provider preset.",
         );
+      }
+      if (staticInput?.connectionTemplateId !== undefined) {
+        const template = await state.connectionTemplates.findConnectionTemplate(
+          staticInput.connectionTemplateId,
+        );
+        if (
+          !template ||
+          (template.namespaceId !== undefined && template.namespaceId !== namespaceId)
+        ) {
+          throw new ScopeViolationError(
+            "The Connection Template is unavailable in this Namespace.",
+          );
+        }
+        if (template.current.mode !== "static") {
+          throw new ResourceStateConflictError("Choose an approved Static Template.");
+        }
+      }
+      const owner = ownedTokenServiceDriver();
+      await state.audit.append(audit(collection, "registration_started"));
+      return owner;
+    });
+    const providerPreset = staticInput?.providerPreset;
+    const config =
+      providerPreset === undefined ? {} : { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset };
+    let registration: SourceRegistrationInput;
+    if (input.type === "static") {
+      registration = {
+        type: "static",
+        namespaceId,
+        name: input.name,
+        ...(input.connectionTemplateId === undefined
+          ? {}
+          : { connectionTemplateId: input.connectionTemplateId }),
+        lifecycleConfig: input.lifecycleConfig,
+        secret: input.secret,
+        config,
+      };
+    } else {
+      const approved =
+        input.type === "deployment"
+          ? {
+              scope: input.scope,
+              ...(input.policyVersion && { policyVersion: input.policyVersion }),
+            }
+          : await reviewManualGitHubScope(principalId, collection, input);
+      registration = {
+        type: "github-app-installation",
+        name: input.name,
+        credentialClientId: input.credentialClientId,
+        namespaceId,
+        ...approved,
+        deployment: input.type === "deployment",
+      };
+    }
+    const created = await driverOperation(
+      () =>
+        owner.createSource(registration, AbortSignal.timeout(dependencies.tokenServiceTimeoutMs)),
+      "TokenService",
+      { preserveCommitOutcome: registration.type === "github-app-installation" },
+    ).catch((error: unknown) => {
+      if (
+        registration.type === "github-app-installation" &&
+        error instanceof DependencyUnavailableError &&
+        !(error instanceof PostgresCommitOutcomeUnknownError)
+      ) {
+        throw new RetryLaterError("githubRepositoryEnrollment");
       }
       throw error;
-    }
-    if (reservation === undefined) {
-      throw new DependencyUnavailableError("The TokenService reservation is unavailable.");
-    }
-    const { owner, ref, instanceId } = reservation;
-
-    let registration: TokenServiceRegistration | undefined;
-    let registrationStarted = false;
-    try {
-      // Commit the dispatch claim before any external write. If this process stops during
-      // the owner call, a different API process must still ask the owner to confirm removal.
-      const claimed = await dependencies.transactions.transact((state) =>
-        state.credentialSources.setCredentialSourceRegistrationDispatch(
-          namespaceId,
-          ref.id,
-          dependencies.timestamp(),
-        ),
+    });
+    if (
+      !isManagedTokenServiceSource(created) ||
+      created.namespaceId !== namespaceId ||
+      created.tokenServiceInstanceId !== currentTokenServiceInstanceId() ||
+      created.state !== "ready" ||
+      created.name !== input.name
+    ) {
+      throw new ResourceStateConflictError(
+        "The TokenService returned an invalid credential source.",
       );
-      if (!claimed) {
-        throw new ResourceStateConflictError("The credential source changed before registration.");
-      }
-      return await dependencies.transactions.transact(async (state) => {
-        await dependencies.authority.holdAuthority(state);
-        const namespace = await lockNamespace(state, namespaceId);
-        if (namespace.status !== "ready") {
-          throw new NamespaceNotReadyError();
-        }
-        const pending = await state.credentialSources.lockCredentialSource(namespaceId, ref.id);
-        if (
-          pending?.state !== "registering" ||
-          pending.ownerCapability !== "token_service" ||
-          pending.tokenServiceInstanceId !== instanceId
-        ) {
-          throw new ResourceStateConflictError(
-            "The credential source changed before registration.",
-          );
-        }
-        await dependencies.authority.authorize(principalId, "create", {
-          kind: "credential_source",
-          id: namespaceId,
-          namespaceId,
-        });
-        ownedTokenServiceDriver(instanceId);
-        // Leave both the owner call and a possibly late dependency write inside the
-        // durable deletion fence. IAM or transaction acquisition may have stalled
-        // since the claim committed; such a claim must not start a new owner write.
-        const dispatchWindowEndsAt =
-          Date.parse(pending.registrationDispatchedAt ?? "") +
-          CREDENTIAL_REGISTRATION_FENCE_MS -
-          2 * dependencies.tokenServiceTimeoutMs;
-        if (
-          !Number.isFinite(dispatchWindowEndsAt) ||
-          dependencies.clock().getTime() > dispatchWindowEndsAt
-        ) {
-          throw new ResourceStateConflictError(
-            "The credential source registration dispatch expired before the owner call.",
-          );
-        }
-        registrationStarted = true;
-        registration = await dependencies.driverOperation(() =>
-          owner.registerSource(
-            {
-              sourceRef: ref,
-              tokenServiceInstanceId: instanceId,
-              secret: input.secret,
-              lifecycleConfig: input.lifecycleConfig,
-            },
-            AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
-          ),
-        );
-        ownedTokenServiceDriver(instanceId);
-        const ready = await state.credentialSources.markCredentialSourceReady(
-          namespaceId,
-          ref.id,
-          registration,
-          { ...input.lifecycleConfig.settings, ...pending.config },
-        );
-        if (!isManagedTokenServiceSource(ready)) {
-          throw new ResourceStateConflictError(
-            "The credential source changed during registration.",
-          );
-        }
-        const completed = audit(ref);
-        await state.audit.append(
-          input.providerPreset === undefined
-            ? completed
-            : {
-                ...completed,
-                details: { ...completed.details, providerPreset: input.providerPreset },
-              },
-        );
-        return credentialSourceMetadata(ready);
-      });
-    } catch (error) {
-      // A lost commit acknowledgement can leave a ready source. A concurrent DELETE may also
-      // have claimed the reservation. Only the request that still owns it can compensate.
-      const writeUnsent =
-        !registrationStarted ||
-        (registration === undefined && error instanceof TokenServiceRegistrationRefusedError);
-      const recovery = await dependencies.transactions.transact(async (state) => {
-        await lockNamespace(state, namespaceId);
-        const source = await state.credentialSources.lockCredentialSource(namespaceId, ref.id);
-        if (!isManagedTokenServiceSource(source) || source.tokenServiceInstanceId !== instanceId) {
-          return { error };
-        }
-        if (source.state === "ready") {
-          return { source: credentialSourceMetadata(source) };
-        }
-        if (source.state !== "registering") {
-          // A DELETE between dispatch authorization and the owner call may already have
-          // tried removal. Only this POST can attest that its single write was never sent.
-          if (writeUnsent && source.registrationDispatchedAt) {
-            await state.credentialSources.setCredentialSourceRegistrationDispatch(
-              namespaceId,
-              ref.id,
-              undefined,
-            );
-          }
-          return { error };
-        }
-        if (!writeUnsent) {
-          await state.credentialSources.markCredentialSourceDeleting(namespaceId, ref.id);
-          const receipt = registration;
-          if (receipt === undefined) {
-            // A dispatched write without a receipt may still arrive. A later DELETE
-            // waits for the registration fence before the owner can settle absence.
-            return {
-              error: new DependencyUnavailableError(
-                "The TokenService could not confirm credential source removal.",
-              ),
-            };
-          }
-          try {
-            await dependencies.driverOperation(() =>
-              owner.removeSource(
-                {
-                  sourceRef: ref,
-                  tokenServiceInstanceId: instanceId,
-                  registration: receipt,
-                },
-                AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
-              ),
-            );
-          } catch {
-            // An absent object cannot settle a write whose acknowledgement was lost.
-            // Commit the deleting state and report that the outcome still needs reconciliation.
-            return {
-              error: new DependencyUnavailableError(
-                "The TokenService could not confirm credential source removal.",
-              ),
-            };
-          }
-        }
-        // Either no write was issued or the recorded owner has confirmed removal.
-        await state.credentialSources.deleteCredentialSource(namespaceId, ref.id);
-        return { error };
-      });
-      if (recovery.source) {
-        return recovery.source;
-      }
-      throw recovery.error;
     }
+    let metadata: CredentialSourceMetadata;
+    if (
+      registration.type === "static" &&
+      created.type === "static" &&
+      created.connectionTemplateId === registration.connectionTemplateId &&
+      JSON.stringify(created.config) === JSON.stringify(config)
+    ) {
+      metadata = credentialSourceMetadata(created);
+    } else if (
+      registration.type === "github-app-installation" &&
+      created.type === "github-app-installation" &&
+      created.credentialClientId === registration.credentialClientId
+    ) {
+      if (input.type === "deployment" && !input.matches(created)) {
+        const ref = credentialSourceRef(created);
+        await dependencies.transactions
+          .transact(async (state) => {
+            await lockNamespace(state, namespaceId);
+            const locked = await state.credentialSources.lockCredentialSource(
+              namespaceId,
+              created.id,
+            );
+            if (
+              isManagedTokenServiceSource(locked) &&
+              locked.state === "ready" &&
+              !(await state.credentialSources.findBlockingReference(namespaceId, locked.id))
+            ) {
+              await state.credentialSources.markCredentialSourceDeleting(namespaceId, locked.id);
+            }
+          })
+          .catch(() => undefined);
+        await owner
+          .removeSource(
+            { sourceRef: ref, tokenServiceInstanceId: created.tokenServiceInstanceId },
+            AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
+          )
+          .catch(() => undefined);
+        throw new ResourceStateConflictError(
+          "The approved GitHub installation does not cover the saved repository access. Review the selected App and repositories.",
+        );
+      }
+      metadata = githubAppCredentialSourceMetadata(created);
+    } else {
+      throw new ResourceStateConflictError(
+        "The TokenService returned an invalid credential source.",
+      );
+    }
+    return dependencies.transactions.transact(async (state) => {
+      const ref = credentialSourceRef(created);
+      await dependencies.iamPolicy.bindCreator(state, principalId, ref);
+      const completed = audit(ref);
+      await state.audit.append(
+        providerPreset === undefined
+          ? completed
+          : {
+              ...completed,
+              details: { ...completed.details, providerPreset },
+            },
+      );
+      return metadata;
+    });
+  }
+
+  async function createManagedCredentialSource(
+    principalId: string,
+    namespaceId: string,
+    input: CreateManagedCredentialSourceInput,
+    audit: (resource: CredentialSourceReference, phase?: "registration_started") => AuditEvent,
+  ): Promise<Readonly<CredentialSourceMetadata>> {
+    return enrollManagedCredentialSource(principalId, namespaceId, input, audit);
+  }
+
+  async function validateDeploymentGitHubAppClient(
+    namespaceId: string,
+    clientId: string,
+    appId: string | undefined,
+    draftState?: PlatformUnitOfWork,
+    installationId?: string,
+  ): Promise<void> {
+    const client = draftState
+      ? await draftState.credentialClients.lock(clientId)
+      : await dependencies.transactions.read((state) => state.credentialClients.find(clientId));
+    const registration = githubApp().configured?.registration;
+    const unavailable =
+      "Select a GitHub App Client available in this Namespace for the approved installation and selected TokenService.";
+    if (
+      client?.kind !== "github-app" ||
+      (appId !== undefined && client.appId !== appId) ||
+      (client.namespaceId !== undefined && client.namespaceId !== namespaceId) ||
+      client.tokenServiceInstanceId !== currentTokenServiceInstanceId()
+    ) {
+      throw new ResourceStateConflictError(unavailable);
+    }
+    if (dependencies.liveRepositoryPolicy()) {
+      const approved = client.installations?.find((i) => i.installationId === installationId);
+      if (!approved || approved.suspended || !client.allowedTokenUrls.includes(approved.tokenUrl)) {
+        throw new ResourceStateConflictError(unavailable);
+      }
+      return;
+    }
+    if (client.installations || !registration || client.appId !== registration.appId) {
+      throw new ResourceStateConflictError(unavailable);
+    }
+    // A Client saved without this token URL is never trusted with it.
+    if (!client.allowedTokenUrls.includes(registration.tokenUrl)) {
+      throw new ResourceStateConflictError(
+        "The selected GitHub App Client is not approved for the configured installation token URL. Register the GitHub App Client again and select the new Client on the Agent.",
+      );
+    }
+  }
+
+  async function prepareDeploymentGitHubAppSource(
+    principalId: string,
+    namespaceId: string,
+    input: DeploymentGitHubAppSource,
+  ): Promise<string> {
+    const instanceId = currentTokenServiceInstanceId();
+    await validateDeploymentGitHubAppClient(
+      namespaceId,
+      input.credentialClientId,
+      input.scope.appId,
+      undefined,
+      input.scope.installationId,
+    );
+    const eligibleSources = await dependencies.transactions.read(async (state) =>
+      (await state.credentialSources.listCredentialSources(namespaceId)).filter(
+        (source) =>
+          isManagedTokenServiceSource(source) &&
+          source.type === "github-app-installation" &&
+          source.state === "ready" &&
+          source.tokenServiceInstanceId === instanceId &&
+          source.credentialClientId === input.credentialClientId &&
+          source.scope.appId === input.scope.appId &&
+          source.scope.installationId === input.scope.installationId &&
+          input.matches(source),
+      ),
+    );
+    for (const source of eligibleSources) {
+      const { decision } = await dependencies.authority.authorizationDecision(
+        principalId,
+        "operate",
+        credentialSourceRef(source),
+      );
+      if (decision.allowed) {
+        // Admission commits the revision in a later transaction. Give it time
+        // to establish the first reference, even when reusing an idle Source.
+        const reserved = await dependencies.transactions.transact(async (state) => {
+          await lockNamespace(state, namespaceId);
+          const current = await state.credentialSources.lockCredentialSource(
+            namespaceId,
+            source.id,
+          );
+          if (current?.state !== "ready") {
+            return false;
+          }
+          await state.credentialSources.deferGitSourceCleanup(
+            namespaceId,
+            source.id,
+            new Date(Date.now() + GIT_SOURCE_GRACE_MS).toISOString(),
+          );
+          return true;
+        });
+        if (reserved) {
+          return source.id;
+        }
+      }
+    }
+    const source = await enrollManagedCredentialSource(
+      principalId,
+      namespaceId,
+      {
+        ...input,
+        type: "deployment",
+        name: `GitHub repository access ${crypto.randomUUID()}`,
+      },
+      (resource, phase) => ({
+        id: `aud_${crypto.randomUUID()}`,
+        installationId: dependencies.installationId,
+        namespaceId,
+        occurredAt: dependencies.clock().toISOString(),
+        kind: "mutation",
+        actorId: principalId,
+        source: "occ",
+        action: "openclaw.credential_sources.create",
+        resource,
+        outcome: "success",
+        ...(phase === undefined ? {} : { details: { phase } }),
+      }),
+    );
+    return source.id;
   }
 
   async function updateManagedCredentialSource(
@@ -443,370 +633,510 @@ export function createManagedCredentialSources<ConsentToken extends symbol>(
       namespaceId: ref.namespaceId,
       id: ref.credentialSourceId,
     };
-    let ownerUpdate: SourceUpdate | undefined;
-    if (input.secret !== undefined) {
-      ownerUpdate = {
-        secret: input.secret,
-        ...(input.lifecycleConfig === undefined ? {} : { lifecycleConfig: input.lifecycleConfig }),
-      };
-    } else if (input.lifecycleConfig !== undefined) {
-      ownerUpdate = { lifecycleConfig: input.lifecycleConfig };
-    }
-    const authorizeUpdate = async (state: PlatformUnitOfWork, lockSource: boolean) => {
-      await dependencies.authority.authorize(principalId, "update", resource);
+    const changesCredential = input.secret !== undefined || input.lifecycleConfig !== undefined;
+    const authorize = async (state: PlatformUnitOfWork) => {
       await dependencies.authority.holdAuthority(state);
-      const namespace = await lockNamespace(state, ref.namespaceId);
-      // AccessBinding revocation uses the same policy lock. A request that waited must reauthorize before custody changes.
       await dependencies.authority.authorize(principalId, "update", resource);
-      if (namespace.status !== "ready") {
-        throw new NamespaceNotReadyError();
-      }
-      if (input.providerPreset !== undefined && input.providerPreset !== null) {
-        assertSourceProviderPreset(input.providerPreset);
-      }
-      if (input.lifecycleConfig !== undefined) {
-        assertManagedSourceLifecycleSettings(input.lifecycleConfig.settings);
-      }
-      if (ownerUpdate === undefined && input.providerPreset === undefined) {
-        throw new ScopeViolationError(
-          "A source update requires a provider preset or owner update.",
-        );
-      }
-      const source = lockSource
-        ? await state.credentialSources.lockCredentialSource(
-            ref.namespaceId,
-            ref.credentialSourceId,
-          )
-        : await state.credentialSources.findCredentialSource(
-            ref.namespaceId,
-            ref.credentialSourceId,
-          );
+      const namespace = await lockNamespace(state, ref.namespaceId);
+      const source = await state.credentialSources.lockCredentialSource(
+        ref.namespaceId,
+        ref.credentialSourceId,
+      );
       if (!source) {
         throw new ScopeViolationError(
           "The credential source does not belong to the exact Namespace.",
         );
       }
       if (
-        !isManagedTokenServiceSource(source) ||
-        source.state !== "ready" ||
-        !source.registration
+        await state.serviceAccounts.findServiceAccountByCredentialSource(ref.namespaceId, source.id)
       ) {
+        throw new ResourceStateConflictError(
+          "An issued ServiceAccount credential cannot be replaced through Source update.",
+        );
+      }
+      if (!isManagedTokenServiceSource(source)) {
+        throw new ResourceStateConflictError(
+          "The update does not match the credential source owner.",
+        );
+      }
+      if (source.type !== "static") {
+        throw new ResourceStateConflictError("Only a static Source can be updated.");
+      }
+      if (input.providerPreset !== undefined && input.providerPreset !== null) {
+        assertSourceProviderPreset(input.providerPreset);
+      }
+      if (namespace.status !== "ready") {
+        throw new NamespaceNotReadyError();
+      }
+      if (input.lifecycleConfig !== undefined) {
+        assertManagedSourceLifecycleSettings(input.lifecycleConfig.settings);
+      }
+      if (!changesCredential && input.providerPreset === undefined) {
+        throw new ScopeViolationError(
+          "A source update requires a provider preset or owner update.",
+        );
+      }
+      if (source.state !== "ready") {
         throw new ResourceStateConflictError(
           "This credential source cannot be updated through the selected TokenService.",
         );
       }
-      const owner = ownedTokenServiceDriver(source.tokenServiceInstanceId);
+      if (
+        input.providerPreset !== undefined &&
+        input.providerPreset !== null &&
+        source.connectionTemplateId !== undefined
+      ) {
+        throw new ResourceStateConflictError(
+          "A Connection Template Source cannot use a model provider preset.",
+        );
+      }
       const presetChanges =
         input.providerPreset !== undefined &&
         (input.providerPreset ?? undefined) !== source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
-      if (presetChanges && ownerUpdate !== undefined) {
+      if (presetChanges && changesCredential) {
         throw new ResourceStateConflictError(
           "Change the provider preset separately from credential material or lifecycle settings.",
         );
       }
       if (
-        lockSource &&
         presetChanges &&
         (await state.credentialSources.hasReferences(ref.namespaceId, source.id))
       ) {
-        // TODO(source preset replacement): permit bound changes after withdrawal and redeployment can replace the admitted authority.
         throw new ResourceStateConflictError("Provider preset changes require an unbound source.");
       }
-      return { source, owner };
+      return source;
     };
-    if (ownerUpdate === undefined) {
+    const metadata = (source: Readonly<CredentialSource>) => {
+      if (source.type !== "static") {
+        throw new ResourceStateConflictError("The credential source type changed during update.");
+      }
+      return credentialSourceMetadata(source);
+    };
+    const completedAudit = () => {
+      const completed = audit(resource);
+      return input.providerPreset === undefined
+        ? completed
+        : {
+            ...completed,
+            details: { ...completed.details, providerPreset: input.providerPreset },
+          };
+    };
+    if (!changesCredential) {
       return dependencies.transactions.transact(async (state) => {
-        const { source } = await authorizeUpdate(state, true);
+        const source = await authorize(state);
         const updated = await state.credentialSources.updateCredentialSourceConfig(
           ref.namespaceId,
-          ref.credentialSourceId,
+          source.id,
           managedSourceConfig(source, input),
         );
-        if (!updated) {
+        if (!isManagedTokenServiceSource(updated) || updated.type !== "static") {
           throw new ResourceStateConflictError("The credential source changed during update.");
         }
-        const completed = audit(resource);
-        await state.audit.append({
-          ...completed,
-          details: { ...completed.details, providerPreset: input.providerPreset },
-        });
-        return credentialSourceMetadata(updated);
+        await state.audit.append(completedAudit());
+        return metadata(updated);
       });
     }
-    const materialUpdate = ownerUpdate;
-    // An authorized intent must be durable before private custody can change. The effect
-    // transaction rechecks authority and the exact source while holding both fences.
-    await dependencies.transactions.transact(async (state) => {
-      await authorizeUpdate(state, false);
+    const { source, owner } = await dependencies.transactions.transact(async (state) => {
+      const source = await authorize(state);
+      const owner = ownedTokenServiceDriver(source.tokenServiceInstanceId);
       await state.audit.append(audit(resource, "update_started"));
+      return { source, owner };
     });
-    return dependencies.transactions.transact(async (state) => {
-      const { source, owner } = await authorizeUpdate(state, true);
-      auditUncommittedCredentialEffect(
-        dependencies.transactions,
-        failureAudit,
-        "CREDENTIAL_SOURCE_UPDATE_FAILED",
+    let update: SourceUpdate;
+    if (input.secret !== undefined) {
+      update = {
+        secret: input.secret,
+        ...(input.lifecycleConfig === undefined ? {} : { lifecycleConfig: input.lifecycleConfig }),
+      };
+    } else if (input.lifecycleConfig !== undefined) {
+      update = { lifecycleConfig: input.lifecycleConfig };
+    } else {
+      throw new ScopeViolationError(
+        "A credential update requires credential material or lifecycle settings.",
       );
-      await dependencies.driverOperation(() =>
-        owner.updateSource(
+    }
+    try {
+      const updated = await driverOperation(
+        () =>
+          owner.updateSource(
+            { sourceRef: resource, tokenServiceInstanceId: source.tokenServiceInstanceId },
+            update,
+            AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
+          ),
+        "TokenService",
+      );
+      if (
+        !isManagedTokenServiceSource(updated) ||
+        updated.id !== source.id ||
+        updated.namespaceId !== source.namespaceId ||
+        updated.tokenServiceInstanceId !== source.tokenServiceInstanceId
+      ) {
+        throw new ResourceStateConflictError(
+          "The TokenService returned an invalid credential source.",
+        );
+      }
+      return dependencies.transactions.transact(async (state) => {
+        await state.audit.append(completedAudit());
+        return metadata(updated);
+      });
+    } catch (error) {
+      try {
+        await dependencies.transactions.transact(async (state) => {
+          if (error instanceof CredentialDeliveryFailedError) {
+            await state.audit.append(completedAudit());
+          }
+          await state.audit.append(
+            failureAudit(
+              error instanceof CredentialDeliveryFailedError
+                ? "CREDENTIAL_DELIVERY_FAILED"
+                : "CREDENTIAL_SOURCE_UPDATE_FAILED",
+            ),
+          );
+        });
+      } catch {
+        // Preserve the original failure when audit storage is unavailable.
+      }
+      throw error;
+    }
+  }
+
+  async function retireSourceDelivery(
+    namespace: Readonly<Namespace>,
+    source: Readonly<CredentialSource>,
+  ): Promise<void> {
+    try {
+      await dependencies.retireDelivery(
+        namespace,
+        credentialSourceRef(source),
+        AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
+      );
+    } catch {
+      throw new DependencyUnavailableError("Credential delivery retirement is unconfirmed.");
+    }
+  }
+
+  /** Finish a recorded OAuth revocation. Agent references can retain the Source row. */
+  async function finishOAuthRevocation(
+    namespaceId: string,
+    sourceId: string,
+  ): Promise<
+    | {
+        readonly requestedBy: string;
+        readonly deleted: boolean;
+        readonly removedAccessBindings: readonly RemovedAccessBinding[];
+      }
+    | undefined
+  > {
+    const pending = await dependencies.transactions.transact(async (state) => {
+      const namespace = await lockNamespace(state, namespaceId);
+      const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
+      if (
+        !isManagedTokenServiceSource(source) ||
+        source.type !== "oauth2-refresh-token" ||
+        source.consent.revocationRequestedBy === undefined
+      ) {
+        return undefined;
+      }
+      if (source.state !== "deleting") {
+        throw new ResourceStateConflictError("The OAuth Source has no pending retirement.");
+      }
+      return { namespace, source, requestedBy: source.consent.revocationRequestedBy };
+    });
+    if (!pending) {
+      return undefined;
+    }
+    const owner = ownedTokenServiceDriver(pending.source.tokenServiceInstanceId);
+    if (pending.source.consent.revokedAt === undefined) {
+      await retireSourceDelivery(pending.namespace, pending.source);
+    }
+    const removed = await driverOperation(
+      () =>
+        owner.removeSource(
           {
-            sourceRef: resource,
-            tokenServiceInstanceId: source.tokenServiceInstanceId,
-            registration: source.registration!,
+            sourceRef: credentialSourceRef(pending.source),
+            tokenServiceInstanceId: pending.source.tokenServiceInstanceId,
           },
-          materialUpdate,
           AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
         ),
-      );
-      const updated =
-        input.lifecycleConfig === undefined && input.providerPreset === undefined
-          ? source
-          : await state.credentialSources.updateCredentialSourceConfig(
-              ref.namespaceId,
-              ref.credentialSourceId,
-              managedSourceConfig(source, input),
-            );
-      if (!updated) {
-        throw new ResourceStateConflictError("The credential source changed during update.");
+      "TokenService",
+    );
+    const current = await dependencies.transactions.read((state) =>
+      state.credentialSources.findCredentialSource(namespaceId, sourceId),
+    );
+    return {
+      requestedBy: pending.requestedBy,
+      deleted: current === undefined,
+      removedAccessBindings: removed.map(removedAccessBinding),
+    };
+  }
+
+  async function savedPluginsReferenceSource(
+    state: PlatformUnitOfWork,
+    namespaceId: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    const agents = await state.agents.listAgents(namespaceId);
+    return agents.some(({ plugins, pluginDriver }) => {
+      if (!plugins || Object.keys(plugins).length === 0) {
+        return false;
       }
-      const completed = audit(resource);
-      await state.audit.append(
-        input.providerPreset === undefined
-          ? completed
-          : {
-              ...completed,
-              details: { ...completed.details, providerPreset: input.providerPreset },
-            },
+      const driver = dependencies
+        .pluginDrivers()
+        .find(
+          ({ id, implementation }) =>
+            id === pluginDriver?.id && implementation === pluginDriver.implementation,
+        );
+      if (driver && !driver.credentials) {
+        return false;
+      }
+      if (typeof driver?.credentials?.selectedBindings !== "function") {
+        if (Object.values(plugins).some((selection) => selection.driverPolicy !== undefined)) {
+          throw new DependencyUnavailableError(
+            "The saved Plugin Driver cannot report its credential selections.",
+          );
+        }
+        return false;
+      }
+      return selectedPluginBindings(driver, plugins).some(
+        (binding) => binding.sourceId === sourceId,
       );
-      return credentialSourceMetadata(updated);
     });
   }
 
-  /**
-   * Deletion is caller-retried: the record stays `deleting` until the gateway copy is gone,
-   * which keeps the Namespace nonempty and blocks new bindings in the meantime. The record moves
-   * to `deleting`, which is one-way, only once the selected gateway registered it, so a refusal
-   * after a gateway change leaves the source as it was.
-   */
   async function deleteCredentialSource(
     principalId: string,
     namespaceId: string,
     credentialSourceId: string,
-    audit?: (removedAccessBindings: readonly RemovedAccessBinding[]) => AuditEvent,
-    connection?: ConsentToken,
+    audit?: (
+      removedAccessBindings: readonly RemovedAccessBinding[],
+      phase?: "retirement_started",
+    ) => AuditEvent,
   ): Promise<void> {
-    return deleteRecordedCredentialSource(
-      principalId,
-      namespaceId,
-      credentialSourceId,
-      audit,
-      connection === pendingConnection ? "pending_connection" : "ordinary",
-    );
-  }
-
-  /** Internal retirement path for staged registrations. The serving API cannot select it. */
-  async function deleteManagedCredentialSource(
-    principalId: string,
-    namespaceId: string,
-    credentialSourceId: string,
-    audit: (removed: readonly RemovedAccessBinding[], phase?: "retirement_started") => AuditEvent,
-  ): Promise<void> {
-    return deleteRecordedCredentialSource(
-      principalId,
-      namespaceId,
-      credentialSourceId,
-      audit,
-      "managed",
-    );
-  }
-
-  async function deleteRecordedCredentialSource(
-    principalId: string,
-    namespaceId: string,
-    credentialSourceId: string,
-    audit?: (removed: readonly RemovedAccessBinding[], phase?: "retirement_started") => AuditEvent,
-    scope: "ordinary" | "pending_connection" | "managed" = "ordinary",
-  ): Promise<void> {
-    dependencies.transactions.requireIndependentMutation(
-      "Credential source registration and deletion",
-    );
+    dependencies.transactions.requireIndependentMutation("Credential source deletion");
     namespaceIdentity(namespaceId);
-    const { namespace, source, gateway } = await dependencies.transactions.transact(
-      async (state) => {
-        const locked =
-          scope === "pending_connection"
-            ? await lockNamespace(state, namespaceId)
-            : await dependencies.lockNamespaceForPolicyDelete(state, principalId, {
-                kind: "credential_source",
-                id: credentialSourceId,
-                namespaceId,
-              });
-        const recorded = await state.credentialSources.lockCredentialSource(
-          locked.id,
-          credentialSourceId,
-        );
-        const found =
-          scope !== "managed" && isManagedTokenServiceSource(recorded) ? undefined : recorded;
-        if (found?.ownerCapability !== "token_service") {
-          dependencies.assertCredentialSourceOwnerSelected();
-        }
-        if (!found || (scope === "managed" && !isManagedTokenServiceSource(found))) {
-          throw new ScopeViolationError(
-            "The credential source does not belong to the exact Namespace.",
-          );
-        }
-        if (found.ownerCapability === "token_service" && !isManagedTokenServiceSource(found)) {
-          const saved = await state.savedConnections.findSavedConnection(
-            namespaceId,
-            credentialSourceId,
-          );
-          if (saved || (scope === "pending_connection" && found.state === "ready")) {
-            throw new ResourceStateConflictError(
-              "Disconnect the saved account to retire its grant.",
-            );
-          }
-        }
-        const blocking = await state.credentialSources.findBlockingReference(locked.id, found.id);
-        if (blocking === "reference") {
-          throw new ResourceStateConflictError(
-            "An Agent, active revision, pending deployment, or provisioning request still references the credential source. Wait for provisioning to finish, or delete those Agents or deploy them without it, first.",
-          );
-        }
-        if (blocking === "withdrawal_work") {
-          // No active revision or pending work holds the source, so only waiting or Agent deletion helps.
-          throw new CredentialWithdrawalInProgressError();
-        }
-        const owner =
-          found.ownerCapability === "token_service"
-            ? undefined
-            : dependencies.sourceDrivers.credentialSourceOwner(found);
-        if (isManagedTokenServiceSource(found) && found.state === "ready") {
-          // A ready source must remain usable if its recorded owner cannot perform retirement.
-          ownedTokenServiceDriver(found.tokenServiceInstanceId);
-        }
-        const deleting =
-          found.state === "deleting"
-            ? found
-            : await state.credentialSources.markCredentialSourceDeleting(locked.id, found.id);
-        if (deleting === undefined) {
-          throw new ResourceStateConflictError("The credential source changed during deletion.");
-        }
-        if (isManagedTokenServiceSource(deleting) && audit !== undefined) {
-          // This attempt is attributable before private custody can be irreversibly retired.
-          await state.audit.append(audit([], "retirement_started"));
-        }
-        return {
-          namespace: locked,
-          source: deleting,
-          gateway: owner?.kind === "gateway" ? owner.driver : undefined,
-        };
-      },
-    );
-    await retireCredentialSourceMaterial(namespace, source, gateway);
-    const fenceMs =
-      Date.parse(source.createdAt) +
-      CREDENTIAL_REGISTRATION_FENCE_MS -
-      dependencies.clock().getTime();
-    if (source.ownerCapability !== "token_service" && fenceMs > 0) {
-      // After the delete grant and lookup; the text names only the wait.
-      throw new RetryLaterError("registrationFence", fenceMs / 1000);
-    }
-    // The success event commits with the final removal, so a completed deletion is always audited.
-    await dependencies.transactions.transact(async (state) => {
-      await lockNamespace(state, namespace.id);
-      const removed = await accessBindingsTargeting(
-        state,
-        namespace.id,
-        "credential_source",
-        source.id,
+    const resource: CredentialSourceReference = {
+      kind: "credential_source",
+      id: credentialSourceId,
+      namespaceId,
+    };
+    let deleteDenial: AuthorizationDeniedError | undefined;
+    try {
+      await dependencies.authority.authorize(principalId, "delete", resource);
+    } catch (error) {
+      if (
+        !(error instanceof AuthorizationDeniedError) ||
+        Object.getPrototypeOf(error) !== AuthorizationDeniedError.prototype
+      ) {
+        throw error;
+      }
+      deleteDenial = error;
+      const read = await dependencies.authority.authorizationDecision(
+        principalId,
+        "read",
+        resource,
       );
-      if (!(await state.credentialSources.deleteCredentialSource(namespace.id, source.id))) {
-        throw new ResourceStateConflictError("The credential source changed during deletion.");
+      if (!read.decision.allowed) {
+        throw deleteDenial;
       }
-      if (audit !== undefined) {
-        await state.audit.append(audit(removed));
+      const operate = await dependencies.authority.authorizationDecision(
+        principalId,
+        "operate",
+        resource,
+      );
+      if (!operate.decision.allowed) {
+        throw deleteDenial;
       }
+    }
+    const { namespace, source } = await dependencies.transactions.transact(async (state) => {
+      const namespace = await lockNamespace(state, namespaceId);
+      if (deleteDenial === undefined) {
+        await dependencies.authority.authorize(principalId, "delete", resource);
+      }
+      const source = await state.credentialSources.lockCredentialSource(
+        namespaceId,
+        credentialSourceId,
+      );
+      if (
+        deleteDenial !== undefined &&
+        (!isManagedTokenServiceSource(source) ||
+          source.type !== "oauth2-refresh-token" ||
+          source.consent.ownerPrincipalId !== principalId)
+      ) {
+        throw deleteDenial;
+      }
+      if (!source) {
+        throw new ScopeViolationError(
+          "The credential source does not belong to the exact Namespace.",
+        );
+      }
+      if (
+        await state.serviceAccounts.findServiceAccountByCredentialSource(namespaceId, source.id)
+      ) {
+        throw new ResourceStateConflictError(
+          "Delete the owning ServiceAccount to revoke this issued credential.",
+        );
+      }
+      if (!isManagedTokenServiceSource(source)) {
+        throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
+      }
+      if (!audit) {
+        throw new ResourceStateConflictError("Source retirement requires audit evidence.");
+      }
+      ownedTokenServiceDriver(source.tokenServiceInstanceId);
+      const blocking = await state.credentialSources.findBlockingReference(namespaceId, source.id);
+      if (blocking === "reference") {
+        throw new ResourceStateConflictError(
+          "A Configuration, Agent, active revision, pending deployment, or provisioning request still references the credential source.",
+        );
+      }
+      if (blocking === "withdrawal_work") {
+        throw new CredentialWithdrawalInProgressError();
+      }
+      if (
+        source.connectionTemplateId !== undefined &&
+        (await savedPluginsReferenceSource(state, namespaceId, source.id))
+      ) {
+        throw new ResourceStateConflictError(
+          "A Configuration, Agent, active revision, pending deployment, or provisioning request still references the credential source.",
+        );
+      }
+      const deleting =
+        source.state === "deleting"
+          ? source
+          : await state.credentialSources.markCredentialSourceDeleting(namespaceId, source.id);
+      if (!isManagedTokenServiceSource(deleting)) {
+        throw new ResourceStateConflictError("The Source changed during retirement.");
+      }
+      if (
+        source.type === "oauth2-refresh-token" &&
+        source.consent.revocationRequestedBy === undefined
+      ) {
+        await state.credentialSources.requestOAuthRevocation(namespaceId, source.id, principalId);
+      }
+      await state.audit.append(audit([], "retirement_started"));
+      return { namespace, source: deleting };
     });
+    if (source.type === "oauth2-refresh-token") {
+      const result = await finishOAuthRevocation(namespaceId, source.id);
+      if (result?.deleted) {
+        await dependencies.transactions.transact((state) =>
+          state.audit.append(audit!(result.removedAccessBindings)),
+        );
+      }
+      return;
+    }
+    const removed = await retireManagedSource(namespace, source);
+    await dependencies.transactions.transact((state) =>
+      state.audit.append(audit!(removed.map(removedAccessBinding))),
+    );
   }
 
-  async function retireCredentialSourceMaterial(
+  async function retireManagedSource(
     namespace: Readonly<Namespace>,
     source: Readonly<CredentialSource>,
-    gateway: CredentialGatewayDriver | undefined,
-  ): Promise<void> {
-    if (isManagedTokenServiceSource(source)) {
-      // The registration writer must claim dispatch while the source is registering. A
-      // deleting reservation without that claim cannot have sent material to any owner.
-      if (!source.registration && !source.registrationDispatchedAt) {
-        return;
-      }
-      const owner = ownedTokenServiceDriver(source.tokenServiceInstanceId);
-      if (!source.registration && source.registrationDispatchedAt) {
-        const remaining =
-          Date.parse(source.registrationDispatchedAt) +
-          CREDENTIAL_REGISTRATION_FENCE_MS -
-          dependencies.clock().getTime();
-        if (!Number.isFinite(remaining)) {
-          throw new ResourceStateConflictError("The registration dispatch time is invalid.");
-        }
-        if (remaining > 0) {
-          throw new RetryLaterError("registrationFence", remaining / 1000);
-        }
-      }
-      await dependencies.driverOperation(() =>
+  ) {
+    const owner = ownedTokenServiceDriver(source.tokenServiceInstanceId);
+    await retireSourceDelivery(namespace, source);
+    return driverOperation(
+      () =>
         owner.removeSource(
           {
             sourceRef: credentialSourceRef(source),
             tokenServiceInstanceId: source.tokenServiceInstanceId,
-            ...(source.registration && { registration: source.registration }),
           },
           AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
         ),
-      );
-      return;
-    }
-    if (source.ownerCapability === "token_service") {
-      await dependencies
-        .connectionTokenIssuer()
-        .retire(
-          { kind: "oauth_refresh_token", namespaceId: namespace.id, sourceId: source.id },
-          AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
-        );
-      return;
-    }
-    const placed = gateway
-      ? await dependencies.sourceDrivers.credentialNamespace(namespace)
-      : namespace;
-    const context = () => ({
-      namespace: placed,
-      source,
-      signal: AbortSignal.timeout(CREDENTIAL_GATEWAY_TIMEOUT_MS),
-    });
-    if (source.egress?.adoption === "prepared") {
-      await dependencies
-        .preparedIssuer(source.egress.key.provider)
-        .withdraw(source.egress, AbortSignal.timeout(CREDENTIAL_GATEWAY_TIMEOUT_MS));
-    } else if (gateway && source.egress?.adoption !== "credential_free") {
-      const refresh = await dependencies.sourceDrivers.refreshDriverForSource(gateway, source.type);
-      if (refresh !== undefined) {
-        await credentialGatewayOperation(() => refresh.removeRefresh(context()));
+      "TokenService",
+    );
+  }
+
+  /** The same reference check and Driver teardown protect manual and automatic deletion.
+   * A due check is claimed under the admission locks. A failed removal stays deleting
+   * and is retried, including after a process restart. */
+  async function cleanupDeploymentSources() {
+    const instance = currentTokenServiceInstanceId();
+    const now = new Date().toISOString();
+    const next = new Date(Date.now() + 60_000).toISOString();
+    const due = await dependencies.transactions.transact(({ credentialSources }) =>
+      credentialSources.listDueGitSources(instance, now, 8),
+    );
+    for (const { namespaceId, id } of due) {
+      const retiring = await dependencies.transactions.transact(async (state) => {
+        const namespace = await state.namespaces.lockNamespace(namespaceId);
+        if (namespace?.status !== "ready") {
+          return;
+        }
+        const store = state.credentialSources;
+        const source = await store.lockCredentialSource(namespaceId, id);
+        if (
+          !isManagedTokenServiceSource(source) ||
+          source.type !== "github-app-installation" ||
+          source.tokenServiceInstanceId !== instance ||
+          !(await store.deferGitSourceCleanup(namespaceId, id, next, now)) ||
+          (await store.findBlockingReference(namespaceId, id))
+        ) {
+          return;
+        }
+        if (
+          source.state !== "deleting" &&
+          !(await store.markCredentialSourceDeleting(namespaceId, id))
+        ) {
+          return;
+        }
+        return { namespace: publicNamespaceShape(namespace), source };
+      });
+      if (!retiring) {
+        continue;
       }
-      await credentialGatewayOperation(() => gateway.removeSource(context()));
+      const audit = {
+        id: `aud_${crypto.randomUUID()}`,
+        installationId: dependencies.installationId,
+        namespaceId,
+        occurredAt: dependencies.clock().toISOString(),
+        kind: "mutation",
+        actorId: "unresolved",
+        actor: { unresolved: true },
+        source: "occ",
+        action: "openclaw.credential_sources.cleanup",
+        resource: credentialSourceRef(retiring.source),
+      } as const;
+      try {
+        const removed = await retireManagedSource(retiring.namespace, retiring.source);
+        await dependencies.transactions.transact(({ audit: log }) =>
+          log.append({
+            ...audit,
+            outcome: "success",
+            details: { removedAccessBindings: removed.map(removedAccessBinding) },
+          }),
+        );
+      } catch {
+        await dependencies.transactions.transact(({ audit: log }) =>
+          log.append({
+            ...audit,
+            outcome: "failure",
+            reasonCode: "CREDENTIAL_SOURCE_CLEANUP_RETRY",
+          }),
+        );
+      }
     }
   }
 
   return {
     activateTokenServiceInstance,
+    bindGitHubApp,
+    githubApp,
+    githubOptions,
+    verifyGitHubMembership,
+    cleanupDeploymentSources,
     currentTokenServiceInstanceId,
     ownedTokenServiceDriver,
     createManagedCredentialSource,
+    prepareDeploymentGitHubAppSource,
+    validateDeploymentGitHubAppClient,
     updateManagedCredentialSource,
     deleteCredentialSource,
-    deleteManagedCredentialSource,
-    retireCredentialSourceMaterial,
+    finishOAuthRevocation,
   };
 }
 
-export type ManagedCredentialSources<ConsentToken extends symbol> = ReturnType<
-  typeof createManagedCredentialSources<ConsentToken>
->;
+export type ManagedCredentialSources = ReturnType<typeof createManagedCredentialSources>;

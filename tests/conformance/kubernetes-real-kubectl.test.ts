@@ -39,7 +39,7 @@ import { refusingPort } from "../helpers/available-port.ts";
 import { listen } from "../helpers/listen.ts";
 import { setEnvironment, withEnvironment } from "../helpers/environment.ts";
 import { commandPath, prependPath, writeCommand } from "../helpers/fake-commands.ts";
-import { readJsonLines } from "../helpers/json-lines.mjs";
+import { readJsonLines } from "../helpers/json-lines-file.ts";
 import {
   assertAllowedCredentialRoute as assertAllowedCredentialRouteJs,
   createOpenShellKubernetesFixture as createOpenShellKubernetesFixtureJs,
@@ -54,7 +54,9 @@ import {
   registerBoundedTeardownRejectionCases,
   shortTeardownOptions,
 } from "./kubernetes-teardown-cases.ts";
+import { withPreviewRouteHold } from "../helpers/preview-route-hold.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { redactQaError, registerQaSecret } from "../helpers/qa-secrets.ts";
 
 type RetryOptions = {
   sleep: (ms: number) => Promise<unknown>;
@@ -470,7 +472,7 @@ test("OpenShell permission logs require the exact Sandbox owner and exclude unre
       namespace,
       uid: "sandbox-uid",
       labels: {
-        "openshell.ai/sandbox-name": `os-${createHash("sha256").update(revision.id).digest("hex").slice(0, 16)}`,
+        "openshell.ai/sandbox-name": `oc-${createHash("sha256").update(revision.agentId).digest("hex").slice(0, 16)}`,
       },
     },
   };
@@ -1345,6 +1347,34 @@ test(
   },
 );
 
+test("a bounded teardown sanitizes cleanup logs and the thrown cause", async () => {
+  const secret = "fixture-only-cleanup-secret-123";
+  registerQaSecret(secret);
+  const { testContext, teardown, logs } = recordTeardown({ sanitizeError: redactQaError });
+  teardown.context.after(() => {
+    throw new Error(`cleanup failed with ${secret}`, {
+      cause: new Error(`nested ${secret}`),
+    });
+  });
+  await assert.rejects(runRecordedHook(testContext), (error) => {
+    assert.ok(error instanceof Error);
+    assert.ok(error.cause instanceof Error);
+    assert.match(error.message, /cleanup failed with \[REDACTED\]/);
+    assert.match(error.cause.message, /cleanup failed with \[REDACTED\]/);
+    assert.ok(error.cause.cause instanceof Error);
+    assert.match(error.cause.cause.message, /nested \[REDACTED\]/);
+    assert.equal(String(error.stack).includes(secret), false, "wrapper stack is sanitized");
+    assert.equal(String(error.cause.stack).includes(secret), false, "cause stack is sanitized");
+    return true;
+  });
+  assert.equal(
+    logs.some((line) => line.includes(secret)),
+    false,
+    "cleanup logs are sanitized",
+  );
+  assert.ok(logs.some((line) => line.includes("[REDACTED]")));
+});
+
 registerBoundedTeardownRejectionCases();
 
 test(
@@ -2005,6 +2035,8 @@ test(
       `
   // The live Slack proof checks both bots before it arranges the topology.
   export async function slackApi(method, token, query) {
+    if (method === "conversations.members") return { members: ["xoxb-gateway", "xoxb-sender"] };
+    if (method === "conversations.history") return { messages: [] };
     return method === "auth.test"
       ? { team_id: "T0", user_id: token }
       : {
@@ -2574,3 +2606,99 @@ test("an inline deny check fails unless the probe reports a denial", async (t) =
     );
   }
 });
+
+function previewRoute() {
+  const metadata = { uid: "original", resourceVersion: "1", finalizers: ["example.org/other"] };
+  const calls: string[] = [];
+  const patch: Parameters<typeof withPreviewRouteHold>[1] = async ([uid, guard, change]) => {
+    assert.ok(change);
+    calls.push(change.op);
+    assert.deepEqual(uid, { op: "test", path: "/metadata/uid", value: metadata.uid });
+    if (change.op === "add") {
+      assert.deepEqual(guard, { op: "test", path: "/metadata/resourceVersion", value: "1" });
+      metadata.finalizers = change.value;
+      metadata.resourceVersion = "2";
+    } else {
+      assert.equal(change.op, "remove");
+      const index = Number(change.path.split("/").at(-1));
+      assert.equal(change.path, `/metadata/finalizers/${index}`);
+      assert.deepEqual(guard, { op: "test", path: change.path, value: metadata.finalizers[index] });
+      metadata.finalizers.splice(index, 1);
+    }
+  };
+  return { metadata, calls, patch, read: async () => ({ metadata: structuredClone(metadata) }) };
+}
+
+for (const staleRead of [false, true]) {
+  test(`preview route hold releases a committed add after a lost reply (stale read: ${staleRead})`, async () => {
+    const route = previewRoute();
+    const before = await route.read();
+    const failure = new Error("lost add reply");
+    let stale = staleRead;
+    await assert.rejects(
+      withPreviewRouteHold(
+        async () => {
+          if (stale && route.calls.length) {
+            stale = false;
+            return before;
+          }
+          return route.read();
+        },
+        async (patch) => {
+          await route.patch(patch);
+          if (patch[2]?.op === "add") {
+            throw failure;
+          }
+        },
+        async () => assert.fail("must not stop after a failed add"),
+      ),
+      (error: unknown) => error === failure,
+    );
+    assert.deepEqual(route.metadata.finalizers, ["example.org/other"]);
+    assert.deepEqual(route.calls, ["add", "remove"]);
+  });
+}
+
+test("preview route hold releases only its own entry when finalizers move during stop", async () => {
+  const route = previewRoute();
+  const prior = "tests.openclaw.dev/hold-preview";
+  route.metadata.finalizers.push(prior);
+  await withPreviewRouteHold(route.read, route.patch, async () => {
+    route.calls.push("stop");
+    assert.equal(new Set(route.metadata.finalizers).size, 3);
+    route.metadata.finalizers.reverse();
+  });
+  assert.deepEqual(route.calls, ["add", "stop", "remove"]);
+  assert.deepEqual(route.metadata.finalizers, [prior, "example.org/other"]);
+});
+
+for (const conflict of ["new version", "replacement"]) {
+  test(`preview route hold leaves a conflicting route alone after a failed add (${conflict})`, async () => {
+    const route = previewRoute();
+    const failure = new Error("unconfirmed add");
+    let attempts = 0;
+    let reads = 0;
+    const result = withPreviewRouteHold(
+      () => {
+        reads++;
+        return route.read();
+      },
+      async (patch) => {
+        attempts++;
+        if (conflict === "replacement") {
+          // Even a copy of our marker is not ours on a different object.
+          await route.patch(patch);
+          route.metadata.uid = "replacement";
+        } else {
+          route.metadata.resourceVersion = "2";
+          route.metadata.finalizers.push("tests.openclaw.dev/another-hold");
+        }
+        throw failure;
+      },
+      async () => assert.fail("unexpected stop"),
+    );
+    await assert.rejects(result, (error: unknown) => error === failure);
+    assert.equal(attempts, 1);
+    assert.equal(reads, 2);
+  });
+}

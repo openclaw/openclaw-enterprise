@@ -11,15 +11,17 @@ import {
   assertUnavailable,
   baseURL,
   controller,
+  createControllerAuth,
   email,
   errorOf,
   guardedController,
+  memoryAdapter,
   password,
   secret,
   send,
   signIn,
 } from "./password-sign-in-audit-fixture.ts";
-import type { OperationalEvent } from "./password-sign-in-audit-fixture.ts";
+import type { AdapterFactory, OperationalEvent } from "./password-sign-in-audit-fixture.ts";
 import { registerPasswordSignInEmailCases } from "./password-sign-in-audit-email-cases.ts";
 import { registerPasswordSignInOutcomeCases } from "./password-sign-in-audit-outcome-cases.ts";
 
@@ -49,7 +51,6 @@ test("a wrong password whose denial audit fails is 503 and still spends the budg
   const events: OperationalEvent[] = [];
   const { auth } = controller(
     {
-      accepted: async () => {},
       refused: async () => {
         refusals += 1;
         throw new Error("audit unavailable");
@@ -114,7 +115,7 @@ test("guarded profile: a spent provider result budget says to wait a minute, wit
 });
 
 test("a password reset during a sign-in revokes the known-device entry that sign-in sets", async () => {
-  // The audit hook runs after the password check, the latest point a reset can commit
+  // Session creation runs after the password check, the latest point a reset can commit
   // before the entry is issued. The entry must be bound to the state the old password
   // was checked against, so the reset revokes it.
   let version = 1;
@@ -123,15 +124,30 @@ test("a password reset during a sign-in revokes the known-device entry that sign
     reads.push(address);
     return `password\0user-1\0method-1\0${version}`;
   };
-  const { auth } = controller(
-    {
-      accepted: async () => {
+  const memoryDatabase = { user: [], session: [], account: [], verification: [], apikey: [] };
+  const database: AdapterFactory = (options) => {
+    const adapter = memoryAdapter(memoryDatabase)(options);
+    const originalCreate = adapter.create.bind(adapter);
+    const create: typeof adapter.create = async <T extends Record<string, unknown>, R = T>(
+      query: Parameters<typeof adapter.create<T, R>>[0],
+    ) => {
+      const created = await originalCreate<T, R>(query);
+      if (query.model === "session") {
         version += 1;
-      },
-      refused: async () => {},
-    },
-    { knownDeviceState },
-  );
+      }
+      return created;
+    };
+    return { ...adapter, create };
+  };
+  const auth = createControllerAuth({
+    mode: "development",
+    installationId: "ins_sign_in_audit",
+    baseURL,
+    agentDomain: "agents.oce.localhost",
+    secret,
+    database,
+    knownDeviceState,
+  });
   await auth.createAccount({ email, password });
   const response = await signIn(auth, { email, password });
   assert.equal(response.status, 200, JSON.stringify(response.payload));

@@ -8,11 +8,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { GATEWAY_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.mjs";
+import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import { runDocker } from "../helpers/runtime-image-docker.ts";
 import {
   containerLogTail,
   gatewayReadinessReport,
+  jsonLogEntries,
 } from "../helpers/runtime-image-gateway-observations.ts";
 import {
   createAdmittedRuntimeImageConfiguration,
@@ -315,6 +316,8 @@ export async function runWritableGatewayRestart(t: TestContext) {
       volumes: [`${volume}:/home/node`, `${sourcePath}:/etc/openclaw-managed/openclaw.json:ro`],
       extraEnvironment: [
         "OPENCLAW_DEBUG=1",
+        // Match the Dedicated Kubernetes launcher: a retained Docker hostname is not proof.
+        "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1",
         // No Gateway cron, as in runtime-image-gateway-peer.test.ts (finding 1875): cron work
         // in flight at a peer change holds the old process's stop drain.
         "OPENCLAW_SKIP_CRON=1",
@@ -556,8 +559,12 @@ export async function runWritableGatewayRestart(t: TestContext) {
   // namespace and cannot verify that the holder stopped, so OpenClaw refuses to read the
   // configuration. The wrapper must hold that refusal under its own check and name the
   // lock, not report a tool policy failure (finding 2864). Recovery stays with the operator.
+  // The exec'd process is in the container's PID namespace, and OpenClaw records its own
+  // namespace the same way. /proc/1/ns/pid is not used: `docker run --detach` and `docker start`
+  // can return while PID 1 is still runc's non-dumpable init, which the image's non-root user
+  // cannot read (readlink exits 1 without output). `-v` names the error of a failed read.
   const pidNamespace = async (name: string) =>
-    (await runDocker(["exec", name, "readlink", "/proc/1/ns/pid"])).stdout.trim();
+    (await runDocker(["exec", name, "readlink", "-v", "/proc/self/ns/pid"])).stdout.trim();
   const killedNamespace = await pidNamespace(replacement.containerName);
   await killContainer(replacement.containerName);
   // The kernel hands out the lowest free namespace inode number, so a container started at
@@ -638,11 +645,16 @@ export async function runWritableGatewayRestart(t: TestContext) {
   assert.notEqual(leaseHeld.ready, 200);
   const leaseLogs = await runDocker(["logs", leaseOnly.containerName]);
   const leaseText = leaseLogs.stderr + leaseLogs.stdout;
-  // OpenClaw's own start met the lease, after the tool policy step's validation passed; it
-  // exited after its wait, and the wrapper names the lock and OpenClaw's holder description.
-  assert.match(
-    leaseText,
-    /Waiting up to \d+ seconds for the previous Gateway to release state.*cannot verify Gateway ownership/,
+  // Configuration validation passed. The native Gateway started, then the
+  // wrapper reported the foreign owner after OpenClaw refused the SQLite lease.
+  assert.ok(
+    jsonLogEntries(leaseText).some(
+      (entry) =>
+        entry.event === "runtime.startup_phase" &&
+        entry.phase === "native-spawn" &&
+        entry.outcome === "ok",
+    ),
+    "the native Gateway must start before it encounters the copied lease",
   );
   assert.match(
     leaseText,

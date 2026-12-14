@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { dumpYaml, loadYaml, yamlDocuments, yamlMapping } from "./kubernetes-yaml.ts";
 
 type GatewayRoutingValues = {
   releaseName: string;
@@ -9,10 +11,9 @@ type GatewayRoutingValues = {
   apiKeySecretName: string;
   gatewayClassName: string;
   hostname: string;
-  sandbox?:
+  publicRouting?:
     | {
-        enabled: boolean;
-        domain: string;
+        domains: readonly { purpose: "sandbox" | "channels"; hostname: string }[];
         tlsSecretName: string;
         listenerPort: number;
         ingressPeers: readonly {
@@ -40,7 +41,7 @@ export async function renderGatewayRoutingManifests({
   apiKeySecretName,
   gatewayClassName,
   hostname,
-  sandbox,
+  publicRouting,
 }: GatewayRoutingValues): Promise<string> {
   const args = [
     "template",
@@ -53,8 +54,6 @@ export async function renderGatewayRoutingManifests({
     // The disposable fixture has one node; production role isolation is verified separately.
     "--set-json",
     'controlPlane.nodeSelector={"kubernetes.io/os":"linux"}',
-    "--show-only",
-    "templates/gateway-routing.yaml",
     "--set",
     "gatewayRouting.enabled=true",
     "--set",
@@ -62,19 +61,38 @@ export async function renderGatewayRoutingManifests({
     "--set",
     `gatewayRouting.envoyNamespace=${envoyNamespace}`,
     "--set",
-    `gatewayRouting.hostname=${hostname}`,
+    `gatewayRouting.private.hostname=${hostname}`,
     "--set",
-    `gatewayRouting.apiKeySecretName=${apiKeySecretName}`,
+    `gatewayRouting.private.apiKeySecretName=${apiKeySecretName}`,
     "--set",
-    `gatewayRouting.issuerRef.name=${issuerName}`,
+    `gatewayRouting.private.issuerRef.name=${issuerName}`,
     "--set",
-    "gatewayRouting.issuerRef.kind=Issuer",
+    "gatewayRouting.private.issuerRef.kind=Issuer",
     "--set",
-    "gatewayRouting.issuerRef.group=cert-manager.io",
-    ...(sandbox === undefined
+    "gatewayRouting.private.issuerRef.group=cert-manager.io",
+    ...(publicRouting === undefined
       ? []
-      : ["--set-json", `gatewayRouting.sandbox=${JSON.stringify(sandbox)}`]),
+      : ["--set-json", `gatewayRouting.public=${JSON.stringify(publicRouting)}`]),
   ];
+  const [routing, networkPolicies] = await Promise.all([
+    renderTemplate([...args, "--show-only", "templates/gateway-routing.yaml"]),
+    renderTemplate([...args, "--show-only", "templates/networkpolicies.yaml"]),
+  ]);
+  // Helm supplies the release Namespace during installation. The fixture applies
+  // rendered manifests directly, so the shared API and worker policy needs it here.
+  const egress = yamlDocuments(networkPolicies)
+    .map((document) => yamlMapping(loadYaml(document)))
+    .find(
+      (object) =>
+        object.kind === "NetworkPolicy" &&
+        yamlMapping(object, "metadata").name === "openclaw-enterprise-control-plane-egress",
+    );
+  assert.ok(egress, "the chart must supply the control-plane egress policy");
+  yamlMapping(egress, "metadata").namespace = releaseNamespace;
+  return `${routing}\n---\n${dumpYaml(egress)}`;
+}
+
+async function renderTemplate(args: string[]): Promise<string> {
   try {
     const { stdout } = await executeFile(helmBin, args, {
       env: helmEnvironment,

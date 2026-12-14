@@ -18,6 +18,7 @@ interface FixtureRule {
   code?: string;
   message?: string;
   details?: unknown;
+  requestId?: string;
   retryAfter?: number | string;
   data?: unknown;
 }
@@ -182,7 +183,7 @@ export function createFixtureFetch(
           null,
           rule.status,
           rule.code,
-          {},
+          rule.requestId ? { requestId: rule.requestId } : {},
           rule.message,
           rule.details,
         );

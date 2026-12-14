@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
-import { OPENSHELL_GIT_EXPIRY_CHECKS } from "../../apps/controller/src/drivers/egress-proxy/openshell-expired-git.ts";
 import { occLogLine } from "../helpers/occ-log-line.ts";
 import { captureLogs, logAt } from "./common-logging-output.ts";
 
@@ -34,6 +33,8 @@ export function registerWorkerCases(): void {
       durationMs: 125.25,
       deployPasses: 3,
       prepareMs: 450,
+      channelPrepareMs: 320,
+      channelWaitInstalledMs: 290,
       readinessWaitMs: 2100,
       activationMs: 80,
       elapsedMs: 2900.123456,
@@ -86,6 +87,8 @@ export function registerWorkerCases(): void {
         durationMs: deployed.durationMs,
         deployPasses: deployed.deployPasses,
         prepareMs: deployed.prepareMs,
+        channelPrepareMs: deployed.channelPrepareMs,
+        channelWaitInstalledMs: deployed.channelWaitInstalledMs,
         readinessWaitMs: deployed.readinessWaitMs,
         activationMs: deployed.activationMs,
         elapsedMs: deployed.elapsedMs,
@@ -94,11 +97,24 @@ export function registerWorkerCases(): void {
         durationMs: 125.25,
         deployPasses: 3,
         prepareMs: 450,
+        channelPrepareMs: 320,
+        channelWaitInstalledMs: 290,
         readinessWaitMs: 2100,
         activationMs: 80,
         elapsedMs: 2900.123456,
       },
     );
+
+    for (const field of ["channelPrepareMs", "channelWaitInstalledMs"]) {
+      emit({ ...deploymentCompletion, [field]: 0 });
+      assert.equal(logAt(output.lines, -1)[field], 0);
+      for (const invalid of [-1, "3", true, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        emit({ ...deploymentCompletion, [field]: invalid });
+        assert.equal(Object.hasOwn(logAt(output.lines, -1), field), false);
+      }
+      emit({ event: "worker.compute-prepare-failed", [field]: 7 });
+      assert.equal(Object.hasOwn(logAt(output.lines, -1), field), false);
+    }
 
     // Work age advances on the monotonic clock and can retain sub-millisecond precision.
     for (const elapsedMs of [2900, 0, Number.MAX_SAFE_INTEGER]) {
@@ -164,26 +180,42 @@ export function registerWorkerCases(): void {
     }
   });
 
-  test("worker log keeps fixed codes and route fences, and drops anything shaped otherwise", () => {
+  test("worker logs the committed predecessor stop time as a numeric timestamp", () => {
+    const output = captureLogs("occ-worker");
+    const emit = createWorkerLogEmitter(output.logger);
+    const predecessorStoppingAtMs = 1_790_000_000_123;
+    const completion = {
+      event: "worker.completed",
+      operation: "agent_revision.reconcile",
+      code: "PREDECESSOR_STOP_YIELDED",
+      outcome: "pending",
+    };
+    emit({ ...completion, predecessorStoppingAtMs });
+    assert.equal(logAt(output.lines, -1).predecessorStoppingAtMs, predecessorStoppingAtMs);
+
+    for (const invalid of [
+      undefined,
+      null,
+      String(predecessorStoppingAtMs),
+      true,
+      { timestamp: predecessorStoppingAtMs },
+      0,
+      -1,
+      predecessorStoppingAtMs + 0.5,
+      NaN,
+      Infinity,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      emit({ ...completion, predecessorStoppingAtMs: invalid });
+      assert.equal(Object.hasOwn(logAt(output.lines, -1), "predecessorStoppingAtMs"), false);
+    }
+  });
+
+  test("worker log preserves structured prepared Git issuance diagnostics and drops unsafe fields", () => {
     const output = captureLogs("occ-worker");
     const emit = createWorkerLogEmitter(output.logger);
 
-    // The shapes the OpenShell Git runtime and the worker emit (finding 2244). The runtime's own
-    // events go through its fixture logger in openshell-git-runtime.test.mjs.
     const kept = [
-      {
-        event: "worker.openshell-git-expiry",
-        outcome: "pending",
-        check: "reduced-generation-moved-across-provider-check",
-        failure: "admission_limit",
-      },
-      {
-        event: "worker.openshell-git-denied",
-        reason: "ref_not_allowed",
-        reasonCode: "route_blocked",
-      },
-      { event: "worker.openshell-git-route", status: "adopted", fence: 7 },
-      { event: "worker.completed", code: "REPOSITORY_EXECUTION_UNVERIFIED", harnessState: "lost" },
       {
         event: "worker.error",
         code: "PREPARED_GITHUB_ISSUANCE_DIAGNOSTIC",
@@ -212,25 +244,8 @@ export function registerWorkerCases(): void {
       }
     }
 
-    // Every expiry step the runtime can report passes as a code.
-    for (const check of OPENSHELL_GIT_EXPIRY_CHECKS) {
-      emit({ event: "worker.openshell-git-expiry", outcome: "pending", check });
-      assert.equal(logAt(output.lines, -1).check, check);
-    }
-
-    // Free text, a credential shape, an overlong value or a non-string never passes as a code;
-    // a fence is a non-negative safe integer.
+    // Free text, credential shapes, and invalid types never pass as diagnostic fields.
     const rejected: ReadonlyArray<readonly [field: string, value: unknown]> = [
-      ["check", "the detach is still pending"],
-      ["failure", "connect ECONNREFUSED 10.0.0.1:443"],
-      ["reasonCode", "sk-proj-abcdefghijklmnopqrstuvwx"],
-      ["reasonCode", `r${"x".repeat(64)}`],
-      ["harnessState", { state: "lost" }],
-      ["failure", 14],
-      ["fence", -1],
-      ["fence", 1.5],
-      ["fence", "3"],
-      ["fence", Number.MAX_SAFE_INTEGER + 1],
       ["httpStatus", "401"],
       ["httpStatus", 99],
       ["httpStatus", 600],
@@ -239,9 +254,11 @@ export function registerWorkerCases(): void {
       ["requestEndCalled", 1],
       ["firstFailureStage", "sentinel private message"],
       ["validationCode", "sentinel private message"],
+      ["validationCode", "sk-proj-abcdefghijklmnopqrstuvwx"],
+      ["validationCode", `r${"x".repeat(64)}`],
     ];
     for (const [key, value] of rejected) {
-      emit({ event: "worker.openshell-git-expiry", outcome: "pending", [key]: value });
+      emit({ event: "worker.error", code: "PREPARED_GITHUB_ISSUANCE_DIAGNOSTIC", [key]: value });
       assert.equal(Object.hasOwn(logAt(output.lines, -1), key), false, `${key}: ${String(value)}`);
     }
   });

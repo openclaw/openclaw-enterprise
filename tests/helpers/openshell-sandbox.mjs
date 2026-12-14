@@ -1,7 +1,8 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { completeOpenShellGatewayClient } from "./openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "./openshell-workspace-protocol.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 
 /** A real OpenShell Sandbox Driver whose Kubernetes settings `overrides` overrides (an
  * undefined value removes the setting), with extra `gateway` settings. */
@@ -10,7 +11,11 @@ export function openShellSandbox(t, overrides = {}, gateway = {}) {
     // Native OpenClaw workspace preparation requires it.
     userNamespaces: false,
     serviceAccount: { mode: "gatewayConfigured" },
-    sandboxDataMount: { subPath: "workspace", mountPath: "/sandbox/enterprise", readOnly: false },
+    sandboxDataMount: {
+      subPath: "workspace",
+      mountPath: "/sandbox/oce/workspace",
+      readOnly: false,
+    },
   };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) {
@@ -32,9 +37,8 @@ export function openShellSandbox(t, overrides = {}, gateway = {}) {
     gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
   });
   t.after(() => backend.client.close());
-  const sandboxDriver = new OpenShellSandboxDriver(
+  const sandboxDriver = new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: { ...gateway },
       kubernetes,
       policy: {

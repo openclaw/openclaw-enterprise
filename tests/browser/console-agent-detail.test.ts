@@ -3,58 +3,51 @@ import "./console-agent-detail-deployment.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Route, Request } from "playwright";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import type { Locator, Page, Request } from "playwright";
 import type { TSchema } from "typebox";
 import { IsSchema } from "typebox/schema";
 import { Check } from "typebox/value";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
+import { OpenClawController } from "../../packages/occ/src/index.ts";
 import type { ControllerWorkspaceFileReadRequest } from "../../apps/controller/src/gateway/contracts.ts";
-import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentResponse,
   AgentRevisionResponse,
   AgentRevisionListResponse,
   AgentCallerPermissionsResponse,
-  AgentSecretPermissionsResponse,
   ConfigurationResponse,
-  SecretResponse,
-  SecretDetailResponse,
-  SecretListResponse,
-  IAMAccessBindingListResponse,
+  CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { apiErrorResponse } from "../helpers/api-error.mjs";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
+import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import {
   persistedDeploymentError,
   accessBindingPostRequests,
   accessibleDescription,
   AGENT_READ,
   apiRequests,
-  deniedCreateSecretOption,
+  createSlackSourceConsoleFixture,
   detailUrl,
   expectNoText,
   expectReachableReason,
   expireSessionsWhenSettled,
-  grantMember,
-  grantSecretOperate,
   hasFocus,
+  grantInstallationAdministration,
   holdRequests,
-  isMaskedSecretValue,
+  inViewport,
   login,
+  loginThroughForm,
   MEMBER_WRITE,
   nativeValues,
   newPage,
   nextFrames,
   nonAuthWriteRequests,
-  operateDeniedSecretOption,
   pathRequests,
   recordLayoutShifts,
   revealNativeConfiguration,
   revokeMemberGrant,
-  secretOptionLabel,
-  secretPostRequests,
-  selectSecret,
   settlePageRequests,
   statusTone,
   takeLayoutShifts,
@@ -62,14 +55,19 @@ import {
   waitForChosenVersion,
   waitForEnabled,
   waitForInputValue,
+  waitForShownInputValue,
 } from "./console-agents-browser-helpers.ts";
 
 import {
   settledFetches,
   trackSettledFetches,
+  waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
+import { responseTo } from "./console-action-helpers.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
+import { refocus, refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   withholdPermissionSummary,
   agentStopRequests,
@@ -79,16 +77,9 @@ import {
 import {
   AGENT_DEPLOY_NOT_INCLUDED,
   AGENT_SOURCES_DENIED,
-  AGENT_UPDATE_DENIED,
   CONFIGURATION_EDITS_PENDING,
-  CONSOLE_NAMESPACE_NOT_READY,
-  CONFIGURATION_SAVE_DENIED,
   GENERIC_DENIAL,
-  NAMESPACE_NOT_READY,
-  RESOURCE_CONFLICT,
-  SECRET_CREATE_DENIED,
-  SECRET_NAME_CONFLICT,
-  SECRET_OPERATE_DENIED,
+  RELOAD_DRAFT_BEFORE_SAVING,
   STOP_CONFIRMATION,
   STOP_REPEAT_CONFIRMATION,
   STOP_REQUESTED,
@@ -96,8 +87,6 @@ import {
   STOP_STATUS_REFRESH_FAILED,
   STOPPED_NO_VERSION,
   WORKSPACE_FILES_UNAVAILABLE,
-  credentialCheckedAtDeploy,
-  namespaceListDenied,
   notIncluded,
   stopRefused,
   stopStatusRefreshFailed,
@@ -106,12 +95,9 @@ import {
 import {
   AGENT_CREATE_DENIED,
   CONFIGURATION_UPDATE_DENIED,
-  NEW_SECRET_OPERATE_DENIED,
-  NEW_SECRET_OPERATE_REMEDY,
-  secretOperateRefused,
   PLUGINS_READ_ONLY,
 } from "../helpers/refusal-access.ts";
-import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
+import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
@@ -136,17 +122,6 @@ function object(value: unknown): Record<string, unknown> {
   return value;
 }
 
-function bindingSource(configuration: ConfigurationResponse["data"], key: string) {
-  const binding = configuration.secretBindings?.[key];
-  assert.ok(binding, `Expected Secret binding ${key}`);
-  return binding.source;
-}
-
-function secretSource(auth: AgentResponse["data"]["harnessAuth"]) {
-  assert.ok(auth && "source" in auth && auth.source.kind === "secret");
-  return auth.source;
-}
-
 function text(value: unknown): string {
   assert.ok(typeof value === "string");
   return value;
@@ -159,1101 +134,1273 @@ declare global {
   }
 }
 
-test("Agent credentials choose existing Secrets for harness authentication", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+test("Agent credentials replace a saved Credential Source and retain a known binding without discovery read", async (t) => {
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Harness Secret picker", { ready: true });
-  const originalSecret = await fixture.createSecret(
+  const namespace = await fixture.createNamespace("Harness Source picker", { ready: true });
+  const first = await fixture.createStaticSource(
     namespace.id,
-    "Original harness Secret",
-    "hidden-original-harness",
+    "Original model credential",
+    "synthetic-first",
   );
-  const replacementSecret = await fixture.createSecret(
+  const replacement = await fixture.createStaticSource(
     namespace.id,
-    "Replacement harness Secret",
-    "hidden-replacement-harness",
+    "Replacement model credential",
+    "synthetic-replacement",
   );
   const agent = await fixture.createAgent(
     namespace.id,
     "Harness Picker Agent",
-    nativeValues("harness-picker", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: originalSecret.ref }, executionMode: "dedicated" },
+    nativeValues("harness-picker"),
+    {
+      harnessAuth: { method: "credential_source", sourceId: first.id },
+      credentialSources: [{ sourceId: first.id }],
+      executionMode: "dedicated",
+    },
   );
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
-
-  await login(page, fixture, url);
-  await page.getByRole("heading", { name: "Harness Picker Agent" }).waitFor();
-  requests.length = 0;
-  await selectSecret(page, "API key Secret", replacementSecret);
-  await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-  const saveResponse = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save authentication source" }).click();
-  assert.equal((await saveResponse).status(), 200);
-  // The saved source re-renders the picker, which reloads the Secret list before naming it.
-  // The old, disabled picker already shows the staged Secret, so wait for the rebuilt form.
-  await page.waitForFunction(() => {
-    const method = globalThis.document.querySelector("#harness-auth-method");
-    return method instanceof HTMLSelectElement && method.disabled === false;
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption(replacement.id);
+  // The save checks the replacement Source itself, rather than treating its readable listing
+  // as permission to bind it. A refusal leaves the persisted Agent and staged choice intact.
+  const operateDenial = restrict(fixture.policy, "operate", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: replacement.id,
   });
-  await waitForInputValue(page.getByLabel("API key Secret"), secretOptionLabel(replacementSecret));
-
-  const current = wireBody(
-    fixture,
-    AgentResponse,
-    (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).body,
-  );
-  assert.deepEqual(current.data.harnessAuth, {
-    method: "api_key",
-    source: replacementSecret.ref,
+  const refused = responseTo(page, "PATCH", fixture.origin + path);
+  const save = page.getByRole("button", { name: "Save authentication source", exact: true });
+  await save.click();
+  assert.equal((await refused).status(), 403);
+  assert.deepEqual((await fixture.request("GET", path)).data.harnessAuth, {
+    method: "credential_source",
+    sourceId: first.id,
   });
-  assert.deepEqual(secretPostRequests(requests, namespace.id), []);
-
-  await page.getByLabel("Authentication source").selectOption("codex_pat");
-  const serviceAccountSecret = page.getByLabel("Service account token Secret");
+  assert.equal(await picker.inputValue(), replacement.id);
+  liftRestriction(fixture.policy, operateDenial);
+  const saved = responseTo(page, "PATCH", fixture.origin + path);
+  await save.click();
+  assert.equal((await saved).status(), 200);
+  const current = wireBody(fixture, AgentResponse, (await fixture.request("GET", path)).body).data;
+  assert.deepEqual(current.harnessAuth, { method: "credential_source", sourceId: replacement.id });
+  assert.deepEqual(current.credentialSources, [{ sourceId: replacement.id }]);
   assert.equal(
-    await serviceAccountSecret.evaluate((node) => {
-      if (!(node instanceof HTMLInputElement)) {
-        throw new Error("Expected an input");
-      }
-      return node.value;
-    }),
-    "",
-  );
-  await page.getByLabel("Authentication source").selectOption("api_key");
-  await waitForInputValue(page.getByLabel("API key Secret"), secretOptionLabel(replacementSecret));
-
-  await page.route(`**/namespaces/${namespace.id}/secrets`, async (route) => {
-    await route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
-  });
-  await page.reload();
-  // A refused Secret list names the Namespace read it checks, not a bare "Access denied".
-  const unavailableSecrets = page.getByText(
-    `Secrets unavailable. ${namespaceListDenied("Secrets")}`,
-    { exact: true },
-  );
-  await unavailableSecrets.waitFor();
-  assert.deepEqual(await statusTone(unavailableSecrets), {
-    className: "status",
-    tone: "danger",
-    role: "alert",
-  });
-  const unreadableSecret = page.getByLabel("API key Secret", { exact: true });
-  assert.equal(await unreadableSecret.inputValue(), "Bound Secret");
-  await unreadableSecret.click();
-  await page.getByRole("option", { name: "Bound Secret", exact: true }).waitFor();
-  // A Secret no list read shows gets no metadata link (finding D757).
-  assert.equal(
-    await page.getByRole("link", { name: /View harness authentication Secret metadata/ }).count(),
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     0,
   );
-});
 
-test("Agent credentials bind a Secret typed by its exact name without picking the suggestion", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Typed Secret name", { ready: true });
-  const originalSecret = await fixture.createSecret(namespace.id, "Original key", "hidden-a");
-  const typedSecret = await fixture.createSecret(namespace.id, "Typed key", "hidden-b");
-  const enteredSecret = await fixture.createSecret(namespace.id, "Entered key", "hidden-c");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Typed Secret Agent",
-    nativeValues("typed-secret", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: originalSecret.ref }, executionMode: "dedicated" },
-  );
-  const { page } = await newPage(t, fixture);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
-  await login(page, fixture, url);
-  await page.getByText("Choose an existing Secret or create a new one.").waitFor();
-  const picker = page.getByLabel("API key Secret", { exact: true });
-  const savedSource = async () =>
-    secretSource(
-      wireBody(
-        fixture,
-        AgentResponse,
-        (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).body,
-      ).data.harnessAuth,
-    );
-  // A successful save checks Secret access, then re-renders the tab. Until the new picker has
-  // loaded the Secrets again it can only restore "Bound Secret", so wait for that load.
-  const save = async () => {
-    const savedPicker = await picker.elementHandle();
-    const saved = page.waitForResponse(
-      (response) =>
-        response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-        response.request().method() === "PATCH",
-    );
-    await page.getByRole("button", { name: "Save authentication source" }).click();
-    assert.equal((await saved).status(), 200);
-    await page.waitForFunction((node) => !node.isConnected, savedPicker);
-    await page.getByText("Choose an existing Secret or create a new one.").waitFor();
-  };
-
-  // Clicking Save straight after typing the full name used to keep the old Secret silently.
-  await picker.fill(typedSecret.name);
-  await save();
-  assert.deepEqual(await savedSource(), typedSecret.ref);
-  assert.equal(await picker.inputValue(), typedSecret.name);
-
-  // Enter commits an exact name the same way, before any save.
-  await picker.fill(`  ${enteredSecret.name} `);
-  await picker.press("Enter");
-  await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-  assert.equal(await picker.inputValue(), enteredSecret.name);
-  await save();
-  assert.deepEqual(await savedSource(), enteredSecret.ref);
-
-  // A partial name is not a choice: leaving the field restores the bound Secret.
-  await picker.fill("Origin");
-  await picker.blur();
-  assert.equal(await picker.inputValue(), enteredSecret.name);
-});
-
-test("Agent credential Secret picker distinguishes action labels from Secret names", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Secret action names", { ready: true });
-  const original = await fixture.createSecret(namespace.id, "Hidden binding", "original-value");
-  const bound = await fixture.createSecret(namespace.id, "Bound Secret", "bound-value");
-  await fixture.createSecret(namespace.id, "No Secret bound", "none-value");
-  const create = await fixture.createSecret(namespace.id, "Create new Secret...", "create-value");
-  await fixture.createSecret(namespace.id, "Create new Secret... (action)", "action-value");
-  await fixture.createSecret(
-    namespace.id,
-    "Create new Secret... (action)  (action)",
-    "whitespace-value",
-  );
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Action Name Agent",
-    nativeValues("secret-action-names", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: original.ref }, executionMode: "dedicated" },
-  );
-  const { page } = await newPage(t, fixture);
-  await page.route(`**/namespaces/${namespace.id}/secrets`, async (route) => {
-    const response = await route.fetch();
-    const body = wireBody(fixture, SecretListResponse, await response.json());
-    body.data = body.data.filter((secret) => secret.id !== original.id);
-    await route.fulfill({ response, json: body });
+  // Source read controls discovery, while an admitted known ID with exact operate remains saveable.
+  const denial = restrict(fixture.policy, "read", "credential_source", {
+    namespaceId: namespace.id,
   });
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
-  await login(page, fixture, url);
-  await page.getByRole("heading", { name: "Action Name Agent" }).waitFor();
-  const apiKey = page.getByLabel("API key Secret", { exact: true });
-  await apiKey.click();
-  await page.getByRole("option", { name: "Bound Secret (current binding)", exact: true }).waitFor();
-  await page.getByRole("option", { name: "Bound Secret", exact: true }).click();
-  assert.equal(await apiKey.inputValue(), bound.name);
-  const saved = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save authentication source" }).click();
-  assert.equal((await saved).status(), 200);
-  const current = wireBody(
-    fixture,
-    AgentResponse,
-    (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).body,
-  );
-  assert.deepEqual(secretSource(current.data.harnessAuth), bound.ref);
-
-  await page.getByLabel("Authentication source").selectOption("codex_pat");
-  const token = page.getByLabel("Service account token Secret", { exact: true });
-  await token.click();
-  await page.getByRole("option", { name: "No Secret bound (no binding)", exact: true }).waitFor();
-  await page.getByRole("option", { name: "No Secret bound", exact: true }).waitFor();
-  await page
-    .getByRole("option", { name: "Create new Secret... (action) (action) (action)", exact: true })
-    .waitFor();
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  assert.equal(await token.inputValue(), create.name);
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  await token.press("ArrowDown");
-  await page
-    .getByRole("option", { name: "Create new Secret... (action) (action) (action)", exact: true })
-    .click();
-  await page.getByRole("dialog", { name: "Create harness authentication Secret" }).waitFor();
-});
-
-test("Tab leaves a scrolling Secret list for the next control, and the list keeps focus in the picker", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Scrolling Secret list", { ready: true });
-  const secrets = [];
-  // Nine readable Secrets overflow the open list, which then scrolls.
-  for (let index = 1; index <= 9; index += 1) {
-    secrets.push(
-      await fixture.createSecret(namespace.id, `Scrolling Secret ${index}`, `value-${index}`),
-    );
-  }
-  assert.ok(secrets[0]);
-  assert.ok(secrets[8]);
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Scrolling List Agent",
-    nativeValues("scrolling-secret-list", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: secrets[0].ref }, executionMode: "dedicated" },
-  );
-  const { page } = await newPage(t, fixture);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByText("Choose an existing Secret or create a new one.").waitFor();
-  const picker = page.getByLabel("API key Secret", { exact: true });
-  const listbox = page.getByRole("listbox", { name: "Available Secrets" });
-  await picker.focus();
-  await listbox.waitFor();
-  assert.ok(await listbox.evaluate((node) => node.scrollHeight > node.clientHeight));
-
-  // The list is not a Tab stop: focus used to enter it, the list hid, and focus fell to the
-  // page (finding 1919).
-  await picker.fill("Scrolling");
-  await page.keyboard.press("Tab");
+  await page.reload();
+  await waitForInputValue(picker, replacement.id);
   assert.equal(
-    await hasFocus(page.getByRole("link", { name: /View harness authentication Secret metadata/ })),
-    true,
+    await picker.locator(`option[value="${replacement.id}"]`).textContent(),
+    `Current Credential Source · ${replacement.id}`,
   );
-  await listbox.waitFor({ state: "hidden" });
-  assert.equal(await picker.inputValue(), secrets[0].name);
+  assert.equal(await picker.locator(`option[value="${first.id}"]`).count(), 0);
+  const knownSave = responseTo(page, "PATCH", fixture.origin + path);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await knownSave).status(), 200);
+  liftRestriction(fixture.policy, denial);
+});
 
-  // Focus that still reaches the list, as a press on its scrollbar can, returns to the input
-  // with the list and the search kept.
-  await page.keyboard.press("Shift+Tab");
-  await picker.fill("Secret 9");
-  await listbox.focus();
-  assert.equal(await hasFocus(picker), true);
-  assert.equal(await picker.inputValue(), "Secret 9");
-  assert.deepEqual(await listbox.getByRole("option").allTextContents(), [
-    secrets[8].name,
-    "Create new Secret...",
-    "Refresh Secret list",
+test("an update-only Agent editor replaces a direct model Source without Create or Installation APIs", async (t) => {
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Update-only model editor", { ready: true });
+  const current = await fixture.createStaticSource(
+    namespace.id,
+    "Current model key",
+    "synthetic-current",
+  );
+  const replacement = await fixture.createStaticSource(
+    namespace.id,
+    "Replacement model key",
+    "synthetic-replacement",
+  );
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Update-only Agent",
+    nativeValues("update-only", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: current.id },
+      credentialSources: [{ sourceId: current.id }],
+    },
+  );
+  const editor = await fixture.createNamespaceMember("update-only-model-editor", namespace.id, [
+    ...AGENT_READ,
+    ["create", "credential_source"],
+    ["read", "credential_source"],
   ]);
-  await page.keyboard.press("Escape");
-  await listbox.waitFor({ state: "hidden" });
-});
-
-// A failed list read must not replace the staged hint with an error either (finding 1748).
-for (const listOutcome of ["arrives", "fails"]) {
-  test(`a Secret created before the picker's Secret list ${listOutcome} stays staged and listed`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("Slow Secret list", { ready: true });
-    const original = await fixture.createSecret(namespace.id, "Original binding", "original-value");
-    const agent = await fixture.createAgent(
-      namespace.id,
-      "Slow List Agent",
-      nativeValues("slow-secret-list", { harnessId: "codex" }),
-      { harnessAuth: { method: "api_key", source: original.ref }, executionMode: "dedicated" },
-    );
-    const { page } = await newPage(t, fixture);
-    await trackSettledFetches(page);
-    const secretsPath = `/namespaces/${namespace.id}/secrets`;
-    // The API answers the list read; the page sees that answer only after the create.
-    const { promise: listGate, resolve: releaseList } = Promise.withResolvers<void>();
-    t.after(() => releaseList());
-    let listReads = 0;
-    await page.route(`${fixture.origin}${secretsPath}`, async (route) => {
-      if (route.request().method() !== "GET") {
-        await route.continue();
-        return;
-      }
-      listReads += 1;
-      const response = await route.fetch();
-      await listGate;
-      await route.fulfill(
-        listOutcome === "arrives"
-          ? { response }
-          : { status: 500, contentType: "application/json", body: "{}" },
-      );
+  grantRole(fixture.policy, editor.principal.id, {
+    id: `agent-update-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { agent: ["update"] },
+    resource: { kind: "agent", id: agent.id },
+  });
+  for (const source of [current, replacement]) {
+    grantRole(fixture.policy, editor.principal.id, {
+      id: `source-operate-${randomUUID()}`,
+      namespaceId: namespace.id,
+      permissions: { credential_source: ["operate"] },
+      resource: { kind: "credential_source", id: source.id },
     });
-    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-    const apiKeySecret = page.getByLabel("API key Secret", { exact: true });
-    await apiKeySecret.fill("no matching create target");
-    const create = page.getByRole("option", { name: "Create new Secret...", exact: true });
-    await apiKeySecret.press("ArrowDown");
-    assert.equal(
-      await apiKeySecret.getAttribute("aria-activedescendant"),
-      await create.getAttribute("id"),
-    );
-    assert.equal(await hasFocus(apiKeySecret), true);
-    await apiKeySecret.press("Enter");
-    const dialog = page.getByRole("dialog", { name: "Create harness authentication Secret" });
-    await dialog.getByLabel("Name", { exact: true }).fill("Created while loading");
-    await dialog.getByLabel("Value", { exact: true }).fill("created-while-loading");
-    await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-    await dialog.waitFor({ state: "detached" });
-    const staged = page.getByText("Secret binding staged. Save changes to apply it.");
-    await staged.waitFor();
-    assert.equal(await hasFocus(apiKeySecret), true);
-    assert.equal(await apiKeySecret.getAttribute("aria-expanded"), "false");
-    assert.ok(listReads > 0);
-    releaseList();
-    // Every held list read and the create have now reached the page's own code.
-    await waitForSettledFetches(page, secretsPath, listReads + 1);
-    assert.equal(await staged.count(), 1);
-    assert.equal(await hasFocus(apiKeySecret), true);
-    assert.equal(await apiKeySecret.getAttribute("aria-expanded"), "false");
-    assert.deepEqual(await statusTone(staged), { className: "hint", tone: null, role: "status" });
-    const created = wireBody(
-      fixture,
-      SecretListResponse,
-      (await fixture.request("GET", secretsPath)).body,
-    ).data.find((secret) => secret.name === "Created while loading");
-    assert.ok(created);
-    assert.equal(await apiKeySecret.inputValue(), secretOptionLabel(created));
-    await apiKeySecret.fill("Created while");
-    await page
-      .getByRole("option", { name: text(secretOptionLabel(created)), exact: true })
-      .waitFor();
-  });
-}
+  }
+  const session = await fixture.signIn(editor.credentials);
+  const capabilityPath = `/namespaces/${namespace.id}/agent-capabilities`;
+  assert.equal((await fixture.request("GET", capabilityPath, { session })).status, 403);
 
-test("a different Secret in a create response cannot stage a binding or repeat the write", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Unconfirmed Secret", { ready: true });
-  const original = await fixture.createSecret(namespace.id, "Original picker Secret", "synthetic");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Unconfirmed picker Agent",
-    nativeValues("unconfirmed-picker", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: original.ref }, executionMode: "dedicated" },
-  );
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  const picker = page.getByLabel("API key Secret", { exact: true });
-  await waitForInputValue(picker, original.name);
-  const path = `/namespaces/${namespace.id}/secrets`;
-  const name = "New picker Secret";
-  await page.route(`**${path}`, async (route, request) => {
-    if (request.method() !== "POST") {
-      return route.continue();
-    }
-    const response = await route.fetch();
-    assert.equal(response.status(), 201);
-    const body = wireBody(fixture, SecretResponse, await response.json());
-    assert.equal(body.data.name, name);
-    // The create succeeded. Substitute valid metadata for a different Secret in its reply.
-    await route.fulfill({ response, json: { ...body, data: original } });
-  });
-  await picker.fill("no matching Secret");
-  const create = page.getByRole("option", { name: "Create new Secret...", exact: true });
-  await create.click();
-  const dialog = page.getByRole("dialog", { name: "Create harness authentication Secret" });
-  await dialog.getByLabel("Name", { exact: true }).fill(name);
-  const value = dialog.getByLabel("Value", { exact: true });
-  await value.fill("synthetic-new-value");
-  const submit = dialog.getByRole("button", { name: "Create Secret", exact: true });
-  await submit.click();
-  await dialog
-    .getByText("Secret creation outcome could not be confirmed.", { exact: false })
-    .waitFor({ timeout: 5_000 });
-  assert.equal(await value.inputValue(), "");
-  assert.equal(await submit.isDisabled(), true);
-  await submit.evaluate((button) => {
-    if (!(button instanceof HTMLButtonElement) || !button.form) {
-      throw new Error("Expected a form button");
-    }
-    button.form.requestSubmit();
-  });
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await waitForInputValue(picker, original.name);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 1);
-});
-
-// The Secrets page disables Create Secret when the Namespace's permission answer denies Secret
-// create; the inline Create Secret action in the Credentials tab offered the same refused write
-// (finding 2442). It stays listed, disabled with the reason, until a grant.
-test("the Credentials tab's inline Create Secret follows the Secret create answer", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Inline create answer", { ready: true });
-  const bound = await fixture.createSecret(namespace.id, "Bound harness Secret", "synthetic");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Inline create Agent",
-    nativeValues("inline-create", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: bound.ref }, executionMode: "dedicated" },
-  );
-  const member = await fixture.createNamespaceMember(
-    "inline-create-member",
-    namespace.id,
-    MEMBER_WRITE.filter(([action, kind]) => !(action === "create" && kind === "secret")),
-  );
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const permissions = responseTo(page, "GET", fixture.origin + path + "/permissions");
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
+    editor.credentials,
   );
-  const picker = page.getByLabel("API key Secret", { exact: true });
-  await waitForInputValue(picker, bound.name);
-  await waitForEnabled(picker);
-  await picker.fill("no matching Secret");
-  const denied = page.getByRole("option", {
-    name: `Create new Secret... ${SECRET_CREATE_DENIED}`,
-    exact: true,
-  });
-  await denied.waitFor();
-  assert.equal(await denied.getAttribute("aria-disabled"), "true");
-  // A forced click skips the disabled check: choosing the action still opens nothing.
-  await denied.click({ force: true });
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  await picker.press("Escape");
-  await page.getByText(`Choose an existing Secret. ${SECRET_CREATE_DENIED}`).waitFor();
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  const advice = object(object(await (await permissions).json()).data);
+  assert.equal(advice.update, true);
+  assert.equal(object(advice.modelDelivery).dedicatedModelDelivery, "direct");
+  const picker = page.getByLabel("Model credential", { exact: true });
+  // Permissions can arrive before the editor mounts. Refocus needs a visible view to hold.
+  await waitForShownInputValue(picker, current.id);
+  // Returning to the tab revalidates the permission summary, including the placement hint.
+  const reread = responseTo(page, "GET", fixture.origin + path + "/permissions");
+  await refocusHeld(t, page);
+  const refreshed = object(object(await (await reread).json()).data);
+  assert.equal(object(refreshed.modelDelivery).dedicatedModelDelivery, "direct");
+  assert.equal(await picker.isEnabled(), true);
+  await picker.selectOption(replacement.id);
+  const save = responseTo(page, "PATCH", fixture.origin + path);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await save).status(), 200);
+  const saved = (await fixture.request("GET", path)).data;
+  assert.deepEqual(saved.harnessAuth, { method: "credential_source", sourceId: replacement.id });
+  assert.deepEqual(saved.credentialSources, [{ sourceId: replacement.id }]);
 
-  // A Secret create grant restores the action on the next page load.
-  grantMember(fixture, "inline-create-member", [["create", "secret"]]);
-  await page.reload();
-  await waitForInputValue(picker, bound.name);
-  await waitForEnabled(picker);
-  await picker.fill("no matching Secret");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  await page.getByRole("dialog", { name: "Create harness authentication Secret" }).waitFor();
+  // A real later revocation must close credential custody as well as the Agent PATCH path.
+  await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
+  await picker.selectOption("new");
+  await page.getByLabel("Source name", { exact: true }).fill("Not admitted");
+  await page.getByLabel("Credential value", { exact: true }).fill("synthetic-unsent-value");
+  const create = page.getByRole("button", { name: "Create Source", exact: true });
+  assert.equal(await create.isEnabled(), true);
+  const denial = restrict(fixture.policy, "update", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
+  const revoked = responseTo(page, "GET", fixture.origin + path + "/permissions");
+  await refocusHeld(t, page);
+  assert.equal(object(object(await (await revoked).json()).data).update, false);
+  assert.equal(await picker.isDisabled(), true);
+  await create.waitFor({ state: "hidden" });
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
+  liftRestriction(fixture.policy, denial);
+  assert.equal(pathRequests(requests, "GET", capabilityPath).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/validate`).length,
+    0,
+  );
+  assert.equal(
+    requests.filter(({ path }) => path === "/installation" || path.startsWith("/installation/"))
+      .length,
+    0,
+  );
 });
 
-test("session expiry clears the unsent value in the Secret picker dialog", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+test("canceling model credential creation clears the key before switching to a PAT", async (t) => {
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Secret picker session expiry", { ready: true });
+  const namespace = await fixture.createNamespace("Authentication method switch", { ready: true });
+  const first = await fixture.createStaticSource(
+    namespace.id,
+    "Original model credential",
+    "synthetic-first",
+  );
+  const enrolled = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Saved Codex PAT",
+      type: "static",
+      secret: "synthetic-pat",
+      config: { provider_preset: "codex-pat" },
+    },
+  });
+  assert.equal(enrolled.status, 201);
+  const pat = wireBody(fixture, CredentialSourceResponse, enrolled.body).data;
   const agent = await fixture.createAgent(
     namespace.id,
-    "Expiring picker Agent",
-    nativeValues("expiring-picker", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    "Method switch Agent",
+    nativeValues("switch", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: first.id },
+      credentialSources: [{ sourceId: first.id }],
+    },
+  );
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  const method = page.getByLabel("Authentication source", { exact: true });
+  await method.selectOption("api_key");
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  const value = page.getByLabel("Credential value", { exact: true });
+  await value.fill("synthetic-api-key-that-must-not-be-reused");
+  const oldInput = await value.evaluateHandle((node) => node as HTMLInputElement);
+
+  const modal = page.getByRole("dialog", { name: "Create Credential Source" });
+  assert.equal(await modal.getByLabel("Preset or Connection Template").inputValue(), "plain");
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "detached" });
+  // The pending key cannot carry over, and the saved PAT must still be selectable.
+  await method.selectOption("codex_pat");
+  assert.equal(await oldInput.evaluate((node) => node.value), "");
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption("new");
+  assert.equal(
+    await modal.getByLabel("Preset or Connection Template").inputValue(),
+    "model:codex-pat",
+  );
+  assert.equal(await value.inputValue(), "");
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
+
+  // A create receipt can arrive before this Source is listed. It only applies to its own method.
+  await method.selectOption("api_key");
+  await picker.selectOption("new");
+  // Reopen before the browser delivers the previous dialog's queued close event.
+  // The submit button must target the visible form even in that same turn.
+  const submitsToOpenDialog = await picker.evaluate((select: HTMLSelectElement) => {
+    document.querySelector<HTMLDialogElement>("dialog[open]")!.requestClose();
+    select.value = "new";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const submit = document.querySelector<HTMLButtonElement>("dialog[open] button[type=submit]");
+    return submit?.form?.closest("dialog")?.open;
+  });
+  assert.equal(submitsToOpenDialog, true);
+  await modal.getByLabel("Source name").fill("New API key");
+  await value.fill("synthetic-new-api-key");
+  await modal.getByRole("button", { name: "Create Source", exact: true }).click();
+  await modal.waitFor({ state: "detached" });
+  assert.match(await picker.inputValue(), /^cs_/);
+  await method.selectOption("codex_pat");
+  assert.equal(await picker.locator("option:checked").getAttribute("value"), "");
+  await picker.selectOption(pat.id);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const saving = responseTo(page, "PATCH", fixture.origin + path);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await saving).status(), 200);
+  assert.deepEqual((await fixture.request("GET", path)).data.harnessAuth, {
+    method: "credential_source",
+    sourceId: pat.id,
+  });
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    1,
+  );
+});
+
+test("Automation deep link survives sign-in and session expiry", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation sign-in return", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const destination = detailUrl(fixture, namespace.id, agent.id, revision.id, "automations");
+  const { page } = await newPage(t, fixture);
+  const tab = page.getByRole("tab", { name: "Automations", selected: true, exact: true });
+  await trackSettledFetches(page);
+
+  await loginThroughForm(page, fixture, destination);
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+
+  // Expire the actual Console session. The next job-list read must prompt sign-in again.
+  await expireSessionsWhenSettled(page, fixture);
+  await page.getByRole("button", { name: "Refresh automations", exact: true }).click();
+  await page.getByText("Your session has expired").waitFor();
+  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
+  await page.getByLabel("Password", { exact: true }).fill(fixture.credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+});
+
+test("Automation schedule switch ignores inactive fields", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation schedule change", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/automations`;
+  const endpoint = fixture.origin + path;
+  // Supply the empty Gateway-backed list so the editor opens. The save still goes to OCC.
+  await page.route(
+    (url) => url.pathname === path && url.searchParams.has("offset"),
+    (route) => route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, revision.id, "automations"),
+  );
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New automation", exact: true });
+  await dialog.getByLabel("Name", { exact: true }).fill("Shift handoff");
+  await dialog.getByLabel("Prompt", { exact: true }).fill("Summarize the shift notes.");
+  const interval = dialog.getByLabel("Repeat every", { exact: true });
+  await interval.fill("-1");
+  const schedule = dialog.getByLabel("Schedule", { exact: true });
+  await schedule.selectOption("cron");
+  await dialog.getByLabel("Cron expression", { exact: true }).fill("0 9 * * 1-5");
+  await dialog.getByLabel("Time zone (optional)", { exact: true }).fill("America/New_York");
+  await schedule.selectOption("every");
+  assert.equal(await interval.inputValue(), "-1", "switching kinds keeps the entered interval");
+  const create = dialog.getByRole("button", { name: "Create automation", exact: true });
+  await create.click();
+  assert.equal(await interval.evaluate((input) => input.matches(":invalid:focus")), true);
+  await schedule.selectOption("cron");
+  const [request] = await Promise.all([
+    page.waitForRequest((request) => request.url() === endpoint && request.method() === "POST", {
+      timeout: 5_000,
+    }),
+    create.click(),
+  ]);
+  assert.deepEqual(request.postDataJSON(), {
+    name: "Shift handoff",
+    prompt: "Summarize the shift notes.",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" },
+  });
+  assert.equal((await request.response())?.status(), 503, "no native Gateway is configured here");
+});
+
+async function automationBrowser(t: TestContext, timezoneId?: string) {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation browser", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(
+    t,
+    fixture,
+    timezoneId === undefined ? {} : { context: { timezoneId } },
+  );
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const endpoint = fixture.origin + path + "/automations";
+  const listUrl = endpoint + "?offset=0&limit=20";
+  async function open() {
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, revision.id, "automations"),
+    );
+  }
+  async function editor() {
+    await page.getByRole("button", { name: "New automation", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New automation", exact: true });
+    await dialog.getByLabel("Name", { exact: true }).fill("Shift handoff");
+    await dialog.getByLabel("Prompt", { exact: true }).fill("Summarize the shift notes.");
+    return {
+      dialog,
+      create: dialog.getByRole("button", { name: "Create automation", exact: true }),
+    };
+  }
+  return { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor };
+}
+
+test("Automation editor rejects a local daylight-saving gap without shifting the time", async (t) => {
+  const { page, listUrl, endpoint, open, editor } = await automationBrowser(t, "America/New_York");
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await open();
+  const { dialog, create } = await editor();
+  await dialog.getByLabel("Schedule", { exact: true }).selectOption("at");
+  const date = dialog.getByLabel("Date and time", { exact: true });
+  await date.fill("2027-03-14T02:30");
+  await create.click();
+  await dialog
+    .getByText("That date and time does not exist in your time zone. Choose another time.")
+    .waitFor({ timeout: 5_000 });
+  assert.equal(await date.inputValue(), "2027-03-14T02:30");
+
+  await date.fill("2027-03-14T03:30:15.125");
+  const [saved] = await Promise.all([responseTo(page, "POST", endpoint), create.click()]);
+  assert.deepEqual(saved.request().postDataJSON().schedule, {
+    kind: "at",
+    at: "2027-03-14T07:30:15.125Z",
+  });
+  assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
+});
+
+test("Automation editor converts decimal intervals to exact safe whole milliseconds", async (t) => {
+  const { page, listUrl, endpoint, open, editor } = await automationBrowser(t);
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await open();
+  const { dialog, create } = await editor();
+  const interval = dialog.getByLabel("Repeat every", { exact: true });
+  const unit = dialog.getByLabel("Interval unit", { exact: true });
+  const error = dialog.getByText("Enter a positive interval in whole milliseconds.", {
+    exact: true,
+  });
+  for (const [value, label] of [
+    ["1.0001", "Seconds"],
+    ["9007199254740992", "Milliseconds"],
+  ] as const) {
+    await unit.selectOption({ label });
+    await interval.fill(value);
+    await create.click();
+    await error.waitFor({ timeout: 5_000 });
+  }
+
+  await unit.selectOption({ label: "Seconds" });
+  await interval.fill("1.001");
+  const [saved] = await Promise.all([responseTo(page, "POST", endpoint), create.click()]);
+  assert.deepEqual(saved.request().postDataJSON().schedule, { kind: "every", everyMs: 1001 });
+  assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
+});
+
+test("Automation edit preserves an unchanged name and releases navigation before the list refresh", async (t) => {
+  const { page, listUrl, endpoint, open } = await automationBrowser(t);
+  const job = {
+    id: "handoff-job",
+    name: "  Shift handoff  ",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+    payload: { kind: "agentTurn", message: "Summarize the shift notes." },
+    configRevision: "before-edit",
+  };
+  const nativeJob = {
+    ...job,
+    id: "native-job",
+    name: "Native reminder",
+    payload: { kind: "systemEvent", text: "Check the shift notes." },
+  };
+  const edited = {
+    ...job,
+    payload: { kind: "agentTurn", message: "Summarize notes and list open follow-ups." },
+    configRevision: "after-edit",
+  };
+  const jobUrl = endpoint + "/" + job.id;
+  // The browser executes the actual Console and its edit flow. These replies stand in for the
+  // Gateway’s records; the assertions below check what the editor sends and when it lets us leave.
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [job, nativeJob], nextOffset: null } } }),
+  );
+  await page.route(jobUrl, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { data: job } }) : route.fallback(),
+  );
+  await open();
+  const nativeRow = page.locator(".automation-row").filter({ hasText: "Native reminder" });
+  await nativeRow.getByText("The Console can only edit jobs that run a prompt.").waitFor();
+  assert.equal(await nativeRow.getByRole("button", { name: /^Edit/ }).count(), 0);
+  await nativeRow.getByRole("button", { name: "Pause Native reminder", exact: true }).waitFor();
+  await nativeRow.getByText("0 9 * * 1-5 (Gateway time zone)", { exact: false }).waitFor();
+
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New automation", exact: true });
+  await create.getByText(/does not send a run notification/).waitFor();
+  const unit = create.getByLabel("Interval unit", { exact: true });
+  assert.equal(await unit.inputValue(), "60000");
+  assert.deepEqual(await unit.getByRole("option").allTextContents(), [
+    "Hours",
+    "Minutes",
+    "Seconds",
+    "Milliseconds",
+  ]);
+  await create.getByLabel("Schedule", { exact: true }).selectOption("at");
+  await create.getByText("Choose a future date and time in your browser’s time zone.").waitFor();
+  await create.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await page.getByRole("button", { name: "Edit Shift handoff", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit automation", exact: true });
+  await edit.getByText("Leave blank to use the Gateway’s time zone.").waitFor();
+  assert.equal(await edit.getByLabel("Name", { exact: true }).inputValue(), job.name);
+  await edit.getByLabel("Prompt", { exact: true }).fill(edited.payload.message);
+  const saving = await holdRequests(t, page, jobUrl, {
+    method: "PATCH",
+    once: true,
+    fulfill: { json: { data: edited } },
+  });
+  const reloading = await holdRequests(t, page, listUrl, {
+    once: true,
+    fulfill: { json: { data: { jobs: [edited, nativeJob], nextOffset: null } } },
+  });
+  const patch = page.waitForRequest(
+    (request) => request.method() === "PATCH" && request.url() === jobUrl,
+  );
+  await edit.getByRole("button", { name: "Save changes", exact: true }).click();
+  await saving.requested;
+  await edit.getByText("Saving…", { exact: true }).waitFor();
+  assert.deepEqual((await patch).postDataJSON(), {
+    prompt: edited.payload.message,
+    expectedConfigRevision: job.configRevision,
+  });
+  saving.release();
+  await reloading.requested;
+  await page.getByText("Automation updated.", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click({ timeout: 5_000 });
+  await page.waitForURL((url) => url.searchParams.get("tab") === "deployment");
+  const refreshed = responseTo(page, "GET", listUrl);
+  reloading.release();
+  assert.equal((await refreshed).status(), 200);
+  await page.getByRole("tab", { name: "Deployment", selected: true, exact: true }).waitFor();
+});
+
+test("Mounted Automations retires stale reads and preserves a pending save across runtime changes", async (t) => {
+  const { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor } =
+    await automationBrowser(t);
+  const requests = apiRequests(page, fixture.origin);
+  await trackSettledFetches(page);
+  const jobs = (name: string) => ({
+    json: { data: { jobs: [{ id: "job-1", name, enabled: true }], nextOffset: null } },
+  });
+  let list = jobs("Old shift job");
+  await page.route(listUrl, (route) => route.fulfill(list));
+  await open();
+  const panel = page.getByRole("region", { name: "Agent automations", exact: true });
+  const original = await panel.elementHandle();
+  assert.ok(original);
+  const refresh = panel.getByRole("button", { name: "Refresh automations", exact: true });
+  const newJob = panel.getByRole("button", { name: "New automation", exact: true });
+  const stopped = panel.getByText("Start the Agent to manage its automations.", { exact: true });
+  await panel.getByText("Old shift job", { exact: true }).waitFor();
+
+  // Hold an answer from the old runtime across another actor's stop request.
+  const late = await holdRequests(t, page, listUrl, { once: true, fulfill: list });
+  await refresh.click();
+  await late.requested;
+  assert.equal((await fixture.request("POST", path + "/stop")).status, 202);
+  await refocusHeld(t, page);
+  await stopped.waitFor({ timeout: 5_000 });
+  for (const button of [newJob, refresh]) {
+    assert.equal(await button.getAttribute("aria-disabled"), "true");
+  }
+  late.release();
+  await waitForIdleFetches(page);
+  assert.equal(await panel.getByText("Old shift job", { exact: true }).count(), 0);
+
+  list = jobs("Current shift job");
+  const controller: unknown = fixture.controller;
+  assert.ok(controller instanceof OpenClawController);
+  assert.ok(
+    await controller.transact((unit) =>
+      unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, revision.id),
+    ),
+  );
+  const restarted = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await refocusHeld(t, page);
+  await panel.getByText("Current shift job", { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await original.evaluate((element) => element.isConnected), true);
+  await waitForEnabled(newJob);
+
+  // Refocus starts a revision-list read for an unknown serving version. Open the editor from
+  // the still-mounted list, then let the runtime update settle before the write response.
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id, restarted.revision.id);
+  let admissionRead = true;
+  const newer = await holdRequests(
+    t,
+    page,
+    (url) => {
+      if (url.pathname !== path + "/revisions") {
+        return false;
+      }
+      if (admissionRead) {
+        admissionRead = false;
+        return false;
+      }
+      return true;
+    },
+    { once: true },
+  );
+  await refocusHeld(t, page);
+  await newer.requested;
+  const { dialog, create } = await editor();
+  const saving = await holdRequests(t, page, endpoint, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await create.click();
+  assert.equal((await saving.requested)?.status(), 503);
+  list = jobs("Replacement shift job");
+  newer.release();
+  await panel.getByText("Replacement shift job", { exact: true }).waitFor({ timeout: 5_000 });
+  await dialog.getByText("Saving…", { exact: true }).waitFor();
+  saving.release();
+  await dialog.getByText("Could not save automation", { exact: true }).waitFor();
+  assert.equal(await create.isDisabled(), true);
+  assert.equal(pathRequests(requests, "POST", path + "/automations").length, 1);
+});
+
+test("session expiry clears an unsent model credential value without creating a Source", async (t) => {
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Source session expiry", { ready: true });
+  const first = await fixture.createStaticSource(
+    namespace.id,
+    "Saved credential",
+    "synthetic-saved",
+  );
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Expiring Source Agent",
+    nativeValues("expiry", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: first.id },
+      credentialSources: [{ sourceId: first.id }],
+    },
   );
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
-  // Let the picker open before its list read discovers the session has expired.
-  const path = `/namespaces/${namespace.id}/secrets`;
-  const list = await holdRequests(t, page, `**${path}`);
+  const path = `/namespaces/${namespace.id}/credential-sources`;
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByLabel("API key Secret", { exact: true }).fill("no matching Secret");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create harness authentication Secret" });
-  const field = dialog.getByLabel("Value", { exact: true });
+  await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  const field = page.getByLabel("Credential value", { exact: true });
   await field.fill("synthetic-unsent-value");
-  const input = await field.evaluateHandle((node) => node);
-  // Only the held list read may find the expiry: another read that found it first would sign
-  // the page out and abort the held read, which then never answers.
-  await expireSessionsWhenSettled(page, fixture, { except: path });
-  const refused = page.waitForResponse((response) => new URL(response.url()).pathname === path);
-  list.release();
-  assert.equal((await refused).status(), 401);
+  const input = await field.evaluateHandle((node) => node as HTMLInputElement);
+  await expireSessionsWhenSettled(page, fixture);
+  await refocus(page);
   await page.getByText("Your session has expired").waitFor();
-  await dialog.waitFor({ state: "detached" });
-  assert.equal(
-    await input.evaluate((node) => {
-      if (!(node instanceof HTMLInputElement) && !(node instanceof HTMLTextAreaElement)) {
-        throw new Error("Expected a Secret value field");
-      }
-      return node.value === "";
-    }),
-    true,
-  );
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(await input.evaluate((node) => node.value), "");
+  assert.equal(pathRequests(requests, "POST", path).length, 0);
 });
 
-test("Agent credential Secret picker searches, validates, and preserves duplicate create input", async (t) => {
-  const secretDriver = createTestSecretDriver();
-  const fixture = await createConsoleAppFixture(t, { secretDriver });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Credential Secret picker UX", { ready: true });
-  const originalSecret = await fixture.createSecret(
-    namespace.id,
-    "Original picker Secret",
-    "hidden-original-picker",
-  );
-  const keyboardSecret = await fixture.createSecret(
-    namespace.id,
-    "Keyboard replacement Secret",
-    "hidden-keyboard-picker",
-  );
-  const duplicateNameSecret = await fixture.createSecret(
-    namespace.id,
-    "Duplicate picker Secret",
-    "hidden-duplicate-picker",
-  );
+test("the Agent Network proxy editor sends a Source reference and refuses URL credentials", async (t) => {
+  const { fixture, namespace } = await createSlackSourceConsoleFixture(t, "Network proxy editor");
   const agent = await fixture.createAgent(
     namespace.id,
-    "Combobox Agent",
-    nativeValues("credential-picker-ux", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: originalSecret.ref }, executionMode: "dedicated" },
+    "Proxy editor Agent",
+    nativeValues("proxy-editor"),
   );
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+  const input = page.getByLabel("Network proxy URL");
+  await input.waitFor();
+  const help = await accessibleDescription(input);
+  assert.ok(help.includes("Gateway channel traffic"));
 
-  await login(page, fixture, url);
-  await page.getByRole("heading", { name: "Combobox Agent" }).waitFor();
-  const apiKeySecret = page.getByLabel("API key Secret", { exact: true });
-  await apiKeySecret.fill(keyboardSecret.id);
-  await page.getByRole("option", { name: keyboardSecret.name, exact: true }).waitFor();
-  await apiKeySecret.fill("keyboard");
-  const keyboardOption = page.getByRole("option", {
-    name: text(secretOptionLabel(keyboardSecret)),
-    exact: true,
-  });
-  await apiKeySecret.press("ArrowDown");
-  assert.equal(await keyboardOption.getAttribute("aria-selected"), "false");
-  assert.equal(
-    await keyboardOption.evaluate((node) => node.classList.contains("secret-typeahead-active")),
-    true,
-  );
-  assert.equal(
-    await apiKeySecret.getAttribute("aria-activedescendant"),
-    await keyboardOption.getAttribute("id"),
-  );
-  await apiKeySecret.press("Enter");
-  await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-  assert.equal(await apiKeySecret.inputValue(), secretOptionLabel(keyboardSecret));
-  await apiKeySecret.fill("");
-  assert.equal(await keyboardOption.getAttribute("aria-selected"), "true");
-  await apiKeySecret.press("ArrowDown");
-  assert.equal(await keyboardOption.getAttribute("aria-selected"), "true");
-  assert.equal(await page.getByRole("listbox").getByRole("option", { selected: true }).count(), 1);
-  await apiKeySecret.fill("does-not-exist");
-  await page.getByText("No matching Secrets.", { exact: true }).waitFor();
-  await apiKeySecret.press("Escape");
-  assert.equal(await apiKeySecret.inputValue(), secretOptionLabel(keyboardSecret));
-
-  await page.getByLabel("Authentication source").selectOption("codex_pat");
-  const serviceAccountSecret = page.getByLabel("Service account token Secret", { exact: true });
-  await page.getByRole("button", { name: "Save authentication source" }).click();
-  assert.equal(
-    await serviceAccountSecret.evaluate((input) => {
-      if (!(input instanceof HTMLInputElement)) {
-        throw new Error("Expected an input");
-      }
-      return input.validity.customError;
-    }),
-    true,
-  );
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-
-  await serviceAccountSecret.fill("no matching create target");
-  await page.getByText("No matching Secrets.", { exact: true }).waitFor();
-  await serviceAccountSecret.press("ArrowDown");
-  await serviceAccountSecret.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Create harness authentication Secret" });
-  await dialog.waitFor();
-  assert.equal(
-    await dialog.getByLabel("Name", { exact: true }).inputValue(),
-    "Combobox Agent harness authentication",
-  );
-  assert.equal(await isMaskedSecretValue(dialog.getByLabel("Value", { exact: true })), true);
-  await dialog.getByLabel("Name", { exact: true }).fill(duplicateNameSecret.name);
-  await dialog.getByLabel("Value", { exact: true }).fill("synthetic-duplicate-value");
-  const duplicate = page.waitForResponse(
-    (response) =>
-      response.url() === `${fixture.origin}/namespaces/${namespace.id}/secrets` &&
-      response.request().method() === "POST",
-  );
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  assert.equal((await duplicate).status(), 409);
-  // The API's own sentence for a taken name (finding 2538).
-  await dialog.getByRole("alert").filter({ hasText: SECRET_NAME_CONFLICT }).waitFor();
-  assert.equal(
-    await dialog.getByLabel("Name", { exact: true }).inputValue(),
-    duplicateNameSecret.name,
-  );
-  assert.equal(
-    await dialog.getByLabel("Value", { exact: true }).inputValue(),
-    "synthetic-duplicate-value",
-  );
-  assert.equal(secretDriver.valueFor(duplicateNameSecret), "hidden-duplicate-picker");
-
-  // Simulate documented controller conflict responses; duplicate rejection above uses the real route.
-  let createStatus = 409;
-  let conflictCode = "NAMESPACE_NOT_READY";
-  const failSecretCreate = (route: Route, request: Request) => {
-    if (request.method() !== "POST") {
-      return route.fallback();
-    }
-    return route.fulfill({
-      status: createStatus,
-      contentType: "application/json",
-      body: JSON.stringify({
-        // The API's own messages: a taken name is the generic conflict, so the dialog guesses.
-        error: {
-          code: conflictCode,
-          message: conflictCode === "NAMESPACE_NOT_READY" ? NAMESPACE_NOT_READY : RESOURCE_CONFLICT,
-        },
-        meta: { requestId: "req_00000000-0000-4000-8000-000000000409" },
-      }),
+  // A narrow window and enlarged text must leave the full format example readable.
+  const viewport = page.viewportSize();
+  assert.ok(viewport);
+  await page.setViewportSize({ width: 360, height: 844 });
+  const example = await page
+    .getByText(/^For Basic authentication, select a Credential Source/)
+    .evaluate((hint) => {
+      const fontSize = hint.style.fontSize;
+      hint.style.fontSize = "24px";
+      const selection = hint.ownerDocument.getSelection();
+      selection?.selectAllChildren(hint);
+      const root = hint.ownerDocument.documentElement;
+      const result = {
+        selected: selection?.toString(),
+        hintWidth: hint.clientWidth,
+        textWidth: hint.scrollWidth,
+        pageWidth: root.scrollWidth,
+        viewportWidth: root.clientWidth,
+      };
+      selection?.removeAllRanges();
+      hint.style.fontSize = fontSize;
+      return result;
     });
-  };
-  await page.route(`**/namespaces/${namespace.id}/secrets`, failSecretCreate);
-  await dialog.getByLabel("Name", { exact: true }).fill("Namespace not ready picker Secret");
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.getByRole("alert").filter({ hasText: CONSOLE_NAMESPACE_NOT_READY }).waitFor();
-  assert.equal(
-    await dialog.getByLabel("Name", { exact: true }).inputValue(),
-    "Namespace not ready picker Secret",
+  await page.setViewportSize(viewport);
+  assert.ok(example.selected?.includes("Basic <base64(username:password)>"));
+  assert.ok(
+    example.hintWidth > 0 && example.textWidth <= example.hintWidth,
+    JSON.stringify(example),
   );
-  assert.equal(
-    await dialog.getByLabel("Value", { exact: true }).inputValue(),
-    "synthetic-duplicate-value",
-  );
+  assert.ok(example.pageWidth <= example.viewportWidth, JSON.stringify(example));
 
-  conflictCode = "RESOURCE_CONFLICT";
-  await dialog.getByLabel("Name", { exact: true }).fill("Backend conflict picker Secret");
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.getByRole("alert").filter({ hasText: "Secret creation conflicted" }).waitFor();
-  assert.equal(
-    await dialog.getByLabel("Name", { exact: true }).inputValue(),
-    "Backend conflict picker Secret",
-  );
-  assert.equal(
-    await dialog.getByLabel("Value", { exact: true }).inputValue(),
-    "synthetic-duplicate-value",
-  );
-  assert.equal(await dialog.getByRole("alert").filter({ hasText: "may already exist" }).count(), 1);
-
-  // A denied create is a known rejection: it names the permission and keeps the input editable.
-  createStatus = 403;
-  conflictCode = "FORBIDDEN";
-  await dialog.getByLabel("Name", { exact: true }).fill("Denied picker Secret");
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.getByRole("alert").filter({ hasText: SECRET_CREATE_DENIED }).waitFor();
-  await waitForEnabled(dialog.getByLabel("Name", { exact: true }));
-  assert.equal(
-    await dialog.getByLabel("Value", { exact: true }).inputValue(),
-    "synthetic-duplicate-value",
-  );
-  await waitForEnabled(dialog.getByRole("button", { name: "Create Secret", exact: true }));
-  await page.unroute(`**/namespaces/${namespace.id}/secrets`, failSecretCreate);
-
-  const distinctName = "Combobox Agent corrected service account token";
-  await dialog.getByLabel("Name", { exact: true }).fill(distinctName);
-  const created = page.waitForResponse((response) => {
-    if (
-      response.url() !== `${fixture.origin}/namespaces/${namespace.id}/secrets` ||
-      response.request().method() !== "POST"
-    ) {
-      return false;
-    }
-    const body: unknown = response.request().postDataJSON();
-    return isObject(body) && body.name === distinctName;
+  const password = randomUUID();
+  const unsafe = syntheticCredentialUrl({
+    protocol: "https",
+    username: "proxy-user",
+    password,
+    host: "proxy.example",
   });
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  const createdSecret = wireBody(fixture, SecretResponse, await (await created).json()).data;
-  await dialog.waitFor({ state: "hidden" });
-  assert.notEqual(createdSecret.id, duplicateNameSecret.id);
-  assert.equal(createdSecret.name, distinctName);
-  assert.equal(secretDriver.valueFor(createdSecret), "synthetic-duplicate-value");
-  assert.equal(await serviceAccountSecret.inputValue(), secretOptionLabel(createdSecret));
+
+  // A URL can contain a password before server validation runs. The browser must refuse it locally.
+  await input.fill(unsafe);
+  await page.getByRole("button", { name: "Save Network proxy for next deployment" }).press("Enter");
+  const message = "Use an HTTP or HTTPS proxy endpoint without credentials.";
+  const error = page.getByRole("status").filter({ hasText: message });
+  await error.waitFor();
+  assert.equal(await hasFocus(input), true);
+  assert.equal(
+    requests.some(
+      ({ method, path }) =>
+        method === "PATCH" && path === `/namespaces/${namespace.id}/agents/${agent.id}`,
+    ),
+    false,
+  );
+  assert.equal(await accessibleDescription(input), `${message} ${help}`);
+  assert.equal(await input.getAttribute("aria-invalid"), "true");
+  const nativeError = () =>
+    input.evaluate((field: HTMLInputElement) => [
+      field.validity.customError,
+      field.validationMessage,
+    ]);
+  assert.deepEqual(await nativeError(), [true, message]);
+
+  await input.fill("https://proxy.example:8443");
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await accessibleDescription(input), help);
+  assert.equal(await input.getAttribute("aria-invalid"), null);
+  assert.deepEqual(await nativeError(), [false, ""]);
+
+  const picker = page.getByLabel("Proxy credential", { exact: true });
+  const sourcesPath = `/namespaces/${namespace.id}/credential-sources`;
+  // Opening the draft and editing the endpoint do not discover unrelated credentials.
+  assert.ok(!requests.some(({ method, path }) => method === "GET" && path === sourcesPath));
+  // A member can create and operate on a known Source without discovering any Sources.
+  const denial = restrict(fixture.policy, "read", "credential_source", {
+    namespaceId: namespace.id,
+  });
+  const listing = responseTo(page, "GET", fixture.origin + sourcesPath);
+  await picker.focus();
+  const listed = await listing;
+  assert.equal(listed.status(), 200);
+  assert.deepEqual((await listed.json()).data, []);
+  await page.getByRole("button", { name: "Refresh proxy credential list", exact: true }).waitFor();
+  await picker.selectOption("new");
+  await page.getByLabel("Source name").fill("Proxy Basic authentication");
+  const credential = `Basic ${Buffer.from(`proxy-user:${password}`).toString("base64")}`;
+  await page.getByLabel("Credential value").fill(credential);
+  // The pending response will select the created Source. Keep the editor locked until then.
+  const enrollment = await holdRequests(t, page, fixture.origin + sourcesPath, {
+    method: "POST",
+    afterServer: true,
+    once: true,
+  });
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
+  await enrollment.requested;
+  assert.equal(await picker.isDisabled(), true);
+  enrollment.release();
+  await page.getByText(/^Credential Source created:/).waitFor();
+  assert.doesNotMatch(
+    await page.locator("#agent-network-proxy-credential-status").innerText(),
+    /Listing confirms read access/,
+  );
+  liftRestriction(fixture.policy, denial);
+  assert.equal(await picker.isEnabled(), true);
+  const sourceId = await picker.inputValue();
+  assert.match(sourceId, /^cs_/);
+  assert.equal(await page.locator("#credential-source-value").count(), 0);
+
+  // Inspect the request the Console sends. The enforcing Kubernetes lane covers proxy admission.
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const saving = page.waitForRequest(
+    (request) => request.method() === "PATCH" && request.url().endsWith(agentPath),
+  );
+  await page.getByRole("button", { name: "Save Network proxy for next deployment" }).click();
+  assert.deepEqual((await saving).postDataJSON(), {
+    networkProxy: { url: "https://proxy.example:8443", credentialSourceId: sourceId },
+  });
+  assert.equal(pathRequests(requests, "POST", `/namespaces/${namespace.id}/secrets`).length, 0);
 });
 
-// The shared grant wording for the harness authentication source (findings 1920, 2259).
-const HARNESS_GRANT_REFUSED =
-  "Authentication source saved, but the request to grant this Agent access to the selected Secret was refused. Granting it needs Installation administration access: ask an Installation administrator to open this Agent's Credentials and select Save authentication source. Select Retry credential access once you have that access.";
-// An Installation administrator's console read the IAM policy and found no grant (finding 2260).
-const HARNESS_GRANT_MISSING =
-  "This Agent has no access to its authentication Secret, so deploying it would be refused. Select Save authentication source to grant it.";
-// A member's save sends no grant: the deploy checks the Agent's access (finding D748).
-const HARNESS_SAVED_FOR_MEMBER = `Authentication source saved. ${credentialCheckedAtDeploy("Secret")}`;
+// Proxy placement still needs an explicit exact Source grant to the Agent principal. The
+// TokenService and IAM routes use the selected production Drivers; Kubernetes and the Gateway
+// client are fixtures, so these cases do not establish a running proxy or a model turn.
+async function proxyHarnessFixture(t: TestContext, name: string) {
+  const { fixture, namespace } = await createProxyModelFixture(t, name);
+  async function enroll(name: string) {
+    const result = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+      body: {
+        name,
+        type: "static",
+        secret: "synthetic-model-value",
+        config: { provider_preset: "openai" },
+      },
+    });
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    return wireBody(fixture, CredentialSourceResponse, result.body).data;
+  }
+  async function createAgent(name: string, source: Awaited<ReturnType<typeof enroll>>) {
+    return fixture.createAgent(namespace.id, name, nativeValues(name), {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+      credentialSources: [{ sourceId: source.id }],
+    });
+  }
+  return { fixture, namespace, enroll, createAgent };
+}
 
-test("Agent credentials report partial harness Secret grant failure", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Harness Secret grant failure", {
-    ready: true,
-  });
-  const originalSecret = await fixture.createSecret(
-    namespace.id,
-    "Original denied harness Secret",
-    "hidden-denied-original",
+const HARNESS_GRANT_REFUSED =
+  "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused. Granting it needs Installation administration access: ask an Installation administrator to open this Agent's Credentials and select Save authentication source. Select Retry credential access once you have that access.";
+const HARNESS_GRANT_MISSING =
+  "This Agent has no access to its authentication credential source, so deploying it would be refused. Select Save authentication source to grant it.";
+const HARNESS_SAVED_FOR_MEMBER =
+  "Authentication source saved. Deployment checks exact Credential Source operate permission and the Agent's access.";
+
+test("Proxy authentication retains the saved Source after a grant refusal and retries only the exact access grant", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Proxy grant retry",
   );
-  const replacementSecret = await fixture.createSecret(
-    namespace.id,
-    "Denied harness Secret",
-    "hidden-denied-replacement",
-  );
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Harness Grant Failure Agent",
-    nativeValues("harness-grant-failure"),
-    { harnessAuth: { method: "api_key", source: originalSecret.ref }, executionMode: "dedicated" },
-  );
+  const first = await enroll("Original proxy credential");
+  const replacement = await enroll("Replacement proxy credential");
+  const agent = await createAgent("Proxy grant Agent", first);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
-  await page.route(`**/namespaces/${namespace.id}/iam/access-bindings`, async (route, request) => {
-    if (request.method() !== "POST") {
-      await route.continue();
-      return;
-    }
-    await route.fulfill(
-      apiErrorResponse(403, "FORBIDDEN", "masked IAM denial", {
-        requestId: "req_00000000-0000-4000-8000-000000000633",
-      }),
-    );
-  });
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
-
-  await login(page, fixture, url);
-  await page.getByRole("heading", { name: "Harness Grant Failure Agent" }).waitFor();
-  requests.length = 0;
-  await selectSecret(page, "API key Secret", replacementSecret);
-  await page.getByRole("button", { name: "Save authentication source" }).click();
-  // The grant request itself was refused: the warning says so, names who grants it, and keeps
-  // Retry for when the reader's access is restored (finding 2259).
-  await page
-    .getByText(`${HARNESS_GRANT_REFUSED} Request ID: req_00000000-0000-4000-8000-000000000633`, {
-      exact: true,
-    })
-    .waitFor();
-  assert.equal(await page.getByLabel("Authentication source").isDisabled(), true);
-  await waitForEnabled(page.getByRole("button", { name: "Retry credential access" }));
-  assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
-
-  const current = wireBody(
-    fixture,
-    AgentResponse,
-    (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).body,
+  const iamPath = `/namespaces/${namespace.id}/iam/access-bindings`;
+  await page.route(fixture.origin + iamPath, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(
+          apiErrorResponse(403, "FORBIDDEN", "masked IAM denial", {
+            requestId: "req_00000000-0000-4000-8000-000000000633",
+          }),
+        )
+      : route.continue(),
   );
-  assert.deepEqual(current.data.harnessAuth, {
-    method: "api_key",
-    source: replacementSecret.ref,
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const saved = responseTo(page, "PATCH", fixture.origin + path);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await saved).status(), 200);
+  const warning = page.getByRole("alert").filter({
+    hasText: `${HARNESS_GRANT_REFUSED} Request ID: req_00000000-0000-4000-8000-000000000633`,
+  });
+  await warning.waitFor();
+  assert.deepEqual(await statusTone(warning), {
+    className: "status",
+    tone: "warning",
+    role: "alert",
+  });
+  assert.equal(await hasFocus(warning), true);
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  const keptWarning = page.getByRole("alert").filter({ hasText: HARNESS_GRANT_REFUSED });
+  await keptWarning.waitFor();
+  assert.deepEqual(await statusTone(keptWarning), {
+    className: "status",
+    tone: "warning",
+    role: "alert",
+  });
+  assert.deepEqual((await fixture.request("GET", path)).data.harnessAuth, {
+    method: "credential_source",
+    sourceId: replacement.id,
   });
   assert.deepEqual(
     accessBindingPostRequests(requests, namespace.id).map(({ body }) => {
-      const { subjectId, resourceId } = object(body);
-      return [subjectId, resourceId];
+      const { subjectId, resourceKind, resourceId } = object(body);
+      return [subjectId, resourceKind, resourceId];
     }),
-    [[agent.servicePrincipalId, replacementSecret.id]],
+    [[agent.servicePrincipalId, "credential_source", replacement.id]],
+  );
+  assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
+
+  // Retrying an already saved Source checks the Agent, then retries IAM; it must not patch the
+  // Agent or enroll a second credential.
+  requests.length = 0;
+  const retryRefusal = responseTo(page, "POST", fixture.origin + iamPath);
+  await page.getByRole("button", { name: "Retry credential access", exact: true }).click();
+  assert.equal((await retryRefusal).status(), 403);
+  await waitForEnabled(page.getByRole("button", { name: "Retry credential access", exact: true }));
+  assert.equal(pathRequests(requests, "PATCH", path).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
   );
 
-  // A denied retry read must retain the prior saved fact, but retire revoked metadata.
-  const deniedRead = restrict(fixture.policy, "read", "agent", { resourceId: agent.id });
+  // A denied retry read must retain the truthful save receipt but discard protected Agent metadata.
+  const restriction = restrict(fixture.policy, "read", "agent", { resourceId: agent.id });
   requests.length = 0;
-  const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
-  const refusedRead = page.waitForResponse(
-    (response) => response.url() === agentUrl && response.request().method() === "GET",
-  );
-  await page.getByRole("button", { name: "Retry credential access" }).click();
-  const response = await refusedRead;
-  assert.equal(response.status(), 403, "Retry credential access must receive a denied Agent GET");
-  const body: unknown = await response.json();
-  assert.ok(Check(ErrorResponse, body), "Denied Agent GET must return an error envelope");
-  const requestId = body.meta.requestId;
+  const refused = responseTo(page, "GET", fixture.origin + path);
+  await page.getByRole("button", { name: "Retry credential access", exact: true }).click();
+  assert.equal((await refused).status(), 403);
   await page
     .getByText(
       "Authentication source saved. Could not read the Agent before retrying credential access. No access grant was sent.",
       { exact: true },
     )
     .waitFor();
-  await page.getByText(`Request ID: ${requestId}`, { exact: true }).waitFor();
-  assert.equal((await page.locator("body").innerText()).split(requestId).length - 1, 1);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
-  const html = await page.content();
-  for (const value of [
-    agent.name,
-    originalSecret.name,
-    originalSecret.id,
-    replacementSecret.name,
-    replacementSecret.id,
-  ]) {
-    assert.equal(html.includes(value), false);
-  }
-  assert.equal(await page.getByRole("button", { name: "Retry credential access" }).count(), 0);
-  liftRestriction(fixture.policy, deniedRead);
+  assert.equal((await page.content()).includes(replacement.name), false);
+  liftRestriction(fixture.policy, restriction);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await waitForEnabled(page.getByRole("button", { name: "Save authentication source" }));
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-
-  // Freshly read saved authentication must still refuse a changed service principal.
-  const other = await fixture.createAgent(namespace.id, "Other Agent", nativeValues("other"));
-  assert.notEqual(other.servicePrincipalId, agent.servicePrincipalId);
-  await page.route(agentUrl, async (route) => {
-    const response = await route.fetch();
-    assert.equal(response.status(), 200);
-    const { data, meta } = wireBody(fixture, AgentResponse, await response.json());
-    assert.equal(data.servicePrincipalId, agent.servicePrincipalId);
-    await route.fulfill({
-      response,
-      json: { data: { ...data, servicePrincipalId: other.servicePrincipalId }, meta },
-    });
-  });
+  await page.unroute(fixture.origin + iamPath);
   requests.length = 0;
-  const reread = page.waitForResponse(agentUrl);
-  const retry = page.getByRole("button", { name: "Save authentication source" });
-  await retry.click();
-  assert.equal((await reread).status(), 200);
-  await waitForEnabled(page.getByRole("button", { name: "Reload authentication source" }));
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-  assert.equal(await retry.isDisabled(), true);
-  await page.getByText(/Agent identity changed. Reload authentication source/).waitFor();
-});
-
-// Granting the Agent its authentication Secret writes IAM policy, which needs Installation
-// administration. A member's save sends no IAM request, whether or not an administrator already
-// granted it. The card settles to one saved state that says the deploy checks the Agent's access
-// and who gives it, and stays editable (finding D748). An administrator's save grants it.
-test("Agent credentials settle a member's harness Secret save and say who grants access", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Member harness grant", { ready: true });
-  const replacementSecret = await fixture.createSecret(
-    namespace.id,
-    "Member harness Secret",
-    "hidden-member-harness",
-  );
-  const otherSecret = await fixture.createSecret(namespace.id, "Other member Secret", "hidden");
-  const ungranted = await fixture.createAgent(
-    namespace.id,
-    "Member Harness Agent",
-    nativeValues("member-harness"),
-  );
-  // An administrator already granted this Agent the Secret the member is about to select.
-  const granted = await fixture.createAgent(
-    namespace.id,
-    "Member Granted Agent",
-    nativeValues("member-granted"),
-  );
-  await fixture.grantAgentSecretOperate(granted, replacementSecret.ref);
-  const writer = await fixture.createNamespaceMember("member-write", namespace.id, MEMBER_WRITE);
-
-  for (const agent of [ungranted, granted]) {
-    const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
-    const { page } = await newPage(t, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    await login(page, fixture, url, writer.credentials);
-    await page.getByRole("heading", { name: agent.name }).waitFor();
-    // The Namespace permission answer already said this account is no administrator, so the
-    // session sends no probe.
-    assert.deepEqual(
-      requests.filter(({ path }) => path === "/observability"),
-      [],
-    );
-    await selectSecret(page, "API key Secret", replacementSecret);
-    const save = page.getByRole("button", { name: "Save authentication source" });
-    await save.click();
-    const notice = page.getByRole("status").filter({ hasText: HARNESS_SAVED_FOR_MEMBER });
-    await notice.waitFor();
-    assert.equal(await notice.textContent(), HARNESS_SAVED_FOR_MEMBER);
-    assert.deepEqual(await statusTone(notice), { className: "hint", tone: null, role: "status" });
-    // The Agent saved its new source; no IAM request went out that the API would refuse and
-    // audit.
-    const saved = wireBody(
-      fixture,
-      AgentResponse,
-      (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).body,
-    );
-    assert.deepEqual(saved.data.harnessAuth, { method: "api_key", source: replacementSecret.ref });
-    assert.deepEqual(
-      requests.filter(({ path }) => path.includes("/iam/")),
-      [],
-    );
-    // No dead Retry, and the card stays editable: the save finished and nothing this member
-    // can do confirms the grant, so Deploy is not held either: the API checks the Agent's access
-    // when it deploys (findings 2547, D748).
-    assert.equal(await page.getByRole("button", { name: "Retry credential access" }).count(), 0);
-    await waitForEnabled(save);
-    await waitForEnabled(page.getByRole("button", { name: "Reload authentication source" }));
-    await waitForEnabled(page.locator("#harness-auth-method"));
-    await waitForEnabled(page.getByLabel("API key Secret", { exact: true }));
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    await expectNoText(page, "Confirm authentication and Secret access in Credentials", () =>
-      waitForEnabled(deploy),
-    );
-    // The rebuilt tab still offers no Retry, still holds nothing and stays editable.
-    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-    await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-    await waitForEnabled(save);
-    assert.equal(await page.getByRole("button", { name: "Retry credential access" }).count(), 0);
-    assert.equal(await deploy.isDisabled(), false);
-    // Another selection is staged, and the card says only that, not "saved" beside it.
-    await selectSecret(page, "API key Secret", otherSecret);
-    await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-    assert.equal(await page.getByText(HARNESS_SAVED_FOR_MEMBER).count(), 0);
-  }
-
-  // The administrator the warning names opens the Agent's Credentials: its IAM policy read finds
-  // the grant missing, so the tab names the same step and Deploy waits (finding 2260).
-  const { page: adminPage } = await newPage(t, fixture);
-  await login(
-    adminPage,
-    fixture,
-    detailUrl(fixture, namespace.id, ungranted.id, "draft", "credentials"),
-  );
-  await adminPage.getByRole("heading", { name: "Member Harness Agent" }).waitFor();
-  await waitForInputValue(
-    adminPage.getByLabel("API key Secret", { exact: true }),
-    secretOptionLabel(replacementSecret),
-  );
-  const missing = adminPage.getByText(HARNESS_GRANT_MISSING, { exact: true });
-  await missing.waitFor();
-  assert.equal(await missing.getAttribute("data-tone"), "warning");
-  await adminPage
-    .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-    .waitFor();
+  // Freshly opening the saved Source offers the grant step without reenrolling it.
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Authentication source saved." }).waitFor();
   assert.equal(
-    await adminPage.getByRole("button", { name: "Deploy new version" }).isDisabled(),
-    true,
-  );
-  // The named step grants the Agent its Secret; the rebuilt tab reads the grant and clears both.
-  await adminPage.getByRole("button", { name: "Save authentication source" }).click();
-  await adminPage.getByRole("status").filter({ hasText: "Authentication source saved." }).waitFor();
-  await waitForEnabled(adminPage.getByRole("button", { name: "Deploy new version" }));
-  assert.equal(await adminPage.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
-  const grants = wireBody(
-    fixture,
-    IAMAccessBindingListResponse.properties.data,
-    await fixture.addedAccessBindings(namespace.id),
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
   );
   assert.deepEqual(
-    grants
-      .filter(({ subjectId }) => subjectId === ungranted.servicePrincipalId)
-      .map((binding) => [
-        "resourceKind" in binding ? binding.resourceKind : undefined,
-        "resourceId" in binding ? binding.resourceId : undefined,
-      ]),
-    [["secret", replacementSecret.id]],
+    accessBindingPostRequests(requests, namespace.id).map(({ body }) => object(body).resourceId),
+    [replacement.id],
   );
 });
 
-// The IAM read can finish after the administrator has left Credentials. Deploy already waits,
-// and the parked form must still explain Save authentication source when they come back.
-test("a harness grant found while Credentials is parked is shown on return", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Parked harness grant", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Parked harness Secret", "hidden");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Parked Grant Agent",
-    nativeValues("parked-grant"),
+test("a Proxy member saves a Source without probing IAM; an administrator can grant exact Agent access", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Proxy member grant",
   );
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
+  const first = await enroll("Original member credential");
+  const replacement = await enroll("Member credential");
+  const agent = await createAgent("Member Harness Agent", first);
+  const writer = await fixture.createNamespaceMember("member-write", namespace.id, [
+    ...MEMBER_WRITE.filter(([, kind]) => kind !== "credential_source"),
+    ["read", "credential_source"],
+    ["operate", "credential_source"],
+  ]);
   const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
+    writer.credentials,
+  );
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  await page.getByText(HARNESS_SAVED_FOR_MEMBER, { exact: true }).waitFor();
+  assert.deepEqual(
+    requests.filter(({ path }) => path.includes("/iam/")),
+    [],
+  );
+  assert.equal(await page.getByRole("button", { name: "Retry credential access" }).count(), 0);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  assert.deepEqual((await fixture.request("GET", path)).data.harnessAuth, {
+    method: "credential_source",
+    sourceId: replacement.id,
+  });
+
+  const { page: admin } = await newPage(t, fixture);
+  const adminRequests = apiRequests(admin, fixture.origin);
+  await login(admin, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await admin.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
+  await admin.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  await admin.getByRole("status").filter({ hasText: "Authentication source saved." }).waitFor();
+  assert.deepEqual(
+    accessBindingPostRequests(adminRequests, namespace.id).map(({ body }) => {
+      const { subjectId, resourceKind, resourceId } = object(body);
+      return [subjectId, resourceKind, resourceId];
+    }),
+    [[agent.servicePrincipalId, "credential_source", replacement.id]],
+  );
+});
+
+test("the Proxy missing-grant warning follows the saved Source across tab and selection changes", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Proxy parked grant",
+  );
+  const saved = await enroll("Saved proxy credential");
+  const other = await enroll("Other proxy credential");
+  const agent = await createAgent("Parked Grant Agent", saved);
+  const account = await fixture.createNamespaceMember(
+    "parked-source-administrator",
+    namespace.id,
+    AGENT_READ,
+  );
+  const revoke = grantInstallationAdministration(fixture, account.principal);
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
   const held = await holdRequests(t, page, `**/namespaces/${namespace.id}/iam/**`);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByRole("heading", { name: "Parked Grant Agent" }).waitFor();
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
+    account.credentials,
+  );
   await held.requested;
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  await page.getByRole("button", { name: "Edit Configuration" }).waitFor();
   held.release();
-  await page
-    .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-    .waitFor();
-  assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
+  await page.getByText("Confirm authentication access in Credentials before deploying.").waitFor();
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Authentication source").isDisabled(), false);
-});
-
-// The missing-grant warning names the Secret Save would grant. Selecting another Secret
-// clears it, and selecting the saved Secret again restores it (review of PR 3476).
-test("a missing harness grant warning follows the selected Secret", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Selected harness grant", { ready: true });
-  const savedSecret = await fixture.createSecret(namespace.id, "Saved harness Secret", "hidden-a");
-  const otherSecret = await fixture.createSecret(namespace.id, "Other harness Secret", "hidden-b");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Selected Grant Agent",
-    nativeValues("selected-grant"),
-  );
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: savedSecret.ref },
-  });
-  const { page } = await newPage(t, fixture);
-  const held = await holdRequests(t, page, `**/namespaces/${namespace.id}/iam/**`);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByRole("heading", { name: "Selected Grant Agent" }).waitFor();
-  await held.requested;
-  await waitForInputValue(
-    page.getByLabel("API key Secret", { exact: true }),
-    secretOptionLabel(savedSecret),
-  );
-  await selectSecret(page, "API key Secret", otherSecret);
-  held.release();
-  await page
-    .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-    .waitFor();
-  await expectNoText(page, HARNESS_GRANT_MISSING, () =>
-    page
-      .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-      .waitFor(),
-  );
-  assert.equal(
-    await page.getByLabel("API key Secret", { exact: true }).inputValue(),
-    secretOptionLabel(otherSecret),
-  );
-
-  await selectSecret(page, "API key Secret", savedSecret);
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption(other.id);
+  await expectNoText(page, HARNESS_GRANT_MISSING, () => picker.inputValue());
+  await picker.selectOption(saved.id);
   await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
-  assert.equal(
-    await page.getByLabel("API key Secret", { exact: true }).inputValue(),
-    secretOptionLabel(savedSecret),
-  );
+  const save = page.getByRole("button", { name: "Save authentication source", exact: true });
+  await waitForEnabled(save);
 
-  await selectSecret(page, "API key Secret", otherSecret);
-  await expectNoText(page, HARNESS_GRANT_MISSING, () =>
-    page.getByLabel("API key Secret", { exact: true }).inputValue(),
+  // After administration and Agent update are revoked, this reader cannot refresh IAM.
+  // The rebuilt card must report current authority rather than carry an unverified grant claim.
+  await waitForIdleFetches(page);
+  revoke();
+  // Access was visible under the prior permission answer. The real IAM route refuses this read
+  // after revocation, and the Console must discard the unverified missing-grant claim.
+  const rolesRead = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === `/namespaces/${namespace.id}/iam/roles`,
   );
-  assert.equal(
-    await page.getByLabel("API key Secret", { exact: true }).inputValue(),
-    secretOptionLabel(otherSecret),
-  );
+  await page.getByRole("tab", { name: "Access", exact: true }).click();
+  assert.equal((await rolesRead).status(), 403);
+  await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  const updateDenied =
+    "Your access does not include saving these settings. Ask an Installation administrator for Agent update on this Agent.";
+  await page.getByText(updateDenied, { exact: true }).waitFor();
+  assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
+  assert.equal(await save.isDisabled(), true);
 });
 
-// The harness grant check reads Namespace IAM; a refused read proves nothing missing, so an
-// administrator's Deploy stays as it was and no warning appears (finding 2260).
-test("A refused harness grant read leaves an administrator's Deploy alone", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Unread harness grant", { ready: true });
-  const agent = await fixture.createAgent(namespace.id, "Unread Grant Agent", nativeValues("u"));
-  // The Agent's binding moved to a Secret it holds no grant for.
-  const ungranted = await fixture.createSecret(namespace.id, "Ungranted model key", "hidden");
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: ungranted.ref },
-  });
+test("a refused Proxy grant read does not falsely hold Deploy", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Unread proxy grant",
+  );
+  const source = await enroll("Ungranted proxy credential");
+  const agent = await createAgent("Unread Grant Agent", source);
   const { page } = await newPage(t, fixture);
-  await page.route(`**/namespaces/${namespace.id}/iam/roles`, (route) =>
-    route.fulfill({
-      status: 403,
-      contentType: "application/json",
-      body: JSON.stringify({
-        error: { code: "FORBIDDEN", message: "Access denied." },
-        meta: { requestId: "req_00000000-0000-4000-8000-000000002260" },
-      }),
-    }),
+  const roles = `${fixture.origin}/namespaces/${namespace.id}/iam/roles`;
+  await page.route(roles, (route) =>
+    route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied.")),
   );
-  const read = page.waitForResponse((response) =>
-    response.url().endsWith(`/namespaces/${namespace.id}/iam/roles`),
-  );
+  const refused = responseTo(page, "GET", roles);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByRole("heading", { name: "Unread Grant Agent" }).waitFor();
-  assert.equal((await read).status(), 403);
+  assert.equal((await refused).status(), 403);
   await settlePageRequests(page);
   await waitForEnabled(page.getByRole("button", { name: "Deploy new version" }));
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
 });
 
-for (const focus of ["status", "editor", "navigation"]) {
-  test(`Configuration save conflict preserves ${focus} focus`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("Conflict focus", { ready: true });
+const configurationFocusApp = fileConsoleApp();
+
+test("Returning from Plugins preserves the reading position of a Configuration selection", async (t) => {
+  const fixture = await configurationFocusApp(t);
+  const namespace = await fixture.createNamespace("Reading position", { ready: true });
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Reading position Agent",
+    nativeValues("base"),
+  );
+  const { page } = await newPage(t, fixture);
+  await page.setViewportSize({ width: 540, height: 900 });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await openAdvancedSettings(page);
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const marker = "here";
+  const trailingLines = Array<string>(24).fill("trailing line");
+  const draft = JSON.stringify(
+    { notes: ["Plan details ".repeat(72), marker, ...trailingLines] },
+    null,
+    2,
+  );
+  await editor.fill(draft);
+  await page.keyboard.press("Control+End");
+  // Move past the closing object, the closing array, and its trailing entries.
+  for (let i = 0; i < trailingLines.length + 2; i++) {
+    await page.keyboard.press("ArrowUp");
+  }
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  for (let i = 0; i < marker.length; i++) {
+    await page.keyboard.press("Shift+ArrowLeft");
+  }
+
+  const position = () =>
+    editor.evaluate((node) => {
+      if (!(node instanceof HTMLTextAreaElement)) {
+        throw new Error("Configuration JSON must be a textarea");
+      }
+      return {
+        selection: [node.selectionStart, node.selectionEnd, node.selectionDirection],
+        scroll: node.scrollTop,
+        maxScroll: node.scrollHeight - node.clientHeight,
+      };
+    });
+  const before = await position();
+  const start = draft.lastIndexOf(marker);
+  assert.deepEqual(before.selection, [start, start + marker.length, "backward"]);
+  assert.ok(before.scroll > 0 && before.scroll < before.maxScroll);
+
+  const configuration = page.getByRole("tab", { name: "Configuration", exact: true });
+  for (const widen of [false, true]) {
+    await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+    await editor.waitFor({ state: "hidden" });
+    if (widen) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+    await configuration.click();
+    await editor.waitFor();
+    assert.ok(await hasFocus(configuration));
+    const returned = await position();
+    if (widen) {
+      // The shorter wrapped entry now puts the selection on the first screen.
+      assert.ok(returned.maxScroll < before.maxScroll);
+      assert.deepEqual(returned.selection, before.selection);
+      assert.equal(returned.scroll, 0);
+    } else {
+      assert.deepEqual(returned, before);
+    }
+    for (let i = 0; i < 20 && !(await hasFocus(editor)); i++) {
+      await page.keyboard.press("Tab");
+    }
+    await nextFrames(page);
+    assert.ok(await hasFocus(editor));
+    assert.deepEqual(await position(), returned);
+  }
+  await page.keyboard.type("X");
+  assert.equal(
+    await editor.inputValue(),
+    draft.slice(0, start) + "X" + draft.slice(start + marker.length),
+  );
+
+  // Select at the end, then wheel away without changing the selection.
+  const edited = await editor.inputValue();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await editor.hover();
+  assert.ok((await position()).scroll > 0);
+  await page.mouse.wheel(0, -2000);
+  await page.waitForFunction(
+    () => document.querySelector<HTMLTextAreaElement>("#configuration-json")?.scrollTop === 0,
+  );
+  await page.keyboard.press("Shift+Tab");
+  await configuration.hover();
+  await page.mouse.wheel(0, -20000);
+  await page.waitForFunction(() => window.scrollY === 0);
+  await nextFrames(page);
+  assert.ok(!(await hasFocus(editor)));
+  assert.equal((await position()).scroll, 0);
+  assert.ok(await editor.evaluate((node) => node.getBoundingClientRect().top >= innerHeight));
+
+  await page.keyboard.press("Tab");
+  await nextFrames(page);
+  assert.ok(await hasFocus(editor));
+  assert.equal(await editor.inputValue(), edited);
+  assert.deepEqual((await position()).selection, [edited.length - 1, edited.length, "backward"]);
+  assert.ok(
+    await inViewport(editor),
+    "Tab should reveal the focused Configuration JSON editor before typing",
+  );
+  await page.keyboard.type("Y");
+  assert.equal(await editor.inputValue(), edited.slice(0, -1) + "Y");
+});
+
+test("Returning from v1 resumes typing at the active end of an unsaved Configuration selection", async (t) => {
+  const fixture = await configurationFocusApp(t);
+  const namespace = await fixture.createNamespace("Draft caret", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Draft caret Agent", nativeValues("v1"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+  const requests = apiRequests(page, fixture.origin);
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await openAdvancedSettings(page);
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const notes = JSON.stringify(Array<string>(60).fill("note"), null, 2);
+  const draft = `{ "notes": ${notes},\n"note": "first draft here" }`;
+  const start = draft.indexOf("draft");
+  await editor.fill(draft);
+  // Moving the selection after the last edit changes where typing should resume.
+  await editor.evaluate((node, offset) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Configuration JSON must be a textarea");
+    }
+    node.setSelectionRange(offset, offset + "draft".length, "backward");
+  }, start);
+
+  const chooser = versionChooser(page);
+  await chooser.selectOption(revision.id);
+  await editor.waitFor({ state: "detached" });
+  await waitForChosenVersion(page, 1);
+  await chooser.selectOption("draft");
+  await editor.waitFor();
+  await nextFrames(page);
+  assert.ok(await hasFocus(page.getByRole("heading", { level: 1 })));
+  for (let i = 0; i < 20 && !(await hasFocus(editor)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await hasFocus(editor));
+  assert.equal(await editor.inputValue(), draft);
+  const range = await editor.evaluate((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Configuration JSON must be a textarea");
+    }
+    return [node.selectionStart, node.selectionEnd];
+  });
+  assert.deepEqual(range, [start, start]);
+  await page.keyboard.type("X");
+  assert.equal(await editor.inputValue(), draft.replace("draft", "Xdraft"));
+
+  // Refocusing the rebuilt editor must respect a new, deliberate selection.
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.ok(await hasFocus(editor));
+  await page.keyboard.type("Y");
+  assert.equal(await editor.inputValue(), draft.replace("draft", "Ydraft"));
+
+  // The direct action must reveal the caret before typing scrolls it into view.
+  await chooser.selectOption(revision.id);
+  await editor.waitFor({ state: "detached" });
+  await waitForChosenVersion(page, 1);
+  await page
+    .getByRole("button", { name: "Edit current Configuration", exact: true })
+    .press("Enter");
+  await editor.waitFor();
+  await nextFrames(page);
+  assert.ok(await hasFocus(editor));
+  const returned = await editor.evaluate((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Configuration JSON must be a textarea");
+    }
+    // The insertion point is on the last short line, just above the bottom padding.
+    const style = getComputedStyle(node);
+    const top = node.getBoundingClientRect().top + node.clientTop;
+    const lineBottom = top + node.scrollHeight - node.scrollTop - parseFloat(style.paddingBottom);
+    return {
+      selection: [node.selectionStart, node.selectionEnd],
+      lineTop: lineBottom - parseFloat(style.lineHeight),
+      lineBottom,
+      visibleTop: Math.max(top, 0),
+      visibleBottom: Math.min(top + node.clientHeight, window.innerHeight),
+    };
+  });
+  assert.deepEqual(returned.selection, [start + 1, start + 1]);
+  assert.ok(
+    returned.lineTop >= returned.visibleTop && returned.lineBottom <= returned.visibleBottom,
+    `Restored caret line must be visible: ${JSON.stringify(returned)}`,
+  );
+  await page.keyboard.type("Z");
+  assert.equal(await editor.inputValue(), draft.replace("draft", "YZdraft"));
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+for (const [focus, refocus] of [
+  ["status", false],
+  ["editor", false],
+  ["navigation", false],
+  ["status", true],
+  ["navigation", true],
+] as const) {
+  const when = refocus ? " during a tab return" : "";
+  test(`Configuration save conflict preserves ${focus} focus${when}`, async (t) => {
+    const fixture = await configurationFocusApp(t);
+    const namespace = await fixture.createNamespace(`Conflict ${focus}${when}`, { ready: true });
     const agent = await fixture.createAgent(
       namespace.id,
       "Conflict focus Agent",
@@ -1273,7 +1420,10 @@ for (const focus of ["status", "editor", "navigation"]) {
     const path = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
     const url = new URL(path, fixture.origin).href;
     const held = await holdRequests(t, page, url, { method: "PATCH", once: true });
-    await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+    const save = page.getByRole("button", { name: "Save Configuration", exact: true });
+    await waitForEnabled(save);
+    await save.focus();
+    await page.keyboard.press("Enter");
     await held.requested;
     assert.equal(await hasFocus(page.getByText("Checking Configuration…", { exact: true })), true);
     const navigation = page.getByRole("link", { name: "Agents", exact: true });
@@ -1281,7 +1431,7 @@ for (const focus of ["status", "editor", "navigation"]) {
       // Read-only JSON must still support keyboard selection while the write is pending.
       await editor.click();
       await editor.press("ControlOrMeta+a");
-    } else if (focus === "navigation") {
+    } else if (focus === "navigation" && !refocus) {
       await navigation.focus();
     }
     const selection = () =>
@@ -1304,29 +1454,48 @@ for (const focus of ["status", "editor", "navigation"]) {
     );
     const before = await fixture.request("GET", path);
     assert.equal(before.status, 200);
-    const response = page.waitForResponse(
-      (reply) => reply.request().method() === "PATCH" && reply.url() === url,
-    );
-    held.release();
-    assert.equal((await response).status(), 409);
+    const releaseConflict = async () => {
+      const response = responseTo(page, "PATCH", url);
+      held.release();
+      assert.equal((await response).status(), 409);
+      // The alert's DOM updates while the inert view is absent from the accessibility tree.
+      await page.locator('#configuration-editor-feedback[role="alert"]').waitFor();
+    };
+    if (refocus) {
+      await tagView(page);
+      const session = responseTo(page, "GET", `${fixture.origin}/api/auth/session`);
+      await refocusHeld(t, page, async () => {
+        if (focus === "navigation") {
+          await navigation.focus();
+          assert.equal(await hasFocus(navigation), true);
+          // A later blur must not give the save permission to reclaim focus.
+          await navigation.blur();
+        }
+        await releaseConflict();
+      });
+      assert.equal((await session).status(), 200);
+      assert.equal(await viewTag(page), "kept");
+    } else {
+      await releaseConflict();
+    }
     const reload = page.getByRole("button", { name: "Reload draft", exact: true });
     await reload.waitFor();
-    await page
-      .getByRole("alert")
-      .filter({ hasText: "The saved Configuration changed while you were editing." })
-      .waitFor();
+    const alert = page.getByRole("alert").filter({ hasText: RELOAD_DRAFT_BEFORE_SAVING });
+    await alert.waitFor();
     assert.equal(await editor.inputValue(), draft);
     assert.equal(await editor.getAttribute("readonly"), "");
-    assert.equal(
-      await page.getByRole("button", { name: "Save Configuration", exact: true }).isDisabled(),
-      true,
-    );
+    assert.equal(await save.isDisabled(), true);
     const after = await fixture.request("GET", path);
     assert.equal(after.status, 200);
     assert.deepEqual(after.data, before.data);
     assert.deepEqual(after.data.values, nativeValues("concurrent edit"));
     if (focus === "status") {
+      assert.equal(await reload.isEnabled(), true);
+      assert.equal(await accessibleDescription(reload), RELOAD_DRAFT_BEFORE_SAVING);
       assert.equal(await hasFocus(reload), true);
+      assert.equal(await inViewport(alert), true);
+    } else if (focus === "navigation" && refocus) {
+      assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
     } else {
       assert.equal(await hasFocus(focus === "editor" ? editor : navigation), true);
       assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), scroll);
@@ -1336,6 +1505,114 @@ for (const focus of ["status", "editor", "navigation"]) {
     }
   });
 }
+
+test("Configuration save protects unsaved Network proxy edits", async (t) => {
+  const computeDriver = createReadyComputeDriver("configuration-and-proxy", {
+    async admitGatewayChannelProxy() {
+      return "synthetic-routing-intent";
+    },
+  });
+  const fixture = await createConsoleAppFixture(t, { computeDriver });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Configuration and proxy drafts", {
+    ready: true,
+  });
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Configuration and proxy Agent",
+    nativeValues("original"),
+  );
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const save = page.getByRole("button", { name: "Save Configuration", exact: true });
+  const proxy = page.getByLabel("Network proxy URL", { exact: true });
+  const cancelProxy = page.getByRole("button", { name: "Cancel proxy edits", exact: true });
+  const nextValues = nativeValues("edited");
+  const draft = JSON.stringify(nextValues, null, 2);
+  const proxyDraft = "https://saved-proxy.invalid:8443";
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await openAdvancedSettings(page);
+  await editor.fill(draft);
+  await waitForEnabled(save);
+  await proxy.fill(proxyDraft);
+
+  // Saving Configuration rebuilds the tab. Let the user resolve the proxy edit first.
+  assert.equal(await save.isEnabled(), false, "Configuration save would discard the proxy draft");
+  assert.match(await accessibleDescription(save), /Gateway channel proxy.*Cancel proxy edits/);
+  await save.focus();
+  assert.equal(await hasFocus(save), true);
+  await page.keyboard.press("Enter");
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "PATCH", configurationPath).length, 0);
+  assert.equal(await proxy.inputValue(), proxyDraft);
+  assert.equal(await editor.inputValue(), draft);
+
+  // The server has saved the proxy, but Configuration must wait until the tab knows that.
+  const saveProxy = page.getByRole("button", { name: "Save Network proxy for next deployment" });
+  const proxyPatch = await holdRequests(t, page, `${fixture.origin}${agentPath}`, {
+    method: "PATCH",
+    afterServer: true,
+    once: true,
+  });
+  await saveProxy.dblclick();
+  const proxyResponse = await proxyPatch.requested;
+  assert.ok(proxyResponse);
+  assert.equal(proxyResponse.status(), 200);
+  assert.deepEqual(wireBody(fixture, AgentResponse, await proxyResponse.json()).data.networkProxy, {
+    url: proxyDraft,
+  });
+  assert.equal(await saveProxy.isEnabled(), false);
+  assert.equal(await save.isEnabled(), false);
+  assert.match(await accessibleDescription(save), /Wait for the Network proxy save to finish/);
+  const writes = () => nonAuthWriteRequests(requests).map(({ method, path }) => [method, path]);
+  assert.deepEqual(writes(), [["PATCH", agentPath]]);
+  proxyPatch.release();
+  const savedNotice = page.getByText("Network proxy saved. Deploy a new version to apply it.", {
+    exact: true,
+  });
+  await savedNotice.waitFor();
+  await waitForEnabled(save);
+  assert.equal(await editor.inputValue(), draft);
+
+  await proxy.fill("https://discarded-proxy.invalid:8443");
+  assert.equal(await savedNotice.isVisible(), false);
+  assert.equal(await save.isEnabled(), false);
+  await cancelProxy.click();
+  assert.equal(await proxy.inputValue(), proxyDraft);
+  assert.equal(await editor.inputValue(), draft);
+  const patch = await holdRequests(t, page, `${fixture.origin}${configurationPath}`, {
+    method: "PATCH",
+    afterServer: true,
+    once: true,
+  });
+  await save.click();
+  const response = await patch.requested;
+  assert.ok(response);
+  assert.equal(response.status(), 200);
+  assert.deepEqual(
+    wireBody(fixture, ConfigurationResponse, await response.json()).data.values,
+    nextValues,
+  );
+  assert.equal(await save.evaluate((button: HTMLButtonElement) => button.disabled), true);
+  assert.equal(await save.evaluate((button) => getComputedStyle(button).cursor), "progress");
+  assert.equal(await proxy.isEditable(), false, "Proxy editing waits for the Configuration save");
+  patch.release();
+  await page.getByText("Configuration saved.", { exact: true }).waitFor();
+  await proxy.waitFor();
+  await waitForEnabled(proxy);
+  assert.equal(await proxy.isEditable(), true);
+  assert.equal(await proxy.inputValue(), proxyDraft);
+  await settlePageRequests(page);
+  assert.deepEqual(writes(), [
+    ["PATCH", agentPath],
+    ["PATCH", configurationPath],
+  ]);
+});
 
 test("Agent detail blocks repeat Configuration saves after an uncertain draft update", async (t) => {
   const fixture = await createConsoleAppFixture(t);
@@ -1487,7 +1764,10 @@ test("Agent stop confirmation uses the real API, preserves Agent state, and depl
     .waitFor();
   // The dialog names its target Agent as text, and in its accessible description.
   await dialog.getByText("Stop Candidate", { exact: true }).waitFor();
-  assert.equal(await accessibleDescription(dialog), `Agent: Stop Candidate ${STOP_CONFIRMATION}`);
+  assert.equal(
+    await accessibleDescription(dialog),
+    `Agent: Stop Candidate Agent ID: ${agent.id} ${STOP_CONFIRMATION}`,
+  );
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await dialog.waitFor({ state: "hidden" });
   assert.equal(agentStopRequests(requests, namespace.id, agent.id).length, 0);
@@ -1602,6 +1882,7 @@ test("Agent stop confirmation uses the real API, preserves Agent state, and depl
 
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("button", { name: "Open draft", exact: true }).last().click();
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   await page.waitForURL(/revision=rev_/);
   const running = wireBody(
@@ -1848,7 +2129,20 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
     `/console/agents/${agent.id}?namespace=${namespace.id}`,
     operator.credentials,
   );
-  await page.getByRole("heading", { name: "Unreadable Stop" }).waitFor();
+  await page.getByText("Operator access", { exact: true }).waitFor();
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  // Agent operate keeps the live workspace and Stop available without AgentRevision read.
+  await tabs.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Workspace files",
+    "Automations",
+  ]);
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
+  assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
+  assert.equal(
+    await page.getByText("A version you cannot read", { exact: true }).isVisible(),
+    false,
+  );
   const stopRegion = page.getByRole("region", { name: "Stop Agent", exact: true });
   await stopRegion.getByRole("button", { name: "Stop Agent", exact: true }).click();
   await page
@@ -2150,11 +2444,8 @@ test("a read-only principal sees Agent mutation controls disabled or absent befo
   const current = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
   await page.goto(current.href);
   await page.getByRole("heading", { name: "Read-only Agent" }).waitFor();
-  const openDraft = page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft" });
-  await openDraft.waitFor();
-  await waitForEnabled(openDraft);
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   // The answer denies operate and delete, so the page has no danger zone at all (UX spec 3.9):
   // a reader is not offered Stop or Delete, disabled or not.
   await waitForDangerZoneRows(page, { stop: false, delete: false });
@@ -2472,12 +2763,15 @@ for (const viewport of [
     );
     assert.deepEqual(listShifts, []);
 
-    // An empty Namespace does not invite creating under the note.
+    // With no readable Agents in this Namespace, the list scope is clear under the note.
     await page.goto(`${fixture.origin}/console/agents?namespace=${empty.id}`);
-    await page.getByRole("heading", { name: "No Agents are shared with you" }).waitFor();
+    assert.equal(
+      await page.getByRole("heading", { name: /^No Agents/ }).textContent(),
+      "No Agents to show",
+    );
     await note.waitFor();
     await page
-      .getByText("Agents in this Namespace that are shared with you appear here.")
+      .getByText("Agents you can read in this Namespace appear here.", { exact: true })
       .waitFor();
     assert.equal(await page.getByText(/Create an Agent in this Namespace/).count(), 0);
 
@@ -2485,7 +2779,7 @@ for (const viewport of [
     await page.goto(`${fixture.origin}/console/agents/new?namespace=${empty.id}`);
     await page.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
     await page.getByText(AGENT_CREATE_DENIED).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Start without Preset" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Start over" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: "← Agents" }).isVisible(), true);
   });
 }
@@ -2584,8 +2878,8 @@ test("a version editor without Agent update can recover a failed deployment from
     .getByText("v2 failed its startup model check (RUNTIME_MODEL_PROBE_FAILED).", { exact: false })
     .waitFor();
   // This caller may edit the Configuration, so recovery opens it as such (finding 2450).
-  await recovery.getByRole("link", { name: "Open Configuration", exact: true }).click();
-  await recovery.getByRole("link", { name: "Open Configuration", exact: true }).waitFor();
+  await recovery.getByRole("link", { name: "Open Configuration draft", exact: true }).click();
+  await recovery.getByRole("link", { name: "Open Configuration draft", exact: true }).waitFor();
   await page.getByRole("button", { name: "Edit Configuration" }).click();
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(nativeValues("edited")));
@@ -2609,7 +2903,7 @@ test("a version editor without Agent update can recover a failed deployment from
   await permission.requested;
   await page.getByText("Configuration saved.", { exact: true }).waitFor();
   assert.equal(
-    await recovery.getByRole("link", { name: "Open Configuration", exact: true }).isVisible(),
+    await recovery.getByRole("link", { name: "Open Configuration draft", exact: true }).isVisible(),
     true,
   );
   const restoreGrants = revokeMemberGrant(fixture, "version-editor", ["update", "configuration"]);
@@ -2622,9 +2916,7 @@ test("a version editor without Agent update can recover a failed deployment from
   );
   // The reread applies to recovery: the Configuration is now read-only, so this deployer is
   // offered the draft to read and deploy.
-  await recovery
-    .getByRole("link", { name: "Open Configuration", exact: true })
-    .waitFor({ state: "detached" });
+  await recovery.getByRole("link", { name: "Open Configuration" }).waitFor({ state: "detached" });
   await recovery.getByRole("link", { name: "Open draft", exact: true }).waitFor();
 
   restoreGrants();
@@ -2633,6 +2925,7 @@ test("a version editor without Agent update can recover a failed deployment from
   const deploying = page.waitForResponse(
     (r) => r.request().method() === "POST" && r.url().endsWith(path + "/deploy"),
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   const deployed = await deploying;
   assert.equal(deployed.status(), 202);
@@ -2646,17 +2939,8 @@ test("a version editor without Agent update can recover a failed deployment from
 // The Agent page's copy for a caller without Configuration update (finding 2421).
 const CONFIGURATION_READ_ONLY = CONFIGURATION_UPDATE_DENIED;
 const CHANNELS_READ_ONLY = `These are the version draft’s channel settings. ${CONFIGURATION_READ_ONLY}`;
-// A channel save keeps a binding whose Secret the member may not operate (finding 2444).
-const KEPT_SECRET_CHANNEL_SECRETS =
-  "Each Configuration save needs Secret operate on every Secret it keeps bound. Your access does not include it for EXTERNAL_API_TOKEN, which channel saves keep.";
-const REPLACE_BOT_TOKEN =
-  "Your access does not include Secret operate on the Secret bound to Slack bot token. Each save needs it for every Secret it keeps bound, so choose another Secret for it before saving.";
-const KEEPS_BOT_TOKEN =
-  "This save keeps Slack bot token on a Secret your access cannot operate. Choose another Secret for it, then save.";
-const DISABLE_KEEPS_BOT_TOKEN =
-  "Disabling keeps Slack bot token on a Secret your access cannot operate. Choose another Secret for it in Edit Slack first, then disable.";
 // Slack Socket Mode reading its tokens from SLACK_APP_TOKEN and SLACK_BOT_TOKEN, which a test
-// binds to Secrets or leaves unbound.
+// binds to Credential Sources or leaves unbound.
 const SOCKET_SLACK = {
   enabled: true,
   mode: "socket",
@@ -2744,24 +3028,33 @@ test("a reader without update views the version draft read-only", async (t) => {
   );
   assert.deepEqual(pathRequests(requests, "GET", `${path}/plugins/capabilities`), []);
 
-  // The current version's Configuration opens the draft to read it; it offers no editor.
+  // A viewer can inspect the admitted version and its deployment independently of draft access.
   await page.goto(
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
   );
-  const snapshot = page
-    .locator("section.agent-card")
-    .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  await snapshot.getByRole("button", { name: "Open draft", exact: true }).click();
-  await page.getByText(CONFIGURATION_READ_ONLY, { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get("revision"), "draft");
-  assert.equal(await page.getByRole("button", { name: "Edit current Configuration" }).count(), 0);
+  await page.getByText("View access", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: /^Draft / }).count(), 0);
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Configuration",
+    "Plugins",
+    "Channels",
+    "Workspace files",
+    "Automations",
+    "Deployment",
+  ]);
+  await tabs.getByRole("tab", { name: "Workspace files" }).click();
+  await page.getByRole("tab", { name: /AGENTS.md/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Save AGENTS.md" }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
 // The permission answer can land after a version's page or the Plugins tab is drawn. A reader's
-// Edit current Configuration turns into Open draft in place, and the Plugins tab waits
+// Edit current Configuration disappears in place, and the Plugins tab waits
 // for the answer before it reads the policy capabilities, which need Agent update (finding 2436).
-test("a late permission answer relabels a reader's version entry and skips plugin capabilities", async (t) => {
+test("a late permission answer hides a reader's draft entry and skips plugin capabilities", async (t) => {
   const { FIRST_ACTIVITY_WAIT_MS } = await importConsoleModule("agents/detail.mjs");
   const { fixture, namespace } = await createRuntimeAuthFixture(t, "Late plugin reader");
   const agent = await fixture.createAgent(namespace.id, "Late plugin Agent", nativeValues("v1"), {
@@ -2795,10 +3088,25 @@ test("a late permission answer relabels a reader's version entry and skips plugi
   const snapshot = page
     .locator("section.agent-card")
     .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  // Until the answer lands the page assumes an editor.
-  await snapshot.getByRole("button", { name: "Edit current Configuration", exact: true }).waitFor();
+  const settings = page
+    .locator("section.agent-card")
+    .filter({ has: page.getByRole("heading", { name: "Settings", exact: true }) });
+  // While permissions are pending, the snapshot is readable without exposing draft actions.
+  await snapshot.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
+  const draftLinks = snapshot.getByRole("link", { name: /^Draft (credentials|repositories)$/ });
+  assert.equal(await draftLinks.count(), 0);
   firstAnswer.release();
-  await snapshot.getByRole("button", { name: "Open draft", exact: true }).waitFor();
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await settings.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
+  assert.equal(await draftLinks.count(), 0);
 
   const secondAnswer = await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
     afterServer: true,
@@ -2812,6 +3120,40 @@ test("a late permission answer relabels a reader's version entry and skips plugi
   await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
   assert.deepEqual(capabilities(), []);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("Agent Refresh restores draft navigation after Configuration read is regranted", async (t) => {
+  const { fixture, namespace } = await createRuntimeAuthFixture(t, "Restored draft read");
+  const agent = await fixture.createAgent(namespace.id, "Draft read Agent", nativeValues("draft"), {
+    harnessAuth: { method: "runtime" },
+  });
+  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const member = await fixture.createNamespaceMember("restored-draft-read", namespace.id, [
+    ...AGENT_READ,
+    ["update", "configuration"],
+  ]);
+  const restore = revokeMemberGrant(fixture, "restored-draft-read", ["read", "configuration"]);
+  const { page } = await newPage(t, fixture);
+  const draft = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
+  await login(page, fixture, draft, member.credentials);
+  await page.getByRole("heading", { name: "Configuration unavailable" }).waitFor();
+
+  // Regrant read while this browser tab still remembers the refusal.
+  restore();
+  await page.goto(
+    detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
+  );
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  const openDraft = page.getByRole("button", { name: "Open draft", exact: true });
+  assert.equal(await openDraft.count(), 0);
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await openDraft.waitFor();
+  const configUrl = `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const read = responseTo(page, "GET", configUrl);
+  await openDraft.click();
+  assert.equal((await read).status(), 200);
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).waitFor();
 });
 
 // Agent update and Configuration update are separate grants. A member with only Agent update
@@ -2876,104 +3218,35 @@ test("an Agent editor without Configuration update sees the Configuration read-o
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
-// Each Configuration save and each Agent update also checks operate on every Secret the
-// Configuration binds. A member with Agent update and Configuration update but no operate on the
-// bound Secret had every editor disabled, yet the draft still read as a new version they could
-// change (finding 2441). Its labels, notice and card now follow the combined answer.
-test("an editor without operate on a bound Secret views the version draft read-only", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Unoperated Secret editor", { ready: true });
-  const bound = await fixture.createSecret(namespace.id, "Bound token", "bound-token-value");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Unoperated Secret Agent",
-    nativeValues("v1"),
-    {
-      secretBindings: { EXTERNAL_API_TOKEN: { source: bound.ref, delivery: { type: "env" } } },
-    },
-  );
-  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const member = await fixture.createNamespaceMember("unoperated-secret-editor", namespace.id, [
-    ...AGENT_READ,
-    ["update", "agent"],
-    ["update", "configuration"],
-  ]);
-  const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
-    member.credentials,
-  );
-  assert.deepEqual(
-    wireBody(fixture, AgentCallerPermissionsResponse, await (await permissions).json()).data,
-    {
-      update: true,
-      deploy: false,
-      operate: false,
-      delete: false,
-      administer: false,
-      configurationUpdate: true,
-      configurationRead: true,
-      configurationSecretsOperate: false,
-      configurationSecretsOperateDeniedBindings: ["EXTERNAL_API_TOKEN"],
-      agentSourcesOperate: false,
-      sandboxPolicyRead: false,
-      readLogs: false,
-    },
-  );
-  await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
-  assert.equal(await page.getByText(/New version\. Changes affect/).count(), 0);
-  const entry = versionChooser(page).locator('option[value="draft"]');
-  await entry.filter({ hasText: "Read-only Configuration" }).waitFor({ state: "attached" });
-  assert.equal(
-    await page.locator("#revision-selector option[value=draft]").textContent(),
-    "Draft · Read-only Configuration",
-  );
-  // No editor's checklist: this member can change nothing here and cannot deploy.
-  await page
-    .getByRole("heading", { name: "Version draft", exact: true, includeHidden: true })
-    .waitFor({ state: "attached" });
-  assert.equal(await page.getByRole("heading", { name: "Prepare this version" }).count(), 0);
-  // The current version's header opens the draft rather than offering to create a version.
-  await page.goto(
-    detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
-  );
-  await page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft", exact: true })
-    .waitFor();
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-});
-
 // Deploy is its own grant. A member who can deploy the draft but change none of it reads it, and
 // keeps the checklist of what the next deployment needs. Deploy's status says what is missing and
 // that this member cannot change the draft to fix it (finding 2421).
 test("a deployer without update keeps the draft checklist", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Draft deployer", { ready: true });
-  // Slack is on and its token Secrets are not bound, so the draft is not ready to deploy.
+  // Slack is on and its token Sources are not bound, so the draft is not ready to deploy.
   const agent = await fixture.createAgent(
     namespace.id,
     "Draft deployer Agent",
     nativeValues("slack", { harnessId: "codex", channels: { slack: SOCKET_SLACK } }),
     { executionMode: "dedicated" },
   );
-  // Read and operate on the model credential Secret, so Deploy waits on the draft, not on a
-  // Secret this member cannot read (finding D756).
+  // Exact Source operate is sufficient for a known startup binding; discovery read is absent.
   const deployer = await fixture.createNamespaceMember("draft-deployer", namespace.id, [
     ...AGENT_READ,
     ["deploy", "agent"],
-    ["read", "secret"],
-    ["operate", "secret"],
   ]);
+  assert.equal(agent.harnessAuth?.method, "credential_source");
+  grantRole(fixture.policy, deployer.principal.id, {
+    id: `source-operate-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: agent.harnessAuth.sourceId },
+  });
   const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
   const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
   const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
   await login(
     page,
@@ -2989,6 +3262,19 @@ test("a deployer without update keeps the draft checklist", async (t) => {
   assert.equal(answer.deploy, true);
   assert.equal(answer.update, false);
   assert.equal(answer.configurationUpdate, false);
+  assert.equal(answer.modelDelivery?.dedicatedModelDelivery, "direct");
+  await page.getByText("Harness destination", { exact: true }).click();
+  await page
+    .getByText(
+      "Startup API keys use the Installation-configured provider destination. Codex PATs use their fixed destination. Model provider overrides are unavailable.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await page.getByLabel("Harness settings", { exact: true }).isVisible(), false);
+  assert.equal(
+    requests.some(({ method, path }) => method === "GET" && path.includes("/credential-sources/")),
+    false,
+  );
   await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
   await page.getByRole("heading", { name: "Prepare this version", exact: true }).waitFor();
   assert.equal(await page.getByRole("heading", { name: "Version draft", exact: true }).count(), 0);
@@ -3000,13 +3286,13 @@ test("a deployer without update keeps the draft checklist", async (t) => {
 
 // The permission answer can land after the draft is drawn; nothing waits for it. When it denies
 // Configuration update, the Channels tab, the draft card and the Credentials tab's Channel
-// Secrets panel turn read-only in place (findings 2421, 2432).
-test("a late permission answer turns a reader's Channels and Channel Secrets read-only", async (t) => {
+// credentials panel turn read-only in place (findings 2421, 2432).
+test("a late permission answer turns a reader's Channels and channel credentials read-only", async (t) => {
   const { FIRST_ACTIVITY_WAIT_MS } = await importConsoleModule("agents/detail.mjs");
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Late reader answer", { ready: true });
-  // Slack is on and its token Secrets are not bound yet, so an editor's draft offers to set them.
+  // Slack is on and its token Sources are not bound yet, so an editor's draft offers to set them.
   const agent = await fixture.createAgent(
     namespace.id,
     "Late reader Agent",
@@ -3015,7 +3301,7 @@ test("a late permission answer turns a reader's Channels and Channel Secrets rea
   );
   const reader = await fixture.createNamespaceMember("late-reader", namespace.id, [
     ...AGENT_READ,
-    ["read", "secret"],
+    ["read", "credential_source"],
   ]);
   const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
   const { page } = await newPage(t, fixture);
@@ -3053,26 +3339,29 @@ test("a late permission answer turns a reader's Channels and Channel Secrets rea
     .waitFor({ state: "hidden" });
   await page.getByText(AGENT_DEPLOY_NOT_INCLUDED, { exact: true }).waitFor();
 
-  // The Channel Secrets panel was built before the answer, with enabled pickers.
+  // The Channel credentials panel was built before the answer, with enabled pickers.
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  await page.getByRole("heading", { name: "Channel Secrets" }).waitFor();
+  await page.getByRole("heading", { name: "Channel credentials" }).waitFor();
   await page
     .getByText(
-      "Your access does not include editing this Configuration, so its channel Secrets are read-only.",
+      "Your access does not include editing this Configuration, so its channel credentials are read-only.",
       { exact: true },
     )
     .waitFor();
   assert.equal(await page.getByLabel("Slack app token").isDisabled(), true);
   assert.equal(await page.getByLabel("Slack bot token").isDisabled(), true);
-  assert.equal(await page.getByRole("button", { name: "Save channel Secrets" }).count(), 0);
-  // A disabled picker says what is bound, not how to choose or create a Secret (finding 2438).
+  assert.equal(await page.getByRole("button", { name: "Save channel credentials" }).count(), 0);
+  // A disabled picker says what is bound, not how to choose or create a credential (finding 2438).
   const channelSecrets = page.locator("section.channel-secrets");
-  await channelSecrets.getByText("No Secret is bound.", { exact: true }).nth(1).waitFor();
+  assert.equal(
+    await channelSecrets.getByRole("option", { name: "Choose a Credential Source" }).count(),
+    2,
+  );
   assert.equal(
     await channelSecrets.getByText("Choose an existing Secret or create a new one.").count(),
     0,
   );
-  // At desktop width the Channel Secrets card is as wide as the Harness authentication card
+  // At desktop width the Channel credentials card is as wide as the Harness authentication card
   // above it (finding 2438).
   await page.setViewportSize({ width: 1440, height: 900 });
   const width = (locator: Locator) =>
@@ -3084,164 +3373,38 @@ test("a late permission answer turns a reader's Channels and Channel Secrets rea
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
-// Every Configuration save also needs Secret operate on each Secret it keeps bound. A member with
-// Configuration update but no Secret operate on a Secret bound to a name channel saves keep is
-// told so up front: no picker, editor or Save whose PATCH would answer 403 (findings 2437, 2444).
-test("a Configuration editor without Secret operate on a kept bound Secret reads the channel Secrets", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Bound Secrets editor", { ready: true });
-  const app = await fixture.createSecret(namespace.id, "Bound app token", "xapp-bound-value");
-  const bot = await fixture.createSecret(namespace.id, "Bound bot token", "xoxb-bound-value");
-  const external = await fixture.createSecret(namespace.id, "External token", "external-value");
+// Agent PATCH checks its Harness Source independently from the Configuration's Source.
+test("Agent save hints report a denied Harness Source without making Configuration read-only", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, "Harness names");
+  const bound = (await enroll("Plugin token", "synthetic")).source;
   const agent = await fixture.createAgent(
     namespace.id,
-    "Bound Secrets Agent",
-    nativeValues("bound", { harnessId: "codex", channels: { slack: SOCKET_SLACK } }),
+    "Harness names Agent",
+    nativeValues("${EXTERNAL_PLUGIN_A}", { harnessId: "codex" }),
     {
       executionMode: "dedicated",
-      secretBindings: {
-        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
-        SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
-        // Channel saves resubmit this binding, so they need operate on its Secret.
-        EXTERNAL_API_TOKEN: { source: external.ref, delivery: { type: "env" } },
-      },
+      secretBindings: { EXTERNAL_PLUGIN_A: { source: bound.ref, delivery: { type: "env" } } },
     },
   );
-  const member = await fixture.createNamespaceMember("bound-secrets-editor", namespace.id, [
+  const member = await fixture.createNamespaceMember("harness-names", namespace.id, [
     ...AGENT_READ,
     ["update", "configuration"],
-    ["read", "secret"],
+    ["update", "agent"],
+    ["read", "credential_source"],
   ]);
-  const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  const answer = wireBody(
-    fixture,
-    AgentCallerPermissionsResponse,
-    await (await permissions).json(),
-  ).data;
-  assert.equal(answer.configurationUpdate, true);
-  assert.equal(answer.configurationSecretsOperate, false);
-  assert.deepEqual(answer.configurationSecretsOperateDeniedBindings, [
-    "EXTERNAL_API_TOKEN",
-    "SLACK_APP_TOKEN",
-    "SLACK_BOT_TOKEN",
-  ]);
-  await page.getByRole("heading", { name: "Channel Secrets" }).waitFor();
-  await page.getByText(KEPT_SECRET_CHANNEL_SECRETS, { exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Slack app token").isDisabled(), true);
-  assert.equal(await page.getByLabel("Slack bot token").isDisabled(), true);
-  assert.equal(await page.getByRole("button", { name: "Save channel Secrets" }).count(), 0);
-
-  // The Configuration editor's Save binds the same Secrets, so it is read-only too.
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  await page
-    .getByText(
-      "Saving this Configuration needs Secret operate on Bound app token, Bound bot token and External token, which your access does not include. Ask an Installation administrator to grant it.",
-      { exact: true },
-    )
-    .waitFor();
-  assert.equal(await page.getByRole("button", { name: "Edit Configuration" }).count(), 0);
-  await page.getByRole("tab", { name: "Channels", exact: true }).click();
-  await page
-    .getByText(`These are the version draft’s channel settings. ${KEPT_SECRET_CHANNEL_SECRETS}`, {
-      exact: true,
-    })
-    .waitFor();
-  assert.equal(await page.getByRole("button", { name: "Edit Slack" }).count(), 0);
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-});
-
-// The replace persona (finding 2444): a member with Configuration update who may operate the app
-// token Secret and their own Secret, but not the administrator's bot token Secret, which the
-// draft binds. `agentUpdate` adds Agent update and operate on the model key Secret, so only the
-// bot token Secret refuses Agent-side saves (finding 2470).
-async function replaceSecretFixture(t: TestContext, label: string, { agentUpdate = false } = {}) {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace(label, { ready: true });
-  const app = await fixture.createSecret(namespace.id, "Admin app token", "xapp-admin-value");
-  const bot = await fixture.createSecret(namespace.id, "Admin bot token", "xoxb-admin-value");
-  const own = await fixture.createSecret(namespace.id, "Member bot token", "xoxb-member-value");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    `${label} Agent`,
-    nativeValues("bound", { harnessId: "codex", channels: { slack: SOCKET_SLACK } }),
-    {
-      executionMode: "dedicated",
-      secretBindings: {
-        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
-        SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
-      },
-    },
-  );
-  const slug = label.toLowerCase().replaceAll(" ", "-");
-  const member = await fixture.createNamespaceMember(slug, namespace.id, [
-    ...AGENT_READ,
-    ["update", "configuration"],
-    ["read", "secret"],
-    ...(agentUpdate ? [["update", "agent"] as const] : []),
-  ]);
-  const operated = [app.id, own.id];
-  if (agentUpdate) {
-    const { data } = wireBody(
-      fixture,
-      AgentResponse,
-      (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).body,
-    );
-    operated.push(secretSource(data.harnessAuth).id);
-  }
-  grantSecretOperate(fixture, namespace.id, member.principal, operated);
-  return {
-    fixture,
-    namespace,
-    agent,
-    member,
-    app,
-    own,
-    path: `/namespaces/${namespace.id}/agents/${agent.id}`,
-    configurationPath: `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-  };
-}
-
-test("Agent save hints name a denied Harness Secret without making Configuration read-only", async (t) => {
-  const { fixture, namespace, agent, member, configurationPath, path } = await replaceSecretFixture(
-    t,
-    "Harness names",
-    { agentUpdate: true },
-  );
-  const configuration = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (await fixture.request("GET", configurationPath)).body,
-  );
-  grantSecretOperate(fixture, namespace.id, member.principal, [
-    bindingSource(configuration.data, "SLACK_BOT_TOKEN").id,
-  ]);
-  const readAgent = await fixture.request("GET", path);
-  assert.equal(readAgent.status, 200, JSON.stringify(readAgent.body));
-  const auth = wireBody(fixture, AgentResponse, readAgent.body).data.harnessAuth;
-  const harnessId = secretSource(auth).id;
-  const harnessName = wireBody(
-    fixture,
-    SecretDetailResponse,
-    (await fixture.request("GET", `/namespaces/${namespace.id}/secrets/${harnessId}`)).body,
-  ).data.name;
-  const bindingIndex = fixture.policy.bindings.findIndex(
-    (binding) => binding.resourceId === harnessId && binding.subjectId === member.principal.id,
-  );
-  assert.notEqual(bindingIndex, -1);
-  fixture.policy.bindings.splice(bindingIndex, 1);
+  // The caller operates exactly the Configuration Source, but not the separate Harness Source.
+  grantRole(fixture.policy, member.principal.id, {
+    id: `source-operate-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: bound.id },
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const auth = wireBody(fixture, AgentResponse, (await fixture.request("GET", path)).body).data
+    .harnessAuth;
+  assert.equal(auth?.method, "credential_source");
+  assert.ok(auth && auth.method === "credential_source");
   const session = await fixture.signIn(member.credentials);
-  // Both tabs save through Agent PATCH, which checks the current Harness even when replaced.
   for (const body of [{ plugins: {} }, { harnessAuth: auth }]) {
     const refused = await fixture.request("PATCH", path, {
       session,
@@ -3256,676 +3419,13 @@ test("Agent save hints name a denied Harness Secret without making Configuration
     detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"),
     member.credentials,
   );
-  const reason = `${AGENT_SOURCES_DENIED} Missing Secret operate on ${harnessName}.`;
+  const reason = AGENT_SOURCES_DENIED;
   await page.getByText(reason, { exact: true }).waitFor();
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByText(reason, { exact: true }).waitFor();
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).waitFor();
   assert.equal(await page.getByText(reason, { exact: true }).count(), 0);
-});
-
-for (const heldMetadata of [false, true]) {
-  test(`permission refocus replaces denied Secret names${heldMetadata ? " after obsolete metadata completes" : ""}`, async (t) => {
-    const { fixture, namespace, agent, member, app, path, configurationPath } =
-      await replaceSecretFixture(t, `Rechecked names ${heldMetadata}`, { agentUpdate: true });
-    const configuration = wireBody(
-      fixture,
-      ConfigurationResponse,
-      (await fixture.request("GET", configurationPath)).body,
-    );
-    const botId = bindingSource(configuration.data, "SLACK_BOT_TOKEN").id;
-    const { page } = await newPage(t, fixture);
-    const held = heldMetadata
-      ? await holdRequests(
-          t,
-          page,
-          `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-          { method: "GET", once: true, afterServer: true },
-        )
-      : null;
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"),
-      member.credentials,
-    );
-    if (held) {
-      await held.requested;
-    } else {
-      await page
-        .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin bot token.`, {
-          exact: true,
-        })
-        .waitFor();
-    }
-    // An administrator swaps exact-resource grants while the member's page stays mounted.
-    grantSecretOperate(fixture, namespace.id, member.principal, [botId]);
-    const index = fixture.policy.bindings.findIndex(
-      (binding) => binding.resourceId === app.id && binding.subjectId === member.principal.id,
-    );
-    assert.notEqual(index, -1);
-    fixture.policy.bindings.splice(index, 1);
-    const recheck = held
-      ? await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
-          method: "GET",
-          once: true,
-          afterServer: true,
-        })
-      : null;
-    const permission = page.waitForResponse((response) =>
-      response.url().endsWith(`${path}/permissions`),
-    );
-    await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-    if (held && recheck) {
-      await recheck.requested;
-      const oldResponse = page.waitForResponse((response) =>
-        response.url().endsWith(`/secrets/${botId}`),
-      );
-      held.release();
-      await oldResponse;
-      await nextFrames(page);
-      // No new metadata read has started: only the permission epoch can fence this completion.
-      assert.equal(await page.getByText(AGENT_SOURCES_DENIED, { exact: true }).count(), 1);
-      recheck.release();
-    }
-    assert.equal(
-      wireBody(fixture, AgentCallerPermissionsResponse, await (await permission).json()).data
-        .agentSourcesOperate,
-      false,
-    );
-    const reason = `${AGENT_SOURCES_DENIED} Missing Secret operate on Admin app token.`;
-    await page.getByText(reason, { exact: true }).waitFor();
-    await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-    await page.getByText(reason, { exact: true }).waitFor();
-  });
-}
-
-for (const tab of ["plugins", "credentials"]) {
-  test(`late ${tab} Secret names preserve the focused saved view`, async (t) => {
-    const { fixture, namespace, agent, member, own, configurationPath } =
-      await replaceSecretFixture(t, `Late ${tab} names`, { agentUpdate: true });
-    const configuration = wireBody(
-      fixture,
-      ConfigurationResponse,
-      (await fixture.request("GET", configurationPath)).body,
-    );
-    const botId = bindingSource(configuration.data, "SLACK_BOT_TOKEN").id;
-    const { page } = await newPage(t, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    const held = await holdRequests(
-      t,
-      page,
-      `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-      {
-        method: "GET",
-        once: true,
-        afterServer: true,
-      },
-    );
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", tab),
-      member.credentials,
-    );
-    await held.requested;
-    await page.getByText(AGENT_SOURCES_DENIED, { exact: true }).waitFor();
-    // Metadata enrichment cannot replace the saved view or disturb an in-progress channel choice.
-    const focus =
-      tab === "plugins"
-        ? page.getByRole("heading", { name: "Plugin selections", exact: true })
-        : page.getByLabel("Slack bot token");
-    if (tab === "plugins") {
-      await focus.evaluate((node) => (node.tabIndex = 0));
-    } else {
-      await selectSecret(page, "Slack bot token", own);
-    }
-    await focus.focus();
-    await focus.evaluate((node) => (node.dataset.retainedView = "yes"));
-    held.release();
-    await page
-      .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin bot token.`, {
-        exact: true,
-      })
-      .waitFor();
-    assert.equal(await focus.getAttribute("data-retained-view"), "yes");
-    assert.equal(await focus.evaluate((node) => node.ownerDocument.activeElement === node), true);
-    assert.deepEqual(nonAuthWriteRequests(requests), []);
-  });
-}
-
-test("late Configuration Secret names preserve an open focused native disclosure", async (t) => {
-  const { fixture, namespace, agent, member } = await replaceSecretFixture(t, "Disclosure names");
-  const { page } = await newPage(t, fixture);
-  const configuration = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (
-      await fixture.request(
-        "GET",
-        `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-      )
-    ).body,
-  );
-  const botId = bindingSource(configuration.data, "SLACK_BOT_TOKEN").id;
-  const held = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-    {
-      method: "GET",
-      once: true,
-      afterServer: true,
-    },
-  );
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
-    member.credentials,
-  );
-  await held.requested;
-  const summary = page.getByText("View native Configuration", { exact: true });
-  await summary.click();
-  await summary.focus();
-  held.release();
-  await page
-    .getByText(
-      "Saving this Configuration needs Secret operate on Admin bot token, which your access does not include. Ask an Installation administrator to grant it.",
-      { exact: true },
-    )
-    .waitFor();
-  assert.equal(
-    await summary.evaluate((node) => {
-      if (!(node.parentElement instanceof HTMLDetailsElement)) {
-        throw new Error("Expected details parent");
-      }
-      return node.parentElement.open;
-    }),
-    true,
-  );
-  assert.equal(await summary.evaluate((node) => node.ownerDocument.activeElement === node), true);
-});
-
-test("a superseded draft Secret metadata read cannot replace the current Configuration hint", async (t) => {
-  const { fixture, namespace, agent, member, configurationPath } = await replaceSecretFixture(
-    t,
-    "Superseded names",
-  );
-  const replacement = await fixture.createSecret(
-    namespace.id,
-    "Current bot token",
-    "xoxb-current-value",
-  );
-  const configuration = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (await fixture.request("GET", configurationPath)).body,
-  );
-  const botId = bindingSource(configuration.data, "SLACK_BOT_TOKEN").id;
-  const { page } = await newPage(t, fixture);
-  const held = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-    {
-      method: "GET",
-      once: true,
-      afterServer: true,
-    },
-  );
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  await held.requested;
-  // Another authorized editor changes the binding while the old draft's metadata read waits.
-  const changed = await fixture.request("PATCH", configurationPath, {
-    body: {
-      values: configuration.data.values,
-      expectedGeneration: configuration.data.generation,
-      secretBindings: {
-        ...configuration.data.secretBindings,
-        SLACK_BOT_TOKEN: { source: replacement.ref, delivery: { type: "env" } },
-      },
-    },
-  });
-  assert.equal(changed.status, 200, JSON.stringify(changed.body));
-  await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
-  // Let the reload replace its view before changing tabs; the old metadata stays held.
-  await waitForInputValue(page.getByLabel("Slack bot token"), secretOptionLabel(replacement));
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  const reason =
-    "Saving this Configuration needs Secret operate on Current bot token, which your access does not include. Ask an Installation administrator to grant it.";
-  await page.getByText(reason, { exact: true }).waitFor();
-  const oldResponse = page.waitForResponse((response) =>
-    response.url().endsWith(`/secrets/${botId}`),
-  );
-  held.release();
-  await oldResponse;
-  // Let the completed metadata read publish and the browser paint before inspecting the hint.
-  await page.locator("body").evaluate(
-    (node) =>
-      new Promise((resolve) => {
-        const view = node.ownerDocument.defaultView;
-        if (!view) {
-          throw new Error("Expected document window");
-        }
-        view.requestAnimationFrame(() => view.requestAnimationFrame(resolve));
-      }),
-  );
-  assert.equal(await page.getByText(reason, { exact: true }).count(), 1);
-});
-
-// Save hints list the bound Secrets a member lacks operate on in name order, joined as a sentence,
-// whatever order their metadata reads finish in. Plugins, drawn after the names arrive, shows them
-// at once. Only the Secret-operate gap lists them: a member without Agent update gets that reason
-// alone, since Secret grants would not let them save.
-for (const agentUpdate of [false, true]) {
-  test(`save hints name two denied Secrets in order${agentUpdate ? "" : " and not beside an Agent update denial"}`, async (t) => {
-    const { fixture, namespace, agent, member, app, configurationPath } =
-      await replaceSecretFixture(t, `Two names ${agentUpdate}`, { agentUpdate });
-    // The member loses operate on the app token Secret too.
-    const index = fixture.policy.bindings.findIndex(
-      (binding) => binding.resourceId === app.id && binding.subjectId === member.principal.id,
-    );
-    assert.notEqual(index, -1);
-    fixture.policy.bindings.splice(index, 1);
-    const configuration = wireBody(
-      fixture,
-      ConfigurationResponse,
-      (await fixture.request("GET", configurationPath)).body,
-    );
-    const botId = bindingSource(configuration.data, "SLACK_BOT_TOKEN").id;
-    const { page } = await newPage(t, fixture);
-    // The app token's metadata read finishes after the bot token's.
-    const held = await holdRequests(
-      t,
-      page,
-      `${fixture.origin}/namespaces/${namespace.id}/secrets/${app.id}`,
-      {
-        method: "GET",
-        once: true,
-        afterServer: true,
-      },
-    );
-    const botRead = page.waitForResponse((response) =>
-      response.url().endsWith(`/secrets/${botId}`),
-    );
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
-      member.credentials,
-    );
-    await held.requested;
-    await botRead;
-    await nextFrames(page);
-    held.release();
-    const names = "Admin app token and Admin bot token";
-    await page
-      .getByText(
-        `Saving this Configuration needs Secret operate on ${names}, which your access does not include. Ask an Installation administrator to grant it.`,
-        { exact: true },
-      )
-      .waitFor();
-    await page.getByRole("tab", { name: "Plugins", exact: true }).click();
-    await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
-    const reason = agentUpdate
-      ? `${AGENT_SOURCES_DENIED} Missing Secret operate on ${names}.`
-      : AGENT_UPDATE_DENIED;
-    await page.getByRole("status").filter({ hasText: reason }).waitFor();
-    assert.equal(await page.getByText(reason, { exact: true }).count(), 1);
-  });
-}
-
-// A save is checked on the Secrets it submits, not on the ones it replaces. A member who may not
-// operate the administrator's bot token Secret, but may operate the app token Secret and their
-// own, can bind their own Secret for the bot token. A save that keeps the administrator's Secret
-// is refused before any request, naming the binding to replace (finding 2444).
-test("a channel Secrets save may replace a bound Secret the member cannot operate", async (t) => {
-  const { fixture, namespace, agent, member, app, own, path, configurationPath } =
-    await replaceSecretFixture(t, "Replaced Secret editor");
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  const answer = wireBody(
-    fixture,
-    AgentCallerPermissionsResponse,
-    await (await permissions).json(),
-  ).data;
-  assert.equal(answer.configurationSecretsOperate, false);
-  assert.deepEqual(answer.configurationSecretsOperateDeniedBindings, ["SLACK_BOT_TOKEN"]);
-  // The panel stays editable and says which binding a save must replace, so the draft is not
-  // called read-only.
-  await page.getByText(REPLACE_BOT_TOKEN, { exact: true }).waitFor();
-  await waitForEnabled(page.getByLabel("Slack app token"));
-  assert.equal(await page.getByText(KEPT_SECRET_CHANNEL_SECRETS).count(), 0);
-  await page
-    .getByText(
-      "New version. Changes affect future deployments using this Configuration. Admitted versions stay unchanged.",
-      { exact: true },
-    )
-    .waitFor();
-  assert.equal(await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).count(), 0);
-  // The Configuration editor submits no bindings, so its save keeps the administrator's Secret:
-  // it stays read-only for this member.
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  await page
-    .getByText(
-      "Saving this Configuration needs Secret operate on Admin bot token, which your access does not include. Ask an Installation administrator to grant it.",
-      { exact: true },
-    )
-    .waitFor();
-  assert.equal(await page.getByRole("button", { name: "Edit Configuration" }).count(), 0);
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  await page.getByText(REPLACE_BOT_TOKEN, { exact: true }).waitFor();
-
-  // Changing only the app token keeps the administrator's bot token Secret: refused up front.
-  await selectSecret(page, "Slack app token", own);
-  requests.length = 0;
-  await page.getByRole("button", { name: "Save channel Secrets" }).click();
-  await page
-    .locator(".channel-secrets [role=alert]")
-    .getByText(KEEPS_BOT_TOKEN, { exact: true })
-    .waitFor();
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-
-  // The app token back on its Secret and the member's own Secret for the bot token: saved.
-  await selectSecret(page, "Slack app token", app);
-  await selectSecret(page, "Slack bot token", own);
-  const saving = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  await page.getByRole("button", { name: "Save channel Secrets" }).click();
-  assert.equal((await saving).status(), 200);
-  const saved = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (await fixture.request("GET", configurationPath)).body,
-  );
-  assert.deepEqual(saved.data.secretBindings, {
-    SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
-    SLACK_BOT_TOKEN: { source: own.ref, delivery: { type: "env" } },
-  });
-  // The bot token now binds the member's own Secret. The page reads the answer again, so nothing
-  // is left to replace: neither the next panel save nor a Channels drawer save is refused
-  // (finding 2457).
-  await page.getByText(REPLACE_BOT_TOKEN, { exact: true }).waitFor({ state: "detached" });
-  await selectSecret(page, "Slack app token", own);
-  const resaving = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  await page.getByRole("button", { name: "Save channel Secrets" }).click();
-  assert.equal((await resaving).status(), 200);
-  await page.getByRole("tab", { name: "Channels", exact: true }).click();
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit Slack" });
-  await dialog.getByLabel("Require a mention").waitFor();
-  assert.equal(await dialog.getByText(/choose another Secret/).count(), 0);
-  await dialog.getByLabel("Require a mention").setChecked(false);
-  const drawerSaving = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  await dialog.getByRole("button", { name: "Save configuration" }).click();
-  assert.equal((await drawerSaving).status(), 200);
-});
-
-// Binding a Secret needs Secret operate on it. A Configuration editor with operate on only the
-// two bound Slack Secrets was offered a third readable Secret, saw it staged, and met a 403 that
-// asked for the Configuration update they had (finding 2453, D710). Each Secret field now lists
-// it disabled with the reason and never stages it; a save refused after a revocation names it.
-test("Secret fields refuse a readable Secret the editor cannot operate", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Operate-only Secrets", { ready: true });
-  const app = await fixture.createSecret(namespace.id, "Bound app token", "xapp-bound-value");
-  const bot = await fixture.createSecret(namespace.id, "Bound bot token", "xoxb-bound-value");
-  const spare = await fixture.createSecret(namespace.id, "Spare token", "xoxb-spare-value");
-  const extra = await fixture.createSecret(namespace.id, "Extra token", "xoxb-extra-value");
-  const other = await fixture.createSecret(namespace.id, "Other token", "xoxb-other-value");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Operate-only Agent",
-    nativeValues("bound", { harnessId: "codex", channels: { slack: SOCKET_SLACK } }),
-    {
-      executionMode: "dedicated",
-      secretBindings: {
-        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
-        SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
-      },
-    },
-  );
-  const member = await fixture.createNamespaceMember("operate-only-editor", namespace.id, [
-    ...AGENT_READ,
-    ["update", "agent"],
-    ["update", "configuration"],
-    ["read", "secret"],
-  ]);
-  // Secret operate on the bound Secrets, the Harness authentication Secret and the extra token:
-  // every save is allowed, but binding the spare token is not.
-  const operate = grantSecretOperate(fixture, namespace.id, member.principal, [
-    app.id,
-    bot.id,
-    extra.id,
-    other.id,
-    secretSource(agent.harnessAuth).id,
-  ]);
-  const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
-  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  // The draft reads the answer when it opens, for its Deploy gate; the pickers reuse it.
-  const answer = page.waitForResponse((r) => r.url().endsWith(path + "/permissions/secrets"));
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  const save = page.getByRole("button", { name: "Save channel Secrets" });
-  await waitForEnabled(page.getByLabel("Slack bot token", { exact: true }));
-  const denied = await operateDeniedSecretOption(page, "Slack bot token", spare);
-  assert.deepEqual(
-    wireBody(fixture, AgentSecretPermissionsResponse, await (await answer).json()).data,
-    {
-      operateDenied: [spare.id],
-      unreadableOperateDenied: 0,
-    },
-  );
-  // A forced click skips the disabled check: choosing it still stages nothing.
-  await denied.click({ force: true });
-  await page.getByLabel("Slack bot token", { exact: true }).press("Enter");
-  await page.getByLabel("Slack bot token", { exact: true }).press("Escape");
-  assert.equal(await page.getByText("Secret binding staged. Save changes to apply it.").count(), 0);
-  assert.equal(await save.isDisabled(), true);
-  // The Harness authentication field and the Edit Slack drawer list it the same way.
-  await waitForEnabled(page.getByLabel("API key Secret", { exact: true }));
-  await operateDeniedSecretOption(page, "API key Secret", spare);
-  await page.getByLabel("API key Secret", { exact: true }).press("Escape");
-  await page.getByRole("tab", { name: "Channels", exact: true }).click();
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit Slack" });
-  await operateDeniedSecretOption(dialog, "Slack bot token", spare);
-  await dialog.getByLabel("Slack bot token", { exact: true }).press("Escape");
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  // Nothing was saved: the drawer's only writes are its Slack directory lookups.
-  assert.deepEqual(
-    nonAuthWriteRequests(requests).filter(
-      (request) => !request.path.endsWith("/channel-directory/lookup"),
-    ),
-    [],
-  );
-
-  // An operable Secret stages and saves as before. Operate on it is revoked after it is staged,
-  // so the PATCH is refused: the refusal names the Secret and the grant, not Configuration
-  // update, which this editor has.
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  await selectSecret(page, "Slack bot token", extra);
-  await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-  operate.revoke(extra.id);
-  const refused = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  await save.click();
-  assert.equal((await refused).status(), 403);
-  await page
-    .locator(".channel-secrets [role=alert]")
-    .getByText(secretOperateRefused(extra.name), { exact: false })
-    .waitFor();
-
-  // With Configuration update revoked too, the answer cannot say operate is all that is missing:
-  // the refusal keeps the text that names both grants.
-  await selectSecret(page, "Slack bot token", other);
-  await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-  operate.revoke(other.id);
-  revokeMemberGrant(fixture, "operate-only-editor", ["update", "configuration"]);
-  const refusedAgain = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  await save.click();
-  assert.equal((await refusedAgain).status(), 403);
-  const alert = page.locator(".channel-secrets [role=alert]");
-  await alert.getByText(CONFIGURATION_SAVE_DENIED, { exact: false }).waitFor();
-  assert.equal(
-    await alert.getByText(secretOperateRefused(other.name), { exact: false }).count(),
-    0,
-  );
-});
-
-// An Agent whose harness key is bound, and a member with every write except Secret operate, which
-// it holds on the bound key only. `withSpare` adds a readable Secret the member may not operate.
-async function boundKeyMemberSetup(t: TestContext, name: string, { withSpare = false } = {}) {
-  const slug = name.toLowerCase().replaceAll(" ", "-");
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace(name, { ready: true });
-  const bound = await fixture.createSecret(namespace.id, "Bound harness key", "sk-bound-value");
-  const spare = withSpare
-    ? await fixture.createSecret(namespace.id, "Spare key", "sk-spare-value")
-    : undefined;
-  const agent = await fixture.createAgent(
-    namespace.id,
-    `${name} Agent`,
-    nativeValues(slug, { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: bound.ref }, executionMode: "dedicated" },
-  );
-  const member = await fixture.createNamespaceMember(
-    `${slug}-member`,
-    namespace.id,
-    MEMBER_WRITE.filter(([action, kind]) => !(action === "operate" && kind === "secret")),
-  );
-  grantSecretOperate(fixture, namespace.id, member.principal, [bound.id]);
-  return { fixture, namespace, bound, spare, agent, member };
-}
-
-// Creating a Secret does not grant operate on it. The picker read the operate answer when its list
-// opened, before the Secret existed, so a member who may create and read Secrets but operate only
-// the bound one saw the new Secret staged and the save refused with an audited 403 (finding 2486).
-// After an inline create the picker reads the answer again and refuses the new Secret in place.
-test("a Secret created inline that the member cannot operate is not staged", async (t) => {
-  // Operate covers every readable Secret, so the answer is empty until the new Secret exists.
-  const { fixture, namespace, bound, agent, member } = await boundKeyMemberSetup(
-    t,
-    "Inline operate",
-  );
-  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const answers: number[] = [];
-  page.on("response", (response) => {
-    if (response.url() === `${fixture.origin}${path}/permissions/secrets`) {
-      answers.push(response.status());
-    }
-  });
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  const picker = page.getByLabel("API key Secret", { exact: true });
-  await waitForInputValue(picker, bound.name);
-  await waitForEnabled(picker);
-  await picker.fill("no matching Secret");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create harness authentication Secret" });
-  await dialog.getByLabel("Name", { exact: true }).fill("Inline new key");
-  await dialog.getByLabel("Value", { exact: true }).fill("sk-inline-new-value");
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.waitFor({ state: "detached" });
-  // The Secret exists, but the field keeps the bound Secret and names why the new one is refused.
-  await page
-    .getByText(`Inline new key cannot be chosen. ${SECRET_OPERATE_DENIED}`, { exact: true })
-    .waitFor();
-  assert.equal(await picker.inputValue(), bound.name);
-  assert.equal(await page.getByText("Secret binding staged. Save changes to apply it.").count(), 0);
-  // The answer was read once when the list opened and again after the create.
-  assert.deepEqual(answers, [200, 200]);
-  // The new Secret is listed disabled with the reason.
-  const created = wireBody(
-    fixture,
-    SecretListResponse,
-    (await fixture.request("GET", `/namespaces/${namespace.id}/secrets`)).body,
-  ).data.find((secret) => secret.name === "Inline new key");
-  assert.ok(created);
-  await operateDeniedSecretOption(page, "API key Secret", created);
-  await picker.press("Escape");
-  // The only write is the Secret create: no save was sent, so no denial was audited.
-  assert.deepEqual(
-    nonAuthWriteRequests(requests).map(
-      ({ method, path: requestPath }) => `${method} ${requestPath}`,
-    ),
-    [`POST /namespaces/${namespace.id}/secrets`],
-  );
-});
-
-// A member denied operate on a readable Secret holds Secret operate per Secret, so a Secret it
-// creates gets none. The picker offered Create new Secret anyway: the Secret was saved, then
-// refused as a choice and left unused (finding 2500). The action is listed disabled with the
-// reason the Preset's Create new Secret choice gives, before anything is created.
-test("the picker's Create new Secret is disabled when operate covers only some Secrets", async (t) => {
-  const { fixture, namespace, bound, spare, agent, member } = await boundKeyMemberSetup(
-    t,
-    "Operate some",
-    { withSpare: true },
-  );
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  const picker = page.getByLabel("API key Secret", { exact: true });
-  await waitForInputValue(picker, bound.name);
-  await waitForEnabled(picker);
-  assert.ok(spare);
-  await operateDeniedSecretOption(page, "API key Secret", spare);
-  const create = await deniedCreateSecretOption(page, "API key Secret", NEW_SECRET_OPERATE_DENIED);
-  // A forced click skips the disabled check: choosing the action still opens nothing.
-  await create.click({ force: true });
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  await picker.press("Escape");
-  // The hint names the grant an administrator can give: operate on one Secret (finding 2507).
-  await page
-    .getByText(
-      `Choose an existing Secret. ${NEW_SECRET_OPERATE_DENIED} ${NEW_SECRET_OPERATE_REMEDY}`,
-      { exact: true },
-    )
-    .waitFor();
-  assert.equal(await picker.inputValue(), bound.name);
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
 // A tab parked before the answer landed is shown again with the answer applied (finding 2421).
@@ -4219,159 +3719,54 @@ test("the draft Configuration card paints no stray text beside its controls", as
   assert.deepEqual(await strayText(), []);
 });
 
-// Agent-side saves check operate on every Secret the Configuration binds, so the administrator's
-// bot token Secret also makes Plugins, Repositories and the authentication source read-only for
-// this member. Rebinding the bot token on the member's own Secret lifts that: the page reads the
-// answer again and those tabs become editable without a reload (finding 2470).
-test("a channel save that rebinds a denied Secret makes the Agent-side tabs editable", async (t) => {
-  const { fixture, namespace, agent, member, app, own, path, configurationPath } =
-    await replaceSecretFixture(t, "Rebound sources editor", { agentUpdate: true });
-  const { page } = await newPage(t, fixture);
-  const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"),
-    member.credentials,
+// Replacing a denied Source changes the Agent-side permission answer. A previously drawn tab
+// must wait for that answer and become editable when the real reread completes.
+test("a parked Plugins tab becomes editable after a denied Slack Source is replaced", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Slack Source permission refresh",
   );
-  assert.equal(
-    wireBody(fixture, AgentCallerPermissionsResponse, await (await permissions).json()).data
-      .agentSourcesOperate,
-    false,
+  const app = (await enroll("App", "xapp")).source;
+  const denied = (await enroll("Denied bot")).source;
+  const replacement = (await enroll("Replacement bot")).source;
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Source permission Agent",
+    nativeValues("source-permissions", {
+      harnessId: "codex",
+      channels: { slack: SOCKET_SLACK },
+    }),
+    {
+      executionMode: "dedicated",
+      secretBindings: {
+        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
+        SLACK_BOT_TOKEN: { source: denied.ref, delivery: { type: "env" } },
+      },
+    },
   );
-  await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
-  await page
-    .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin bot token.`, {
-      exact: true,
-    })
-    .waitFor();
-  // Repositories is drawn now and parked, so its rebuild is proved too, not only a first draw.
-  await page.getByRole("tab", { name: "Repositories", exact: true }).click();
-  await page.getByText(AGENT_SOURCES_DENIED, { exact: true }).waitFor();
-  assert.equal(await page.locator("#repository-selection-title").count(), 0);
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  const saveSource = page.getByRole("button", { name: "Save authentication source" });
-  await page
-    .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin bot token.`, {
-      exact: true,
-    })
-    .waitFor();
-  assert.equal(await saveSource.isDisabled(), true);
-
-  await selectSecret(page, "Slack bot token", own);
-  const saving = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  const reread = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
-  await page.getByRole("button", { name: "Save channel Secrets" }).click();
-  assert.equal((await saving).status(), 200);
-  assert.equal(
-    wireBody(fixture, AgentCallerPermissionsResponse, await (await reread).json()).data
-      .agentSourcesOperate,
-    true,
-  );
-  // The authentication source form is updated in place; the panel keeps its saved state.
-  await expectNoText(page, AGENT_SOURCES_DENIED, () => waitForEnabled(saveSource));
-  await waitForInputValue(page.getByLabel("Slack app token"), secretOptionLabel(app));
-  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
-  await page.getByRole("button", { name: "Save plugin selections" }).waitFor();
-  assert.equal(await page.getByText(PLUGINS_READ_ONLY, { exact: true }).count(), 0);
-  await page.getByRole("tab", { name: "Repositories", exact: true }).click();
-  // The editor's selection, not the read-only summary with the sources note.
-  await expectNoText(page, AGENT_SOURCES_DENIED, () =>
-    page.locator("#repository-selection-title").waitFor(),
-  );
-});
-
-// A tab drawn after the save but before the page's reread answers shows the old denial; the
-// answer rebuilds it while it is shown (finding 2470).
-test("a Plugins tab shown before the reread answers becomes editable when it lands", async (t) => {
-  const { fixture, namespace, agent, member, own, path, configurationPath } =
-    await replaceSecretFixture(t, "Held reread editor", { agentUpdate: true });
-  const { page } = await newPage(t, fixture);
-  const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  await permissions;
-  await selectSecret(page, "Slack bot token", own);
-  const reread = await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
-    afterServer: true,
-    once: true,
+  restrict(fixture.policy, "operate", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: denied.id,
   });
-  const saving = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  await page.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
+  const reread = await holdRequests(
+    t,
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+    {
+      method: "GET",
+      once: true,
+      afterServer: true,
+    },
   );
-  await page.getByRole("button", { name: "Save channel Secrets" }).click();
-  assert.equal((await saving).status(), 200);
+  await page.getByRole("button", { name: "Save channel credentials" }).click();
   await reread.requested;
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
   reread.release();
-  await expectNoText(page, AGENT_SOURCES_DENIED, () =>
-    page.getByRole("button", { name: "Save plugin selections" }).waitFor(),
-  );
-});
-
-// Disable Slack saves no bindings, so it keeps the administrator's bot token Secret bound and the
-// API would refuse it. The card offers it disabled, naming the binding to rebind first; after Edit
-// Slack rebinds it, Disable saves (finding 2471). The Channels drawer saves the same bindings:
-// while the administrator's bot token Secret stays bound, its save is refused before any request;
-// replacing it saves (finding 2444).
-test("the Channels drawer and Disable Slack wait until the replace persona rebinds the denied Secret", async (t) => {
-  const { fixture, namespace, agent, member, app, own, configurationPath } =
-    await replaceSecretFixture(t, "Replaced disable editor");
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "channels"),
-    member.credentials,
-  );
-  const disable = page.getByRole("button", { name: "Disable Slack" });
-  await page.getByText(DISABLE_KEEPS_BOT_TOKEN, { exact: true }).waitFor();
-  assert.equal(await disable.isDisabled(), true);
-  // Disable stays in the Tab order, described by that hint (class of finding 2899).
-  await expectReachableReason(page, disable, DISABLE_KEEPS_BOT_TOKEN);
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit Slack" });
-  await dialog.getByText(REPLACE_BOT_TOKEN, { exact: false }).waitFor();
-  // A channel setting alone keeps the administrator's Secret bound: refused up front.
-  await dialog.getByLabel("Require a mention").setChecked(false);
-  requests.length = 0;
-  await dialog.getByRole("button", { name: "Save configuration" }).click();
-  await dialog.getByText(KEEPS_BOT_TOKEN, { exact: true }).waitFor();
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-  // With the member's own Secret for the bot token the same save goes through.
-  await selectSecret(dialog, "Slack bot token", own);
-  const rebinding = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  await dialog.getByRole("button", { name: "Save configuration" }).click();
-  assert.equal((await rebinding).status(), 200);
-  const rebound = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (await fixture.request("GET", configurationPath)).body,
-  );
-  assert.equal(bindingSource(rebound.data, "SLACK_BOT_TOKEN").id, own.id);
-  assert.equal(bindingSource(rebound.data, "SLACK_APP_TOKEN").id, app.id);
-  await expectNoText(page, DISABLE_KEEPS_BOT_TOKEN, () => waitForEnabled(disable));
-  const disabling = page.waitForResponse(
-    (r) => r.request().method() === "PATCH" && r.url().endsWith(configurationPath),
-  );
-  await disable.click();
-  assert.equal((await disabling).status(), 200);
-  const saved = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (await fixture.request("GET", configurationPath)).body,
-  );
-  assert.equal(object(object(object(saved.data.values).channels).slack).enabled, false);
+  await page.getByRole("button", { name: "Save plugin selections" }).waitFor();
 });

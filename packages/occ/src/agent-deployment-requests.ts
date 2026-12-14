@@ -1,3 +1,4 @@
+import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import { createHash } from "node:crypto";
 import type {
   AuditEvent,
@@ -10,9 +11,10 @@ import { canonicalProvisioningJson } from "./agent-provisioning.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { createConfigurationOperations } from "./configuration-operations.ts";
-import type {
+import {
   createAgentDeploymentAdmission,
-  FirstDeploymentGuard,
+  type DeploymentAdmissionDependencies,
+  type FirstDeploymentGuard,
 } from "./agent-deployment-admission.ts";
 import type { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import {
@@ -45,10 +47,12 @@ interface DeploymentRequestDependencies {
     ReturnType<typeof createConfigurationOperations>,
     "configurationIdentity"
   >;
-  readonly admitDeployment: ReturnType<typeof createAgentDeploymentAdmission>;
+  readonly admitDeployment: ReturnType<
+    typeof createAgentDeploymentAdmission
+  >["admitAgentDeployment"];
 }
 
-export function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
+function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
   function normalizedHarnessOverrides(value: unknown): Readonly<Record<string, unknown>> {
     const overrides = value === undefined ? {} : asRecord(value);
     if (overrides === undefined) {
@@ -80,6 +84,7 @@ export function createDeploymentRequests(dependencies: DeploymentRequestDependen
     const target = {
       namespaceId: input.namespaceId,
       agentId: input.agentId,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     };
     const capturedIntent = intent && {
@@ -115,6 +120,7 @@ export function createDeploymentRequests(dependencies: DeploymentRequestDependen
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
           canonicalProvisioningJson(target.harnessOverrides),
+          ...(target.development ? [true] : []),
         ]),
       )
       .digest("hex");
@@ -216,7 +222,14 @@ export function createDeploymentRequests(dependencies: DeploymentRequestDependen
           "The expected Configuration generation is unavailable. Recover the original first-deployment receipt after an uncertain result, then review the current Configuration before deploying.",
         );
       }
-      return { metadata };
+      await deploymentSandboxPolicy(
+        state,
+        dependencies.authority,
+        principalId,
+        target.namespaceId,
+        agent.id,
+      );
+      return { agent, metadata };
     });
     if (initial.receipt !== undefined) {
       return initial.receipt;
@@ -225,9 +238,9 @@ export function createDeploymentRequests(dependencies: DeploymentRequestDependen
     try {
       preparation = {
         prepared: await dependencies.channels.prepareDeploymentChannels(
-          principalId,
-          target,
+          initial.agent,
           initial.metadata,
+          target.development,
         ),
       };
     } catch (error) {
@@ -268,10 +281,38 @@ export function createDeploymentRequests(dependencies: DeploymentRequestDependen
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     const captured = immutableCopy({
       ...input,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     });
     return dependencies.admitDeployment(principalId, captured, resolveHarness, auditEvent);
   }
 
   return { recoverAgentFirstDeployment, deployAgentFirst, deployAgentWithAuthorization };
+}
+
+type AgentDeploymentDependencies = DeploymentAdmissionDependencies &
+  Pick<
+    DeploymentRequestDependencies,
+    "authority" | "channels" | "configuration" | "selectedCompute" | "transactions"
+  >;
+
+export function createAgentDeploymentOperations(
+  installationId: string,
+  dependencies: AgentDeploymentDependencies,
+) {
+  const { admitAgentDeployment, validateProvisioningModel } =
+    createAgentDeploymentAdmission(dependencies);
+  const { authority, channels, configuration, selectedCompute, transactions } = dependencies;
+  return {
+    ...createDeploymentRequests({
+      installationId,
+      authority,
+      transactions,
+      channels,
+      selectedCompute,
+      configuration,
+      admitDeployment: admitAgentDeployment,
+    }),
+    validateProvisioningModel,
+  };
 }

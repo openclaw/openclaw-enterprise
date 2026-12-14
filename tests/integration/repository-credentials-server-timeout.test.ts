@@ -1,5 +1,4 @@
 import test, { type TestContext } from "node:test";
-import type { RepositoryBackendFactory } from "../../apps/controller/src/drivers/repo/access/backend-contracts.ts";
 import assert from "node:assert/strict";
 import { request as httpsRequest, createServer as createHttpsServer } from "node:https";
 import { connect as connectTcp } from "node:net";
@@ -7,32 +6,24 @@ import { connect as connectTls } from "node:tls";
 import { setTimeout as delay } from "node:timers/promises";
 import { within } from "../helpers/wait-for.ts";
 import { listen } from "../fixtures/repository-credentials/process.ts";
-import { startTokenServiceScope } from "../fixtures/repository-credentials/service-fixture.ts";
+import { startServiceScope } from "../fixtures/repository-credentials/service-fixture.ts";
 import { fixtureRepository } from "../fixtures/repository-credentials/github.ts";
 import {
-  createStaticTokenServiceFactory,
+  acceptsPreparedGitToken,
+  startPreparedGitFixture,
   startServiceListeners,
 } from "../fixtures/repository-credentials/service-resources.ts";
 
 async function fixture(t: TestContext) {
-  const options = {
-    github: true,
-    clock: "system" as const,
-    limits: {
-      headerMs: 200,
-      stallMs: 2000,
-      connectMs: 2000,
-      firstHeaderMs: 2000,
-      exchangeMs: 5000,
-    },
-  };
-  const scope = await startTokenServiceScope(t, options);
-  const { resources, tls, github } = scope;
-  assert.ok(github);
-  const headerMs: unknown = scope.config.limits.headerMs;
-  assert.ok(typeof headerMs === "number");
+  const { resources, tls, clock, config } = await startServiceScope(t, {
+    headerMs: 200,
+    stallMs: 2000,
+    connectMs: 2000,
+    firstHeaderMs: 2000,
+    exchangeMs: 5000,
+  });
   const upstream = createHttpsServer(tls, (request, response) => {
-    if (!github.authorize(request.headers.authorization, "git")) {
+    if (!acceptsPreparedGitToken(request.headers.authorization)) {
       response.writeHead(401).end();
       return;
     }
@@ -40,59 +31,28 @@ async function fixture(t: TestContext) {
     response.end("0000");
   });
   const upstreamOrigin = await listen(resources, upstream);
-  const created = await createStaticTokenServiceFactory(resources, {
-    config: scope.config,
-    clock: scope.clock,
-    tls,
-    github,
-    gitOrigin: upstreamOrigin,
-    configuration: undefined,
-  });
-  const untypedFactory: unknown = created.factory;
-  assert.ok(untypedFactory && typeof untypedFactory === "object");
-  for (const method of ["parseAuthentication", "resolve", "create", "unauthenticated"]) {
-    assert.equal(typeof Reflect.get(untypedFactory, method), "function");
-  }
-  const actualFactory = untypedFactory as RepositoryBackendFactory;
   let acquisitionStarted = false;
-  let acquisitionFinished = Promise.resolve();
-  const factory: RepositoryBackendFactory = {
-    ...actualFactory,
-    create(input) {
-      const backend = actualFactory.create(input);
-      return {
-        ...backend,
-        async acquire(...args) {
-          acquisitionStarted = true;
-          const completion = Promise.withResolvers<void>();
-          acquisitionFinished = completion.promise;
-          try {
-            // Model a provider queue/acquisition delay after the authenticated
-            // request has been admitted, before any provider dispatch occurs.
-            await delay(headerMs * 3);
-            return await backend.acquire(...args);
-          } finally {
-            completion.resolve();
-          }
-        },
-      };
+  const { factory, sessionInput } = await startPreparedGitFixture(resources, {
+    config,
+    clock,
+    gitOrigin: upstreamOrigin,
+    async beforeUse() {
+      // Hold the Worker permit after the authenticated headers have arrived.
+      acquisitionStarted = true;
+      await delay(config.limits.headerMs * 3);
     },
-  };
-  resources.after(() => acquisitionFinished);
-  const started = await startServiceListeners(resources, {
-    config: scope.config,
-    factory,
-    clock: scope.clock,
-    tls,
-    upstreamOrigins: [github.origin, upstreamOrigin],
-    log: undefined,
   });
-  const port: unknown = started.listeners.address.port;
-  assert.ok(typeof port === "number");
+  const started = await startServiceListeners(resources, {
+    config,
+    factory,
+    clock,
+    tls,
+    trustedUpstreamOrigins: factory.trustedUpstreamOrigins,
+  });
   return {
     resources,
-    service: started.service,
-    port,
+    open: () => started.service.open(sessionInput(60)),
+    port: started.listeners.address.port,
     tls,
     acquisitionStarted: () => acquisitionStarted,
   };
@@ -103,7 +63,7 @@ test(
   { timeout: 10000 },
   async (t) => {
     const context = await fixture(t);
-    const opened = context.service.open({ durationSeconds: 60, profile: "git-read" });
+    const opened = context.open();
     const result = await new Promise((resolve, reject) => {
       const outgoing = httpsRequest(
         {

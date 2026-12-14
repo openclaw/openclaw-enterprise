@@ -3,14 +3,16 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
-  aggregateArgs,
   createRunnerFixture,
   currentSha,
-  runRunnerSync,
   writeJson,
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
-import { checkAggregateEvidence, readAggregateReceipt } from "./ci-runner-aggregate-evidence.ts";
+import {
+  checkAggregateEvidence,
+  readAggregateReceipt,
+  runAggregate,
+} from "./ci-runner-aggregate-evidence.ts";
 
 function writePassedBaselineResult(root: string, sourceSha: string, filePath: string) {
   return writeJson(join(root, "results/baseline.json"), {
@@ -34,7 +36,7 @@ function writePassedBaselineResult(root: string, sourceSha: string, filePath: st
 async function aggregateWithNeeds(root: string, target: string, needs: unknown) {
   const needsFile = "needs.json";
   await writeJson(join(root, needsFile), needs);
-  return runRunnerSync([...aggregateArgs(root, target), "--needs", needsFile]);
+  return runAggregate(root, target, "--needs", needsFile);
 }
 
 test("aggregate requires fixed lane outputs, successful needs, and matching source SHA", async (t) => {

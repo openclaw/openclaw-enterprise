@@ -135,6 +135,7 @@ export async function authMaintain({
 }: AuthMaintainOptions) {
   const output = (event: string, fields: object) => stdout.write(outputLine(event, fields));
   let pool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
+  let state: PostgresPlatformState | undefined;
   let options: AuthMaintainArguments | undefined;
   let logger = createOccLogger({
     component: "occ-auth-maintain",
@@ -160,7 +161,11 @@ export async function authMaintain({
     }
     // One connection: every check and change runs on the backend excluded from the writer scan.
     pool = await createPostgresPool(databaseUrl, { max: 1 });
-    const state = new PostgresPlatformState(pool);
+    state = new PostgresPlatformState(pool, {
+      auditDelivery: {
+        report: (health) => emitOccLogEvent(logger, { event: "audit.delivery_health", ...health }),
+      },
+    });
     const installation = await state.loadInstallation();
     if (installation === undefined) {
       throw new Error("The database has no Installation.");
@@ -200,6 +205,7 @@ export async function authMaintain({
     }
     onFailure(status);
   } finally {
+    await state?.auditDelivery.close(1_000);
     await pool?.end();
   }
   return status;

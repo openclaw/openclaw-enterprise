@@ -27,18 +27,23 @@ receipt before starting the full suite. Missing admission metadata fails visibly
 Manual dispatch selects one supported `lane` or `all` on `main` and requires the
 dispatcher's [team approval](configuration.md#environments). The ordinary PR
 and merge-group checks still provide targeted premerge feedback. QA Advisory
-has its own schedule.
+has its own schedule. To qualify a full release, [Release OCE](../../release/README.md) calls Full Integration
+with `lane=all` for the selected commit in protected `main` history and
+requires a successful aggregate for that SHA in its own run. Release
+runs do not count toward scheduled coverage.
 
 ## Scenarios
 
 First-attempt scheduled and manual `all` runs can [reuse qualified CI results](#results-and-limits).
 Other selected lanes run fresh. Dispatch Preflight checks environment policy;
 Full Integration Aggregate requires selected results.
-QA waits for Slack to finish, including after Slack failure.
+After preflight, the Shipped Installation QA Matrix and Slack Live can run in
+parallel on ordinary `main` runs. Release QA shares the Slack Live queue, which
+prevents overlap with Slack Live and serializes Slack jobs across runs.
 Some lanes are also selected by [CI](required-checks.md) or
 [QA Advisory](qa-advisory.md); those pages own automatic selection rules.
 
-| Tests                                                                                                   | What is verified                                                                                                                                                                       | GitHub jobs and manifests                                                                                                                      |
+| Setup and action                                                                                        | Expected outcome                                                                                                                                                                       | Test source                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Docker and Kubernetes model execution                                                                   | [Docker deployment refusals](../docker.md) and [Kubernetes model calls, Pod replacement, Secret rotation, and first-Agent reuse](../kubernetes.md#kubernetes-model-turns-and-secrets). | [Docker Model Runtime](../../../scripts/ci/test-suites/docker-model.json), [k3d Model Runtime](../../../scripts/ci/test-suites/k3d-model.json) |
 | [Private gateway routing](../kubernetes.md#private-gateway-routing)                                     | Workspace files and native administration requests pass through Envoy and OCC while preserving Agent access boundaries.                                                                | [Gateway Routing](../../../scripts/ci/test-suites/gateway-routing.json)                                                                        |
@@ -49,6 +54,7 @@ Some lanes are also selected by [CI](required-checks.md) or
 | [Private Git access and credential withdrawal](../repository-credentials.md#verify-prepared-native-git) | An installed Agent can use private Git; withdrawing its credentials interrupts an authenticated fetch while chat remains available. Uses synthetic model and Git credentials.          | [Installed Skipper private Git and live withdrawal](../../../scripts/ci/test-suites/skipper-prepared-git-installed.json)                       |
 | [Log forwarding and recovery](../local.md#metrics-and-observability-tests)                              | The collector forwards logs and recovers after exporter failures.                                                                                                                      | [Logging Collector](../../../scripts/ci/test-suites/logging-collector.json)                                                                    |
 | [Logs from live model calls](../local.md#kubernetes-observability-acceptance)                           | Embedded and dedicated runtimes emit OpenTelemetry logs during real model calls.                                                                                                       | [k3d OTEL](../../../scripts/ci/test-suites/k3d-otel.json)                                                                                      |
+| [Multi-provider Keycloak Helm upgrades](../kubernetes.md#keycloak-oidc-tests)                           | Helm upgrades transition from single to two-realm Keycloak OIDC and remove a provider on k3d without model API credentials.                                                            | [Keycloak Multi-OIDC Helm on k3d](../../../scripts/ci/test-suites/keycloak-oidc-k3d.json)                                                      |
 | [Worker startup deadline](../../../tests/integration/dev-up-timeout.test.ts)                            | Local Setup waits the full 300-second deadline before failing a worker that is running but not ready.                                                                                  | [Helper Timeout](../../../scripts/ci/test-suites/helper-timeout.json)                                                                          |
 | [Agent workflows across installations](qa-advisory.md#scenarios)                                        | Selected installation, preset, and scenario combinations.                                                                                                                              | [Shipped Installation QA Matrix](../../../scripts/ci/test-suites/qa-matrix.json)                                                               |
 
@@ -68,7 +74,7 @@ remain excluded. QA's default `all` also excludes its four
 
 In the hosted QA matrix, the CI account can select only built-in Codex
 permission profiles. Both Compose and Kubernetes run OpenClaw model/UI checks
-and Console Secrets for both presets. The matrix excludes Codex Git write,
+and Console credential management for both presets. The matrix excludes Codex Git write,
 denied Git push, and Slack because each starts a native
 Codex turn with a custom permission profile. The test log and `matrix.json`
 list the exclusions. The separate Slack Live lane still runs. A local QA run
@@ -132,6 +138,15 @@ The installed-Skipper lane publishes a sanitized passing receipt only after its
 test and owned-resource cleanup succeed. Complete full-scope results retain
 empty issue lists and each file's exercised status, exit code, and signal for
 coverage validation. Focused or incomplete results carry no full-coverage proof.
+
+When an aggregate selects a Skipper release, qualification requires complete
+full-scope runner evidence. The owning test file must be exercised and pass
+with a Node exit code of zero and no signal or file failure. The runner and file
+must report matching passing counts and empty issue lists. The selected
+source SHA, checkout-image scope and digests, journey proof, and cleanup checks
+still apply. This evidence covers checkout images with a synthetic model trust
+layer; it does not qualify published images.
+
 Raw test output and diagnostics remain private. Failed native operations report a known operation label and, when available, a bounded exit code or allowlisted signal/error code. These log fields do not prove that the installed journey passed.
 
 If the installed proof fails and the job can continue, look for
@@ -179,8 +194,9 @@ Use the [shared cleanup procedure](run-lanes.md#results-and-cleanup) for local r
 
 First-attempt scheduled and manual `all` runs can reuse eligible ordinary CI
 lanes from a successful push CI run on official `main` at the exact source SHA.
-Discovery waits at most 12 minutes. Required producer jobs must pass, and
-current-attempt artifacts must contain complete case and cleanup evidence.
+Discovery polls every 30 seconds for up to 14 minutes within the 18-minute
+reuse job timeout. Required producer jobs must pass, and current-attempt
+artifacts must contain complete case and cleanup evidence.
 Validated results must be published as `full-ci-reused-results` before their lanes
 are omitted from fresh execution. Ineligible lanes and unavailable, invalid or
 unpublished results fall back to fresh runs. Preflight supplies the full matrix

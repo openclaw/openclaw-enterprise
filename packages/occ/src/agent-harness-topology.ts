@@ -2,14 +2,15 @@ import {
   admitLoggingConfiguration,
   type ComputeDriver,
   type Configuration,
-  type HarnessAuthSnapshot,
+  type HarnessAuthBinding,
+  type PlannedModelAuth,
   type HarnessDescriptor,
   type HarnessExecutionMode,
   type LoggingLevel,
   type OpenClawConfigurationDocument,
   type PluginDesiredState,
   type PluginDriver,
-  type RepositoryBindingSelection,
+  type RepositoryAccess,
   type RevisionHarnessDescriptor,
   type SandboxDriver,
 } from "@openclaw-enterprise/contracts";
@@ -18,6 +19,7 @@ import {
   codexRunsPrimaryModel,
   requireFallbackProviders,
   resolveConfiguredHarnessId,
+  type ModelPolicyAgent,
 } from "./configured-harness.ts";
 import {
   ComputeGatewaySettingError,
@@ -41,13 +43,20 @@ import {
   type NativeWorkerSupportSource,
 } from "./native-worker-support.ts";
 
+import {
+  requireCredentialDelivery,
+  type CredentialDeliveryPolicy,
+} from "./agent-credential-delivery.ts";
+
 interface AgentHarnessTopologyDependencies {
+  readonly credentialPolicy: CredentialDeliveryPolicy;
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly selectedCompute: () => ComputeDriver | undefined;
   readonly validatePluginPlacement: (
     driver: PluginDriver,
     plugins: PluginDesiredState | undefined,
     harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
+    stagedPluginIds?: ReadonlySet<string>,
   ) => void;
   readonly validateRepositoryBrokerNetworkProxy: (
     harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
@@ -121,7 +130,7 @@ export function resolveAgentHarness(
 }
 
 // Whether the Configuration selects a model for the default or any roster entry.
-function selectsModel(values: Readonly<OpenClawConfigurationDocument>): boolean {
+export function selectsModel(values: Readonly<OpenClawConfigurationDocument>): boolean {
   const agents = asRecord(values.agents);
   return [asRecord(agents?.defaults), ...Object.values(asRecord(agents?.entries) ?? {})].some(
     (entry) => asRecord(entry)?.model !== undefined,
@@ -268,6 +277,49 @@ export function admitsOpenClawExecutionMode(
   }
 }
 
+/**
+ * The Agent a model policy refusal offers runtimes for: a dedicated Agent cannot run OpenClaw
+ * where the Installation does not list dedicated OpenClaw (openClawExecutionModes), so its
+ * refusals offer codex alone where Codex runs the model (finding 3036). With the deploy route's
+ * `resolveHarness`, an embedded Agent cannot run Codex where the Installation approves the Codex
+ * Harness only for dedicated execution (resolveAgentHarness refuses it), so its refusals offer
+ * openclaw alone, or name the next step on a codex/<model> model (finding 3037). Callers without
+ * that resolver (Agent provisioning, which Kubernetes Compute admits only for dedicated Agents,
+ * and saved-Agent plugin discovery) keep every offer. Read only to word a refusal: an
+ * unavailable Sandbox Driver keeps every offer too, and admission refuses it later.
+ */
+export function createModelPolicyAgent(
+  sandboxDriver: () => SandboxDriver | undefined,
+  nativeWorkers: NativeWorkerSupportSource | undefined,
+) {
+  return function modelPolicyAgent(
+    executionMode: HarnessExecutionMode,
+    resolveHarness?: HarnessResolver,
+  ): ModelPolicyAgent {
+    return {
+      codexRuns: () =>
+        executionMode !== "embedded" ||
+        resolveHarness?.("codex", "embedded")?.id === "codex" ||
+        resolveHarness?.("codex", "dedicated")?.id !== "codex",
+      openclawRuns: () => {
+        if (executionMode !== "dedicated") {
+          return true;
+        }
+        let sandbox: SandboxDriver | undefined;
+        try {
+          sandbox = sandboxDriver();
+        } catch (error) {
+          if (error instanceof DependencyUnavailableError) {
+            return true;
+          }
+          throw error;
+        }
+        return admitsOpenClawExecutionMode(sandbox, executionMode, nativeWorkers) === true;
+      },
+    };
+  };
+}
+
 export function agentRuntimeConfiguration(
   values: Readonly<OpenClawConfigurationDocument>,
   harness: RevisionHarnessDescriptor,
@@ -298,17 +350,41 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     resolveHarness: HarnessResolver | undefined,
     agent: {
       readonly executionMode: HarnessExecutionMode;
-      /** The admission snapshot of the Agent's binding, if save can build one. */
-      readonly harnessAuth: () => Promise<HarnessAuthSnapshot | undefined>;
-      readonly repositoryBindings: readonly RepositoryBindingSelection[] | undefined;
+      readonly harnessAuth: HarnessAuthBinding | PlannedModelAuth | null | undefined;
+      readonly development?: boolean | undefined;
+      readonly repositoryAccess: RepositoryAccess | undefined;
       readonly workspaceSetup: boolean;
       readonly plugins: PluginDesiredState | undefined;
       readonly pluginDriver: PluginDriver | undefined;
+      readonly stagedPluginIds?: ReadonlySet<string>;
     },
     readConfiguration: () => Promise<Readonly<Configuration>>,
   ): Promise<void> {
     const sandbox = dependencies.sandboxDriver();
     requireSandboxExecutionMode(sandbox, agent.executionMode);
+    const auth = agent.harnessAuth;
+    const delivery =
+      agent.executionMode === "dedicated"
+        ? dependencies.credentialPolicy.dedicatedModelDelivery?.(sandbox)
+        : undefined;
+    if (agent.development !== undefined) {
+      requireCredentialDelivery(
+        dependencies.credentialPolicy,
+        sandbox,
+        {
+          executionMode: agent.executionMode,
+          harnessAuth: auth?.method === "planned" ? { method: "credential_source" } : auth,
+        },
+        agent.development,
+      );
+    }
+    if (
+      auth?.method === "planned" &&
+      auth.loginMode === "codex_pat" &&
+      delivery === "interceptor"
+    ) {
+      throw new ResourceStateConflictError("The stock interceptor requires a static API key.");
+    }
     const compute = dependencies.selectedCompute();
     if (resolveHarness === undefined || compute === undefined) {
       return;
@@ -334,7 +410,12 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     }
     const harness = Object.freeze({ ...approved, mode: agent.executionMode });
     if (agent.pluginDriver) {
-      dependencies.validatePluginPlacement(agent.pluginDriver, agent.plugins, harness);
+      dependencies.validatePluginPlacement(
+        agent.pluginDriver,
+        agent.plugins,
+        harness,
+        agent.stagedPluginIds,
+      );
     }
     const values = agentRuntimeConfiguration(
       configuration.values,
@@ -343,15 +424,21 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
       sandbox,
       dependencies.loggingLevel,
     );
-    // A Configuration that selects no model yet is a draft: the binding has nothing to deliver
-    // to, so deployment refuses that pair and save does not.
-    const auth = selectsModel(configuration.values) ? await agent.harnessAuth() : undefined;
-    if (auth !== undefined && compute.validateHarnessAuth !== undefined) {
-      validateAgentHarnessAuth(compute, harness, auth, values, null);
+    // A draft can omit the model or its managed routes. Deployment checks the
+    // exact managed Source and routes together. Direct logins can check placement now.
+    const check =
+      auth?.method === "credential_source" && delivery !== "proxy"
+        ? { method: "planned" as const }
+        : auth;
+    if (
+      (check?.method === "runtime" || check?.method === "planned") &&
+      selectsModel(configuration.values) &&
+      compute.validateHarnessAuth !== undefined
+    ) {
+      validateAgentHarnessAuth(compute, harness, check, values, null);
     }
     if (
-      agent.repositoryBindings !== undefined &&
-      agent.repositoryBindings.length > 0 &&
+      agent.repositoryAccess?.repositories.length &&
       compute.validateRepositoryCredentials !== undefined
     ) {
       validateRepositoryTopology(compute, harness, sandbox?.id);

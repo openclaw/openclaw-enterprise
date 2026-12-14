@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { postgresImage, runtimeNodeBaseImage } from "../../scripts/ci/fixture-support-images.ts";
@@ -15,14 +16,17 @@ import {
   publishPostgresImage,
   smokeBakeDefinition,
   smokeImageEnvironment,
+  smokeSlotNames,
 } from "../../scripts/ci/first-agent-smoke.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 
 export function registerImageCases() {
+  const { registry, model } = smokeSlotNames(process.env.OCC_FIRST_AGENT_SMOKE_SLOT);
+  const revision = "0123456789abcdef0123456789abcdef01234567";
   const bakeInput = {
-    revision: "0123456789abcdef0123456789abcdef01234567",
-    controllerTag: "127.0.0.1:5000/oce-smoke/controller:0123456789abcdef0123456789abcdef01234567",
-    smokeRuntimeTag: "127.0.0.1:5000/oce-smoke/runtime:0123456789abcdef0123456789abcdef01234567",
+    revision,
+    controllerTag: `${registry}/oce-smoke/controller:${revision}`,
+    smokeRuntimeTag: `${registry}/oce-smoke/runtime:${revision}`,
     context: "/work/runtime-trust",
     providerContext: "/work/provider-image",
     nodeRuntimeBaseImage: `docker.io/library/node:24.22.1-bookworm-slim@sha256:${"a".repeat(64)}`,
@@ -37,6 +41,101 @@ export function registerImageCases() {
   };
   const pushOutput = (name: string) =>
     `type=image,name=172.17.0.3:5000/oce-smoke/${name}:${bakeInput.revision},push=true,registry.insecure=true`;
+
+  for (const outcome of ["lost-create", "lost-start", "success"]) {
+    test(`prepared-Git image registry handoff: ${outcome}`, async (t) => {
+      const directory = await mkdtemp(join(tmpdir(), "smoke-registry-"));
+      t.after(() => rm(directory, { recursive: true, force: true }));
+      const id = "a1".repeat(32);
+      const created = join(directory, "created");
+      await writeCommand(directory, "git", `echo ${revision}`);
+      await writeCommand(
+        directory,
+        "openssl",
+        'while [ "$1" != "-out" ]; do shift; done\necho "$OUTCOME" > "$2"',
+      );
+      // Record what reached the daemon even when the client never got a create reply.
+      await writeCommand(
+        directory,
+        "docker",
+        `
+case "$1" in
+  run)
+    [ "$OUTCOME" != collision ] || exit 41
+    printf '%s' "$ID" > "$CREATED"
+    : > "$OWNER"
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --label) printf '%s' "$2" > "$OWNER" ;;
+        --cidfile) cidfile=$2 ;;
+      esac
+      shift
+    done
+    [ "$OUTCOME" != lost-create ] || exit 35
+    if [ -n "$cidfile" ]; then printf '%s' "$ID" > "$cidfile"; fi
+    [ "$OUTCOME" != lost-start ] || exit 35
+    echo "$ID" ;;
+  buildx) if [ "$2" = inspect ]; then echo 'Driver: docker'; fi ;;
+  push) ;;
+  image) for tag do :; done; printf '["%s@sha256:%s"]\\n' "\${tag%:*}" "$ID" ;;
+  rm) : > "$CREATED"; exit 36 ;;
+  *) exit 37 ;;
+esac`,
+      );
+      const command = fileURLToPath(
+        new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url),
+      );
+      const run = (result: string) =>
+        promisify(execFile)(process.execPath, [command, "prepared-git-images"], {
+          env: {
+            PATH: directory,
+            HOME: directory,
+            RUNNER_TEMP: directory,
+            CREATED: created,
+            OWNER: join(directory, "owner"),
+            ID: id,
+            OUTCOME: result,
+          },
+        });
+      const images = join(directory, "first-agent-smoke", "images.json");
+      const owner = join(directory, "owner");
+      if (outcome !== "success") {
+        const error: unknown = await run(outcome).catch((failure: unknown) => failure);
+        assert.ok(error instanceof Error && "stdout" in error && "stderr" in error);
+        assert.match(String(error.stderr), /exited 35/);
+        const label = await readFile(owner, "utf8");
+        assert.match(label, /^openclaw\.dev\/first-agent-smoke-image-owner=[\da-f-]+$/);
+        assert.ok(String(error.stdout).includes("docker ps -a --no-trunc --filter label=" + label));
+        if (outcome === "lost-start") {
+          const cidfile = join(
+            directory,
+            "first-agent-smoke",
+            "registry-" + label.split("=")[1],
+            "container.id",
+          );
+          assert.ok(String(error.stdout).includes(cidfile));
+          assert.equal(await readFile(cidfile, "utf8"), id);
+        }
+        await assert.rejects(readFile(images), { code: "ENOENT" });
+      } else {
+        await run(outcome);
+        const selected: unknown = JSON.parse(await readFile(images, "utf8"));
+        assert.ok(
+          selected &&
+            typeof selected === "object" &&
+            "OCC_SKIPPER_IMAGE_REGISTRY_CONTAINER" in selected,
+        );
+        assert.equal(selected.OCC_SKIPPER_IMAGE_REGISTRY_CONTAINER, id);
+        // A second attempt that cannot claim the slot must leave the first
+        // handoff usable, including the CA trusted by the already built runtime.
+        const ca = join(directory, "first-agent-smoke", "model", "ca.pem");
+        const original = await readFile(ca);
+        await assert.rejects(run("collision"), /exited 41/);
+        assert.deepEqual(await readFile(ca), original);
+      }
+      assert.equal(await readFile(created, "utf8"), id);
+    });
+  }
 
   test("the smoke bake only pushes the controller and runtime images, and loads the provider image", () => {
     const { target } = smokeBakeDefinition({ ...bakeInput, load: false });
@@ -59,7 +158,7 @@ export function registerImageCases() {
       context: "/work/provider-image",
       contexts: { "smoke-runtime-base": "target:smoke-runtime-base" },
       args: { NODE_RUNTIME_BASE_IMAGE: bakeInput.nodeRuntimeBaseImage },
-      output: [`type=docker,name=oce-first-agent-smoke-model-provider:${bakeInput.revision}`],
+      output: [`type=docker,name=${model}-provider:${bakeInput.revision}`],
     });
     for (const definition of Object.values(target)) {
       for (const output of "output" in definition ? definition.output : []) {
@@ -138,8 +237,8 @@ export function registerImageCases() {
       "smoke-provider": { "containerimage.config.digest": digest("3") },
     };
     assert.deepEqual(bakeReferences(metadata, bakeInput), [
-      `127.0.0.1:5000/oce-smoke/controller@${digest("1")}`,
-      `127.0.0.1:5000/oce-smoke/runtime@${digest("2")}`,
+      `${registry}/oce-smoke/controller@${digest("1")}`,
+      `${registry}/oce-smoke/runtime@${digest("2")}`,
     ]);
     for (const name of ["smoke-controller", "smoke-runtime"] as const) {
       const incomplete = structuredClone(metadata);
@@ -157,10 +256,7 @@ export function registerImageCases() {
       }
     }
     // The provider runs by its per-slot, per-revision name, in either engine image store.
-    assert.equal(
-      providerImageTag(bakeInput.revision),
-      `oce-first-agent-smoke-model-provider:${bakeInput.revision}`,
-    );
+    assert.equal(providerImageTag(bakeInput.revision), `${model}-provider:${bakeInput.revision}`);
   });
 
   test("the provider image is the runtime's pinned Node base with only the runtime's ws package", async () => {

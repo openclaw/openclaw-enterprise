@@ -2,7 +2,6 @@ package occdev
 
 import (
 	"context"
-	"encoding/json/v2"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -19,7 +18,10 @@ func (r *runner) prepareComposePrivateFiles(ctx context.Context, state *developm
 	if state.BrowserPort != 0 {
 		readers = append(readers, "browser-proxy")
 	}
-	args := append([]string{"up", "--no-start", "--build", "--no-deps"}, readers...)
+	if err := r.compose(ctx, state, append([]string{"build"}, readers...)...); err != nil {
+		return err
+	}
+	args := append([]string{"up", "--no-start", "--no-build", "--no-deps"}, readers...)
 	if err := r.compose(ctx, state, args...); err != nil {
 		return err
 	}
@@ -29,47 +31,24 @@ func (r *runner) prepareComposePrivateFiles(ctx context.Context, state *developm
 		if !gatewayRouting && service != "browser-proxy" {
 			continue
 		}
-		id, err := r.output(ctx, r.engine, "ps", "--all", "--quiet",
-			"--filter", "label=com.docker.compose.project="+state.ComposeProject,
-			"--filter", "label=com.docker.compose.service="+service)
+		id, err := r.composeServiceID(ctx, state, service)
 		if err != nil {
 			return err
 		}
 		if len(strings.Fields(string(id))) != 1 {
 			return fmt.Errorf("expected one %s container for routing file ownership", service)
 		}
-		data, err := r.output(ctx, r.engine, "inspect", "--format", `{"image":{{json .Image}},"user":{{json .Config.User}}}`, string(id))
+		image, current, err := r.inspectContainerReader(ctx, service, string(id), "routing file")
 		if err != nil {
 			return err
 		}
-		var container struct {
-			Image string `json:"image"`
-			User  string `json:"user"`
-		}
-		if err := json.Unmarshal(data, &container); err != nil || container.Image == "" {
-			return fmt.Errorf("could not resolve %s routing reader image", service)
-		}
-		args := []string{"run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
-		if container.User != "" {
-			args = append(args, "--user", container.User)
-		}
-		args = append(args, "--entrypoint", "node", container.Image, "-p", "JSON.stringify([process.getuid(), process.getgid()])")
-		data, err = r.output(ctx, r.engine, args...)
-		if err != nil {
-			return err
-		}
-		var identity []int
-		if err := json.Unmarshal(data, &identity); err != nil || len(identity) != 2 || identity[0] <= 0 || identity[1] < 0 {
-			return fmt.Errorf("%s must use a non-root routing file reader", service)
-		}
-		current := [2]int{identity[0], identity[1]}
 		if index == 0 {
-			owner, readerImage = current, container.Image
+			owner, readerImage = current, image
 		} else if service == "worker-kubernetes" && current != owner {
 			return fmt.Errorf("controller and worker-kubernetes must share a routing file owner")
 		}
 		if service == "browser-proxy" {
-			if err := r.assignComposeFileOwner(ctx, state, container.Image, current, []string{"browser-tls.crt", "browser-tls.key"}); err != nil {
+			if err := r.assignComposeFileOwner(ctx, state, image, current, []string{"browser-tls.crt", "browser-tls.key"}); err != nil {
 				return err
 			}
 		}

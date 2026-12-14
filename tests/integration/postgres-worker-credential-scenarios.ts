@@ -1,37 +1,35 @@
-import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import assert from "node:assert/strict";
-import { Type } from "typebox";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext, type TestOptions } from "node:test";
+
+import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
+import {
+  gatewayStartupSourceDelivery,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
+import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
+import { readyServiceEndpointSliceList } from "../conformance/kubernetes-gateway-readiness-fixture.ts";
+import { channelEgressOptions } from "../helpers/channel-egress.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
+import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
+import { openShellSourceBackend } from "../helpers/openshell-token-service.ts";
+import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
 import type {
   Agent,
-  ComputeDriver,
+  BackendDefinition,
   HarnessAuthBinding,
 } from "../../packages/contracts/src/index.ts";
-import type { CredentialGatewayDriver } from "../../packages/contracts/src/drivers/credential-gateway/index.ts";
-import type { SandboxDriver } from "../../packages/contracts/src/drivers/sandbox/index.ts";
-import type {
-  RevisionFixture,
-  WorkIdentity,
-} from "../helpers/postgres-worker-refused-candidate.ts";
-import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
-import {
-  CREDENTIAL_GATEWAY_FIXTURE_ID,
-  createWorkerRevisionFixtures,
-} from "../helpers/postgres-worker-revision-fixture.mjs";
-import { deferWork, makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
-
-import {
-  readMaintenanceResult,
-  readRows,
-  required,
-  withdrawalFields,
-  workAttempt,
-  workDelay,
-  workStateAndReason,
-} from "./postgres-worker-credential-observations.ts";
+import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 
 export type RuntimeDrivers = NonNullable<ControllerWorkerOptions["drivers"]>;
 export type FixtureRevision = Awaited<ReturnType<RevisionFixture["revision"]>>;
@@ -39,7 +37,6 @@ export type CredentialSourceAgent = Readonly<Agent> & {
   harnessAuth: Extract<HarnessAuthBinding, { method: "credential_source" }>;
 };
 export type Identified = { id: string };
-type RetrySeries = WorkIdentity & { delayMs: number };
 export type WithdrawalCall = [revisionId: string, sourceId: string];
 
 export function createCredentialSourceRevisionCases(testFile: string) {
@@ -58,378 +55,6 @@ export function createCredentialSourceRevisionCases(testFile: string) {
   return { setup, cleanup, revisionTest };
 }
 
-export type CredentialSourceRevisionCases = ReturnType<typeof createCredentialSourceRevisionCases>;
-export function assertCredentialSourceAgent(
-  agent: Readonly<Agent>,
-): asserts agent is CredentialSourceAgent {
-  assert.equal(typeof agent.id, "string");
-  assert.ok(agent.harnessAuth?.method === "credential_source");
-  assert.equal(typeof agent.harnessAuth.sourceId, "string");
-}
-
-// Selects a paired Sandbox and Credential Gateway so the worker admits credential-source
-// revisions. Compute stands in for the gateway calls; these doubles only identify the pair.
-export function withCredentialGateway(drivers: RuntimeDrivers): RuntimeDrivers {
-  const sandboxDriver: SandboxDriver = {
-    id: "sandbox-worker-fixture",
-    capability: "sandbox",
-    implementation: "sandbox-worker-fixture",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking"],
-    async cleanup() {},
-  };
-  const credentialGatewayDriver = credentialGatewayFixture();
-  const select = (driver: SandboxDriver | CredentialGatewayDriver) => ({
-    id: driver.id,
-    implementation: driver.implementation,
-    configuration: {},
-    definition: {
-      configurationSchema: { type: "object", additionalProperties: false },
-      validateConfiguration: () => [],
-    },
-  });
-  return {
-    ...drivers,
-    installation: {
-      ...drivers.installation,
-      drivers: {
-        ...drivers.installation.drivers,
-        sandbox: select(sandboxDriver),
-        credential_gateway: select(credentialGatewayDriver),
-      },
-    },
-    sandboxDriver,
-    credentialGatewayDriver,
-  };
-}
-
-export function credentialGatewayFixture(): CredentialGatewayDriver {
-  return {
-    id: CREDENTIAL_GATEWAY_FIXTURE_ID,
-    capability: "credential_gateway",
-    implementation: "credential-gateway-worker-fixture",
-    validateSourceConfig() {},
-    async listSourceTypes() {
-      return [];
-    },
-    async registerSource() {
-      return { state: "ready" };
-    },
-    async updateSource() {
-      return { state: "ready" };
-    },
-    async sourceStatus() {
-      return { state: "ready" };
-    },
-    async removeSource() {},
-    async attachForRevision() {
-      return [];
-    },
-    async attachmentStatus() {
-      return [];
-    },
-    async withdraw(context) {
-      return { sourceId: context.sourceId, state: "pending" };
-    },
-  };
-}
-
-export async function admitInitialRevisionWithHarnessSource(
-  fixture: RevisionFixture,
-  label: string,
-) {
-  const { owner, candidate } = await fixture.admitInitialRevision(label, {
-    agent: { auth: "credential_source" },
-  });
-  assertCredentialSourceAgent(owner);
-  return { owner, candidate };
-}
-
-export async function agentWithHarnessAndToolSources(
-  fixture: RevisionFixture,
-  label: string,
-  nonModelSources: number,
-) {
-  const owner = await fixture.agent(label, { auth: "credential_source", nonModelSources });
-  assertCredentialSourceAgent(owner);
-  return owner;
-}
-
-// The Agent's list starts with its Harness source; the remaining entries are tool sources.
-export function toolSources(owner: CredentialSourceAgent) {
-  return required(owner.credentialSources, "Agent has no credential sources").filter(
-    ({ sourceId }) => sourceId !== owner.harnessAuth.sourceId,
-  );
-}
-
-// The revision's queued withdrawal series (the request's, or a scheduled retry) and how long
-// until the worker may claim it.
-export async function queuedWithdrawal(fixture: RevisionFixture, revision: Identified) {
-  const rows = await readRows(
-    fixture.observerPool,
-    workDelay,
-    `SELECT idempotency_key,
-            EXTRACT(EPOCH FROM (available_at - clock_timestamp())) * 1000 AS delay_ms
-     FROM occ.controller_work
-     WHERE revision_id = $1 AND agent_target = 'credentials_withdrawn' AND state = 'queued'`,
-    [revision.id],
-  );
-  assert.equal(rows.length, 1, "a revision has at most one withdrawal series queued");
-  const row = required(rows[0], "missing queued withdrawal");
-  const delayMs = Number(row.delay_ms);
-  assert.ok(Number.isFinite(delayMs), "withdrawal retry delay must be finite");
-  return {
-    id: revision.id,
-    idempotencyKey: row.idempotency_key,
-    delayMs,
-  };
-}
-
-// A scheduled retry waits `expectedMs` from the failure that queued it, never less.
-export function assertRetryDelay(series: RetrySeries, expectedMs: number) {
-  assert.ok(
-    series.delayMs > expectedMs - 5_000 && series.delayMs <= expectedMs + 1_000,
-    `expected a retry about ${expectedMs} ms away, got ${series.delayMs} ms`,
-  );
-}
-
-// Lets a scheduled retry run now instead of waiting out its delay. The worker still claims it.
-export async function runScheduledRetryNow(fixture: RevisionFixture, series: WorkIdentity) {
-  const updated = await makeWorkDue(fixture.observerPool, {
-    key: series.idempotencyKey,
-    state: "queued",
-  });
-  assert.equal(updated.rowCount, 1);
-}
-
-const withdrawalAuditRow = Type.Pick(Type.Object(withdrawalFields), [
-  "kind",
-  "actor_id",
-  "outcome",
-  "reason_code",
-  "sources",
-]);
-
-// The withdrawal audit events in order; with `fields`, only those columns, in that key order.
-export async function withdrawalAudit(
-  fixture: RevisionFixture,
-  ...fields: (keyof typeof withdrawalAuditRow.properties)[]
-) {
-  const rows = await readRows(
-    fixture.observerPool,
-    withdrawalAuditRow,
-    `SELECT kind, actor_id, outcome, details->>'reasonCode' AS reason_code,
-            details->'credentialSourceIds' AS sources
-     FROM occ.audit_events
-     WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.credentials_withdraw'
-     ORDER BY occurred_at, kind DESC`,
-    [fixture.namespace.id],
-  );
-  return fields.length === 0
-    ? rows
-    : rows.map((row) => Object.fromEntries(fields.map((field) => [field, row[field]] as const)));
-}
-
-// A Compute double for a gateway outage: each withdrawal fails as unreachable while
-// `gateway.down` is true and is revoked once it is false. `gateway.withdrawn` lists the source
-// of every call, and `beforeAnswer` runs with the call count before the gateway answers.
-export function gatewayOutage(
-  fixture: RevisionFixture,
-  beforeAnswer: (calls: number) => Promise<void> = async () => {},
-) {
-  const gateway: { down: boolean; withdrawn: string[] } = { down: true, withdrawn: [] };
-  const compute: ComputeDriver = {
-    ...fixture.compute,
-    async withdrawCredentialSource(_revision, source) {
-      gateway.withdrawn.push(source.id);
-      await beforeAnswer(gateway.withdrawn.length);
-      if (gateway.down) {
-        throw new DependencyUnavailableError("The OpenShell gateway is unreachable.");
-      }
-      return { sourceId: source.id, state: "revoked" };
-    },
-  };
-  return { gateway, compute };
-}
-
-export function revokingCompute(
-  fixture: RevisionFixture,
-  withdrawn: WithdrawalCall[],
-): ComputeDriver {
-  return {
-    ...fixture.compute,
-    async withdrawCredentialSource(revision, source) {
-      withdrawn.push([revision.id, source.id]);
-      return { sourceId: source.id, state: "revoked" };
-    },
-  };
-}
-
-export function startWithGateway(fixture: RevisionFixture, compute: ComputeDriver) {
-  return fixture.start(compute, {
-    convergenceTimeoutMs: 50,
-    transformDrivers: withCredentialGateway,
-  });
-}
-
-// Admits `number` for `owner` with its deployment held back, as one that has not run yet.
-export async function admitHeldRevision(
-  fixture: RevisionFixture,
-  owner: Readonly<Agent>,
-  number: number,
-) {
-  const revision = await fixture.revision(owner, number);
-  await deferWork(fixture.observerPool, revision.idempotencyKey, "1 day");
-  return revision;
-}
-
-export async function currentAgent(fixture: RevisionFixture, owner: Identified) {
-  return required(await fixture.currentAgent(owner), "missing Agent");
-}
-
-// The withdrawal request API's target: one of the Agent's credential sources.
-export function withdrawalRequest(
-  fixture: RevisionFixture,
-  owner: Identified,
-  credentialSourceId: string,
-) {
-  return { namespaceId: fixture.namespace.id, agentId: owner.id, credentialSourceId };
-}
-
-// Request one Agent source; reads and replays keep that target while naming their own principal.
-export async function requestWithdrawal(
-  fixture: RevisionFixture,
-  owner: Identified,
-  credentialSourceId: string,
-  requester: string,
-) {
-  const target = withdrawalRequest(fixture, owner, credentialSourceId);
-  const initial = await fixture.controller.withdrawAgentCredentialSource(requester, target);
-  return {
-    initial,
-    read: (reader: string) => fixture.controller.readAgentCredentialWithdrawal(reader, target),
-    replay: (requester: string) =>
-      fixture.controller.withdrawAgentCredentialSource(requester, target),
-  };
-}
-
-export async function startHarnessWithdrawal(
-  fixture: RevisionFixture,
-  owner: CredentialSourceAgent,
-  active: WorkIdentity,
-) {
-  await fixture.work(active, "succeeded");
-  const withdrawal = await requestWithdrawal(
-    fixture,
-    owner,
-    owner.harnessAuth.sourceId,
-    fixture.actor.id,
-  );
-  const [firstAttempt] = await withdrawalAttempts(fixture, active);
-  assert.ok(firstAttempt, "missing withdrawal work");
-  return { withdrawal, firstAttempt };
-}
-
-// The revision's withdrawal work rows, oldest first, each ready for fixture.work. Each row is
-// one queued withdrawal; the worker may run it up to maxAttempts times (its attempt_count).
-export async function withdrawalAttempts(fixture: RevisionFixture, revision: Identified) {
-  const rows = await readRows(
-    fixture.observerPool,
-    Type.Pick(workAttempt, ["idempotency_key", "actor_id", "state"]),
-    `SELECT idempotency_key, actor_id, state FROM occ.controller_work
-     WHERE revision_id = $1 AND agent_target = 'credentials_withdrawn'
-     ORDER BY created_at`,
-    [revision.id],
-  );
-  return rows.map(({ idempotency_key: idempotencyKey, actor_id: actorId, state }) => ({
-    id: revision.id,
-    idempotencyKey,
-    actorId,
-    state,
-  }));
-}
-
-// Each revision's withdrawal of the source (or undefined), read in one State view.
-export async function withdrawalAttempt(fixture: RevisionFixture, revision: Identified) {
-  const [first] = await withdrawalAttempts(fixture, revision);
-  return required(first, "missing withdrawal work");
-}
-
-export function findWithdrawals(
-  fixture: RevisionFixture,
-  revisions: readonly Identified[],
-  credentialSourceId: string,
-) {
-  return fixture.state.read((view) =>
-    Promise.all(
-      revisions.map((revision) =>
-        view.credentialSources.findCredentialWithdrawal(
-          fixture.namespace.id,
-          revision.id,
-          credentialSourceId,
-        ),
-      ),
-    ),
-  );
-}
-
-// The revision's withdrawal of the source, or undefined.
-export async function findWithdrawal(
-  fixture: RevisionFixture,
-  revision: Identified,
-  credentialSourceId: string,
-) {
-  const [withdrawal] = await findWithdrawals(fixture, [revision], credentialSourceId);
-  return withdrawal;
-}
-
-// A pending withdrawal with no attempt outstanding, as exhausted attempts leave it.
-export function recordPendingWithdrawal(
-  fixture: RevisionFixture,
-  owner: Identified,
-  revision: Identified,
-  credentialSourceId: string,
-) {
-  return fixture.state.transact((unit) =>
-    unit.credentialSources.requestCredentialWithdrawal({
-      namespaceId: fixture.namespace.id,
-      agentId: owner.id,
-      revisionId: revision.id,
-      credentialSourceId,
-      state: "pending",
-      requestedBy: fixture.actor.id,
-      requestedAt: new Date().toISOString(),
-    }),
-  );
-}
-
-// Makes the revision's one queued maintenance pass due without waiting for it to run.
-export async function makeMaintenancePassDue(fixture: RevisionFixture, revision: Identified) {
-  const due = await fixture.advanceMaintenance(revision);
-  assert.equal(due.rowCount, 1, "one maintenance pass is queued");
-  return { id: revision.id, idempotencyKey: readMaintenanceResult(due.rows[0]).idempotency_key };
-}
-
-export function waitForMaintenancePass(fixture: RevisionFixture, pass: WorkIdentity) {
-  return waitFor("the maintenance pass to settle", async () => {
-    const rows = await readRows(
-      fixture.observerPool,
-      workStateAndReason,
-      `SELECT state, reason_code FROM occ.controller_work WHERE idempotency_key = $1`,
-      [pass.idempotencyKey],
-    );
-    const row = rows[0];
-    return row?.state === "succeeded" || row?.state === "failed_permanent" ? row : undefined;
-  });
-}
-
-export async function runMaintenancePass(fixture: RevisionFixture, revision: Identified) {
-  const pass = await makeMaintenancePassDue(fixture, revision);
-  const settled = await waitForMaintenancePass(fixture, pass);
-  assert.equal(settled.state, "succeeded", `maintenance ended ${settled.reason_code}`);
-  return pass;
-}
-
 // Removes the Agent principal's exact grant on one credential source.
 export async function removeSourceGrant(
   fixture: RevisionFixture,
@@ -443,4 +68,270 @@ export async function removeSourceGrant(
     [owner.servicePrincipalId, credentialSourceId],
   );
   assert.equal(rowCount, 1);
+}
+
+interface SourceInstallationOptions {
+  compute?: ReturnType<typeof createTestKubernetesComputeDriver>;
+  backends?: readonly BackendDefinition[];
+  channelRuntime?: boolean;
+  sandbox?: boolean;
+  tokenService?: "occ" | "openshell";
+  operatorTls?: boolean;
+  channelEgress?: typeof channelEgressOptions;
+}
+
+export async function sourceWorkerInstallation(
+  fixture: RevisionFixture,
+  context: TestContext,
+  options: SourceInstallationOptions = {},
+) {
+  const paired = options.sandbox ? buildSandboxInstallation() : undefined;
+  const installation = paired ?? createInstallationDriverConfiguration();
+  installation.drivers.compute.id = options.compute?.id ?? fixture.compute.id;
+  if (paired) {
+    Object.assign(paired.drivers, {
+      credential_proxy: { id: paired.drivers.sandbox.id, implementation: "openshell" },
+    });
+  }
+  const owner = options.tokenService ?? "occ";
+  const usesOpenShell = paired !== undefined || owner === "openshell";
+  if (owner === "openshell") {
+    Reflect.deleteProperty(installation.drivers, "secret");
+    const backend = openShellSourceBackend(
+      paired?.drivers.sandbox.id,
+      options.operatorTls === true,
+    );
+    Object.assign(installation, { backend: [backend] });
+  }
+  if (usesOpenShell) {
+    const { configuration } = installation.drivers.compute;
+    Reflect.deleteProperty(configuration.network, "gatewayClients");
+    Object.assign(configuration, {
+      gatewayRouting: {
+        hostname: "agents.example.test",
+        gatewayName: "gateways",
+        gatewayNamespace: "occ-system",
+        envoyNamespace: "envoy",
+      },
+    });
+    if (paired) {
+      Object.assign(configuration.runtime, {
+        channelEgress: options.channelEgress ?? channelEgressOptions,
+      });
+    }
+  }
+  Object.assign(installation.drivers, {
+    token_service: { id: owner, configuration: {} },
+  });
+  const loaded = await loadInstallationFile(context, installation, {
+    environment:
+      owner === "openshell" && !paired ? { OCC_CHART_OPENSHELL_OPERATOR_MOUNTED: "false" } : {},
+  });
+  assert.ok(loaded);
+  const compute = usesOpenShell
+    ? loaded.computeDriver
+    : (options.compute ??
+      createTestKubernetesComputeDriver(fixture.compute.id, {
+        gatewayRuntime: true,
+        ...(options.channelRuntime === undefined ? {} : { channelRuntime: options.channelRuntime }),
+        privateStatus: true,
+      }));
+  // Compute still stages revision Secrets even when OpenShell owns all Source values.
+  const core = new FakeSecretCoreV1Api();
+  if (loaded.secretDriver) {
+    Reflect.set(loaded.secretDriver, "client", Promise.resolve(core));
+  }
+  core.secretUid = randomUUID();
+  const runtime = {
+    ...loaded,
+    computeDriver: compute,
+    installation: {
+      ...loaded.installation,
+      ...(paired && {
+        sandboxNetworkPolicyCeiling: ["chatgpt.com", "auth.openai.com", "api.openai.com"].map(
+          (host, index) => ({
+            id: `account-egress-${index}`,
+            binary: OPEN_SHELL_CODEX_BINARIES[0],
+            host,
+            ports: [{ from: 443, to: 443 }],
+          }),
+        ),
+      }),
+    },
+  };
+  const controller = new OpenClawController(fixture.installation, {
+    state: fixture.state,
+    ...installationControllerOptions(runtime),
+    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
+    backends: options.backends ?? runtime.installation.backend,
+    ...(usesOpenShell && {
+      nativeWorkerSupport: "custom-image",
+      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+    }),
+    recordOperations: true,
+  });
+  for (const capability of ["iam", "configuration"] as const) {
+    const driver = fixture.controller.selectedDriver(capability);
+    controller.registerDriver(driver);
+    controller.selectDriver(capability, driver.id);
+  }
+  controller.registerDriver(compute);
+  controller.selectDriver("compute", compute.id);
+  if (runtime.secretDriver) {
+    controller.registerDriver(runtime.secretDriver);
+    controller.selectDriver("secret", runtime.secretDriver.id);
+  }
+  installSelectedSandboxDrivers(controller, runtime);
+  await installTokenServiceDriver(controller, runtime, fixture.state);
+
+  // Let the selected lifecycle participant provision the real OpenShell Workspace.
+  const namespaceId =
+    owner === "openshell"
+      ? (await controller.createNamespace(fixture.actor.id, { name: `OpenShell ${randomUUID()}` }))
+          .id
+      : fixture.namespace.id;
+  const namespace = core.addNamespace(namespaceId);
+  const beforeEnrollment = new Set(core.secrets.keys());
+  const enroll = (
+    secret: string = randomUUID(),
+    providerPreset: "openai" | "codex-pat" | null = "openai",
+  ) =>
+    controller.createManagedCredentialSource(
+      fixture.actor.id,
+      namespaceId,
+      {
+        type: "static",
+        name: `Gateway startup ${randomUUID()}`,
+        lifecycleConfig: { settings: {} },
+        ...(providerPreset === null ? {} : { providerPreset }),
+        secret,
+      },
+      (ref, phase) => ({
+        ...auditEvent(
+          fixture.installation.id,
+          namespaceId,
+          fixture.actor.id,
+          "openclaw.credential_sources.create",
+          ref,
+        ),
+        ...(phase ? { details: { phase } } : {}),
+      }),
+    );
+  return {
+    compute,
+    controller,
+    core,
+    runtime,
+    namespaceId,
+    namespace,
+    enroll,
+    beforeEnrollment,
+    installation,
+  };
+}
+
+export async function gatewaySourceWorkerFixture(
+  fixture: RevisionFixture,
+  context: TestContext,
+  options: SourceInstallationOptions = {},
+) {
+  const setup = await sourceWorkerInstallation(fixture, context, options);
+  const { compute, core, namespaceId, namespace } = setup;
+  const namespaceObject = core.namespaces.get(namespace);
+  assert.ok(namespaceObject);
+  const placeholder = { id: "pending" };
+  const transport = createDedicatedDeployKubernetesFixture(
+    {
+      namespace,
+      gatewayName: "pending",
+      state: { gatewayAppliesBinding: false },
+      revision: placeholder,
+      sandboxDriver: undefined,
+      clock: undefined,
+    },
+    (save) => {
+      save({ apiVersion: "v1", kind: "Namespace", ...namespaceObject });
+      for (const policy of (compute as unknown as FixtureDriver).networkPolicies(
+        { namespaceId },
+        { name: namespace, plane: "control" },
+      )) {
+        save(policy);
+      }
+    },
+  );
+  const stagedWrites: string[] = [];
+  const harnessWrites: string[] = [];
+  const createSecret = transport.clients.core.createNamespacedSecret!;
+  Reflect.set(
+    compute,
+    "apiClients",
+    Promise.resolve({
+      ...transport.clients,
+      core: {
+        ...transport.clients.core,
+        listNamespace: core.listNamespace.bind(core),
+        async patchNamespace({ body }: { body: Parameters<typeof transport.save>[0] }) {
+          transport.save({
+            ...body,
+            kind: "Namespace",
+            metadata: { ...body.metadata, name: namespace, uid: "namespace-uid" },
+            status: { phase: "Active" },
+          });
+        },
+        async deleteNamespace({ name }: { name: string }) {
+          transport.objects.delete(transport.key("Namespace", name));
+          core.namespaces.delete(name);
+        },
+        async createNamespacedSecret(request: Parameters<typeof createSecret>[0]) {
+          if (request.body.metadata.name.startsWith("gateway-secrets-")) {
+            stagedWrites.push(request.body.metadata.name);
+          } else if (request.body.metadata.name.startsWith("harness-secrets-")) {
+            harnessWrites.push(request.body.metadata.name);
+          }
+          return createSecret(request);
+        },
+        async listNamespacedPod() {
+          return { items: [] };
+        },
+      },
+      apps: {
+        ...transport.clients.apps,
+        async listNamespacedDeployment() {
+          return { items: [] };
+        },
+      },
+      version: {
+        async getCode() {
+          return { gitVersion: "v1.35.0" };
+        },
+      },
+    }),
+  );
+
+  return {
+    ...setup,
+    transport,
+    placeholder,
+    stagedWrites,
+    harnessWrites,
+  };
+}
+
+// The Kubernetes fixture controls availability. Compute and Worker perform real staging and activation.
+export async function reportGatewayReady(
+  compute: RuntimeDrivers["computeDriver"],
+  transport: ReturnType<typeof createDedicatedDeployKubernetesFixture>,
+) {
+  const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
+  const patchDeployment = clients.apps.patchNamespacedDeployment!;
+  clients.apps.patchNamespacedDeployment = async (input) => {
+    const deployment = await patchDeployment(input);
+    transport.markReady(input.body.metadata.name);
+    return deployment;
+  };
+  clients.discovery.listNamespacedEndpointSlice = async (query?: { labelSelector?: string }) => {
+    assert.ok(query?.labelSelector);
+    return readyServiceEndpointSliceList(query.labelSelector.split("=")[1]!);
+  };
+  return clients;
 }

@@ -155,17 +155,16 @@ export function imageBuildBudgetMs() {
   return deadline === undefined ? undefined : deadline - Date.now();
 }
 
-type LaneImageOperation = "current-build" | "baseline-build" | "cache-probe";
+type LaneImageOperation = "current-build" | "cache-probe";
 
 // The lane cannot pass once its image build has used the time its tests need, so it stops
 // with this instead of building on and cutting every test file at the deadline.
 function imageBuildOutOfTime(role: ImageRole, limitMs: number, operation: LaneImageOperation) {
-  const revision = operation === "baseline-build" ? "Baseline" : "Current";
   const action = operation === "cache-probe" ? "cache probe" : "build";
   const title =
     limitMs > 0
-      ? `${revision} ${role} image ${action} timed out`
-      : `Insufficient lane time to start the ${revision.toLowerCase()} ${role} image ${action}`;
+      ? `Current ${role} image ${action} timed out`
+      : `Insufficient lane time to start the current ${role} image ${action}`;
   const message =
     `The ${role} image did not finish building within this lane's time` +
     (limitMs > 0 ? ` (stopped after ${Math.round(limitMs / 1000)} s)` : "") +
@@ -194,12 +193,15 @@ export async function laneImageCommand(
     throw imageBuildOutOfTime(role, 0, operation);
   }
   try {
-    return await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, { timeoutMs: budgetMs });
+    return await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, {
+      timeoutMs: budgetMs,
+    });
   } catch (error) {
     if (budgetMs !== undefined && asRecord(error)?.timedOut === true) {
+      const stderr = commandStderr(error);
       // The build's progress names the step that was running (finding 2710: a cold
       // build stopped after 1305 s with no clue which step stalled).
-      const tail = commandStderr(error).trimEnd().split("\n").slice(-imageBuildTailLines);
+      const tail = stderr.trimEnd().split("\n").slice(-imageBuildTailLines);
       if (tail.join("").trim()) {
         process.stderr.write(
           `[image-build] the ${role} image build's last output:\n${tail.join("\n")}\n`,

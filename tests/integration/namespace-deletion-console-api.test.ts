@@ -40,17 +40,16 @@ test("Namespace deletion reports authorized blockers through the Agent workflow 
   for (let index = 0; index < 21; index += 1) {
     configurationIds.add((await fixture.createConfiguration(namespace.id)).id);
   }
-  // Namespace delete does not grant reads of its contents. The conflict counts the Agent's
-  // Secret too, but names no resources in either the list or the message.
+  // Without read permission, the caller sees counts but no resource IDs.
   const unreadable = await expectBlockedDeletion();
   assert.deepEqual(unreadable.remainingResources, [
     { kind: "Agents", count: 1, ids: [] },
     { kind: "Configurations", count: 22, ids: [] },
-    { kind: "Secrets", count: 1, ids: [] },
+    { kind: "credential sources", count: 1, ids: [] },
   ]);
   assert.equal(
     unreadable.message,
-    "The requested Namespace is not empty. It still contains: Agents (1), Configurations (22), Secrets (1).",
+    "The requested Namespace is not empty. It still contains: Agents (1), Configurations (22), credential sources (1).",
   );
 
   // With read grants the same conflict names the IDs, up to 20 per kind.
@@ -58,21 +57,22 @@ test("Namespace deletion reports authorized blockers through the Agent workflow 
     ["read", "agent"],
     ["read", "configuration"],
   ]);
+  const expectedAgentBlocker: RemainingResource = { kind: "Agents", count: 1, ids: [agent.id] };
   const blocked = await expectBlockedDeletion();
   const resources: RemainingResource[] = blocked.remainingResources;
   assert.deepEqual(
     resources.find(({ kind }) => kind === "Agents"),
-    { kind: "Agents", count: 1, ids: [agent.id] },
+    expectedAgentBlocker,
   );
   const configurations = resources.find(({ kind }) => kind === "Configurations");
   assert.ok(configurations);
   assert.equal(configurations.count, 22);
   assert.equal(configurations.ids.length, 20);
   assert.ok(configurations.ids.every((id) => configurationIds.has(id)));
-  // Each kind needs its own read: a read on Agents and Configurations does not name the Secret.
+  // Read permission on Agents and Configurations leaves the Source ID hidden.
   assert.deepEqual(
-    resources.find(({ kind }) => kind === "Secrets"),
-    { kind: "Secrets", count: 1, ids: [] },
+    resources.find(({ kind }) => kind === "credential sources"),
+    { kind: "credential sources", count: 1, ids: [] },
   );
   // An IAM outage on those reads hides the IDs (fails closed) but not the conflict or counts.
   const outage = await fixture.withIamOutage(
@@ -84,7 +84,11 @@ test("Namespace deletion reports authorized blockers through the Agent workflow 
 
   // Deleting the Agent does not empty its Namespace until teardown actually removes the Agent.
   assert.equal((await fixture.request("DELETE", `${path}/agents/${agent.id}`)).status, 202);
-  await expectBlockedDeletion();
+  const deletingResources: RemainingResource[] = (await expectBlockedDeletion()).remainingResources;
+  assert.deepEqual(
+    deletingResources.find(({ kind }) => kind === "Agents"),
+    expectedAgentBlocker,
+  );
   assert.equal((await fixture.request("GET", path)).data.status, "ready");
 });
 

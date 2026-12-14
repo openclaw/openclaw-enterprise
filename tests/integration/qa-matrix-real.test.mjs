@@ -1,16 +1,282 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.mjs";
+import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
+import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
+import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
+import { grantQaSource } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
+
+async function managedOpenClawPod(f, agent) {
+  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
+    await import("../helpers/openshell-kubernetes-real.mjs");
+  // The managed workload keeps its identity across revisions. OCC identifies
+  // the active revision and the Sandbox identifies the worker that serves it.
+  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
+  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
+  const ready = pods.items.filter(
+    (pod) =>
+      !pod.metadata.deletionTimestamp &&
+      pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
+  );
+  assert.equal(ready.length, 1, "expected one Ready OpenShell worker");
+  const [pod] = ready;
+  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
+  assert.ok(owner?.name, "OpenShell must own the worker");
+  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
+  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
+  return pod;
+}
+
+function configureModelProvider(values, dedicated) {
+  // Dedicated OpenClaw accepts only openai/<model>. Use an explicit provider
+  // reference for the same staged Source. Embedded execution can also rename it.
+  if (dedicated) {
+    values.secrets = { providers: { model: { source: "env", allowlist: ["OPENAI_API_KEY"] } } };
+    values.models.providers.openai.apiKey = {
+      source: "env",
+      provider: "model",
+      id: "OPENAI_API_KEY",
+    };
+    return values.agents.defaults.model;
+  }
+  const model = values.agents.defaults.model;
+  const primary = typeof model === "string" ? model : model.primary;
+  const id = primary.slice(primary.indexOf("/") + 1);
+  const custom = `configured/${id}`;
+  values.models.providers = {
+    configured: {
+      ...values.models.providers.openai,
+      apiKey: {
+        source: "env",
+        provider: "default",
+        id: "OCE_MODEL_API_KEY",
+      },
+    },
+  };
+  values.agents.defaults.model = custom;
+  values.agents.defaults.models = {
+    [custom]: {
+      ...values.agents.defaults.models[primary],
+      agentRuntime: { id: "openclaw" },
+    },
+  };
+  return custom;
+}
+
+async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
+  const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
+  const base = `/namespaces/${agent.namespaceId}`;
+  const variable = "QA_GATEWAY_TOKEN";
+  const value = `qa-gateway-${randomUUID()}`;
+  registerQaSecret(value);
+  const source = await f.api("POST", `${base}/credential-sources`, {
+    name: `${agent.name}-gateway`,
+    type: "static",
+    secret: value,
+  });
+  const configuration = await f.api("GET", `${base}/configurations/${agent.configurationId}`);
+  await f.api("PATCH", `${base}/configurations/${configuration.id}`, {
+    values: configuration.values,
+    secretBindings: {
+      ...configuration.secretBindings,
+      [variable]: { source: source.ref, delivery: { type: "env" } },
+    },
+  });
+
+  // Give the deployer authority over each exact resource needed for this deploy.
+  const principal = await f.api("POST", `${base}/iam/service-principals`, {});
+  const role = await f.api("POST", `${base}/iam/roles`, {
+    name: `${agent.name}-deployer`,
+    permissions: [
+      { action: "read", resourceKind: "agent" },
+      { action: "operate", resourceKind: "agent" },
+      { action: "deploy", resourceKind: "agent" },
+      { action: "read", resourceKind: "configuration" },
+      { action: "read", resourceKind: "credential_source" },
+    ],
+  });
+  for (const [resourceKind, resourceId] of [
+    ["agent", agent.id],
+    ["configuration", configuration.id],
+    ["credential_source", agent.harnessAuth.sourceId],
+    ["credential_source", source.id],
+  ]) {
+    await f.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: principal.id,
+      roleId: role.id,
+      resourceKind,
+      resourceId,
+    });
+  }
+  await grantQaSource(
+    f,
+    agent.namespaceId,
+    principal.id,
+    agent.harnessAuth.sourceId,
+    `${agent.name}-model-use`,
+  );
+  const gatewayGrantId = await grantQaSource(
+    f,
+    agent.namespaceId,
+    principal.id,
+    source.id,
+    `${agent.name}-gateway-use`,
+  );
+  const key = await f.api("POST", "/api/auth/service-keys", {
+    namespaceId: agent.namespaceId,
+    servicePrincipalId: principal.id,
+    name: `gw-${randomUUID().slice(0, 8)}`,
+  });
+  registerQaSecret(key.key);
+  const deployPath = `${base}/agents/${agent.id}/deploy`;
+  const deployAsPrincipal = (body) =>
+    fetch(f.apiUrl + deployPath, {
+      method: "POST",
+      headers: { "x-api-key": key.key, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+  const { deployQaAgentAndWait } = await import("../helpers/qa-agent-deployment.ts");
+  await deployQaAgentAndWait(
+    {
+      ...f,
+      async api(method, path, body, options) {
+        if (method !== "POST" || path !== deployPath) {
+          return f.api(method, path, body, options);
+        }
+        const response = await deployAsPrincipal(body);
+        assert.equal(response.status, 202);
+        const { data, meta } = await response.json();
+        options?.onMeta?.(meta);
+        return data;
+      },
+    },
+    agent,
+  );
+  // OCC IAM delegates the authorized deployer's exact Source-use grant to the
+  // Agent in the deployment transaction (RFC-0026).
+  const bindings = await f.api("GET", `${base}/iam/access-bindings`);
+  const granted = bindings.find(({ id }) => id === `binding_${agent.id}_${source.id}_operate`);
+  assert.deepEqual(
+    [granted?.subjectId, granted?.resourceKind, granted?.resourceId],
+    [agent.servicePrincipalId, "credential_source", source.id],
+  );
+
+  const gateway = await f.pod(agent, "gateway");
+  const container = gateway.spec.containers.find(({ name }) => name === "gateway");
+  const projection = container?.env?.find(({ name }) => name === variable)?.valueFrom?.secretKeyRef;
+  assert.ok(projection?.name, "Gateway Pod must reference a staged Kubernetes Secret");
+  assert.equal(projection.key, variable);
+  const stagedRevision = await f.kubectl(
+    "-n",
+    gateway.metadata.namespace,
+    "get",
+    "secret",
+    projection.name,
+    "-o",
+    'go-template={{index .metadata.labels "openclaw.dev/revision"}}',
+  );
+  assert.equal(stagedRevision.trim(), agent.revision.id);
+  const stagedCopyIdentity = () =>
+    f.kubectl(
+      "-n",
+      gateway.metadata.namespace,
+      "get",
+      "secret",
+      projection.name,
+      "-o",
+      "jsonpath={.metadata.uid}:{.metadata.resourceVersion}",
+    );
+  const copyBefore = await stagedCopyIdentity();
+  assert.match(copyBefore, /^[^:]+:[^:]+$/);
+
+  // Revoke only Gateway Source use. Keep read access and the same development
+  // mode so the denial isolates the operate check before any revision or copy changes.
+  await f.api("DELETE", `${base}/iam/access-bindings/${gatewayGrantId}`);
+  const denied = await deployAsPrincipal({ development: true });
+  assert.equal(denied.status, 403);
+  const denial = (await denied.json()).error;
+  assert.equal(denial?.code, "FORBIDDEN");
+  assert.match(denial?.message, /CredentialSource operate/);
+  assert.equal(
+    (await f.api("GET", `${base}/agents/${agent.id}`)).activeRevisionId,
+    agent.revision.id,
+  );
+  assert.equal(await stagedCopyIdentity(), copyBefore);
+  const harness = await f.pod(agent, "agent");
+  assert.equal(
+    harness.spec.containers.some(({ env }) => env?.some(({ name }) => name === variable)),
+    false,
+    "the dedicated Harness must not receive the Gateway credential",
+  );
+
+  const digestCommand = gatewayStartupDigestCommand(variable, "native");
+  const observed = await f.execRole(agent, "gateway", digestCommand);
+  assert.equal(observed.stdout.trim(), createHash("sha256").update(value).digest("hex"));
+  const replacement = `qa-gateway-${randomUUID()}`;
+  registerQaSecret(replacement);
+  await f.api("PATCH", `${base}/credential-sources/${source.id}`, { secret: replacement });
+  const retained = await f.execRole(agent, "gateway", digestCommand);
+  assert.equal(retained.stdout.trim(), createHash("sha256").update(value).digest("hex"));
+  await f.deployAndWait(agent);
+  const replaced = await f.execRole(agent, "gateway", digestCommand);
+  assert.equal(replaced.stdout.trim(), createHash("sha256").update(replacement).digest("hex"));
+  const replacementGateway = await f.pod(agent, "gateway");
+  const replacementSecret = replacementGateway.spec.containers
+    .find(({ name }) => name === "gateway")
+    .env.find(({ name }) => name === variable).valueFrom.secretKeyRef.name;
+  await stopQaAgent(f, agent);
+  await f.waitFor(
+    "stopped revision Gateway credential Secret removal",
+    async () =>
+      !(
+        await f.kubectl(
+          "-n",
+          gateway.metadata.namespace,
+          "get",
+          "secret",
+          projection.name,
+          "--ignore-not-found",
+          "-o",
+          "name",
+        )
+      ).trim(),
+  );
+  await f.waitFor(
+    "replacement Gateway credential Secret removal",
+    async () =>
+      !(
+        await f.kubectl(
+          "-n",
+          replacementGateway.metadata.namespace,
+          "get",
+          "secret",
+          replacementSecret,
+          "--ignore-not-found",
+          "-o",
+          "name",
+        )
+      ).trim(),
+  );
+  await f.record("gateway-startup-credentials", {
+    agentId: agent.id,
+    revisionId: agent.revision.id,
+    sourceId: source.id,
+    nativeGatewayReceivedCredential: true,
+    grantLossDeniedWithoutRevisionOrCopyChange: true,
+    stagedSecretRemoved: true,
+  });
+}
 
 async function verifyAgentAudit(f, agent) {
   const transport = createConsoleFixtureTransport(f.consoleUrl, f.apiUrl);
@@ -27,7 +293,7 @@ async function verifyAgentAudit(f, agent) {
       body,
       timeout: 30_000,
     });
-    assert.equal(result.response.status, expectedStatus, `${method} ${path}`);
+    assert.equal(result.response.status, expectedStatus, `${method} ${path.split("?")[0]}`);
     return JSON.parse(result.text);
   };
   const base = `/namespaces/${agent.namespaceId}`;
@@ -55,35 +321,12 @@ async function verifyAgentAudit(f, agent) {
   });
 
   const { meta } = await request(session, "GET", agentPath, 200);
-  const { data } = await request(session, "GET", auditPath, 200);
-  assert.ok(
-    data.events.some(
-      (entry) => entry.operationId === "getAgent" && entry.requestId === meta.requestId,
-    ),
-    "the successful Agent read must have an audit record",
-  );
-  // Use the request ID returned by the original deployment and match the successful attempt.
-  assert.ok(agent.deployRequestId, "the deployment must return its request ID");
-  const queued = data.events.find(
-    (entry) => entry.event === "work_queued" && entry.requestId === agent.deployRequestId,
-  );
-  assert.ok(queued?.workId, "the deployment must have a queue record");
-  const result = data.events.find(
-    (entry) =>
-      entry.event === "work_result" &&
-      entry.workId === queued.workId &&
-      entry.workState === "succeeded",
-  );
-  assert.ok(result?.attemptId, "the deployment must have a successful worker result");
-  assert.ok(
-    data.events.some(
-      (entry) =>
-        entry.event === "work_claimed" &&
-        entry.workId === queued.workId &&
-        entry.attemptId === result.attemptId,
-    ),
-    "the result must refer to the claim for this deployment",
-  );
+  await assertLinkedAgentAudit({
+    auditPath,
+    readRequestId: meta.requestId,
+    deployRequestId: agent.deployRequestId,
+    readPage: async (path) => (await request(session, "GET", path, 200)).data,
+  });
 }
 
 test(
@@ -97,15 +340,7 @@ test(
   async (context) => {
     const selection = selectQaMatrix();
     validateQaInputs(selection);
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent } =
-      await import("../helpers/qa-installation.mjs");
-    const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
-    const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
-    const { prepareQaRepository, verifyQaRepository, stopQaAgent } =
-      await import("../helpers/qa-repository.ts");
-    const { verifyQaSlack } = await import("../helpers/qa-slack.mjs");
-    const { assertGatewayModelTurn } = await import("../helpers/kubernetes-real.ts");
     const artifacts = process.env.OCC_TEST_QA_ARTIFACTS
       ? resolve(process.env.OCC_TEST_QA_ARTIFACTS)
       : await mkdtemp(join(tmpdir(), "oce-qa-matrix-evidence-"));
@@ -123,20 +358,41 @@ test(
       selection: selection.cells,
       executionFilters,
       concurrency,
-      exclusions: [
-        ...selection.exclusions,
-        ...(selection.linearRead
-          ? []
-          : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
-        "Embedded OpenClaw Slack: unsupported",
-        "OpenClaw Codex-native approvals: not applicable",
-      ],
+      exclusions: selection.scimStaging
+        ? selection.exclusions
+        : [
+            ...selection.exclusions,
+            ...(selection.linearRead
+              ? []
+              : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
+            "Embedded OpenClaw Slack: unsupported",
+            "OpenClaw Codex-native approvals: not applicable",
+          ],
     });
     await save();
     context.diagnostic(`QA evidence: ${artifacts}`);
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
     }
+    if (selection.scimStaging) {
+      const { verifyQaScimStaging } = await import("../helpers/qa-scim-staging.ts");
+      await stage(
+        context,
+        "staging/controller",
+        "SCIM User, Group and token lifecycle over verified HTTPS",
+        verifyQaScimStaging,
+        "scim-staging",
+      );
+      return;
+    }
+    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
+      await import("../helpers/qa-installation.mjs");
+    const { protectedText } = await import("../helpers/qa-secrets.ts");
+    const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
+    const { prepareQaRepository, verifyQaRepository, stopQaAgent } =
+      await import("../helpers/qa-repository.ts");
+    const { verifyQaSlack } = await import("../helpers/qa-slack.mjs");
+    const { assertGatewayModelTurn } = await import("../helpers/kubernetes-real.ts");
     if (selection.channelUpgrade) {
       await stage(
         context,
@@ -195,19 +451,66 @@ test(
       );
     }
     if (selection.namespaceLifecycle) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
+      const { verifyQaOpenShellWorkflow } = await import("../helpers/qa-openshell-workflow.mjs");
       await stage(context, "kubernetes/OpenShell", "Namespace gateway before any Agent", () =>
-        verifyQaSandboxPolicy(artifacts, "namespace-lifecycle"),
+        verifyQaOpenShellWorkflow(artifacts, "namespace-lifecycle"),
       );
     }
-    if (selection.gitModel) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
+    if (selection.optionalPluginWithdrawal) {
+      const { verifyOpenShellOptionalPluginWithdrawal } =
+        await import("../helpers/openshell-optional-plugin-withdrawal.ts");
       await stage(
         context,
-        "kubernetes/Codex/OpenShell",
-        "fresh Gateway model delivery with and without Git access",
-        () => verifyQaSandboxPolicy(artifacts, "openshell-git-model"),
-        "openshell-git-model",
+        "kubernetes/OpenClaw/OpenShell",
+        "optional Slack withdrawal preserves other native bindings and Source custody",
+        () => verifyOpenShellOptionalPluginWithdrawal(context),
+        "openshell-optional-plugin-withdrawal",
+      );
+    }
+    if (selection.sandboxGithubActions) {
+      await stage(
+        context,
+        "kubernetes/Codex/OpenShell+StrandsBox",
+        "managed GitHub Actions logs and artifact bytes through real Agent turns",
+        async () => {
+          const env = { ...process.env, OCC_TEST_SANDBOX_ACTIONS_REAL: "1" };
+          delete env.NODE_TEST_CONTEXT;
+          const result = await promisify(execFile)(
+            process.execPath,
+            ["--test", "tests/integration/sandbox-github-actions-real.test.ts"],
+            { env, timeout: 1_800_000, maxBuffer: 1024 * 1024 },
+          );
+          assert.match(result.stdout, /\btests 2(?:\r?\n|$)/);
+          assert.match(result.stdout, /(?:skipped|skip) 0/);
+          context.diagnostic(result.stdout);
+        },
+        "sandbox-github-actions",
+      );
+    }
+    if (selection.tokenServiceAgent) {
+      await stage(
+        context,
+        "kubernetes/OpenClaw/OpenShell",
+        "native Source custody, dedicated model turn, rotation and withdrawal",
+        async () => {
+          const env = { ...process.env, OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_REAL: "1" };
+          // The parent test runner marks its worker with this variable. Passing it to a new
+          // node --test process makes Node suppress the child suite as a recursive run.
+          delete env.NODE_TEST_CONTEXT;
+          const result = await promisify(execFile)(
+            process.execPath,
+            ["--test", "tests/integration/openshell-token-service-agent-real.test.ts"],
+            {
+              env,
+              timeout: 1_800_000,
+              maxBuffer: 8 * 1024 * 1024,
+            },
+          );
+          assert.match(result.stdout, /\btests 1(?:\r?\n|$)/);
+          assert.match(result.stdout, /(?:skipped|skip) 0/);
+          context.diagnostic(result.stdout);
+        },
+        "openshell-token-service-agent",
       );
     }
     if (selection.oidcAgentChat) {
@@ -215,59 +518,36 @@ test(
       await stage(
         context,
         "kubernetes/OpenClaw",
-        "OIDC enrollment, returning sign-in, owner setup, real chat and administrative denial",
+        "OIDC enrollment, real chat, administrative denial and a Console automation visible in the Gateway UI",
         () => runOidcAgentChatScenario(context),
         "oidc-agent-chat",
       );
-      const { runNativeProfileUpgradeScenario } =
-        await import("../helpers/native-profile-upgrade.mjs");
-      await stage(
-        context,
-        "kubernetes/OpenClaw",
-        "fixed pre-feature OCE installation upgrades the same retained Agent to delegated native profiles",
-        () => runNativeProfileUpgradeScenario(context),
-        "oidc-agent-chat-upgrade",
-      );
     }
-    for (const gitReplacement of [false, true].filter((git) =>
-      git ? selection.gitReplacement : selection.providerReplacement,
-    )) {
-      const { verifyOpenShellProviderReplacement } =
-        await import("../helpers/openshell-provider-replacement.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        gitReplacement ? "managed Git replacement" : "managed Provider replacement",
-        () => verifyOpenShellProviderReplacement(context, { gitReplacement }),
-        gitReplacement ? "openshell-git-replacement" : "openshell-provider-replacement",
+    if (selection.templateResources) {
+      const { verifyOpenShellTemplateResources } =
+        await import("../helpers/openshell-template-resources.mjs");
+      const inputs = JSON.parse(
+        await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
-    }
-    if (selection.sandboxPolicy) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        "shared Driver configuration and real network enforcement",
-        () => verifyQaSandboxPolicy(artifacts),
-      );
+      for (const workspaceMode of ["managed"]) {
+        assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
+        await stage(
+          context,
+          `kubernetes/Codex/OpenShell/${workspaceMode}`,
+          `${workspaceMode} template sizing, workspace access and real model turn`,
+          () => verifyOpenShellTemplateResources(context, inputs[workspaceMode], workspaceMode),
+          "openshell-template-resources",
+        );
+      }
     }
     if (selection.scratchVolume) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
+      const { verifyQaOpenShellWorkflow } = await import("../helpers/qa-openshell-workflow.mjs");
       await stage(
         context,
         "kubernetes/Codex/OpenShell",
         "admitted scratch and workspace access with invalid claim refusal",
-        () => verifyQaSandboxPolicy(artifacts, "scratch-volume"),
+        () => verifyQaOpenShellWorkflow(artifacts, "scratch-volume"),
         "scratch-volume",
-      );
-    }
-    if (selection.pluginInstall) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        "selected native plugin installation",
-        () => verifyQaSandboxPolicy(artifacts, "plugin-install"),
       );
     }
     if (selection.harnessOverrides) {
@@ -293,8 +573,9 @@ test(
     for (const installation of selection.installations.filter((value) =>
       selection.cells.some((cell) => cell.installation === value && cell.scenarios.length > 0),
     )) {
+      const sandboxDriver = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none";
       await context.test(
-        `${installation} OCC + Kubernetes compute / Sandbox none`,
+        `${installation} OCC + Kubernetes compute / Sandbox ${sandboxDriver}`,
         { timeout: 7_000_000 },
         async (installationContext) => {
           const f = await stage(
@@ -307,12 +588,38 @@ test(
                 installation,
                 artifacts,
                 {
+                  sandboxDriver,
                   repositoryInputs: selection.repository,
                   disableNativeAdmin: selection.cells
                     .filter((cell) => cell.installation === installation)
                     .every((cell) => cell.scenarios.every((scenario) => scenario === "http-chat")),
                 },
               );
+              if (
+                selection.cells.some(
+                  (cell) =>
+                    cell.installation === installation &&
+                    cell.scenarios.some((scenario) =>
+                      ["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(
+                        scenario,
+                      ),
+                    ),
+                )
+              ) {
+                // The Sandbox-none launcher does not select TokenService. Qualify
+                // the supported OCC owner on this run-owned installation only.
+                fixture.configuration.drivers.token_service = { id: "occ", configuration: {} };
+              }
+              if (
+                selection.cells.some(
+                  (cell) =>
+                    cell.installation === installation &&
+                    cell.scenarios.includes("vault-gateway-startup-credentials"),
+                )
+              ) {
+                const { prepareQaVault } = await import("../helpers/qa-vault.mjs");
+                await prepareQaVault(fixture);
+              }
               await prepareQaPluginCatalogs(fixture);
               return fixture;
             },
@@ -377,12 +684,14 @@ test(
                     const step = (title, action) =>
                       stage(scenarioContext, cell, title, action, name);
                     const suffix = `-${name}`;
+                    const owner = { closed: false };
                     try {
                       const agent = await step(
                         "preset deployment and supported authentication",
                         async () => {
                           assert.ok(ready, "blocked by preset preparation failure");
                           return createQaAgent(f, preset, browser?.nativeOrigin, suffix, {
+                            owner,
                             apiKeyAuth: name === "codex-search-config" || name === "http-chat",
                             httpChat: name === "http-chat",
                           });
@@ -395,21 +704,7 @@ test(
                         }),
                       );
                     } finally {
-                      // Include partially provisioned Agents whose deployment threw.
-                      // Cleanup belongs to this worker, never another worker's Agent.
-                      const owned = f?.agents.find(
-                        (agent) => agent.preset === preset && agent.qaScenario === suffix,
-                      );
-                      if (owned && !owned.stopped) {
-                        await step("ordinary Agent cleanup", async () => {
-                          try {
-                            await stopQaAgent(f, owned);
-                          } catch (error) {
-                            f.retained = true;
-                            throw error;
-                          }
-                        });
-                      }
+                      await cleanupQaScenario(f, owner, step);
                     }
                   });
                 }
@@ -435,10 +730,10 @@ test(
                     "console-secrets",
                     async (agent, step) => {
                       await step(
-                        "console Secret lifecycle, Agent references and Namespace deletion blockers",
+                        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
-                          await browser.verifySecrets(agent);
+                          await browser.verifyCredentialSource(agent);
                           await browser.verifyNamespaceDeletionBlockers(agent);
                         },
                       );
@@ -449,6 +744,7 @@ test(
                   scenarios.push([
                     "model-ui",
                     async (agent, step) => {
+                      const dedicated = sandboxDriver === "openshell";
                       // Retain the exact revision's redacted cause before ordinary Agent cleanup.
                       const modelStep = (title, action) =>
                         step(title, () => agent.native.withRuntimeFailureLogs(agent, action));
@@ -483,12 +779,22 @@ test(
                               ).activeRevisionId,
                               agent.revision.id,
                             );
+                            assert.equal(
+                              agent.revision.harness.mode,
+                              dedicated ? "dedicated" : "embedded",
+                            );
+                            const native = dedicated
+                              ? await managedOpenClawPod(f, agent)
+                              : gateway.pod;
+                            if (dedicated) {
+                              assert.notEqual(native.metadata.uid, gateway.pod.metadata.uid);
+                            }
                             await f.record(`${preset}-model`, {
                               agentId: agent.id,
                               revisionId: agent.revision.id,
                               gatewayManagedMode: agent.revision.gatewayManagedMode,
                               podUid: gateway.pod.metadata.uid,
-                              nativePodUid: gateway.pod.metadata.uid,
+                              nativePodUid: native.metadata.uid,
                               images: gateway.pod.status.containerStatuses.map(
                                 ({ name, imageID }) => ({
                                   name,
@@ -504,38 +810,25 @@ test(
                         },
                       );
                       await step(
-                        "embedded configured-provider Secret and real model turn",
+                        dedicated
+                          ? "dedicated configured-provider Source and real model turn"
+                          : "embedded configured-provider Source and real model turn",
                         async () => {
-                          // Keep the admitted model and Secret, changing only the logical provider.
                           const values = structuredClone(agent.configuration.values);
-                          const selected = values.agents.defaults.model;
-                          const primary =
-                            typeof selected === "string" ? selected : selected.primary;
-                          const id = primary.slice(primary.indexOf("/") + 1);
-                          const custom = `configured/${id}`;
-                          values.models.providers = {
-                            configured: {
-                              ...values.models.providers.openai,
-                              apiKey: {
-                                source: "env",
-                                provider: "default",
-                                id: "OCE_MODEL_API_KEY",
-                              },
-                            },
-                          };
-                          values.agents.defaults.model = custom;
-                          values.agents.defaults.models = {
-                            [custom]: {
-                              ...values.agents.defaults.models[primary],
-                              agentRuntime: { id: "openclaw" },
-                            },
-                          };
+                          const custom = configureModelProvider(values, dedicated);
+                          const previousRevision = agent.revision.id;
+                          // An active staged credential cannot be replaced in place.
+                          if (dedicated) {
+                            await stopQaAgent(f, agent);
+                          }
                           await f.api(
                             "PATCH",
                             `/namespaces/${agent.namespaceId}/configurations/${agent.configuration.id}`,
                             { values },
                           );
                           await f.deployAndWait(agent);
+                          assert.notEqual(agent.revision.id, previousRevision);
+                          assert.deepEqual(agent.revision.harnessAuth, agent.harnessAuth);
                           const gateway = await f.gatewayUrl(agent);
                           try {
                             await assertGatewayModelTurn({
@@ -552,7 +845,7 @@ test(
                           } finally {
                             await gateway.close();
                           }
-                          await f.record("embedded-configured-provider", {
+                          await f.record(`${agent.revision.harness.mode}-configured-provider`, {
                             agentId: agent.id,
                             revisionId: agent.revision.id,
                             model: custom,
@@ -570,6 +863,17 @@ test(
                   ]);
                 } else {
                   scenarios.push(
+                    [
+                      selectedCell.scenarios.includes("vault-gateway-startup-credentials")
+                        ? "vault-gateway-startup-credentials"
+                        : "gateway-startup-credentials",
+                      async (agent, step) => {
+                        await step(
+                          "Source authorization, native Gateway delivery and revision cleanup",
+                          () => verifyGatewayStartupCredentials(f, agent, stopQaAgent),
+                        );
+                      },
+                    ],
                     [
                       "git-write",
                       async (agent, step) => {
@@ -603,7 +907,7 @@ test(
                               false,
                             );
                             assert.ok(baseline.includes('model_provider = "openai-compatible"'));
-                            assert.equal(agent.harnessAuth.method, "api_key");
+                            assert.equal(agent.harnessAuth.method, "credential_source");
                           },
                         );
                         for (const enabled of [false, true]) {
