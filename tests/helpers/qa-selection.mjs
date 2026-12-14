@@ -526,6 +526,10 @@ export function validateQaInputs(selection, env = process.env) {
       "1",
       "confirm a disposable OpenShift Installation",
     );
+    assert.ok(
+      env.OCC_TEST_QA_MODEL_API_KEY === undefined,
+      "Unset OCC_TEST_QA_MODEL_API_KEY for OpenShift QA; use OCC_TEST_QA_OPENAI_KEY_FILE.",
+    );
   }
   if (selection.scimStaging) {
     assert.ok(env.OCC_TEST_QA_SCIM_DISPOSABLE === "1", "confirm a disposable SCIM Installation");

@@ -31,6 +31,10 @@ with `OCC_TEST_QA_PRESET=OpenClaw` and `Codex`, respectively. Set:
 | `OCC_TEST_QA_OPENAI_KEY_FILE`                                      | Protected file with an approved model API key.                     |
 | `OCC_TEST_QA_OPENAI_MODEL` or `OCC_TEST_QA_CODEX_MODEL`            | Approved model ID for the selected preset.                         |
 
+Unset `OCC_TEST_QA_MODEL_API_KEY` before you run this scenario. OpenShift QA
+requires the key file and rejects the environment override before it writes to
+the Installation.
+
 Run from the repository root:
 
 ```sh
