@@ -3106,10 +3106,12 @@ function installGatewayPlugins(runtime, failures, installs) {
   const pins = runtime.manifest.importedReleases ?? {};
   const selectedImports = Object.keys(pins).sort();
   const managed = Object.keys(selections).filter((id) => id.startsWith("occ-plugin:") && id.includes("@"));
-  if (!managed.length && !installs.length) return installOpenClawPlugins(runtime, failures);
+  // Codex installs the native plugin in the Harness. Only its skills are projected here.
+  const codexSkills = runtime.manifest.nativePlugins?.length && pluginExistsSync("/run/oce/imported-plugins/release.json");
+  if (!managed.length && !installs.length && !codexSkills) return installOpenClawPlugins(runtime, failures);
 
   // The init container verified these release bytes and mounted the output read-only.
-  let hasImportedSkills = false;
+  let hasImportedSkills = codexSkills;
   if (selectedImports.length) {
     const material = JSON.parse(pluginReadFileSync("/run/oce/imported-plugins/release.json", "utf8"));
     const expected = selectedImports.map((id) => [id, pins[id].digest]);

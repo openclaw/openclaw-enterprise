@@ -29,17 +29,17 @@ interface OpenClawPluginPayload {
 }
 
 // Codex installs a local marketplace containing only the selected skills and MCP tools.
-interface CodexMarketplacePayload {
+interface CodexMarketplacePayload extends ReturnType<typeof codexMarketplaceFiles> {
   readonly kind: "codex";
-  readonly files: Readonly<Record<string, string>>;
 }
 
 export type ImportedPluginPayload = OpenClawPluginPayload | CodexMarketplacePayload;
 
 // Compute owns resource lifecycle. Delivery owns how a revision's approved content
 // reaches its consumer. An image-backed Pod can supply volumes with no extra ConfigMaps.
-export interface ImportedPluginDelivery {
-  readonly target: "gateway" | "agent";
+type ImportedPluginDelivery = Partial<Record<"gateway" | "agent", ImportedPluginProjection>>;
+
+export interface ImportedPluginProjection {
   readonly configMaps: readonly { name: string; data: Record<string, string> }[];
   pod(image: string): {
     volumes: V1Volume[];
@@ -55,7 +55,7 @@ export function pluginRuntimeFiles(
 ) {
   return pluginRuntimeConfigMapData(
     snapshot.runtime,
-    snapshot.delivery?.nativeInput?.(destination),
+    snapshot.delivery?.agent?.nativeInput?.(destination),
   );
 }
 
@@ -98,7 +98,7 @@ export async function withImportedPluginMaterial(
       validateImportedSkillSize(snapshot.deployment.importedSkillBytes);
     }
     const payload: ImportedPluginPayload = plans
-      ? { kind: "codex", files: codexMarketplaceFiles(releases, plans) }
+      ? { kind: "codex", ...codexMarketplaceFiles(releases, plans) }
       : {
           kind: "openclaw",
           pins: ids.map((id) => [id, admitted[id]!.digest] as const),
