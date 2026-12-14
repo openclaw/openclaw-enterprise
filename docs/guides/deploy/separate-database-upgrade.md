@@ -24,24 +24,51 @@ release may no longer support the database after a migration.
 
 ## Check for unfinished writes
 
-If a write timed out or returned HTTP 503 during shutdown, keep writers stopped
-and ask the database operator to confirm the original transaction has ended.
-For example, an Agent creation request can commit after the API exits. A backup
-taken too early can restore with the expected Installation ID and complete
-migration history but omit the queued work.
+After a forced or uncertain shutdown, or if any write has an unknown outcome,
+keep writers stopped. Ask the database owner to confirm that old transactions
+have ended, even if nobody received a response. A timeout or HTTP 503 can
+precede a commit. A backup taken too early can restore with the expected
+Installation ID and complete migration history but omit that write.
 
-To identify connected clients, an authorized operator can run the installed
-release’s read-only [`auth:maintain status`](auth-maintenance.md#run-the-command)
-against the original database.
-Keep the output private. Check `installationId` and inspect `otherBackends`
-even when the command exits zero. Investigate unexpected connections. An empty
-list only describes that moment.
+An authorized operator can use the installed release’s read-only
+[`auth:maintain status`](auth-maintenance.md#run-the-command) on the original
+database to identify connected clients. Keep the output private. Check
+`installationId` and inspect `otherBackends` even on exit zero. An empty
+list describes only that moment. The command cannot verify a write.
 
-Once the transaction settles, [check the original write](upgrade-checklist.md#stop-and-recover-safely).
-If its outcome remains unknown, keep writers stopped and do not retry.
-If a backup missed committed work, take a
-[fresh backup](upgrade-baseline.md#record-the-database) while writes remain
-paused and verify the restore.
+### Reconcile guided Agent creation
+
+After settlement, have an authorized database operator check the retained
+database while the API and Worker stay stopped. For this schema, use `psql`
+with `ON_ERROR_STOP` enabled. Set `namespace_id` to the original Namespace ID,
+`principal_id` to the initiating Principal ID and `request_id` to the client’s
+provisioning `requestId`, which can differ from the HTTP request ID.
+Keep the inputs and results private.
+
+```sql
+BEGIN READ ONLY;
+SELECT p.work_id, p.created_at, p.status, p.agent_id, p.configuration_id,
+       p.revision_id, w.state AS queue_state
+FROM occ.agent_provisioning_work AS p
+LEFT JOIN occ.controller_work AS w
+  ON w.idempotency_key = p.work_id AND w.work_kind = 'provisioning'
+ AND w.namespace_id = p.namespace_id AND w.actor_id = p.actor_id
+WHERE p.namespace_id = :'namespace_id'
+  AND p.actor_id = :'principal_id'
+  AND p.request_id = :'request_id';
+COMMIT;
+```
+
+A queued request can exist before the Agent does. Match the work ID, creation
+time, state and available resource IDs to the original operation and
+[reconcile the audit evidence](upgrade-checklist.md#stop-and-recover-safely).
+Do not infer rollback from a missing Agent, request, queue link or audit record.
+If the outcome is unknown, keep writers stopped and do not retry.
+
+Before relying on a backup, check for the same committed work on the isolated
+restore. If you cannot confirm inclusion, take a
+[fresh backup](upgrade-baseline.md#record-the-database) from the reconciled
+database with writers stopped and verify the restore.
 
 ## Apply and verify the prepared migration
 
