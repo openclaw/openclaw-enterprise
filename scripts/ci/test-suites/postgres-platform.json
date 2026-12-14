@@ -599,7 +599,13 @@
     },
     {
       "path": "tests/integration/postgres-agent-sandbox-policy.test.mjs",
+      "ownership": {
+        "cases": {
+          "a saved empty repository policy cannot deploy without a native Repository Source": "agent/deploy"
+        }
+      },
       "expectedTests": [
+        "a saved empty repository policy cannot deploy without a native Repository Source",
         "PostgreSQL rejects scoped SandboxPolicy saves after IAM revocation during an advisory lock wait",
         "policy admission cannot acquire grants from a Driver snapshot",
         "deployment cannot acquire grants from an empty Driver request",
