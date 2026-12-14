@@ -11,6 +11,7 @@ interface ProxyOptions {
 }
 
 interface ArmOptions {
+  backendPid?: number;
   skipCommits?: number;
   pauseCommit?: boolean;
   instanceId?: string;
@@ -35,6 +36,7 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
     throw new Error("The commit fault requires an explicitly non-TLS PostgreSQL connection.");
   }
   let armed = false;
+  let targetPid: number | undefined;
   let skipCommits = 0;
   let observed = false;
   let commits = 0;
@@ -106,7 +108,10 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
           // Parse names a prepared statement without inspecting its Bind values.
           const sqlOffset = frame.indexOf(0, 5) + 1;
           const sql = frame.toString("utf8", sqlOffset, frame.indexOf(0, sqlOffset));
-          sawTransactionStatement ||= sql === transactionStatement;
+          // Moving a statement between helpers can change only its indentation.
+          // Keep every token, line break and within-line space in the fault selector.
+          sawTransactionStatement ||=
+            sql.replace(/\n[ \t]+/gu, "\n") === transactionStatement.replace(/\n[ \t]+/gu, "\n");
         }
         if (!startup && egressDispatch && frame[0] === 80) {
           // Parse. Match only the OCC authorization update, never a reservation or
@@ -146,6 +151,7 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
           frame[0] === 81 &&
           frame.subarray(5, -1).toString().trim().toUpperCase() === "COMMIT" &&
           armed &&
+          (targetPid === undefined || targetPid === backendPid) &&
           (!egressDispatch || updated) &&
           (transactionStatement === undefined || sawTransactionStatement)
         ) {
@@ -253,6 +259,7 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
       }
       skipCommits = skip;
       pauseCommit = options.pauseCommit === true;
+      targetPid = options.backendPid;
       armed = true;
     },
     get egress() {

@@ -8,11 +8,12 @@
 - [Workload identity](#workload-identity)
 - [Runtime](#runtime)
 - [Private routing](#private-routing)
+- [Guarded stock Box tenant](#guarded-stock-box-tenant)
 - [Experimental execution cluster](#experimental-execution-cluster)
 - [Example](#example)
 
 Set these fields under `drivers.compute.configuration` in the Installation
-startup YAML. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
+startup YAML, except [routing](#private-routing) when Helm runs OCC. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
 both after changes. The [schema and validator](../../../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 reject unknown fields and invalid combinations before provisioning.
 [Selection fields](../compute.md#configuration) are shared with other Drivers.
@@ -126,8 +127,9 @@ authenticated app server and fail-closed HTTP; see
 
 ### Scratch volumes
 
-`runtime.scratchVolumes` selects existing, operator-owned filesystem PVCs for
-dedicated Codex or OpenClaw Harnesses provisioned by OpenShell. Each entry requires
+The bundled OpenShell Sandbox does not accept `runtime.scratchVolumes` for its
+managed Harnesses. For a Sandbox provider that supports this Kubernetes Compute
+setting, it selects existing operator-owned filesystem PVCs. Each entry requires
 `namespaceId` and `agentId` (OCE IDs), `namespace` (the resolved execution Kubernetes
 namespace), `claimName`, and `claimUid`. Each Agent and each namespace/claim pair
 may appear only once in the configuration. The operator must reserve the claim
@@ -145,25 +147,27 @@ claims are allowed for `WaitForFirstConsumer`; a successful check does not prove
 scheduling, filesystem permissions, or available capacity.
 
 The Harness mounts private subpath `scratch` read-write at `/sandbox/scratch`.
-OpenShell's `sandboxDataMount` cannot select the scratch claim or a path that
-overlaps `/sandbox/scratch`, including normalized aliases. It must retain separate
-durable storage. Native OpenClaw preparation creates the scratch directory if
-absent; an existing directory must already be owned by the preparation process
-with mode `0700`. The initializer does not chmod/chown existing scratch or move,
-delete or rewrite sibling content. Kubernetes or the storage driver may still
-change volume group ownership and modes through `fsGroup`; dedicate the claim to
-this Agent.
+It must be separate from durable workspace storage. Kubernetes or the storage
+driver may change volume group ownership and modes through `fsGroup`; dedicate
+the claim to this Agent.
 Its workspace and the Gateway's state mounts stay unchanged. OCE retains the
 scratch claim on revision retirement and Agent deletion; the operator owns
 reclamation. Deleting its Kubernetes namespace still deletes the namespaced PVC. Native permission profiles still govern tool access. Commands must
 select scratch explicitly; caches, temporary files, and workspaces are not
 redirected automatically.
 
-Follow [scratch setup and verification](../../../guides/topics/remote-harness.md#add-operator-owned-scratch-storage)
-before admitting a replacement. The [stop-before-prepare limitation](storage-and-credentials.md#harness-storage)
+The [stop-before-prepare limitation](storage-and-credentials.md#harness-storage)
 also applies to failed scratch checks.
 
 ## Private routing
+
+Helm supplies the fields below. Omit the **entire** `gatewayRouting` object
+from the Installation when Helm runs OCC, even if routing is disabled.
+Outside Helm, set it here to use an external Gateway. Supply equivalent
+[listeners, TLS and access controls](../../gateway-routing.md#routing-configuration).
+For public domains, set `OCC_AUTH_BASE_URL`, `OCC_AGENT_NATIVE_ADMIN_DOMAIN`
+and the same session mode on each startup consumer so it can check host isolation.
+Omit it for direct access.
 
 With `runtime` configured, dedicated Harnesses require `gatewayRouting` and
 node enrollment. Direct gateway clients cannot satisfy this requirement.
@@ -171,15 +175,82 @@ When using private routing, omit `network.gatewayClients`;
 Compute derives the Envoy peer. See [private routes](networking-and-isolation.md)
 for deployment and authentication requirements.
 
-| Setting                               | Type    | Requirement | Value, default, and constraints                                                                                                                   |
-| ------------------------------------- | ------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gatewayRouting.gatewayName`          | string  | Required    | Existing Gateway name.                                                                                                                            |
-| `gatewayRouting.gatewayNamespace`     | string  | Required    | Namespace containing the Gateway.                                                                                                                 |
-| `gatewayRouting.envoyNamespace`       | string  | Required    | Namespace containing the Envoy proxy.                                                                                                             |
-| `gatewayRouting.hostname`             | string  | Optional    | DNS hostname without port/path. Omission derives an internal hostname from Gateway identity; two-cluster execution requires an explicit hostname. |
-| `gatewayRouting.endpointPort`         | integer | Optional    | External endpoint port, `1`–`65535`; default `443`.                                                                                               |
-| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional    | Envoy target port, `1`–`65535`; default `10443`.                                                                                                  |
-| `gatewayRouting.sandbox`              | object  | Optional    | Requires `domain`; `publicPort` defaults to `443`. Requires `runtime` and a valid, unreserved gateway port plus one. No sandbox route by default. |
+| Setting                               | Type    | Requirement            | Value, default, and constraints                                                                                                                                     |
+| ------------------------------------- | ------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gatewayRouting.gatewayName`          | string  | Required               | Existing Gateway name.                                                                                                                                              |
+| `gatewayRouting.gatewayNamespace`     | string  | Required               | Namespace containing the Gateway.                                                                                                                                   |
+| `gatewayRouting.envoyNamespace`       | string  | Required               | Namespace containing the Envoy proxy.                                                                                                                               |
+| `gatewayRouting.hostname`             | string  | Optional               | Omit for Service DNS. Two clusters require an explicit host. Outside Helm, Compute also accepts canonical IPv4. Verify Gateway support and IP certificate coverage. |
+| `gatewayRouting.endpointPort`         | integer | Optional               | External endpoint port, `1`–`65535`; default `443`.                                                                                                                 |
+| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional               | Envoy target port, `1`–`65535`; default `10443`.                                                                                                                    |
+| `gatewayRouting.public`               | object  | Optional               | Omit for private access alone.                                                                                                                                      |
+| `gatewayRouting.public.domains`       | array   | Required with `public` | Use `[]` for private access alone. See [domain rules](../../gateway-routing.md#public-domains).                                                                     |
+| `gatewayRouting.public.externalPort`  | integer | Optional               | Advertised public HTTPS port, `1`–`65535`. Defaults to `443`.                                                                                                       |
+
+## Guarded stock Box tenant
+
+The optional `stockTenantAdmission` setting applies to one existing,
+OCE-managed Namespace with a stock Box launcher on Kubernetes 1.36. Use the
+bundled Kubernetes Compute, Configuration, and Secret Drivers with identical
+cluster authentication. Use the canonical managed Namespace name and the live
+UID. Select the same name in the Sandbox Driver's
+`kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
+routing. Adopted and preprovisioned Namespaces are ineligible. Keep
+Installation-private Secrets in a separate Namespace. Use a dedicated API key
+and omit the Strands Box Credential Proxy. Startup rejects managed delivery
+with this guarded tenant binding.
+
+```yaml
+stockTenantAdmission:
+  namespaceId: ns_01234567-89ab-4cde-8f01-23456789abcd
+  namespaceName: <canonical Kubernetes Namespace name>
+  namespaceUid: <live Kubernetes Namespace UID>
+  policyVersion: v1.36
+```
+
+**Keep Restricted until you can verify the independent guard.** The binding
+does not install admission policies. The RuntimeClass exemption procedure
+applies only to the Restricted setup. Leave that exemption off for this path.
+
+1. Record the Installation ID and the UID of its empty managed Namespace
+   under Restricted. Keep both identities fixed. Stop the API,
+   workers, and older OCE writers before changing labels. Prevent other writers
+   from starting workloads during commissioning.
+2. Keep `enforce`, `audit`, and `warn` at `restricted`. Pin `enforce-version`,
+   `audit-version`, and `warn-version` to `v1.36`. Verify all six labels on
+   the expected UID.
+3. Supply the [all-Pod guard and writer restrictions](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#dedicated-eks-tenant-without-a-runtimeclass-exemption).
+   A separate security administrator must prevent OCE and release operators
+   from weakening or removing the last effective policy or Deny binding.
+   Verify the guard on every serving API server. Use server dry runs and audit
+   records to identify the policy and binding that denied a request. A denial
+   from Restricted or RBAC alone cannot verify the guard.
+4. Immediately before the first switch, confirm the guard is active and the
+   tenant has no workload Pods or controllers that can recreate them.
+   Admission does not check existing Pods again. If any check is incomplete,
+   stay Restricted.
+5. Only the designated Namespace operator may change `enforce` to `baseline`.
+   Change that label alone. Verify the same UID and all six labels. Before
+   starting the bound API and workers, check that admission allows the approved
+   launcher and denies a Pod without a RuntimeClass that passes Baseline but
+   violates Restricted. Follow the [admission checks](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#acceptance-criteria).
+   If verification fails, keep writers stopped and restore Restricted.
+
+Keep the guard and writer restrictions active throughout the Baseline
+interval. Restricted audit and warn only report violations. Repeat qualification
+after a Kubernetes or policy version change.
+
+Compute checks policy and ownership before preparing
+the tenant, and leaves the Namespace metadata to the operator. A missing,
+replaced, or changed Namespace blocks access. Other managed Namespaces use
+Restricted enforcement.
+
+To remove the binding, stop the tenant's workloads and remove their material
+while the guard is active. Stop the API and workers, restore Restricted on the
+same UID, and verify enforcement before removing `stockTenantAdmission`.
+Restart the API and workers with the ordinary configuration. Namespace deletion
+is available after unbinding. Keep the guard active until you have prevented a
+return to Baseline.
 
 ## Experimental execution cluster
 

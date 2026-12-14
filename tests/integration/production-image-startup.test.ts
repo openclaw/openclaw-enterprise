@@ -95,11 +95,7 @@ function productionInstallation() {
               }),
             ],
           },
-          servicePrincipalCredentials: {
-            mode: "projectedServiceAccountToken",
-            audience: "openclaw-enterprise",
-            expirationSeconds: 3600,
-          },
+          servicePrincipalCredentials: { mode: "disabled" },
           runtime: {
             transportSecretPrefix: "agent-transport",
             gatewayStorageClassName: "sqlite-block",
@@ -108,16 +104,16 @@ function productionInstallation() {
         },
       },
       token_service: { id: "occ", configuration: {} },
+      credential_proxy: { id: "sandbox-openshell", implementation: "openshell" },
       sandbox: {
         id: "sandbox-openshell",
         configuration: {
-          integrationMode: "legacy",
           gateway: {},
           kubernetes: {
             serviceAccount: { mode: "gatewayConfigured" },
             sandboxDataMount: {
-              subPath: "sandboxes",
-              mountPath: "/sandbox/data",
+              subPath: "workspace",
+              mountPath: "/sandbox/oce/workspace",
               readOnly: false,
             },
           },
@@ -158,6 +154,60 @@ async function productionFixture(t: TestContext) {
 }
 
 registerProductionImageControllerStartupCases({ productionFixture });
+
+test("production image packages the SCIM source operator", imageTestOptions, async () => {
+  assert.ok(image !== undefined);
+  // Resolve the shipped module and its dependencies without executing the guarded CLI actions.
+  const { stdout } = await runDocker([
+    "run",
+    "--rm",
+    "--pull=never",
+    "--network",
+    "none",
+    "--read-only",
+    image,
+    "--input-type=module",
+    "--eval",
+    'import { manageScimSource } from "./scripts/scim-source.mjs"; if (typeof manageScimSource !== "function") throw new Error("SCIM source operator export is missing"); console.log("scim-source-loaded");',
+  ]);
+  assert.equal(stdout, "scim-source-loaded\n");
+
+  // Neither configuration can reach a database or enter a source operation.
+  const configurations = [
+    ["OCC_MIGRATION_DATABASE_URL="],
+    [
+      "OCC_DATABASE_AUTH=azure-workload-identity",
+      "OCC_MIGRATION_DATABASE_URL=postgresql://scim_operator@localhost/scim?sslmode=disable",
+    ],
+  ];
+  for (const configuration of configurations) {
+    await assert.rejects(
+      runDocker([
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network",
+        "none",
+        "--read-only",
+        ...configuration.flatMap((setting) => ["--env", setting]),
+        image,
+        "scripts/scim-source.mjs",
+      ]),
+      (error) => {
+        assert.ok(
+          error instanceof Error && "code" in error && "stdout" in error && "stderr" in error,
+        );
+        assert.equal(error.code, 1);
+        assert.equal(error.stdout, "");
+        assert.equal(
+          error.stderr,
+          "Source operation unconfirmed. Check source generation and audit before retrying.\n",
+        );
+        return true;
+      },
+    );
+  }
+});
 
 test(
   "production image runs the chart's pre-upgrade Installation check",
@@ -249,7 +299,7 @@ test("production image includes the OpenShell gRPC proto asset", imageTestOption
   assert.ok(image !== undefined);
   const probe = String.raw`
     import assert from "node:assert/strict";
-    import { GrpcOpenShellGatewayClient } from "./apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+    import { GrpcOpenShellGatewayClient } from "./apps/controller/src/backends/openshell/gateway-client.ts";
 
     const client = new GrpcOpenShellGatewayClient({
       endpoint: "127.0.0.1:9",

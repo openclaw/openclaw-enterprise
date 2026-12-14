@@ -393,6 +393,36 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   assert.equal(record(integration.with).source_sha, "${{ inputs.source_sha }}");
   assert.equal(release.jobs.approve?.environment, "integration-main-approval");
   assert.equal(integration.needs, "approval");
+  const cliPrepare = present(release.jobs.cli);
+  assert.deepEqual(cliPrepare.needs, ["approval", "prepare"]);
+  assert.equal(
+    workflowCondition(cliPrepare.if, { inputs: { images_only: false, recovery_run_id: "123" } }),
+    false,
+  );
+  // Preserve the prepared chart's full image references across each reusable
+  // workflow. The separate assembly digests still feed qualification and images-only.
+  const chartPreparation = await readWorkflow("release-chart-prepare");
+  const containers = await readWorkflow("container-check");
+  const cliPackage = await readWorkflow("cli-release-prepare");
+  const packageStep = present(
+    cliPackage.jobs.prepare?.steps?.find((step) => step.id === "package"),
+  );
+  for (const image of ["controller", "runtime"]) {
+    const key = `${image}_image`;
+    assert.equal(
+      record(present(chartPreparation.jobs.chart).outputs)[key],
+      `\${{ steps.package.outputs.${key} }}`,
+    );
+    for (const workflow of [chartPreparation, containers]) {
+      const outputs = record(record(record(workflow.on).workflow_call).outputs);
+      assert.equal(record(outputs[key]).value, `\${{ jobs.chart.outputs.${key} }}`);
+    }
+    assert.equal(record(cliPrepare.with)[key], `\${{ needs.prepare.outputs.${key} }}`);
+    assert.equal(
+      record(packageStep.env)[`RELEASE_${image.toUpperCase()}_IMAGE`],
+      `\${{ inputs.${key} }}`,
+    );
+  }
   const gate = present(
     release.jobs.qualify?.steps?.find((step) => record(step.env ?? {}).FULL_SUITE !== undefined),
   );

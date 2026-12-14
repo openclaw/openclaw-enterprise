@@ -67,8 +67,17 @@ test("controller topology keeps API-only fixture inputs separate from the worker
   assert.equal(workerDeployment.spec.selector.matchLabels, workerLabels);
   assert.notEqual(workerLabels, labels);
 
-  assert.ok(apiContainer.env.some(({ name }) => name === "OCC_AUTH_BASE_URL"));
   for (const container of [apiContainer, worker]) {
+    // Both processes check preview origins against the same cookie scope.
+    // Only the API needs the authentication Secret.
+    assert.deepEqual(
+      container.env.find(({ name }) => name === "OCC_AUTH_BASE_URL"),
+      { name: "OCC_AUTH_BASE_URL", value: "https://auth.example.invalid" },
+    );
+    assert.deepEqual(
+      container.env.find(({ name }) => name === "OCC_AGENT_NATIVE_ADMIN_DOMAIN"),
+      { name: "OCC_AGENT_NATIVE_ADMIN_DOMAIN", value: "agents.example.invalid" },
+    );
     assert.deepEqual(
       container.env.find(({ name }) => name === "OCC_INSTALLATION_SECRET_NAMESPACE"),
       {
@@ -92,6 +101,8 @@ test("controller topology keeps API-only fixture inputs separate from the worker
       "OCC_CONTROL_PLANE_AUDIT_ENABLED",
       "OCC_CONFIG_PATH",
       "OCC_DATABASE_URL",
+      "OCC_AUTH_BASE_URL",
+      "OCC_AGENT_NATIVE_ADMIN_DOMAIN",
       "OCC_GATEWAY_API_KEY_PATH",
       "NODE_EXTRA_CA_CERTS",
       "OCC_WORKER_READINESS_PATH",

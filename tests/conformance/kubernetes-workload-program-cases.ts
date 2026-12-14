@@ -3,17 +3,14 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { inflateRawSync } from "node:zlib";
+import { brotliDecompressSync, inflateRawSync } from "node:zlib";
 import {
   AGENT_READINESS_ENTRYPOINT,
   AGENT_WITH_NODE_ENTRYPOINT as SANDBOX_AGENT_WITH_NODE_ENTRYPOINT,
-  PROTECTED_CODEX_WITH_NODE_ENTRYPOINT as SANDBOX_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   COMPUTE_AGENT_RUNTIME_ENTRYPOINT as AGENT_RUNTIME_ENTRYPOINT,
   COMPUTE_AGENT_WITH_NODE_ENTRYPOINT as AGENT_WITH_NODE_ENTRYPOINT,
   GATEWAY_RUNTIME_ENTRYPOINT,
   NATIVE_WORKER_ENTRYPOINT,
-  COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT as PROTECTED_CODEX_RUNTIME_ENTRYPOINT,
-  COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT as PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   RUNTIME_WRAPPER_COMMAND,
   SETUP_WRAPPER_COMMAND,
   gatewayRuntimeEntrypoint,
@@ -134,12 +131,11 @@ export function checkRuntimeProgramComments() {
     AGENT_RUNTIME_ENTRYPOINT,
     AGENT_WITH_NODE_ENTRYPOINT,
     NATIVE_WORKER_ENTRYPOINT,
-    PROTECTED_CODEX_RUNTIME_ENTRYPOINT,
-    PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   })) {
     const sent = withoutLineComments(program);
     assert.doesNotMatch(sent, /^[ \t]*\/\//m, name);
     assert.equal(code(sent), code(program), name);
+    assert.equal(code(withoutLineComments(program, true)), code(program), name);
     const [, ...pieces] = nodeProgramArguments(program);
     assert.equal(inflateRawSync(Buffer.from(pieces.join(""), "base64")).toString("utf8"), sent);
   }
@@ -147,9 +143,7 @@ export function checkRuntimeProgramComments() {
   // Budget the complete serialized command so nesting cannot exceed exec limits.
   for (const [name, program] of Object.entries({
     AGENT_WITH_NODE_ENTRYPOINT,
-    PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
     SANDBOX_AGENT_WITH_NODE_ENTRYPOINT,
-    SANDBOX_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   })) {
     const bytes = Buffer.byteLength(
       JSON.stringify([...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(program)]),
@@ -169,6 +163,7 @@ export function checkRuntimeProgramComments() {
     "/*\n// kept */\nrun();\n",
   ]) {
     assert.equal(withoutLineComments(program), program);
+    assert.equal(withoutLineComments(program, true), program);
   }
   const sourceWithComments = "// gone\n  // gone\nrun(); // kept\n";
   const stripped = "run(); // kept\n";
@@ -195,7 +190,7 @@ export async function checkEmbeddedGatewayRecoveryKey() {
         },
       ]);
     }
-    await driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+    await driver.prepareRevision(revision, context);
     const deployments = [...objects.values()].filter(({ kind }) => kind === "Deployment");
     assert.ok(deployments.length > 0);
     for (const deployment of deployments) {
@@ -254,7 +249,7 @@ export async function checkProductionExampleWorkloadResources() {
   const { driver, revision, objects, context } = workspaceSetupFixture(false, true, undefined, {
     resources,
   });
-  await driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+  await driver.prepareRevision(revision, context);
   const container = (prefix: string) => {
     const deployment = [...objects.values()].find(
       ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith(prefix),
@@ -278,7 +273,7 @@ export async function checkProductionExampleWorkloadResources() {
 export async function checkRenderedExecStringBudget() {
   for (const embedded of [true, false]) {
     const { driver, revision, objects, state, context } = workspaceSetupFixture(embedded);
-    const revisionContext = { ...context, secretEnvironment: [] };
+    const revisionContext = context;
     await driver.prepareRevision(revision, revisionContext);
     // Readiness admits the dedicated workspace node, whose supervisor embeds Codex.
     state.ready = true;
@@ -305,7 +300,7 @@ export async function checkRenderedExecStringBudget() {
       const program = containerProgram(firstContainer(deploymentPod(workload)));
       assert.ok(
         [
-          gatewayRuntimeEntrypoint(revision.gatewayManagedMode),
+          gatewayRuntimeEntrypoint(revision.gatewayManagedMode, embedded ? "embedded" : undefined),
           AGENT_RUNTIME_ENTRYPOINT,
           AGENT_WITH_NODE_ENTRYPOINT,
         ].some((entrypoint) => program.endsWith(withoutLineComments(entrypoint))),
@@ -317,11 +312,11 @@ export async function checkRenderedExecStringBudget() {
   const nestedArgumentsSource = AGENT_WITH_NODE_ENTRYPOINT.match(/args: (\["-e"[^\n]+\]),/u)?.[1];
   assert.ok(nestedArgumentsSource, "expected the embedded Codex command");
   const nestedArguments = strings(JSON.parse(nestedArgumentsSource));
-  assert.equal(nestedArguments[1], nodeProgramArguments("")[0]);
+  assert.equal(nestedArguments[1], compactNodeChildArguments("")[0]);
   for (const argument of nestedArguments) {
     assert.ok(Buffer.byteLength(argument) <= EXEC_STRING_BUDGET);
   }
-  const child = inflateRawSync(Buffer.from(nestedArguments.slice(2).join(""), "base64"));
+  const child = brotliDecompressSync(Buffer.from(nestedArguments.slice(2).join(""), "base64"));
   const syntax = spawnSync(process.execPath, ["--check", "-"], { input: child });
   assert.equal(syntax.status, 0, syntax.stderr.toString());
 }
@@ -515,10 +510,7 @@ export async function checkEmbeddedMainRosterWorkspace() {
       },
     },
   };
-  assert.equal(
-    (await driver.prepareRevision(configured, { ...context, secretEnvironment: [] })).ready,
-    false,
-  );
+  assert.equal((await driver.prepareRevision(configured, context)).ready, false);
   const gateway = [...objects.values()].find(
     ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("gateway-"),
   );

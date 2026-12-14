@@ -51,6 +51,7 @@ test("full integration preflight selects automatic main pushes and manual main l
     "helper-timeout",
     "logging-collector",
     "dev-up-k3d",
+    "keycloak-oidc-k3d",
     "skipper-prepared-git-installed",
   ]) {
     assert.deepEqual(requiredEnvironmentsForLane(lane), []);
@@ -168,6 +169,7 @@ test("manual preflight checks native team approval before reading integration cr
     ...credentialedLanes,
     "all",
     "dev-up-k3d",
+    "keycloak-oidc-k3d",
     "skipper-prepared-git-installed",
   ]) {
     const fetched: string[] = [];
@@ -199,6 +201,7 @@ test("preflight denies foreign sources, old branch routes and manual reruns befo
       { GITHUB_REF: "refs/pull/1/merge" },
       { GITHUB_REF: "refs/heads/dev/kevinlin/integration-main-cutover" },
       { GITHUB_REF: "refs/heads/reviewed-branch", INPUT_LANE: "dev-up-k3d" },
+      { GITHUB_REF: "refs/heads/reviewed-branch", INPUT_LANE: "keycloak-oidc-k3d" },
       { GITHUB_REF: "refs/heads/reviewed-branch", INPUT_LANE: "skipper-prepared-git-installed" },
       ...(eventName === "workflow_dispatch"
         ? [{ GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_RUN_ATTEMPT: undefined }]

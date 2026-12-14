@@ -2,6 +2,7 @@ import { WORKSPACE_DEFAULTS_ID, WORKSPACE_DEFAULTS_VERSION } from "@openclaw-ent
 import { keyedSettingPath } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import type { OpenClawConfigurationDocument, WorkspaceSetup } from "@openclaw-enterprise/contracts";
+import { OPENCLAW_WORKSPACE_SEED_ARGUMENTS } from "./runtime-startup.ts";
 
 /**
  * The roster entry that consumes the four setup documents: the sole `agents.entries` key, which
@@ -217,14 +218,15 @@ function main() {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "oce-workspace-setup-"));
     let completed = false;
     try {
-      const configPath = path.join(temporary, "openclaw.json");
-      fs.writeFileSync(configPath, JSON.stringify({
-        agents: { defaults: { workspace }, entries: { main: {} } },
-        gateway: { mode: "local" },
-      }), { mode: 0o600 });
       const nativeSetup = () => {
-        const result = spawnSync(process.execPath, [executable, "setup", "--baseline", "--workspace", workspace], {
-          env: { ...process.env, OPENCLAW_CONFIG_PATH: configPath },
+        const state = fs.mkdtempSync(path.join(temporary, "workspace-seed-"));
+        const config = path.join(state, "openclaw.json");
+        fs.writeFileSync(config, JSON.stringify({
+          agents: { defaults: { workspace }, entries: { main: { workspace } } },
+          gateway: { mode: "local" },
+        }), { mode: 0o600 });
+        const result = spawnSync(process.execPath, [executable, ...${JSON.stringify(OPENCLAW_WORKSPACE_SEED_ARGUMENTS)}, workspace], {
+          env: { ...process.env, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config },
           stdio: ["ignore", "pipe", "pipe"], timeout: 120000, maxBuffer: 1048576,
         });
         if (result.error || result.status !== 0) {

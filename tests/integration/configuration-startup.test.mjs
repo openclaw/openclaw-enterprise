@@ -1,7 +1,6 @@
 import {
   assertChatGPTStartupMetadata,
   checkNativeRepositoryStartup,
-  checkProtectedRepositoryWorker,
   checkRepositoryResolution,
   prepareRepositoryFiles,
   createChatGPTInstallation,
@@ -12,10 +11,6 @@ import {
   registerStartupProcessResolutionCases,
   startupDiagnostic,
 } from "./configuration-startup-resolution-cases.ts";
-import {
-  checkCredentialProxySelection,
-  registerStartupCredentialProxyCases,
-} from "./configuration-startup-credential-proxy-cases.ts";
 import {
   registerStartupDiagnosticsCases,
   registerStartupPresetCases,
@@ -37,7 +32,14 @@ import {
   randomUUID,
 } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { on } from "node:events";
+import { createServer } from "node:https";
 import { createRequire } from "node:module";
+import { withComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import {
+  VaultHTTP,
+  VaultResponseError,
+} from "../../apps/controller/src/drivers/secret/vault-http.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { before } from "node:test";
@@ -58,9 +60,7 @@ import {
   admitLoggingConfiguration,
   ConfigurationValidationError,
 } from "../../packages/contracts/src/index.ts";
-import { validateSelectedBackendDrivers } from "../../packages/occ/src/index.ts";
 import { spawnSync } from "node:child_process";
-import { reservedPortArgs, reservePort } from "../helpers/available-port.ts";
 import { captureChild, concurrencyLimit, settled } from "../helpers/child-processes.ts";
 import { fileCompileCache } from "../helpers/compile-cache.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -68,7 +68,7 @@ import {
   createCredentialProxyInstallationConfiguration as credentialProxyInstallation,
   createInstallationDriverConfiguration as installation,
 } from "../helpers/installation-driver-configuration.ts";
-import { createTlsMaterial } from "../fixtures/repository-credentials/process.ts";
+import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
@@ -129,18 +129,174 @@ test("TokenService registration selection does not require a Sandbox or Credenti
   });
   assert.equal(loaded.installation.drivers.token_service.id, "occ");
   assert.equal(loaded.installation.drivers.sandbox, undefined);
-  assert.equal(loaded.installation.drivers.credential_proxy, undefined);
+  assert.equal(loaded.credentialDeliveryRegistration, undefined);
 });
 
-test("Credential Proxy startup preserves the selection and refuses retired keys", async (t) => {
-  const configuration = credentialProxyInstallation();
+test("Vault Secret Driver startup selects private custody and redacts authentication", async (t) => {
+  const configuration = installation();
+  const vault = {
+    id: "vault-kv-v2",
+    configuration: {
+      origin: "https://vault.example.test",
+      mount: "oce",
+      prefix: "installation-a",
+      caFile: "/private/vault-ca.pem",
+      authentication: {
+        mount: "kubernetes",
+        role: "controller",
+        audience: "vault",
+        jwtFile: "/private/vault-jwt",
+      },
+    },
+  };
+  configuration.drivers.token_service = { id: "occ", configuration: {} };
+  configuration.drivers.secret = vault;
   const path = await fixture(t, configuration);
   const load = () =>
     loadInstallationConfiguration({
       mode: "development",
-      environment: { OCC_CONFIG_PATH: path },
+      environment: { OCC_CONFIG_PATH: path, OCC_CHART_SECRET_STORE: "false" },
     });
-  await checkCredentialProxySelection(t, configuration, path, load, validateSelectedBackendDrivers);
+  const loaded = await load();
+  assert.equal(loaded.secretDriver.id, vault.id);
+  assert.deepEqual(loaded.installation.drivers.secret.startupConfiguration, {
+    origin: vault.configuration.origin,
+    mount: vault.configuration.mount,
+    prefix: vault.configuration.prefix,
+    caFile: "[redacted]",
+    authentication: "[redacted]",
+  });
+  // Invalid paths cannot change the same-origin HTTP endpoint.
+  for (const mutate of [
+    (input) => {
+      input.drivers.secret.configuration.mount = "../sys";
+    },
+    (input) => {
+      input.drivers.secret.configuration.origin = "http://vault.example.test";
+    },
+  ]) {
+    const invalid = structuredClone(configuration);
+    mutate(invalid);
+    await writeFile(path, JSON.stringify(invalid));
+    await assert.rejects(load(), ConfigurationValidationError);
+  }
+  const plaintext = structuredClone(configuration);
+  plaintext.drivers.secret.configuration.authentication.token = "sentinel-authentication";
+  await writeFile(path, JSON.stringify(plaintext));
+  await assert.rejects(load(), /must not contain a plaintext credential/);
+
+  // Direct VaultHTTP construction rejects empty/corrupt CA bundles and unsafe paths.
+  const tls = await createTlsMaterial(t);
+  const directory = await mkdtemp(join(tmpdir(), "oce-vault-http-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const emptyCa = join(directory, "empty-ca.pem");
+  const garbageCa = join(directory, "garbage-ca.pem");
+  const jwtFile = join(directory, "jwt");
+  await writeFile(emptyCa, "");
+  await writeFile(garbageCa, "not-a-certificate");
+  const jwtPayload = Buffer.from(JSON.stringify({ aud: ["vault"] })).toString("base64url");
+  await writeFile(jwtFile, `eyJhbGciOiJSUzI1NiJ9.${jwtPayload}.sig`);
+  const directBase = {
+    ...vault.configuration,
+    caFile: tls.certFile,
+    authentication: { ...vault.configuration.authentication, jwtFile },
+  };
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, caFile: emptyCa }),
+    /TLS configuration is invalid/,
+  );
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, caFile: garbageCa }),
+    /TLS configuration is invalid/,
+  );
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, mount: "../sys" }),
+    /TLS configuration is invalid/,
+  );
+  await assert.rejects(
+    VaultHTTP.create({ ...directBase, namespace: "ns\r\nX-Injected: 1" }),
+    /TLS configuration is invalid/,
+  );
+
+  // The test controls the response order. Received URLs and headers are only observations.
+  const server = createServer({ key: tls.key, cert: tls.cert });
+  const requests = on(server, "request", { signal: AbortSignal.timeout(15_000) });
+  t.after(() => requests.return());
+  const origin = await listen(t, server);
+  const client = await VaultHTTP.create({ ...directBase, origin });
+  const login = "/v1/auth/kubernetes/login";
+  const data = "/v1/oce/config";
+  async function nextResponse(method, path, expectedToken) {
+    const {
+      value: [request, response],
+    } = await requests.next();
+    request.resume();
+    assert.equal(request.method, method);
+    assert.equal(request.url, path);
+    assert.equal(request.headers["x-vault-token"], expectedToken);
+    return (status, payload) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(payload));
+    };
+  }
+  const read = () => client.call("GET", "oce/config");
+  const ok = { data: { ok: true } };
+  const denied = { errors: ["permission denied"] };
+  const refused = (error) => error instanceof VaultResponseError && error.status === 403;
+
+  // Both callers share a login. Cancelling one must leave the other caller's login intact.
+  const departing = new AbortController();
+  const cancelled = assert.rejects(
+    withComputeAbortSignal(departing.signal, read),
+    /Vault private custody is unavailable/,
+  );
+  const survivor = read();
+  const firstLogin = await nextResponse("POST", login, undefined);
+  departing.abort();
+  firstLogin(200, { auth: { client_token: "token-1", lease_duration: 60 } });
+  (await nextResponse("GET", data, "token-1"))(200, ok);
+  await cancelled;
+  assert.deepEqual(await survivor, ok.data);
+
+  // Delay one refusal until a second request has caused the client to obtain a new token.
+  const stale = assert.rejects(read(), refused);
+  const finishStale = await nextResponse("GET", data, "token-1");
+  const immediate = assert.rejects(read(), refused);
+  (await nextResponse("GET", data, "token-1"))(403, denied);
+  await immediate;
+  const renewed = read();
+  (await nextResponse("POST", login, undefined))(200, {
+    auth: { client_token: "token-2", lease_duration: 60 },
+  });
+  (await nextResponse("GET", data, "token-2"))(200, ok);
+  assert.deepEqual(await renewed, ok.data);
+  finishStale(403, denied);
+  await stale;
+  const cached = read();
+  (await nextResponse("GET", data, "token-2"))(200, ok);
+  assert.deepEqual(await cached, ok.data);
+});
+
+test("startup pairs the native Credential Proxy and refuses legacy proxy configuration", async (t) => {
+  const configuration = credentialProxyInstallation();
+  const load = async (input) =>
+    loadInstallationConfiguration({
+      mode: "development",
+      environment: { OCC_CONFIG_PATH: await fixture(t, input) },
+    });
+  const runtime = await load(configuration);
+  const owner = runtime.credentialDeliveryRegistration;
+  assert.equal(owner.require("sandbox"), runtime.sandboxDriver);
+  assert.equal(owner.require("credential_proxy").capability, "credential_proxy");
+  assert.equal(owner.require("credential_proxy").id, runtime.sandboxDriver.id);
+  await assert.rejects(
+    load({ ...configuration, drivers: { ...configuration.drivers, credential_proxy: null } }),
+    /drivers\.credential_proxy must be one object/,
+  );
+  await assert.rejects(
+    load({ ...configuration, repository: { openShell: {} } }),
+    /repository\.openShell is retired/,
+  );
 });
 
 test("Installation startup validates the optional external observability URL", async (t) => {
@@ -190,18 +346,6 @@ async function repositoryInstallation(t) {
   };
   return { configuration, registry, registrySource, tls, writableCaPath };
 }
-
-test("Installation rejects the retired protected GitHub metadata signer setting", async (t) => {
-  const configuration = credentialProxyInstallation();
-  configuration.drivers.credential_proxy.configuration.preparedGitHub = {
-    custodyKeyPath: "/nonexistent/fixture-custody.key",
-  };
-  const path = await fixture(t, configuration);
-  await assert.rejects(
-    loadInstallationConfiguration({ mode: "production", environment: { OCC_CONFIG_PATH: path } }),
-    /preparedGitHub/,
-  );
-});
 
 test("repository startup constructs the same local resolver without a private socket or App key", async (t) => {
   const { configuration, registry, registrySource } = await repositoryInstallation(t);
@@ -307,20 +451,6 @@ test("the worker refuses a repository App key that cannot sign before it reports
       );
       assert.ok(!worker.stderr.includes("-----BEGIN") && !worker.stderr.includes(directory));
     }),
-  );
-});
-
-test("the worker binds bundled OpenShell Git with the prepared owner's protected authority", async (t) => {
-  const {
-    configuration: repository,
-    registry,
-    registrySource,
-    tls,
-  } = await repositoryInstallation(t);
-  await checkProtectedRepositoryWorker(
-    t,
-    { repository, registry, registrySource, certFile: tls.certFile, keyFile: tls.keyFile },
-    { boot, fixture, reservePort, reservedPortArgs, credentialProxyInstallation },
   );
 });
 
@@ -539,6 +669,7 @@ test("production embedded replacements preserve their active Service across fail
     id: `rev_production-${harness.mode}-active`,
     namespaceId,
     agentId,
+    development: true,
     revision: 1,
     configurationId: `cfg_production-${harness.mode}-cutover`,
     configurationKind: "agent",
@@ -550,9 +681,10 @@ test("production embedded replacements preserve their active Service across fail
       "info",
     ),
     harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId, id: "sec_production-model" },
-      secretDriverId: "secret-kubernetes",
+      method: "credential_source",
+      sourceId: "cs_00000000-0000-4000-8000-000000000001",
+      sourceType: "static",
+      tokenServiceInstanceId: "00000000-0000-4000-8000-000000000002",
     },
     harness,
     compute: { id: computeDriver.id, implementation: computeDriver.implementation },
@@ -572,13 +704,13 @@ test("production embedded replacements preserve their active Service across fail
     revision: 2,
   };
   const authContext = {
-    harnessAuth: {
-      ...candidate.harnessAuth,
-      backendRef: {
-        namespaceName: kubernetesNamespaceName(namespaceId),
-        name: "model-key",
-        key: "value",
-        uid: "model-key-uid",
+    harnessAuth: candidate.harnessAuth,
+    gatewayStartupCredentials: {
+      async authorize() {
+        assert.fail("Stale activation must not launch a Gateway");
+      },
+      async resolve() {
+        assert.fail("Stale activation must not stage a model credential");
       },
     },
   };
@@ -603,12 +735,15 @@ test("production embedded replacements preserve their active Service across fail
     service.spec.selector = structuredClone(manifest.spec.selector);
     serviceWrites.push(structuredClone(manifest.spec.selector));
   };
-  computeDriver.prepareRevision = async (revision) => ({
-    namespaceId: revision.namespaceId,
-    agentId: revision.agentId,
-    revisionId: revision.id,
-    ready: true,
-  });
+  computeDriver.prepareRevision = async (revision, context) => {
+    assert.deepEqual(context?.harnessAuth, authContext.harnessAuth);
+    return {
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      ready: true,
+    };
+  };
   const now = new Date();
   const claim = {
     idempotencyKey: `revision:${candidate.id}:reconcile`,
@@ -642,7 +777,13 @@ test("production embedded replacements preserve their active Service across fail
     });
 
   // Preparation must leave the currently serving selector untouched before CAS.
-  const observation = await worker.observeRevision(claim, candidate, predecessor, predecessor.id);
+  const observation = await worker.observeRevision(
+    claim,
+    candidate,
+    predecessor,
+    predecessor.id,
+    authContext,
+  );
   assert.deepEqual(service.spec.selector, activeSelector);
   assert.deepEqual(serviceWrites, []);
   assert.equal(observation.expectedActiveRevisionId, predecessor.id);
@@ -732,10 +873,7 @@ test("production embedded replacements preserve their active Service across fail
     configuration: computeDriver.gatewayConfiguration(candidate),
     embedded: true,
     workloadServicePrincipalId: servicePrincipalId,
-    harnessAuth: computeDriver.harnessAuthForRevision(candidate, authContext, {
-      name: kubernetesNamespaceName(namespaceId),
-      plane: "control",
-    }),
+    harnessAuth: computeDriver.harnessAuthForRevision(candidate, authContext),
   });
   const originalGet = computeDriver.get;
   computeDriver.get = async (kind, requestedName) => {
@@ -761,7 +899,7 @@ test("production embedded replacements preserve their active Service across fail
     { name: kubernetesNamespaceName(namespaceId), plane: "execution" },
     inactiveSelector,
   ).spec.selector;
-  const initial = await worker.observeRevision(claim, candidate, undefined, undefined);
+  const initial = await worker.observeRevision(claim, candidate, undefined, undefined, authContext);
   assert.equal(initial.outcome, "success");
   assert.equal(initial.code, "REVISION_ACTIVATED");
   assert.equal(Object.hasOwn(initial, "expectedActiveRevisionId"), false);
@@ -791,8 +929,6 @@ registerStartupPresetCases({
   settled,
 });
 
-registerStartupCredentialProxyCases({ boot, fixture, productionServer, settled });
-
 registerStartupDriverResolutionCases(
   { boot, fixture, productionServer },
   { installation, credentialProxyInstallation, repositoryInstallation },
@@ -806,43 +942,31 @@ test("native repository delivery names a missing or misplaced broker peer in sta
   );
 });
 
-test("closed Installation observes only its operator-bound Namespace, including Secret and Configuration custody", async (t) => {
+test("closed Installation limits Compute and Configuration to its operator-bound Namespace", async (t) => {
   const { gatewayRouting, digest } = await import("../helpers/kubernetes-routed-scenarios.mjs");
   const controllerRequire = createRequire(
     new URL("../../apps/controller/package.json", import.meta.url),
   );
   const { KubernetesObjectApi } = controllerRequire("@kubernetes/client-node");
   const configuration = credentialProxyInstallation();
-  configuration.drivers.sandbox.configuration.gateway.operatorNamespaceLabels = {
-    "openshell.ai/openclaw-workspace": "true",
-  };
-  configuration.drivers.sandbox.configuration.gateway.operatorWorkspaceResources = [
-    {
-      apiVersion: "v1",
-      kind: "ServiceAccount",
-      metadata: { name: "sandbox" },
-      automountServiceAccountToken: false,
-    },
-  ];
-  const approvedWorkspacePolicy = {
-    apiVersion: "networking.k8s.io/v1",
-    kind: "NetworkPolicy",
-    metadata: { name: "workspace-deny" },
-    spec: { podSelector: {}, policyTypes: ["Ingress"] },
-  };
-  configuration.drivers.sandbox.configuration.gateway.networkPolicyResources = [
-    approvedWorkspacePolicy,
-  ];
   const compute = configuration.drivers.compute.configuration;
   const id = "ns_closed_binding_test";
   const name = kubernetesNamespaceName(id);
   const uid = "19fc773a-b474-499e-9406-ba18ee701689";
-  compute.gatewayRouting = gatewayRouting;
   delete compute.network.gatewayClients;
   const environment = {
     OCC_CONFIG_PATH: await fixture(t, configuration),
+    OCC_CHART_GATEWAY_ROUTING: JSON.stringify({
+      enabled: true,
+      ...gatewayRouting,
+      tenantGatewayPort: compute.network.gatewayPort,
+      endpointPort: 443,
+      envoyHttpsTargetPort: 10443,
+      public: { domains: [], externalPort: 443 },
+    }),
     OCC_PREPROVISIONED_NAMESPACE: JSON.stringify({ namespaceId: id, uid }),
   };
+  let workspaceOwner = id;
   const drivers = await loadInstallationConfiguration({
     mode: "production",
     environment,
@@ -853,18 +977,23 @@ test("closed Installation observes only its operator-bound Namespace, including 
         clientForNamespace: () => ({
           health: async () => {},
           getWorkspace: async () => ({
+            id: "workspace-id",
             name,
             phase: 1,
             labels: {
               "app.kubernetes.io/managed-by": "openclaw-enterprise",
-              "openclaw.dev/namespace-id": id,
+              "openclaw.dev/namespace-id": workspaceOwner,
             },
           }),
         }),
       },
     }),
   });
-  const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
+  assert.equal(
+    drivers.credentialDeliveryRegistration?.require("credential_proxy").id,
+    configuration.drivers.credential_proxy.id,
+  );
+  const { computeDriver: driver, configurationDriver } = drivers;
   const ns = {
     apiVersion: "v1",
     kind: "Namespace",
@@ -919,28 +1048,12 @@ test("closed Installation observes only its operator-bound Namespace, including 
     readNamespacedLimitRange: absent,
     patchNamespacedLimitRange: write,
   };
-  const account = {
-    apiVersion: "v1",
-    kind: "ServiceAccount",
-    automountServiceAccountToken: false,
-    metadata: {
-      name: "sandbox",
-      namespace: name,
-      labels: {
-        "app.kubernetes.io/managed-by": "openclaw-enterprise",
-        "openclaw.dev/namespace": id,
-      },
-      annotations: { "openclaw.dev/namespace-id": id },
-    },
-  };
-  const workspacePolicy = {
-    ...approvedWorkspacePolicy,
-    metadata: { ...account.metadata, name: "workspace-deny" },
-  };
-  let policies = [workspacePolicy];
+  let policies = [];
   const objects = Object.create(KubernetesObjectApi.prototype);
-  objects.read = async (ref) =>
-    ref.kind === "Namespace" ? observed : ref.kind === "NetworkPolicy" ? workspacePolicy : account;
+  objects.read = async (ref) => {
+    assert.equal(ref.kind, "Namespace");
+    return observed;
+  };
   objects.patch = async () => {
     throw Error("unexpected OpenShell Kubernetes write");
   };
@@ -959,8 +1072,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   });
   await driver.preflight();
   await configurationDriver.controlNamespace(core, id);
-  await secretDriver.readyNamespace(core, id);
-  assert.equal(reads.length, 3);
+  assert.equal(reads.length, 2);
 
   const tenant = { id };
   assert.equal((await driver.ensureNamespace(tenant)).namespaceReady, true);
@@ -970,7 +1082,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   const ownedPolicy = {
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
-    metadata: { ...account.metadata, name: "unexpected-allow" },
+    metadata: { namespace: name, name: "unexpected-allow" },
     spec: { podSelector: {}, policyTypes: ["Egress"], egress: [{}] },
   };
   writes.length = 0;
@@ -980,10 +1092,11 @@ test("closed Installation observes only its operator-bound Namespace, including 
   policies = [{ ...ownedPolicy, metadata: { ...ownedPolicy.metadata, name: "default-deny" } }];
   assert.equal((await driver.ensureNamespace(tenant)).namespaceReady, false);
   assert.deepEqual(writes, []);
-  policies = [workspacePolicy];
+  policies = [];
 
-  account.automountServiceAccountToken = true;
-  // Sandbox validation now runs through the shared lifecycle after Compute observation.
+  workspaceOwner = "foreign-namespace";
+  // Sandbox validation runs through the shared lifecycle after Compute observation.
+  let cleanupOwner;
   const observation = await reconcileNamespaceLifecycle(
     driver,
     drivers.namespaceLifecycleBindings.map(({ owner, hooks }) => ({ id: owner.id, hooks })),
@@ -991,9 +1104,15 @@ test("closed Installation observes only its operator-bound Namespace, including 
     "ready",
     new AbortController().signal,
     () => {},
+    {
+      beforeParticipants: async (owner) => {
+        cleanupOwner = owner;
+      },
+    },
   );
+  assert.ok(cleanupOwner);
   assert.equal(observation.namespaceReady, false);
-  account.automountServiceAccountToken = false;
+  workspaceOwner = id;
   writes.length = 0;
   const before = reads.length;
   for (const request of [{ id: id + "_other" }, { id, existingNamespace: name }]) {
@@ -1020,9 +1139,6 @@ test("closed Installation observes only its operator-bound Namespace, including 
   }
   await assert.rejects(configurationDriver.controlNamespace(core, id), {
     message: /does not match the Installation|control-plane storage namespace/,
-  });
-  await assert.rejects(secretDriver.readyNamespace(core, id), {
-    message: /Kubernetes Secret namespace verification/,
   });
   assert.deepEqual(writes, []);
 });

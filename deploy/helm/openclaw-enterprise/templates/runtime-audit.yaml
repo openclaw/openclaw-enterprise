@@ -1,4 +1,5 @@
 {{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled }}
+{{- if ne (toString (default "cert-manager" .Values.controlPlaneAudit.tlsMode)) "existingSecret" }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -54,6 +55,7 @@ spec:
     name: openclaw-enterprise-runtime-audit-ca
     kind: Issuer
     group: cert-manager.io
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -97,6 +99,15 @@ spec:
             matchLabels:
               app.kubernetes.io/managed-by: openclaw-enterprise
               openclaw.dev/workload-role: gateway
+        {{- if .Values.controlPlaneAudit.openShellExporterSecret }}
+        - namespaceSelector:
+            matchLabels:
+              openshell.ai/openclaw-workspace: "true"
+          podSelector:
+            matchLabels:
+              openshell.ai/managed-by: openshell
+              openshell.ai/boundary-role: supervisor
+        {{- end }}
       ports:
         - protocol: TCP
           port: runtime-audit

@@ -1,9 +1,12 @@
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { openShellNamespaceObjects } from "../helpers/openshell-workspace-protocol.ts";
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
 import type { ComputeDriver } from "../../packages/contracts/src/index.ts";
 import type { ProvisioningEffectReceipt } from "../../packages/occ/src/ports/agent-provisioning.ts";
 import type { AgentProvisioningRecord } from "../../packages/occ/src/ports/agent-provisioning.ts";
-import { createDevelopmentComputeDriver } from "../helpers/development.ts";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 
 type ProvisionRuntimeCredentials = NonNullable<ComputeDriver["provisionAgentRuntimeCredentials"]>;
 type RuntimeCredentialBinding = Parameters<ProvisionRuntimeCredentials>[0];
@@ -29,34 +32,54 @@ interface RuntimeComputeDriver extends ComputeDriver {
   getAgentRuntimeCredentialStatus: NonNullable<ComputeDriver["getAgentRuntimeCredentialStatus"]>;
 }
 
-interface RuntimeComputeDriverOptions {
+interface RuntimeComputeDriverOptions extends Pick<
+  NonNullable<Parameters<typeof createTestKubernetesComputeDriver>[1]>,
+  "sandboxDriver" | "credentialDeliveryRegistration"
+> {
   prepareRevision?: ComputeDriver["prepareRevision"] | undefined;
 }
 
 export function createRuntimeComputeDriver(
   options: RuntimeComputeDriverOptions = {},
 ): RuntimeComputeDriver {
-  const base: ComputeDriver = createDevelopmentComputeDriver();
+  // OCC and Kubernetes Compute validate real model bindings. These PostgreSQL tests
+  // control external workload effects so they can pause or fail the provisioning job.
+  const compute = createTestKubernetesComputeDriver("compute-local-development", {
+    sandboxDriver: options.sandboxDriver,
+    credentialDeliveryRegistration: options.credentialDeliveryRegistration,
+    gatewayRuntime: true,
+    privateStatus: true,
+  });
+  const base = createReadyComputeDriver(compute.id);
   const calls: RuntimeComputeCall[] = [];
   const runtimeStatus = new Map<string, RuntimeCredentialStatus>();
   const keyOf = ({ namespace, agent }: RuntimeCredentialBinding) => `${namespace.id}:${agent.id}`;
-  return {
-    ...base,
-    agentProvisioning: { executionModes: ["dedicated"] },
-    requiresAgentRuntimeCredentials: true,
+  return Object.assign(compute, {
     calls,
-    validateAgentProvisioning(input) {
-      if (input.executionMode !== "dedicated") {
-        throw new Error("Test provisioning supports only dedicated Agents.");
-      }
+    ensureNamespace: base.ensureNamespace,
+    async resolveSandboxNamespaceContext(namespace, signal) {
+      return {
+        namespace: { ...namespace, name: kubernetesNamespaceName(namespace.id) },
+        kubernetes: openShellNamespaceObjects(),
+        signal,
+      };
     },
-    async prepareRevision(revision, context) {
+    checkNamespaceDeletion: base.checkNamespaceDeletion,
+    deleteNamespace: base.deleteNamespace,
+    stopRevision: base.stopRevision,
+    retireRevision: base.retireRevision,
+    async preflight() {
+      return { warnings: [] };
+    },
+    async activateRevision() {},
+    async deactivateRevision() {},
+    async prepareRevision(revision) {
       calls.push({
         operation: "prepareRevision",
         revisionId: revision.id,
         agentId: revision.agentId,
       });
-      return base.prepareRevision(revision, context);
+      return base.prepareRevision(revision);
     },
     async provisionAgentRuntimeCredentials(binding, input) {
       calls.push({
@@ -76,7 +99,7 @@ export function createRuntimeComputeDriver(
       return runtimeStatus.get(keyOf(binding)) ?? { transportConfigured: false };
     },
     ...(options.prepareRevision === undefined ? {} : { prepareRevision: options.prepareRevision }),
-  };
+  } satisfies Partial<RuntimeComputeDriver>);
 }
 
 export function failingTransportDriver(

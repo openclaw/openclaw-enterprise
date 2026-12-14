@@ -88,29 +88,34 @@ revocation and model execution require separate verification.
 
 ## One-off channel upgrade proof
 
-Run the [manual channel upgrade lane](../../scripts/ci/test-suites/channel-egress-upgrade.json).
-It checks that both the disabled installation case and the Slack upgrade case
-pass. The QA matrix scenario alone cannot confirm that both cases ran.
+Run the [manual lane](../../scripts/ci/test-suites/channel-egress-upgrade.json)
+to verify both the [disabled installation](../../tests/integration/channel-egress-disabled-helm-real.test.ts)
+and the [Slack upgrade](../../tests/integration/channel-egress-upgrade-helm-real.test.ts).
+The Kubernetes/Codex QA selector runs both files and checks for skips.
+The manual lane also requires a passing result for each named test.
 
-**Selecting this lane enables live Slack and model calls.** Use an approved test
-channel and reserve the Socket Mode app. Messages remain in the channel.
+**This command enables live Slack and model calls.** Reserve the Socket Mode
+app and use an approved test channel. Messages remain in the channel.
 
 1. Prepare a disposable [k3d cluster](kubernetes.md#kubernetes-model-turns-and-secrets)
-   that enforces NetworkPolicy. Use a loopback HTTPS API and the Envoy setup above.
-2. In a clean shell, set `TEST_ENV_FILE` to a [private file](README.md#requirements-and-credentials)
-   outside the checkout. Supply every `requiredEnv` input in the lane manifest.
-   Include the actual proxy source CIDRs, seccomp profile, Gateway CA certificate
-   and key paths, Slack credentials and a model API key.
-3. Stage the images by digest on the nodes. Match the source chart and controller
-   to the same revision before PR #6529. Build both target controller images from
-   the tested commit. Use a distinct digest for `OCC_TEST_CHANNEL_EGRESS_NEXT_CONTROLLER_IMAGE`.
+   that enforces NetworkPolicy. Select a `k3d-*` context with a loopback HTTPS
+   endpoint and an explicit port. Use the Envoy setup above in
+   `envoy-gateway-system`. Check that you can list nodes and ServiceCIDRs.
+2. Stage the images by digest on the nodes. Use the same commit
+   before PR #6529 for the chart directory (`OCC_TEST_CHANNEL_EGRESS_SOURCE_CHART`)
+   and controller (`OCC_TEST_CHANNEL_EGRESS_SOURCE_CONTROLLER_IMAGE`).
+   Build both target controller images from the tested commit. Give the
+   subsequent image (`OCC_TEST_CHANNEL_EGRESS_NEXT_CONTROLLER_IMAGE`) a different digest.
+3. In a clean shell, set `TEST_ENV_FILE` to a [private file](README.md#requirements-and-credentials)
+   outside the checkout. Supply every `requiredEnv` input in the manifest,
+   including the model API key, Slack credentials, Gateway CA certificate and
+   key paths, seccomp profile and actual proxy source CIDRs.
+4. Set `PRIVATE_PARENT` to an existing private directory you own. Each attempt
+   needs an unused path. By default, preparation and both serial tests share
+   30 minutes. [Final cleanup](ci/run-lanes.md#results-and-cleanup) has a separate
+   120-second budget.
 
-Set `PRIVATE_PARENT` to an existing private directory. Each attempt needs an
-unused path. Preparation and both tests run in sequence under a shared 30-minute
-default deadline. Check the [budget and cleanup rules](ci/run-lanes.md#results-and-cleanup)
-before starting.
-
-From the target checkout on Linux, set `mode=hook` and run the command below.
+From the target checkout on Linux, set `mode=hook` and run this command.
 
 ```sh
 OCC_TEST_CHANNEL_EGRESS_DATABASE_MODE="${mode:?}" node --env-file="${TEST_ENV_FILE:?}" \
@@ -118,10 +123,11 @@ OCC_TEST_CHANNEL_EGRESS_DATABASE_MODE="${mode:?}" node --env-file="${TEST_ENV_FI
   --attempt "${PRIVATE_PARENT:?}/${mode:?}"
 ```
 
-Require exit zero, both named passes in `run.json`, and successful preparation,
-execution and cleanup in `result.json`. Record the mode, source revisions and
-image digests with each private result. Check the cluster for leftover resources
-even if cleanup passed. Resolve any uncertain effects before another attempt.
+Require exit zero. In `$PRIVATE_PARENT/$mode`, verify both named passes in
+`run.json` and successful preparation, execution and cleanup in `result.json`.
+Keep the mode, source commits and image digests with each private result.
+Check the cluster for leftover resources even if cleanup passed. Resolve
+any uncertain effects before another attempt.
 
 Then set `mode=separate` and repeat the command and checks. Only the Slack
 upgrade case selects the migration mode. In separate mode it runs the migrator

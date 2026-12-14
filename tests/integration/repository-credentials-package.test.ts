@@ -11,7 +11,7 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import { startGitHubFixture } from "../fixtures/repository-credentials/github.ts";
 import { loadGitHubRepositoryRegistry } from "../../apps/controller/src/composition/repository-credentials/registry.ts";
 import { resolveGitHubRepositoryBinding } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
-import { callControl } from "../../apps/controller/src/drivers/repo/github/access/client/operator.ts";
+import { startReceiptRecorder } from "../fixtures/repository-credentials/receipt-state.ts";
 import type { OperationReceipt } from "../../apps/controller/src/drivers/repo/access/backend-contracts.ts";
 import { request as requestHttps } from "node:https";
 import { syncBuiltinESMExports } from "node:module";
@@ -40,7 +40,7 @@ import {
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { createTlsMaterial } from "../fixtures/repository-credentials/process.ts";
+import { createTlsMaterial, run } from "../fixtures/repository-credentials/process.ts";
 import { credentialClientPath } from "../fixtures/repository-credentials/runtime.ts";
 import type { RuntimeRepositoryBinding } from "../../apps/controller/src/drivers/repo/github/access/client/manifest.ts";
 import type { ClientFiles } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
@@ -81,9 +81,7 @@ interface MaterialManifest {
   >;
 }
 
-type ServiceEvent =
-  | { event: "started"; authority: string; tokenClass?: string }
-  | ({ event: "shutdown" } & ShutdownSummary);
+type ServiceEvent = { event: string } & Partial<ShutdownSummary>;
 
 const root = resolve(".");
 const moduleGuard = join(root, "tests/fixtures/repository-credentials/module-guard.ts");
@@ -173,7 +171,6 @@ test(
             path === "drivers/repo/access/client-contracts.js",
         ),
     );
-    assert.ok(clientModules.includes("drivers/repo/github/access/client/router.js"));
     assert.ok(clientModules.includes("drivers/repo/github/access/client/draft-pr.js"));
     assert.ok(clientModules.includes("drivers/repo/github/access/client/hook-dispatch.js"));
     assert.equal(
@@ -211,8 +208,7 @@ test(
     assert.equal(openssl.status, 0);
     await chmod(key, 0o600);
     await chmod(certificate, 0o644);
-    // Hold the gateway port across the prepared and development process launches.
-    let serviceReservation: PortReservation = await reservePort();
+    const serviceReservation: PortReservation = await reservePort();
     t.after(() => serviceReservation.release());
     const registryFile = join(temporary, "registry.json");
     await writeFile(
@@ -264,77 +260,26 @@ test(
       },
     };
     await writeFile(configuration, JSON.stringify(preparedConfiguration), { mode: 0o600 });
-    const checked = spawnSync(
-      process.execPath,
-      [
-        "--import",
-        moduleGuard,
-        join(runtime, "dist/composition/repository-credentials/check-config.js"),
-        "--check-config",
-        configuration,
-      ],
-      { cwd: runtime, env: { PATH: process.env.PATH }, encoding: "utf8", timeout: 10000 },
-    );
-    assert.equal(
-      checked.status,
-      0,
-      checked.stderr.split("\n", 1)[0] ?? "configuration check failed",
-    );
-    assert.equal(checked.stdout.includes("PRIVATE KEY"), false);
-    const checkedSummary: SafeConfigurationSummary = JSON.parse(checked.stdout);
-    assert.equal(checkedSummary.valid, true);
-    // The development token authority needs the process flag in both argv parsers.
-    const token = `gho_${"p".repeat(36)}`;
-    const tokenFile = join(temporary, "token");
-    await writeFile(tokenFile, `${token}\n`, { mode: 0o600 });
-    const tokenConfiguration = join(temporary, "token-service.json");
-    const developmentConfiguration = {
-      gateway: {
-        ...preparedConfiguration.gateway,
-        listen: `127.0.0.1:${serviceReservation.port}`,
-        controlSocket: join(sockets, "token-control.sock"),
-      },
-      sessionPolicy: {
-        maximumDurationSeconds: 28800,
-        defaultProfile: "git-write",
-        allowedProfiles: ["git-read", "git-write"],
-      },
-      limits: { gitPushInputBytes: 67108864 },
-      backend: {
-        kind: "github-token",
-        providerInstanceId: "fixture",
-        configVersion: "1",
-        repositoryId: "789",
-        repository: "example/project",
-        tokenFile,
-        developmentOnly: true,
-        pushRefAllowlist: ["refs/heads/agent/*"],
-      },
-    };
-    await writeFile(tokenConfiguration, JSON.stringify(developmentConfiguration), { mode: 0o600 });
-    const entry = (script: string, args: string[]) => {
-      const result = spawnSync(
+    // Neither retired authority may read its credential, even when the file exists.
+    const tokenFile = join(temporary, "unused-token");
+    await writeFile(tokenFile, `gho_${"p".repeat(36)}\n`, { mode: 0o600 });
+    const entry = (script: string, args: string[]) =>
+      spawnSync(
         process.execPath,
         ["--import", moduleGuard, join(runtime, "dist", script), ...args],
         {
           cwd: runtime,
-          env: {
-            PATH: process.env.PATH,
-            CREDENTIAL_TEST_TOKEN_FILE: tokenFile,
-            CREDENTIAL_TEST_DEVELOPMENT: args.includes("--development-authority") ? "1" : "0",
-          },
+          env: { PATH: process.env.PATH, CREDENTIAL_TEST_TOKEN_FILE: tokenFile },
           encoding: "utf8",
           timeout: 10000,
         },
       );
-      assert.equal(
-        result.stdout.includes(token) || result.stderr.includes(token),
-        false,
-        "emitted entrypoint exposed the fixture credential",
-      );
-      return result;
-    };
     const checkConfig = "composition/repository-credentials/check-config.js";
+    const checked = entry(checkConfig, ["--check-config", configuration]);
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(checked.stdout.includes("PRIVATE KEY"), false);
+    const checkedSummary: SafeConfigurationSummary = JSON.parse(checked.stdout);
+    assert.equal(checkedSummary.valid, true);
     const preparedEntry = entry("repository-credentials.js", [
       "--config",
       configuration,
@@ -368,65 +313,56 @@ test(
         { mode: 0o600 },
       );
       const ordinary = entry(checkConfig, ["--check-config", retiredConfiguration]);
-      const optedIn = entry(checkConfig, [
-        "--check-config",
-        retiredConfiguration,
-        "--development-authority",
-      ]);
       assert.equal(ordinary.status, 1);
       assert.match(ordinary.stderr, /^GitHub App signing gateway retired:/);
-      assert.deepEqual([optedIn.status, optedIn.stderr], [ordinary.status, ordinary.stderr]);
       assert.equal(ordinary.stderr.includes("credential-test-token-open"), false);
     }
-    const refused = entry(checkConfig, ["--check-config", tokenConfiguration]);
-    assert.deepEqual([refused.status, refused.stderr], [1, "invalid-configuration\n"]);
-    const missingConfigurationOptIn = join(temporary, "missing-development-opt-in.json");
     await writeFile(
-      missingConfigurationOptIn,
+      retiredConfiguration,
       JSON.stringify({
-        ...developmentConfiguration,
-        backend: { ...developmentConfiguration.backend, developmentOnly: false },
+        gateway: preparedConfiguration.gateway,
+        sessionPolicy: {
+          ...preparedConfiguration.sessionPolicy,
+          maximumDurationSeconds: 14400,
+          allowedProfiles: ["git-write"],
+        },
+        limits: { gitPushInputBytes: 67108864 },
+        backend: {
+          kind: "github-token",
+          providerInstanceId: "fixture",
+          configVersion: "1",
+          repositoryId: "789",
+          repository: "example/project",
+          tokenFile,
+          developmentOnly: true,
+          pushRefAllowlist: ["refs/heads/agent-work"],
+        },
       }),
       { mode: 0o600 },
     );
-    const configurationRefused = entry(checkConfig, [
+    // Even the previously valid combination of both opt-ins must fail before
+    // opening the token file. The guard reports any such open on stderr.
+    for (const refused of [
+      entry(checkConfig, ["--check-config", retiredConfiguration]),
+      entry("repository-credentials.js", ["--config", retiredConfiguration]),
+      entry(checkConfig, ["--check-config", retiredConfiguration, "--development-authority"]),
+      entry("repository-credentials.js", ["--config", configuration, "--development-authority"]),
+    ]) {
+      assert.deepEqual(
+        [refused.status, refused.stdout, refused.stderr],
+        [1, "", "GitHub development token mode is retired. Use prepared GitHub App access.\n"],
+      );
+    }
+    const unknown = entry("repository-credentials.js", [
+      "--config",
+      configuration,
       "--check-config",
-      missingConfigurationOptIn,
-      "--development-authority",
+      "--bogus",
     ]);
     assert.deepEqual(
-      [configurationRefused.status, configurationRefused.stderr],
-      [1, "invalid-configuration\n"],
+      [unknown.status, unknown.stderr],
+      [1, "repository credential service failed\n"],
     );
-    for (const result of [
-      entry(checkConfig, ["--check-config", tokenConfiguration, "--development-authority"]),
-      entry("repository-credentials.js", [
-        "--config",
-        tokenConfiguration,
-        "--check-config",
-        "--development-authority",
-      ]),
-    ]) {
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stderr, "credential-test-token-open\n");
-      const { authority, tokenClass }: SafeConfigurationSummary = JSON.parse(result.stdout);
-      assert.deepEqual(
-        { authority, tokenClass },
-        { authority: "github-token-development", tokenClass: "oauth" },
-      );
-    }
-    for (const args of [
-      ["--config", tokenConfiguration, "--check-config"],
-      ["--config", tokenConfiguration, "--check-config", "--bogus"],
-      ["--config", tokenConfiguration, "--development-authority", "--development-authority"],
-    ]) {
-      const result = entry("repository-credentials.js", args);
-      assert.deepEqual(
-        [result.status, result.stderr],
-        [1, "repository credential service failed\n"],
-        args.join(" "),
-      );
-    }
     // Keep the guard active through admission, dispatch, settlement and receipt readback.
     const forbiddenLoads = join(temporary, "forbidden-loads.log");
     await writeFile(forbiddenLoads, "");
@@ -443,7 +379,6 @@ test(
     const binding = resolveGitHubRepositoryBinding(registry, selection).grant;
     const operationId = randomUUID();
     const admissionId = `${Date.now()}-${randomUUID()}`;
-    const admissionEvents: string[] = [];
     let sessionId: string;
     let exchangeId = "";
     let digest: string;
@@ -492,23 +427,7 @@ test(
     t.after(() => owner[Symbol.asyncDispose]());
     owner.listen(join(sockets, "prepared-git-use.sock"));
     await once(owner, "listening");
-    const journal = createServer(async (incoming, response) => {
-      const event = JSON.parse((await buffer(incoming)).toString());
-      assert.equal(incoming.url, "/v1/receipt");
-      assert.equal(event.admissionId, admissionId);
-      admissionEvents.push(event.kind);
-      if (event.kind === "bind") {
-        assert.deepEqual(event.status.binding, binding);
-      }
-      response.writeHead(200, { "content-type": "application/json" }).end(
-        JSON.stringify({
-          kind: event.kind === "reserve" ? "reserved" : "acknowledged",
-        }),
-      );
-    });
-    t.after(() => journal[Symbol.asyncDispose]());
-    journal.listen(join(sockets, "receipt.sock"));
-    await once(journal, "listening");
+    const admissions = await startReceiptRecorder(t, sockets);
     await writeFile(
       configuration,
       JSON.stringify({
@@ -521,30 +440,24 @@ test(
       }),
       { mode: 0o600 },
     );
-    const preparedRuntime = join(temporary, "prepared-runtime");
-    await cp(runtime, preparedRuntime, { recursive: true });
-    for (const module of ["config.js", "factory.js", "driver.js", "static-token.js"]) {
-      await rm(join(preparedRuntime, "dist/drivers/repo/github/access", module));
-    }
     const preparedService = spawn(
       process.execPath,
       [
         ...reservedPortArgs(serviceReservation),
         "--import",
         moduleGuard,
-        join(preparedRuntime, "dist/repository-credentials.js"),
+        join(runtime, "dist/repository-credentials.js"),
         "--config",
         configuration,
       ],
       {
-        cwd: preparedRuntime,
+        cwd: runtime,
         env: {
           PATH: process.env.PATH,
-          CREDENTIAL_TEST_DEVELOPMENT: "0",
           CREDENTIAL_TEST_LOAD_RECEIPT: forbiddenLoads,
         },
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: 15000,
+        timeout: 30000,
         killSignal: "SIGKILL",
       },
     );
@@ -573,26 +486,57 @@ test(
         { timeoutMs: 5000, intervalMs: 10 },
       );
       await serviceReservation.release();
-      const opened = await callControl(
-        preparedConfiguration.gateway.controlSocket,
-        {
-          method: "POST",
-          path: "/v1/sessions",
-          body: {
-            ...selection,
-            durationSeconds: 30,
-            deadlineWallMs: Date.now() + 30000,
-            expectedBinding: binding,
-            durableAdmission: true,
-            preparedOnly: true,
-          },
-        },
-        admissionId,
+      // The detached operator writes a bound session for the installed Git client.
+      // Keep the host event loop free to answer the Worker's private receipt socket.
+      const socket = preparedConfiguration.gateway.controlSocket;
+      const clientRoot = join(client, "dist/drivers/repo/github/access/client");
+      const invoke = (entrypoint: string, args: string[], input?: string) =>
+        run(process.execPath, [join(clientRoot, entrypoint), ...args], {
+          cwd: client,
+          env: { PATH: process.env.PATH },
+          input,
+          timeout: 10000,
+          allowFailure: true,
+        });
+      const sessionDirectory = join(temporary, "session");
+      const requestFile = join(temporary, "request.json");
+      await writeFile(
+        requestFile,
+        JSON.stringify({
+          ...selection,
+          durationSeconds: 60,
+          deadlineWallMs: Date.now() + 60000,
+          expectedBinding: binding,
+          preparedOnly: true,
+        }),
+        { mode: 0o600 },
       );
-      assert.ok("bearer" in opened);
-      assert.deepEqual(opened.session.binding, binding);
-      sessionId = opened.session.sessionId;
-      assert.deepEqual(admissionEvents, ["reserve", "bind"]);
+      const opened = await invoke("operator.js", [
+        "open",
+        "--socket",
+        socket,
+        "--request-json",
+        requestFile,
+        "--admission-id",
+        admissionId,
+        "--output",
+        sessionDirectory,
+      ]);
+      assert.equal(opened.code, 0, "emitted operator admission failed");
+      const session: SessionStatus = JSON.parse(opened.stdout);
+      assert.equal(session.state, "OPEN");
+      assert.deepEqual(session.binding, binding);
+      sessionId = session.sessionId;
+      assert.deepEqual(
+        admissions.map((event) => [event.kind, event.admissionId]),
+        [
+          ["reserve", admissionId],
+          ["bind", admissionId],
+        ],
+      );
+      assert.deepEqual(admissions[1]?.status?.binding, binding);
+      assert.equal((await lstat(join(sessionDirectory, "bearer"))).mode & 0o777, 0o600);
+      const bearer = (await readFile(join(sessionDirectory, "bearer"), "utf8")).trim();
       const send = () =>
         new Promise<{ status: number | undefined; body: unknown }>((resolve, reject) => {
           const outgoing = requestHttps(
@@ -607,7 +551,7 @@ test(
               signal: AbortSignal.timeout(5000),
               headers: {
                 host: "credentials.example.test",
-                authorization: `Bearer ${opened.bearer}`,
+                authorization: `Bearer ${bearer}`,
                 "content-type": "application/json",
                 "x-oce-operation-id": operationId,
               },
@@ -652,139 +596,22 @@ test(
       assert.equal(github.trace.length, 1, "receipt readback must not send again");
       assert.equal(github.pulls.size, 1);
       assert.equal(settlements, 1, "receipt readback must not settle again");
-      await callControl(preparedConfiguration.gateway.controlSocket, {
-        method: "POST",
-        path: `/v1/sessions/${sessionId}/close`,
-      });
-      serviceReservation = await reservePort({ port: serviceReservation.port });
-      preparedService.kill("SIGTERM");
-      assert.deepEqual(await preparedExit, { code: 0, signal: null });
-      assert.equal(
-        await readFile(forbiddenLoads, "utf8"),
-        "guard-active\n",
-        "prepared process attempted forbidden loads",
-      );
-      assert.equal(
-        preparedOutput.includes(preparedToken),
-        false,
-        "prepared process output exposed the provider credential",
-      );
-      assert.equal(
-        preparedOutput.includes(opened.bearer),
-        false,
-        "prepared process output exposed the session bearer",
-      );
-    } finally {
-      if (preparedService.exitCode === null && preparedService.signalCode === null) {
-        preparedService.kill("SIGKILL");
-      }
-      await preparedExit;
-    }
-    const manifest: PackageManifest = JSON.parse(
-      await readFile(join(runtime, "package.json"), "utf8"),
-    );
-    const clientManifest: PackageManifest = JSON.parse(
-      await readFile(join(client, "package.json"), "utf8"),
-    );
-    assert.deepEqual(manifest.dependencies ?? {}, {});
-    assert.deepEqual(clientManifest.dependencies ?? {}, {});
-    // Detached operator admission is development-only. Prepared native admission
-    // requires the real worker receipt owner and is covered by the PostgreSQL suite.
-    await writeFile(
-      configuration,
-      JSON.stringify({
-        ...developmentConfiguration,
-        gateway: preparedConfiguration.gateway,
-      }),
-      { mode: 0o600 },
-    );
-    const service = spawn(
-      process.execPath,
-      [
-        ...reservedPortArgs(serviceReservation),
-        "--import",
-        moduleGuard,
-        join(runtime, "dist/repository-credentials.js"),
-        "--config",
-        configuration,
-        "--development-authority",
-      ],
-      {
-        cwd: runtime,
-        env: { PATH: process.env.PATH, CREDENTIAL_TEST_DEVELOPMENT: "1" },
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 15000,
-        killSignal: "SIGKILL",
-      },
-    );
-    let stdout = "";
-    service.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    service.stderr.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    const exited = new Promise<ProcessExit>((resolve, reject) => {
-      service.once("error", reject);
-      service.once("close", (code, signal) => resolve({ code, signal }));
-    });
-    try {
-      const socket = join(sockets, "control.sock");
-      await waitUntil(
-        "the emitted development process to report started",
-        () => stdout.includes('"event":"started"') || service.exitCode !== null,
-        { timeoutMs: 5000, intervalMs: 10 },
-      );
-      assert.equal(service.exitCode, null, "emitted process exited before startup");
-      assert.ok(
-        stdout.includes(
-          '{"event":"started","authority":"github-token-development","tokenClass":"oauth"}\n',
-        ),
-      );
-      // The control socket is bound after the gateway port, so the hold can end.
-      await serviceReservation.release();
-      const clientRoot = join(client, "dist/drivers/repo/github/access/client");
-      const invoke = (entrypoint: string, args: string[], input?: string) =>
-        spawnSync(process.execPath, [join(clientRoot, entrypoint), ...args], {
-          cwd: client,
-          env: { PATH: process.env.PATH },
-          encoding: "utf8",
-          input,
-          timeout: 10000,
-        });
-      // Admission and private file delivery use the detached operator and real Unix
-      // listener. No upstream request or provider issuance is needed for admission.
-      const sessionDirectory = join(temporary, "session");
-      const opened = invoke("operator.js", [
-        "open",
-        "--socket",
-        socket,
-        "--duration-seconds",
-        "60",
-        "--output",
-        sessionDirectory,
-      ]);
-      assert.equal(opened.status, 0, "emitted operator admission failed");
-      const session: SessionStatus = JSON.parse(opened.stdout);
-      assert.equal(session.state, "OPEN");
-      assert.equal((await lstat(join(sessionDirectory, "bearer"))).mode & 0o777, 0o600);
-      const status = invoke("operator.js", [
+      const status = await invoke("operator.js", [
         "status",
         "--socket",
         socket,
         "--session",
         session.sessionId,
       ]);
-      assert.equal(status.status, 0, "emitted operator status failed");
+      assert.equal(status.code, 0, "emitted operator status failed");
       const observedStatus: SessionStatus = JSON.parse(status.stdout);
       assert.equal(observedStatus.sessionId, session.sessionId);
-      const filled = invoke(
+      const filled = await invoke(
         "launch.js",
         [sessionDirectory, "git", "credential", "fill"],
         "protocol=https\nhost=credentials.example.test\npath=example/project.git\n\n",
       );
-      assert.equal(filled.status, 0, "emitted launcher/helper failed");
-      const bearer = (await readFile(join(sessionDirectory, "bearer"), "utf8")).trim();
+      assert.equal(filled.code, 0, "emitted launcher/helper failed");
       assert.ok(
         filled.stdout.includes(`password=${bearer}\n`),
         "emitted helper did not select the admitted bearer",
@@ -813,16 +640,9 @@ test(
       const finalRoot = join(temporary, "material");
       await mkdir(stagingRoot, { mode: 0o700 });
       await mkdir(join(stagingRoot, "sessions"), { mode: 0o700 });
-      const originalMetadata: ClientFiles = JSON.parse(
+      const metadata: ClientFiles = JSON.parse(
         await readFile(join(sessionDirectory, "client.json"), "utf8"),
       );
-      const metadata: ClientFiles = {
-        ...originalMetadata,
-        client: { ...originalMetadata.client, pushRefAllowlist: ["refs/heads/agent/*"] },
-      };
-      await writeFile(join(sessionDirectory, "client.json"), JSON.stringify(metadata), {
-        mode: 0o600,
-      });
       const identity: [string, string] = ["project", session.sessionId];
       const directoryName = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
       const generation = createHash("sha256")
@@ -848,21 +668,21 @@ test(
         } satisfies MaterialManifest),
         { mode: 0o600 },
       );
-      const prepared = invoke("native-git.js", ["prepare", stagingRoot, finalRoot]);
-      assert.equal(prepared.status, 0, "detached native Git preparation failed");
+      const prepared = await invoke("native-git.js", ["prepare", stagingRoot, finalRoot]);
+      assert.equal(prepared.code, 0, "detached native Git preparation failed");
       const nativeConfig = await readFile(join(stagingRoot, "gitconfig"), "utf8");
       assert.equal((await lstat(join(stagingRoot, "gitconfig"))).mode & 0o777, 0o600);
       assert.equal(nativeConfig.includes(bearer), false);
-      const repeated = invoke("native-git.js", ["prepare", stagingRoot, finalRoot]);
-      assert.equal(repeated.status, 1, "preparation must not replace published configuration");
+      const repeated = await invoke("native-git.js", ["prepare", stagingRoot, finalRoot]);
+      assert.equal(repeated.code, 1, "preparation must not replace published configuration");
       assert.equal(await readFile(join(stagingRoot, "gitconfig"), "utf8"), nativeConfig);
       await rename(stagingRoot, finalRoot);
-      const nativeFilled = invoke(
+      const nativeFilled = await invoke(
         "git-helper.js",
         ["manifest", finalRoot, generation, "get"],
         "protocol=https\nhost=credentials.example.test\npath=EXAMPLE/PROJECT.git\n\n",
       );
-      assert.equal(nativeFilled.status, 0, "detached manifest helper failed");
+      assert.equal(nativeFilled.code, 0, "detached manifest helper failed");
       assert.ok(nativeFilled.stdout.includes(`password=${bearer}\n`));
       assert.equal(nativeFilled.stderr.includes(bearer), false);
       // The executable wrappers and their detached imports must work without
@@ -889,9 +709,9 @@ test(
           metadata.client.gitRemote,
         ]);
       };
-      assert.equal((await invokeHook("refs/heads/agent/allowed")).status, 0);
+      assert.equal((await invokeHook("refs/heads/agent-work")).code, 0);
       const deniedPush = await invokeHook("refs/heads/main");
-      assert.equal(deniedPush.status, 1);
+      assert.equal(deniedPush.code, 1);
       assert.match(deniedPush.stderr, /repository-push-ref-not-allowed/);
       // Relocated packages must resolve a linked wrapper from its installed location,
       // even after the build tree and its dependency graph have been removed.
@@ -900,42 +720,47 @@ test(
         join(checkout, "managed-hook"),
       );
       await symlink("../../managed-hook", join(checkout, ".git/hooks/pre-push"));
-      const recursiveHook = await invokeHook("refs/heads/agent/allowed");
-      assert.equal(recursiveHook.status, 1);
+      const recursiveHook = await invokeHook("refs/heads/agent-work");
+      assert.equal(recursiveHook.code, 1);
       assert.equal(recursiveHook.stdout, "");
       assert.equal(
         recursiveHook.stderr,
         "repository-hook-failed: pre-push: recursive-repository-hook\n",
       );
-      // An unsupported command must reach the router's public error boundary;
-      // a missing router or import cannot satisfy this detached-entrypoint check.
-      const rejected = invoke("router.js", ["git", "status"]);
-      assert.equal(rejected.status, 1);
+      // A prepared session cannot supply general GitHub CLI credentials.
+      const rejected = await invoke("launch.js", [sessionDirectory, "gh", "repo", "view"]);
+      assert.equal(rejected.code, 1);
       assert.equal(rejected.stdout, "");
-      assert.equal(rejected.stderr, "unsupported-client-command\n");
-      const closed = invoke("operator.js", [
+      assert.equal(rejected.stderr, "Usage: repository-client SESSION_DIRECTORY git ARGS...\n");
+      const closed = await invoke("operator.js", [
         "close",
         "--socket",
         socket,
         "--session",
         session.sessionId,
       ]);
-      assert.equal(closed.status, 0, "emitted operator close failed");
+      assert.equal(closed.code, 0, "emitted operator close failed");
       const closedStatus: SessionStatus = JSON.parse(closed.stdout);
-      assert.equal(closedStatus.state, "CLOSED");
+      assert.equal(closedStatus.state, "DISPOSED");
+      assert.equal(admissions.at(-1)?.kind, "dispose");
       assert.equal(closedStatus.sessionId, session.sessionId);
       assert.deepEqual(await controlHealth(socket), {
         status: 200,
         body: { ready: true, protocolVersion: 1 },
       });
-      service.kill("SIGTERM");
-      assert.deepEqual(await exited, { code: 0, signal: null });
+      preparedService.kill("SIGTERM");
+      assert.deepEqual(await preparedExit, { code: 0, signal: null });
       assert.equal(
-        stdout.includes(token) || stdout.includes(bearer),
+        await readFile(forbiddenLoads, "utf8"),
+        "guard-active\n",
+        "prepared process attempted forbidden loads",
+      );
+      assert.equal(
+        preparedOutput.includes(preparedToken) || preparedOutput.includes(bearer),
         false,
         "emitted service exposed a fixture credential",
       );
-      const summary = stdout
+      const summary = preparedOutput
         .split("\n")
         .filter(Boolean)
         .map((line): ServiceEvent => JSON.parse(line))
@@ -943,11 +768,19 @@ test(
       assert.ok(summary, "emitted service must report completed shutdown");
       assert.equal(summary.graceExpired, false);
     } finally {
-      if (service.exitCode === null && service.signalCode === null) {
-        service.kill("SIGKILL");
+      if (preparedService.exitCode === null && preparedService.signalCode === null) {
+        preparedService.kill("SIGKILL");
       }
-      await exited;
+      await preparedExit;
     }
+    const manifest: PackageManifest = JSON.parse(
+      await readFile(join(runtime, "package.json"), "utf8"),
+    );
+    const clientManifest: PackageManifest = JSON.parse(
+      await readFile(join(client, "package.json"), "utf8"),
+    );
+    assert.deepEqual(manifest.dependencies ?? {}, {});
+    assert.deepEqual(clientManifest.dependencies ?? {}, {});
   },
 );
 
@@ -979,7 +812,6 @@ test("credential artifact builder rejects dependencies outside its emitted closu
     join(emitted, "drivers/repo/github/access/client/draft-pr.js"),
     join(emitted, "drivers/repo/github/access/client/native-git.js"),
     join(emitted, "drivers/repo/github/access/client/hook-dispatch.js"),
-    join(emitted, "drivers/repo/github/access/client/router.js"),
   ]) {
     await mkdir(join(path, ".."), { recursive: true });
     await writeFile(path, "export {};\n");

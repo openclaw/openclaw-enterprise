@@ -1,12 +1,14 @@
-# Kubernetes Compute with OpenShell service integration
+# Kubernetes Compute with OpenShell
 
-OpenShell service integration keeps one Sandbox per Agent across revisions.
+The bundled OpenShell integration keeps one Sandbox per Agent across revisions.
 OpenShell owns the Harness and its persistent storage. Kubernetes Compute
 manages the Agent Gateway, routing, Secrets and network policies in the OCE
 tenant namespace. The workspace node connects through the Gateway for file
-operations. This prototype remains subject to RFC review and cluster qualification.
+operations.
 
-## Select the prototype
+<a id="select-the-prototype"></a>
+
+## Configure managed execution
 
 Start with the [Kubernetes configuration](kubernetes-compute.md) and
 [OpenShell Backend](../backends.md#openshell-gateway). Apply this overlay to the
@@ -25,7 +27,6 @@ drivers:
     id: openshell-sandbox
     configuration:
       # Retain the existing process and network policy.
-      integrationMode: service
       gateway: {}
       kubernetes:
         sandboxDataMount:
@@ -36,17 +37,16 @@ drivers:
 
 List the Sandbox Driver on the OpenShell Backend and set an endpoint reachable
 from the OCE Namespace. Use TokenService and its paired native Credential Proxy
-for managed Sources. `legacy` is the default OpenShell integration mode.
-Both modes keep the configured Compute Driver ID and use `occ/kubernetes`.
-The Compute schema rejects the removed `managedOpenShell` block.
-
-Select the storage owner before deploying Agents. Preparation, activation, stop
-and retirement require the same storage owner that Compute saved for the
-revision. Restore the original Installation settings if they differ.
+for managed Sources. Keep the configured Compute Driver ID and use `occ/kubernetes`.
+The Sandbox schema rejects `integrationMode`; the Compute schema rejects `managedOpenShell`.
+Preparation, activation, stop and retirement reject revisions with operator-owned storage.
+An Installation with any saved operator-owned OpenShell revision is not eligible
+for managed-only execution. This includes stopped Agents and historical revisions:
+final Agent deletion cannot complete if the worker cannot retire one of its revisions.
 
 Use one cluster with enforcing NetworkPolicies, OpenShell-owned persistent
 Sandbox storage and one OCE worker replica. Configure the replica count on the
-deployment. Configure the OpenShell gateway's workspace mode independently.
+deployment. Set `server.drivers.kubernetes.workspaceMode: managed` on the OpenShell Gateway. Disable caller `driver_config` and enable stopped-Sandbox updates.
 The workspace node uses the [Envoy route](../gateway-routing.md#native-node-endpoint).
 The Gateway admits the Envoy Pods, and activation removes obsolete direct
 workspace-node policies. Separate-cluster connectivity remains unqualified.
@@ -62,9 +62,8 @@ the sticky bit.
 
 For an OpenShell-managed namespace, allow its supervisor Pods to reach both
 the OpenShell gateway (TCP 8080) and the Envoy HTTPS listener (default target
-10443). The default OCE development policies select operator-owned namespaces.
-Add an ingress peer to each destination policy, scoped to the managed namespace
-and gateway. Keep both selectors in the same peer.
+10443). The Kubernetes-only development profile installs these ingress policies for the initial Namespace.
+On other installations, scope each peer to the exact managed namespace and gateway. Keep both selectors in the same peer.
 
 ```yaml
 namespaceSelector:
@@ -78,11 +77,10 @@ podSelector:
     openshell.ai/boundary-role: supervisor
 ```
 
-Protected Git verifies execution ownership and readiness through OpenShell's API.
-The worker does not need Kubernetes Pod-read access in OpenShell-managed namespaces.
-OpenShell owns the workload identities and reports them through its authenticated
-supervisor and Provider status. See the
-[Git execution trust boundary](../repository-credentials/protected-openshell-git.md#execution-identity).
+The Worker does not need Kubernetes Pod-read access in OpenShell-managed
+namespaces. For Source-backed Git, Compute checks delivery readiness through
+the Sandbox and Credential Proxy. See the
+[Source delivery flow](../../flows/credential-source-lifecycle.md).
 
 Build a Harness image containing `/opt/oce/runtime/openshell-bootstrap.cjs` and
 select it by immutable reference. See the [OpenShell development and CI pin](openshell-sandbox.md).
@@ -99,7 +97,7 @@ against the latest stored policy, including credential inspection rules.
 ## Lifecycle and retained files
 
 Managed creation sends `kubernetes.agentResources` in the `spec.template.resources`
-protobuf Struct and omits `driver_config`. New Sandboxes can run with `allow_driver_config` disabled. Per-Agent sizing overrides remain legacy-mode only. See
+protobuf Struct and omits `driver_config`. New Sandboxes can run with `allow_driver_config` disabled. The bundled Driver rejects per-Agent sizing overrides. See
 [resource settings](openshell-sandbox.md#configuration) for validation and defaults.
 
 Before upgrading a service installation that stores sizing in `driver_config`,
@@ -120,6 +118,12 @@ runtime material, policy and workload while stopped. Each update checks the
 resource version and verifies the result. OCE starts the Sandbox after readback
 matches and reports it ready after OpenShell loads the latest policy.
 Final Agent deletion removes the Sandbox and runtime Provider.
+
+After a Sandbox Driver or OpenShell Backend configuration change, Stop,
+retirement and credential withdrawal of earlier revisions use the current
+Gateway. Stop all Agents before a configuration change that moves the Gateway
+(`endpoint` or `serviceName`). Otherwise a Sandbox left on the old Gateway can
+read as absent, and its revision is recorded as stopped while it keeps running.
 
 A revision can replace Credential Source Providers and change network rules.
 OCE clears base rules before changing attachments, detaches obsolete Providers,
@@ -163,9 +167,6 @@ failure handling.
   credential delivery. To remove Git from a running Agent, clear its saved
   repository selection and verify withdrawal. Files already fetched remain in
   the workspace. See [native Git proof](https://github.com/openclaw/openclaw-enterprise/pull/7224).
-- For [prepared Git](../repository-credentials/protected-openshell-git.md), retire
-  the previous route and any standing approval before changing the bound
-  repository. Its protected sender requires its own durable route store.
 - Replacement relies on one OCE worker and OpenShell's serialized lifecycle
   operations. See [stop and replacement ordering](../../flows/openshell-managed-workload.md#stop-and-replacement-ordering)
   for the cancellation argument. Provider credential mutations and exposure

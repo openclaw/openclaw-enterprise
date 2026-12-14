@@ -2,11 +2,23 @@ import {
   isAgentLifecycleYieldedWaiting,
   resolveAgentRunLifecycleTerminalFacts,
 } from "openclaw/plugin-sdk/agent-lifecycle";
+import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 
 import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
+import { registerManagedMcpAudit } from "./managed-mcp.ts";
+import { openClawMcpToolNames } from "./openclaw-mcp-tools.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink } from "./sink.mjs";
+import { observeChannelHook, observeModelHook } from "./hook-observations.ts";
+import { createTranscriptCapture } from "./transcript-observations.ts";
+import {
+  createToolAudit,
+  registerCodexGuardianSubscription,
+  toolAuditStartedMessage,
+  toolDiagnosticTypes,
+} from "./tools.ts";
 import { isoTimestamp, remember } from "./util.mjs";
 
 const id = "oce-runtime-audit";
@@ -54,7 +66,7 @@ function inputRunId(message, source) {
   }
 }
 
-function recordInput({ inputs, sink }, { target, messageId, message }) {
+function recordInput({ inputs, sink, transcript }, { target, messageId, message }) {
   if (!target?.sessionId || !messageId || message?.role !== "user") {
     return;
   }
@@ -86,6 +98,28 @@ function recordInput({ inputs, sink }, { target, messageId, message }) {
     status = previous.status;
   }
   remember(inputs, key, { messageId, status }, maxTrackedTurns);
+  if (!previous && status === "linked") {
+    transcript?.input(target.sessionId, runId, messageId, message);
+  } else if (status !== "linked") {
+    transcript?.invalidateInput(target.sessionId, runId);
+  }
+}
+
+function trackActiveRun(activeRuns, runId, sessionId, isActive) {
+  if (isActive) {
+    const sessions = activeRuns.get(runId) ?? new Set();
+    sessions.add(sessionId);
+    remember(activeRuns, runId, sessions, maxTrackedTurns);
+    return;
+  }
+  const sessions = activeRuns.get(runId);
+  if (!sessions) {
+    return;
+  }
+  sessions.delete(sessionId);
+  if (sessions.size === 0) {
+    activeRuns.delete(runId);
+  }
 }
 
 function recordLifecycle({ sessionId, runId, ts, data }) {
@@ -97,13 +131,23 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
   if (!started && (data.executionSettled !== true || isAgentLifecycleYieldedWaiting(data))) {
     return;
   }
-  const { turns, inputs, sink } = active;
+  const { turns, activeRuns, inputs, sink, transcript } = active;
   const key = JSON.stringify([sessionId, runId]);
   if (turns.get(key) === started) {
     return;
   }
+  if (!turns.has(key) && turns.size >= maxTrackedTurns) {
+    const evictedKey = turns.keys().next().value;
+    const wasStarted = turns.get(evictedKey);
+    turns.delete(evictedKey);
+    if (wasStarted) {
+      const [evictedSession, evictedRun] = JSON.parse(evictedKey);
+      trackActiveRun(activeRuns, evictedRun, evictedSession, false);
+    }
+  }
   // Repeated starts share the active run. A start after settlement opens it again.
   remember(turns, key, started, maxTrackedTurns);
+  trackActiveRun(activeRuns, runId, sessionId, started);
   const input = inputs.get(key);
   const occurredAt = isoTimestamp(ts);
   const identity = {
@@ -114,16 +158,19 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
     ...(occurredAt ? { occurredAt } : {}),
   };
   if (started) {
+    transcript?.start(sessionId, runId);
     sink.emit({ action: "openclaw.runtime.turn.started", ...identity });
     return;
   }
   inputs.delete(key);
   const { reason } = resolveAgentRunLifecycleTerminalFacts({ phase: data.phase, data });
+  const outcome = terminalOutcomes[reason] ?? "unknown";
   sink.emit({
     action: "openclaw.runtime.turn.completed",
     ...identity,
-    outcome: terminalOutcomes[reason] ?? "unknown",
+    outcome,
   });
+  transcript?.settle(sessionId, runId, outcome, input?.status);
 }
 
 function recordModel(
@@ -149,47 +196,140 @@ function recordModel(
   });
 }
 
-function createService(runtime) {
+function requiresAudit(config) {
+  const plugins = config?.plugins;
+  return (
+    plugins?.entries?.[id]?.enabled === true &&
+    plugins.enabled !== false &&
+    !plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === id)
+  );
+}
+
+function managedMcpToolNames(config) {
+  const plugins = config?.plugins;
+  const policyId = "oce-managed-mcp-policy";
+  const policy = plugins?.entries?.[policyId];
+  if (
+    plugins?.enabled === false ||
+    policy?.enabled !== true ||
+    (Array.isArray(plugins.allow) &&
+      !plugins.allow.some(
+        (name) => typeof name === "string" && name.trim().toLowerCase() === policyId,
+      )) ||
+    plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === policyId)
+  ) {
+    return new Set();
+  }
+  const servers = Object.entries(policy.config?.servers ?? {}).map(([server, tools]) => ({
+    server,
+    tools: Object.entries(tools ?? {})
+      .filter(([, mode]) => mode === "allow" || mode === "ask")
+      .map(([tool]) => tool),
+  }));
+  // Gateway hooks can lowercase aliases. The node policy audits the original server:tool.
+  return new Set(openClawMcpToolNames(servers).map((alias) => alias.toLowerCase()));
+}
+
+function resolveSession(activeRuns, runId) {
+  const sessions = activeRuns.get(runId);
+  return sessions?.size === 1 ? sessions.values().next().value : undefined;
+}
+
+function createService(runtime, config) {
   let subscriptions;
   let closeSink;
   return {
     id,
-    start() {
+    start(context) {
       if (subscriptions) {
         return;
       }
+      const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
       using setup = new DisposableStack();
       let sink;
+      const guardWithoutSink = () => {
+        const inert = { source: "openclaw", emit() {} };
+        const activeRuns = new Map();
+        const owner = {
+          sink: inert,
+          inputs: new Map(),
+          turns: new Map(),
+          activeRuns,
+          tools: createToolAudit(inert, undefined, undefined, (runId) =>
+            resolveSession(activeRuns, runId),
+          ),
+        };
+        active = owner;
+        setup.defer(() => {
+          if (active === owner) active = undefined;
+        });
+        subscriptions = setup.move();
+      };
       try {
         sink = createAuditSink();
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
         process.emitWarning(
-          `Runtime audit could not start (${reason}). Gateway audit records may be missing.`,
+          "Runtime audit could not start. Gateway audit records are missing; tool execution continues.",
         );
+        guardWithoutSink();
         return;
       }
       if (!sink) {
+        if (requiresAudit(config)) {
+          process.emitWarning(
+            "Runtime audit destination is missing. Gateway audit records are missing; tool execution continues.",
+          );
+        }
+        guardWithoutSink();
         return;
       }
       let started = false;
       setup.defer(() => {
         if (!started) {
-          void sink.close();
+          void sink.close().catch(() => {});
         }
       });
       const inputs = new Map();
-      const owner = { sink, turns: new Map(), inputs };
+      const turns = new Map();
+      const activeRuns = new Map();
+      const mcpTools = sink.source === "openclaw" ? managedMcpToolNames(config) : new Set();
+      const sessionFor = (runId) => resolveSession(activeRuns, runId);
+      const workerRunsTools = sink.source === "openclaw" && nativeWorker;
+      const tools = createToolAudit(
+        sink,
+        (sessionId, runId) => {
+          const input = inputs.get(JSON.stringify([sessionId, runId]));
+          return input?.status === "linked" ? input.messageId : undefined;
+        },
+        (tool) => mcpTools.has(tool.toLowerCase()),
+        sessionFor,
+        workerRunsTools,
+      );
+      const transcript =
+        config?.plugins?.entries?.[id]?.hooks?.allowConversationAccess === true
+          ? createTranscriptCapture(sink)
+          : undefined;
+      if (transcript) setup.defer(transcript.close);
+      const owner = { sink, turns, activeRuns, inputs, tools, transcript };
+      setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
+      setup.defer(
+        onInternalDiagnosticEvent(tools.observeDiagnostic, { include: toolDiagnosticTypes }),
+      );
+      if (typeof runtime.events.onApprovalDecision === "function") {
+        setup.defer(runtime.events.onApprovalDecision(tools.observeApprovalDecision));
+      }
       setup.defer(
         runtime.events.onSessionTranscriptUpdate((update) => {
           recordInput(owner, update);
-          if (sink.source === "openclaw" && process.env.OPENCLAW_NATIVE_WORKER_PROFILE) {
+          transcript?.update(update);
+          tools.observeTranscript(update);
+          if (workerRunsTools) {
             recordDedicatedModel(sink.emit, update);
           }
         }),
       );
       if (sink.source === "openclaw") {
-        if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE) {
+        if (nativeWorker) {
           setup.defer(subscribeDedicatedCalls(sink.emit));
         } else {
           owner.embedded = subscribeOpenClawAttempts(sink.emit);
@@ -208,14 +348,19 @@ function createService(runtime) {
       started = true;
       closeSink = sink.close;
       subscriptions = setup.move();
+      // A positive signal that the plugin loaded, and which tool calls it admits.
+      context?.logger?.info?.(toolAuditStartedMessage(sink.source, workerRunsTools));
     },
     async stop() {
       const dispose = subscriptions;
       const close = closeSink;
       subscriptions = undefined;
       closeSink = undefined;
-      dispose?.dispose();
-      await close?.();
+      try {
+        dispose?.dispose();
+      } finally {
+        await close?.();
+      }
     },
   };
 }
@@ -227,7 +372,7 @@ export default {
     if (api.registrationMode !== "full") {
       return;
     }
-    api.registerService(createService(api.runtime));
+    api.registerService(createService(api.runtime, api.config));
     api.on("session_start", ({ sessionId, resumedFrom }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && sessionId !== resumedFrom) {
         active?.sink.emit({ action: "openclaw.runtime.session.started", sessionId });
@@ -240,6 +385,35 @@ export default {
       payload: "metadata",
       handle: recordLifecycle,
     });
+    api.agent.events.registerAgentEventSubscription({
+      id: `${id}-tool-observations`,
+      streams: ["tool", "approval"],
+      phases: ["start", "requested", "resolved"],
+      payload: "metadata",
+      handle: (event) => active?.tools.observeAgentEvent(event),
+    });
+    api.agent.events.registerAgentEventSubscription({
+      id: `${id}-native-execution`,
+      streams: ["exec_audit"],
+      phases: ["review", "attempt_started", "attempt_completed"],
+      payload: "metadata",
+      handle: (event) => active?.tools.observeNativeTool(event),
+    });
+    registerCodexGuardianSubscription(api, () =>
+      active?.sink.source === "codex" ? active.tools : undefined,
+    );
+    api.on("before_tool_call", (event, context) => active?.tools.beforeToolCall(event, context));
+    api.on("after_tool_call", (event, context) => active?.tools.afterToolCall(event, context));
+    if (api.config?.plugins?.entries?.[id]?.hooks?.allowConversationAccess === true) {
+      api.on("llm_input", (event) => observeModelHook(active?.sink, "input", event));
+      api.on("llm_output", (event) => observeModelHook(active?.sink, "output", event));
+    }
+    api.on("message_received", (event, context) =>
+      observeChannelHook(active?.sink, "received", event, context),
+    );
+    api.on("message_sent", (event, context) =>
+      observeChannelHook(active?.sink, "sent", event, context),
+    );
     api.on("session_end", ({ sessionId, reason }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && reason === "deleted") {
         active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });

@@ -2,17 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseInstallationTokenResponse } from "../../apps/controller/src/drivers/repo/github/access/installation-token-response.ts";
 import { parseUnambiguousJson } from "../../apps/controller/src/drivers/json-members.ts";
-import { validateServiceConfig } from "../../apps/controller/src/drivers/repo/access/configuration.ts";
-import { createCredentialService } from "../fixtures/repository-credentials/service.ts";
 import { createGitHubPlanningFixture } from "../fixtures/repository-credentials/planning.ts";
-import { serviceConfigurationData } from "../fixtures/repository-credentials/builders.ts";
 import { requestHead } from "../fixtures/repository-credentials/request-head.ts";
 
 import type { RequestHead } from "../../apps/controller/src/drivers/repo/access/backend-contracts.ts";
 import { providerTransportCase } from "./repository-credentials-github-transport-case.ts";
 
-const configuration: unknown = serviceConfigurationData();
-const config = validateServiceConfig(configuration);
 test("gateway authentication preserves canonical syntax, token bounds and route-specific challenges", async (t) => {
   const { factory } = await createGitHubPlanningFixture(t);
   const git = requestHead("GET", "/fixture/repository.git/info/refs?service=git-upload-pack");
@@ -89,7 +84,7 @@ test("gateway authentication preserves canonical syntax, token bounds and route-
   }
 });
 test("Git endpoint spellings share authentication and canonical request plans", async (t) => {
-  const { factory, bind } = await createGitHubPlanningFixture(t);
+  const { factory, plan: planRequest } = await createGitHubPlanningFixture(t);
   const bearer = "a".repeat(43);
   const authorization = `Basic ${Buffer.from(`gateway-session:${bearer}`).toString("base64")}`;
   for (const repository of ["fixture/repository", "FiXtUrE/RePoSiToRy", "FiXtUrE/RePoSiToRy.git"]) {
@@ -104,32 +99,22 @@ test("Git endpoint spellings share authentication and canonical request plans", 
           });
           assert.equal(factory.unauthenticated(head).kind, "challenge");
           assert.equal(factory.parseAuthentication(head, authorization), bearer);
-          for (const profile of ["git-read", "git-write", "git-full"] as const) {
-            const plan = bind(profile).plan(head);
-            if (profile === "git-read" && service === "receive") {
-              assert.deepEqual(plan, { kind: "denied", status: 400, code: "unsupported-request" });
-            } else {
-              assert.ok(!("kind" in plan));
-              assert.equal(plan.origin, "https://github.com");
-              assert.equal(plan.target, `/fixture/repository.git/${endpoint}`);
-              assert.equal(plan.method, method);
-              assert.equal(plan.effect, service === "receive" ? "write" : "read");
-              const rpcCategory = service === "receive" ? "git-push" : "git-fetch";
-              assert.equal(plan.category, method === "GET" ? "git-discovery" : rpcCategory);
-            }
-          }
+          const plan = planRequest(head);
+          assert.ok(!("kind" in plan));
+          assert.equal(plan.origin, "https://github.com");
+          assert.equal(plan.target, `/fixture/repository.git/${endpoint}`);
+          assert.equal(plan.method, method);
+          assert.equal(plan.effect, service === "receive" ? "write" : "read");
+          const rpcCategory = service === "receive" ? "git-push" : "git-fetch";
+          assert.equal(plan.category, method === "GET" ? "git-discovery" : rpcCategory);
         });
       }
     }
   }
 });
 
-test("Git normalization preserves raw endpoint and profile denial before acquisition", async (t) => {
-  const { factory, clock } = await createGitHubPlanningFixture(t);
-  const service = createCredentialService({ config, factory, clock });
-  t.after(() => service.shutdown(1000));
-  const full = service.open({ durationSeconds: 3600, profile: "git-full" });
-  const read = service.open({ durationSeconds: 3600, profile: "git-read" });
+test("Git normalization refuses malformed endpoints before dispatch", async (t) => {
+  const { factory, plan } = await createGitHubPlanningFixture(t);
   const discoveryPath = "/FiXtUrE/RePoSiToRy/info/refs";
   const discovery = `${discoveryPath}?service=git-upload-pack`;
   const upload = "/FiXtUrE/RePoSiToRy/git-upload-pack";
@@ -166,75 +151,50 @@ test("Git normalization preserves raw endpoint and profile denial before acquisi
   for (const [name, head] of malformedRequests) {
     await t.test(`denies ${name}`, () => {
       assert.equal(factory.unauthenticated(head).kind, "denied");
-      const basic = `Basic ${Buffer.from(`gateway-session:${full.bearer}`).toString("base64")}`;
+      const basic = `Basic ${Buffer.from(`gateway-session:${"a".repeat(43)}`).toString("base64")}`;
       const authentication = factory.parseAuthentication(head, basic);
       assert.ok(typeof authentication !== "string");
       assert.equal(authentication.kind, "denied");
-      assert.deepEqual(service.reserve(full.bearer, head, new AbortController().signal), {
+      assert.deepEqual(plan(head), {
         kind: "denied",
         status: 400,
         code: "unsupported-request",
       });
     });
   }
-  for (const repository of ["FiXtUrE/RePoSiToRy", "FiXtUrE/RePoSiToRy.git"]) {
-    for (const head of [
-      requestHead("GET", `/${repository}/info/refs?service=git-receive-pack`),
-      requestHead("POST", `/${repository}/git-receive-pack`, {
-        "content-type": "application/x-git-receive-pack-request",
-      }),
-    ]) {
-      assert.equal(factory.unauthenticated(head).kind, "challenge");
-      const reservation = service.reserve(read.bearer, head, new AbortController().signal);
-      assert.ok("kind" in reservation);
-      assert.equal(reservation.kind, "denied");
-    }
+  for (const path of [
+    "/repos/fixture/repository",
+    "/repos/FiXtUrE/RePoSiToRy",
+    "/repos/fixture/repository.git",
+  ]) {
+    assert.ok("kind" in plan(requestHead("GET", path)));
   }
-  // Case/suffix normalization belongs to Git endpoints, not the REST policy.
-  for (const path of ["/repos/FiXtUrE/RePoSiToRy", "/repos/fixture/repository.git"]) {
-    const reservation = service.reserve(
-      full.bearer,
-      requestHead("GET", path),
-      new AbortController().signal,
-    );
-    assert.ok("kind" in reservation);
-    assert.equal(reservation.kind, "denied");
-  }
-  const api = service.reserve(
-    full.bearer,
-    requestHead("GET", "/repos/fixture/repository"),
-    new AbortController().signal,
-  );
-  assert.ok(!("kind" in api));
-  assert.equal(service.plan(api).target, "/repos/fixture/repository");
-  service.cancel(api);
 });
 
 test("literal .git repository names normalize against the admitted identity", async (t) => {
-  const { factory, bind } = await createGitHubPlanningFixture(t, {
-    repository: "Fixture/Repository.git",
-  });
-  const bound = bind("git-write");
+  const { factory, plan: planRequest } = await createGitHubPlanningFixture(
+    t,
+    "Fixture/Repository.git",
+  );
   for (const repository of ["fixture/repository.git", "FIXTURE/REPOSITORY.GIT.git"]) {
     const head = requestHead("GET", `/${repository}/info/refs?service=git-upload-pack`);
     assert.equal(factory.unauthenticated(head).kind, "challenge");
-    const plan = bound.plan(head);
+    const plan = planRequest(head);
     assert.ok(!("kind" in plan));
-    assert.equal(plan.target, "/Fixture/Repository.git.git/info/refs?service=git-upload-pack");
+    assert.equal(plan.target, "/fixture/repository.git.git/info/refs?service=git-upload-pack");
   }
   // A literal suffix is part of this grant's identity; stripping it would select another repository.
   for (const repository of ["fixture/repository", "fixture/repository.git.git.git"]) {
     const head = requestHead("GET", `/${repository}/info/refs?service=git-upload-pack`);
     assert.equal(factory.unauthenticated(head).kind, "denied");
-    const plan = bound.plan(head);
+    const plan = planRequest(head);
     assert.ok("kind" in plan);
     assert.equal(plan.kind, "denied");
   }
 });
 
 test("GitHub request plans reconstruct headers without forwarding caller credentials", async (t) => {
-  const { bind } = await createGitHubPlanningFixture(t);
-  const backend = bind();
+  const { plan } = await createGitHubPlanningFixture(t);
   const inbound = {
     authorization: "caller-credential",
     cookie: "caller-cookie",
@@ -244,7 +204,7 @@ test("GitHub request plans reconstruct headers without forwarding caller credent
     "user-agent": "caller-agent",
     "accept-encoding": "gzip",
   };
-  const git = backend.plan(
+  const git = plan(
     requestHead("GET", "/fixture/repository.git/info/refs?service=git-upload-pack", {
       ...inbound,
       accept: "application/x-git-upload-pack-advertisement",
@@ -258,59 +218,12 @@ test("GitHub request plans reconstruct headers without forwarding caller credent
     "git-protocol": "version=2",
     accept: "application/x-git-upload-pack-advertisement",
   });
-  const api = backend.plan(requestHead("POST", "/repos/fixture/repository/pulls", inbound));
-  assert.ok(!("kind" in api));
-  assert.deepEqual(api.requestHeaders, {
-    "user-agent": "openclaw-enterprise-repository-credentials",
-    "accept-encoding": "identity",
-    accept: "application/vnd.github+json",
-    "x-github-api-version": "2026-03-10",
-    "content-type": "application/json",
-  });
   assert.ok(Object.isFrozen(git.requestHeaders));
-  assert.ok(Object.isFrozen(api.requestHeaders));
 });
 test(
   "provider transport pins destination and exact issuance scope before receiving credentials",
   providerTransportCase,
 );
-test("canonical GitHub responses preserve admitted repository identity", async (t) => {
-  const { bind } = await createGitHubPlanningFixture(t, { repository: "Fixture/Repository" });
-  const issuePlan = bind("git-full").plan(requestHead("POST", "/repos/Fixture/Repository/issues"));
-  assert.ok(!("kind" in issuePlan));
-  const rewriteJson = issuePlan.responsePolicy.rewriteJson;
-  assert.ok(rewriteJson);
-  const canonicalIssue = "https://api.github.com/repos/fixture/repository/issues/1";
-  assert.deepEqual(rewriteJson({ url: canonicalIssue, body: canonicalIssue }), {
-    url: "https://credentials.example/repos/Fixture/Repository/issues/1",
-    body: canonicalIssue,
-  });
-  for (const prefix of ["repos/fixture/repository", "repositories/73"]) {
-    await t.test(`rewrites canonical pagination from ${prefix}`, () => {
-      assert.equal(
-        issuePlan.responsePolicy.headers(200, {
-          link: `<https://api.github.com/${prefix}/issues?after=Y3Vyc29yOnYyOjE%3D&page=2>; rel="next"`,
-        }).link,
-        '<https://credentials.example/repos/Fixture/Repository/issues?after=Y3Vyc29yOnYyOjE%3D&page=2>; rel="next"',
-      );
-    });
-  }
-  for (const { name, target } of [
-    { name: "repository prefix", target: "repos/fixture/repository-other/issues/1" },
-    { name: "owner prefix", target: "repos/fixture-other/repository/issues/1" },
-    { name: "resource casing", target: "repos/fixture/repository/Issues/1" },
-    { name: "route casing", target: "REPOS/fixture/repository/issues/1" },
-    { name: "cursor on item", target: "repos/fixture/repository/issues/1?after=cursor" },
-    { name: "repository ID prefix", target: "repositories/730/issues/1" },
-  ]) {
-    await t.test(`rejects ${name}`, () => {
-      assert.throws(
-        () => rewriteJson({ url: `https://api.github.com/${target}` }),
-        /unsafe-upstream-url/,
-      );
-    });
-  }
-});
 test("installation response parsing separates unique root custody from unambiguous evidence", () => {
   const cases: [input: string | Buffer, token: string | undefined, usable: boolean][] = [
     ['{"token":"owned","permissions":{"contents":"read"}}', "owned", true],

@@ -8,7 +8,7 @@ AgentRevision.
 ## Set files when creating an Agent
 
 1. Open **Agents** in the intended Namespace and start creating an Agent.
-2. Open **Advanced settings**. In **Workspace files**, review the prefilled
+2. Select the **Workspace files** tab. Review the prefilled
    OpenClaw defaults and edit the files you want to customize. Leaving the text
    unchanged submits that default; clearing a field submits an empty file. Each
    field accepts up to 16 KiB of UTF-8 text. The browser uses LF newlines.
@@ -52,8 +52,8 @@ it is not available with the bundled [SSH Driver](../../reference/drivers/ssh-co
 4. Reload the file to confirm the expected content was stored.
 
 There is no version check: if two people edit a file, the last write wins. Do
-not put credentials in these files. Use a [Secret](../../reference/configuration/secrets.md)
-for credential values.
+not put credentials in these files. Use a
+[Credential Source](../../reference/configuration/secrets.md) for credential values.
 
 ## If files cannot be loaded or saved
 

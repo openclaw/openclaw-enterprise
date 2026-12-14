@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { after, type TestContext } from "node:test";
 import pg, { type QueryResult } from "pg";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
-import { OpenShellAdmissionLimitError } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellAdmissionLimitError } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   Agent,
   ComputeDriver,
@@ -44,6 +44,7 @@ import {
   repositoryBoundary,
 } from "../helpers/postgres-worker-revision-support.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 
 type AgentIdentity = Pick<Agent, "id">;
 type RevisionIdentity = Pick<WorkIdentity, "id">;
@@ -66,6 +67,7 @@ type ConvergenceFixture = Pick<
   | "stop"
   | "work"
   | "workResult"
+  | "waitForAudit"
 > & {
   activePointer(owner: AgentIdentity): Promise<QueryResult<ActiveRevisionRow>>;
   deploymentStatus(
@@ -165,7 +167,9 @@ revisionTest(
   "deployment progress distinguishes deferred work and isolates each work item's evidence",
   async (fixture) => {
     const { owner, candidate } = await fixture.admitInitialRevision("deployment-progress");
-    const queue = new fixture.PostgresWorkQueue(fixture.observerPool);
+    const queue = new fixture.PostgresWorkQueue(fixture.observerPool, {
+      observeAudit: (observation) => fixture.state.observeWorkAudit(observation),
+    });
     const readStatus = () => fixture.deploymentStatus(owner, candidate);
 
     const initial = await readStatus();
@@ -173,14 +177,16 @@ revisionTest(
     assert.ok(initial.progress);
     assert.equal(initial.progress.lastAttempt, null);
 
-    const evidenceCodes = async () =>
-      (
+    const evidenceCodes = async () => {
+      await fixture.waitForAudit();
+      return (
         await fixture.observerPool.query<{ code: string | null }, [string]>(
           `SELECT details->>'reasonCode' AS code FROM occ.audit_events
            WHERE details->>'workId' = $1 AND action = 'reconcile' ORDER BY occurred_at, id`,
           [candidate.idempotencyKey],
         )
       ).rows.map(({ code }) => code);
+    };
     const makeDue = () => makeWorkDue(fixture.observerPool, candidate.idempotencyKey);
 
     // A normal pending observation restores the failure budget to zero. It must
@@ -504,6 +510,7 @@ revisionTest(
 
     // The pending state is durable and attributable, but seven identical deferrals are one
     // state transition: the audit log records it once, then the activation.
+    await fixture.waitForAudit();
     const evidence = await fixture.observerPool.query<
       { outcome: string; reason_code: string | null },
       [string]
@@ -722,10 +729,17 @@ revisionTest(
     const failed = await fixture.work(candidate, "failed_permanent");
     assert.equal(failed.attempt_count, 1);
     assert.equal(await activeRevisionId(fixture, owner), null);
-    const evidence = await fixture.observerPool.query<{ reason: string }, [string]>(
-      `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-       WHERE resource_id = $1 AND details->>'reasonCode' = 'CONVERGENCE_DEADLINE_EXCEEDED'`,
-      [candidate.id],
+    const evidence = await waitForAuditRows(
+      fixture.waitForAudit,
+      "convergence deadline audit record",
+      async () => {
+        const result = await fixture.observerPool.query<{ reason: string }, [string]>(
+          `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+           WHERE resource_id = $1 AND details->>'reasonCode' = 'CONVERGENCE_DEADLINE_EXCEEDED'`,
+          [candidate.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
     );
     assert.deepEqual(evidence.rows, [{ reason: "CONVERGENCE_DEADLINE_EXCEEDED" }]);
     // The Compute observation carried a check and code outside the runtime's vocabulary. They

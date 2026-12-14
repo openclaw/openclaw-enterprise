@@ -5,7 +5,7 @@ import type { PlatformStateStore, OpenClawController } from "../../packages/occ/
 import type { SecretDriver } from "../../packages/contracts/src/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 
 export const DEVICE_ACCOUNT_ID = "workspace-fixture";
 
@@ -83,18 +83,17 @@ export async function installDeviceTokenService(
   driverId = "device-token-service",
   notifyRenewed?: ConstructorParameters<typeof OAuthAccountTokens>[4],
 ) {
-  assert.ok(secrets.privateSecrets);
   const instanceId = await controller.activateTokenServiceInstance(driverId, randomUUID());
   const owner = new OCCTokenServiceDriver(
     driverId,
     controller.installation.id,
-    secrets.privateSecrets,
+    secrets,
     instanceId,
     state,
     undefined,
     new OAuthAccountTokens(
       state,
-      secrets.privateSecrets,
+      secrets,
       controller.resolveConnectionClient.bind(controller),
       refreshCodexOAuthGrant,
       notifyRenewed,

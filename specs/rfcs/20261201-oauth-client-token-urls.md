@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
@@ -49,8 +49,9 @@ Each team's Template names the same issuer and its own token URL. A third Templa
 using `https://tokens.example.org/team-c/token` cannot use this Client, even though
 the host matches.
 
-The list controls where credentials go for token exchange and renewal. Template
-destinations and Agent policy separately govern which APIs the Agent can call.
+The list controls which URL OCC can use for exchange or configure for renewal.
+See the [Gateway limits](#renewal-with-openshell) for delegated requests.
+Template destinations and Agent policy govern which APIs the Agent can call.
 
 ## Setup and consent
 
@@ -93,9 +94,29 @@ Refresh reuses the Client, authentication method and Template version saved at
 consent. It sends the refresh token to that version's allowed URL, even if issuer
 metadata changes or becomes unavailable.
 
-Every token request, including refresh, must verify HTTPS, pin the resolved address
-and refuse redirects. For MCP, the sender must also check that all resolved addresses
-are public. These requirements apply when a Driver delegates renewal to a Gateway.
+For requests OCC sends, verify HTTPS, pin the resolved address and refuse redirects.
+For MCP, reject any nonpublic address. Keep these checks for discovery, exchange,
+OCC renewal and authenticated tool listing.
+
+### Renewal with OpenShell
+
+The Gateway renews the Provider for the Source's Namespace. OCC supplies the
+saved Client ID, authentication method, exact allowed token URL and, for MCP,
+the resource used at consent. Changing a Template or discovering new metadata
+cannot retarget an existing grant.
+
+**Use only trusted, direct HTTPS token endpoints that never redirect.** With
+OpenShell 0.1.11, a public Client has no Workspace Secret to restrict renewal
+destinations. If you require redirect refusal on every request, use OCC custody.
+
+For both Client types, restrict Gateway egress to trusted destinations.
+The Gateway resolves the host independently. Use OCC custody if each MCP
+renewal must verify that all resolved addresses are public and connect to
+one of those verified addresses.
+[OpenShell #6248](https://github.com/ai-openshell/openshell/issues/6248) tracks
+optional IP policy only.
+
+### Renewal with OCC
 
 With OCC custody, a transport failure before the refresh token could be sent
 allows a retry. If transmission was possible and the outcome is unknown, stop
@@ -194,7 +215,8 @@ Exclude unconfigured versions from consent. Reuse the session's `redirectUri`.
 OCC stores `allowedTokenUrls` for both Client types. For a confidential Client,
 OCC includes the list in the registration passed to `prepareClientSecret` (when
 implemented) and `registerClientSecret`. Public Clients skip secret registration.
-Client identity, scope checks and secret rotation stay the same.
+Use the [registration scopes](20261124-credential-design-1-0/oauth-client-associations.md#secret-scope-and-custody)
+for the Client's authentication method. Keep identity checks and secret rotation.
 
 The OpenShell Driver copies the list into `refresh_use.allowed_endpoints` when creating
 the Workspace Secret. Registration needs no Template or discovery metadata.
@@ -217,8 +239,10 @@ accepts up to 16 endpoints per Workspace Secret and [rejects URLs with a query](
 Reject confidential Client registration before storing a secret if the Driver cannot
 represent the list exactly.
 
-Account grant storage and renewal interfaces stay unchanged. Before enabling OpenShell
-renewal for public Clients, verify redirect refusal with a real Gateway.
+Both bundled Drivers can renew grants for manual and MCP Templates with public
+or confidential Clients. Remove the separate `supportsRenewal` filter at consent.
+Keep the selected owner's grant storage, renewal and retirement responsibilities.
+Never fall back to another Driver.
 
 ## Simplifications
 
@@ -234,7 +258,7 @@ URL, reconnect the accounts.
 
 Choosing the callback per Template version replaces the
 [single shared callback](0027-agent-oauth-connections/index.md) and
-[second-issuer check](20261124-credential-design-1-0/oauth-client-associations.md).
+[second-issuer check](https://github.com/openclaw/openclaw-enterprise/blob/f00a53f559bce0273f61afc99dad6d1c9fda93a1/specs/rfcs/20261124-credential-design-1-0/oauth-client-associations.md#eligibility-and-consent).
 Remove `hasOtherConnectionIssuer` and the per-session `issuerRequired` flag.
 
 ## Switching to the new rules
@@ -274,9 +298,11 @@ URLs. Users reconnect and select the replacement Sources.
   to manual mode.
 - **MCP refresh.** Test public and confidential Clients, including delegated renewal
   where supported. After consent, change the advertised token URL, then take metadata
-  offline. In both cases, verify that refresh contacts only the original allowed
-  endpoint and makes no discovery request. Reject a private DNS answer, invalid TLS
-  certificate or redirect. Verify that no credentials reach a redirect target.
+  offline. In both cases, verify that refresh uses the original allowed endpoint,
+  sends the saved resource and makes no discovery request. For OCC requests,
+  reject private DNS answers, invalid TLS certificates and redirects. Verify
+  that no credentials reach a redirect target. Exercise native renewal with a
+  trusted direct endpoint under the [Gateway limits](#renewal-with-openshell).
 - **Callback choice.** Check the manual default and explicit opt-in. For MCP,
   reject manual overrides and derive the choice from verified issuer metadata.
   Check the effective value and callback URL in the API and Console.
@@ -298,4 +324,8 @@ URLs. Users reconnect and select the replacement Sources.
   enforces the list without calling `registerClientSecret`.
 - **OpenShell.** With a real Gateway, verify that the Workspace Secret permits exactly
   the listed endpoints before and after rotation. Reject an unrepresentable list before
-  creating the Secret.
+  creating the Secret. With a public Client, verify renewal without a Workspace
+  Secret. Enroll, use, renew, use again and withdraw access for manual and MCP
+  Templates. Check authenticated MCP tool listing, calls, denied access and
+  Namespace separation. Repeat delivery with OCC custody and the same Sandbox
+  Driver. Identify controlled issuers separately from real provider accounts.

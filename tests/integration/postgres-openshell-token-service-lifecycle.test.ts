@@ -6,12 +6,16 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
+  openShellBearerProfile,
   openShellProviderName,
-  openShellStaticBearerProfile,
-} from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
-import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import {
+  connectPostgresOpenShellTokenService,
+  createPostgresOpenShellTokenService,
+} from "../helpers/postgres-openshell-token-service.ts";
 
 function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefined): string {
   const credentials = profile?.definition?.credentials;
@@ -21,16 +25,19 @@ function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefin
   return name as string;
 }
 
+const options = {
+  skip:
+    process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_REAL === "1"
+      ? false
+      : "requires a disposable PostgreSQL database and loopback OpenShell Gateway",
+  timeout: 120_000,
+};
+
 test(
   "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion",
-  {
-    skip:
-      process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_REAL === "1"
-        ? false
-        : "requires a disposable PostgreSQL database and loopback OpenShell Gateway",
-    timeout: 120_000,
-  },
+  options,
   async (t) => {
+    const management = await createPostgresOpenShellTokenService(t);
     const {
       app,
       inject,
@@ -43,7 +50,7 @@ test(
       verifier,
       owner,
       occSecretStorage,
-    } = await createPostgresOpenShellTokenService(t);
+    } = management;
 
     const original = randomUUID();
     const deniedValue = randomUUID();
@@ -134,6 +141,45 @@ test(
       "The native Provider must contain the enrolled key.",
     );
 
+    const operator = await connectPostgresOpenShellTokenService(t, { operatorTls: true });
+    t.after(() => operator.backend.client.close());
+    operator.occSecretStorage.addNamespace(namespaceId);
+
+    // Both controllers authorize the same caller and Source. Only the operator can supply
+    // the bot credential to Slack. Capture that outbound request without contacting Slack.
+    const bot = `xoxb-${randomUUID()}`;
+    const enrolled = await inject("POST", base, {
+      name: "Directory bot",
+      type: "static",
+      secret: bot,
+    });
+    assert.equal(enrolled.statusCode, 201);
+    const sourceId: string = enrolled.json().data.id;
+    const calls: string[] = [];
+    const slack = new SlackChannelDriver(async (url, init) => {
+      const path = new URL(url instanceof Request ? url.url : url).pathname;
+      calls.push(path);
+      assert.ok(new Headers(init?.headers).get("authorization") === `Bearer ${bot}`);
+      return Response.json(
+        path === "/api/auth.test"
+          ? { ok: true, bot_id: "BBOT", team_id: "TTEAM" }
+          : { ok: true, channels: [{ id: "CONE", name: "example" }] },
+      );
+    });
+    for (const { controller: target, computeId } of [management, operator]) {
+      target.selectDriver("compute", computeId);
+      target.installChannelDrivers([{ provider: "slack", driver: slack }]);
+    }
+    const lookup = `/namespaces/${namespaceId}/channel-directory/lookup`;
+    const query = { provider: "slack", sourceId, kind: "channels", query: "example" };
+    assert.equal((await inject("POST", lookup, query)).statusCode, 409);
+    assert.deepEqual(calls, []);
+    const found = await operator.inject("POST", lookup, query);
+    assert.equal(found.statusCode, 200);
+    assert.deepEqual(found.json().data.candidates, [{ id: "CONE", name: "example" }]);
+    assert.deepEqual(calls, ["/api/auth.test", "/api/conversations.list"]);
+    assert.equal((await inject("DELETE", `${base}/${sourceId}`)).statusCode, 204);
+
     const account = { email: `b3-reader-${randomUUID()}@example.test`, password: randomUUID() };
     const createdAccount = await inject("POST", "/api/auth/accounts", {
       name: "Source reader",
@@ -222,7 +268,7 @@ test(
     assert.ok(updatedSource);
     assert.equal(updatedSource.ownerCapability, "token_service");
     assert.equal(updatedSource.tokenServiceInstanceId, tokenServiceInstanceId);
-    assert.deepEqual(updatedSource.backendRef, { workspaceId, providerId: provider.id });
+    assert.deepEqual(updatedSource.backendRef, { workspace, workspaceId, providerId: provider.id });
     assert.equal(Object.hasOwn(updatedSource, "secrets"), false);
     const persistent = await pool.query(
       `SELECT to_jsonb(s) AS source,
@@ -303,7 +349,7 @@ test(
     };
     await client.importProviderProfile(
       workspace,
-      openShellStaticBearerProfile({
+      openShellBearerProfile({
         id: oldName,
         displayName: "OpenClaw Enterprise static credential",
         environment: "OPENAI_API_KEY",
@@ -374,5 +420,53 @@ test(
       ).rows[0].count,
       0,
     );
+  },
+);
+
+test(
+  "OpenShell retries static Source retirement after the Workspace disappears",
+  options,
+  async (t) => {
+    const { inject, controller, principal, namespaceId, workspace, workspaceId, client } =
+      await createPostgresOpenShellTokenService(t);
+    const original = await client.getWorkspace(workspace, t.signal);
+    assert.ok(original);
+    const base = `/namespaces/${namespaceId}/credential-sources`;
+    const created = await inject("POST", base, {
+      name: "Retiring static key",
+      type: "static",
+      config: {},
+      secret: randomUUID(),
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const path = `${base}/${created.json().data.id}`;
+
+    // Start termination, then lose the reply to the last Gateway write.
+    await assert.rejects(client.deleteWorkspace(workspace, t.signal), { code: 9 });
+    const remove = client.deleteProviderProfile.bind(client);
+    const lost = t.mock.method(
+      client,
+      "deleteProviderProfile",
+      async (...args: Parameters<typeof remove>) => {
+        await remove(...args);
+        throw new Error("Lost profile deletion response");
+      },
+    );
+    const interrupted = await inject("DELETE", path);
+    lost.mock.restore();
+    assert.equal(interrupted.statusCode, 503, interrupted.body);
+    await client.deleteWorkspace(workspace, t.signal);
+
+    // Even matching labels cannot authorize cleanup in a replacement Workspace.
+    const replacement = await client.createWorkspace(workspace, original.labels, t.signal);
+    assert.notEqual(replacement.id, workspaceId);
+    const refused = await inject("DELETE", path);
+    assert.equal(refused.statusCode, 409, refused.body);
+    await client.deleteWorkspace(workspace, t.signal);
+
+    assert.equal(await client.getWorkspace(workspace, t.signal), undefined);
+    const retried = await inject("DELETE", path);
+    assert.equal(retried.statusCode, 204, retried.body);
+    await controller.deleteNamespace(principal.id, namespaceId);
   },
 );

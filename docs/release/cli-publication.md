@@ -5,6 +5,21 @@ Use **Release OCC CLI** to publish four standalone `occ` binaries and
 `SHA256SUMS` as a GitHub Release.
 Complete [release configuration](configuration.md) once.
 
+Choose one publication path per version. The standalone and full releases use
+the same asset names, but only the full release embeds image digests. Their
+binaries and checksums differ even at the same source commit. Publishing one
+prevents the other from reusing that version. Use a new version for a different
+build.
+
+## Inspect a binary
+
+Run `occ version` without an OCC connection or credentials. A source build
+reports `dev` and has no chart or image references. A standalone CLI release
+records the chart repository and version. Those values do not confirm that
+anyone published the chart. A full OCE release also records the controller and
+runtime image references with their exact SHA-256 digests. Use `occ --version`
+to print only the CLI name and version.
+
 ## Publish
 
 1. Set root `package.json` to a strict `X.Y.Z` version without leading zeros,

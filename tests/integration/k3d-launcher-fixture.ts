@@ -53,6 +53,8 @@ interface LauncherOptions {
   platform?: "Darwin" | "Linux";
   clipboardCommand?: "pbcopy" | "wl-copy";
   apiKey?: string;
+  clipboardFails?: boolean;
+  demoContents?: string;
   staleDemo?: boolean;
   activeLock?: boolean;
   foreignState?: boolean;
@@ -142,6 +144,8 @@ export async function runLauncher(
     platform = "Darwin",
     clipboardCommand = "pbcopy",
     apiKey = "test-only-value",
+    clipboardFails = false,
+    demoContents,
     staleDemo = false,
     activeLock = false,
     foreignState = false,
@@ -182,7 +186,11 @@ export async function runLauncher(
   await mkdir(bin);
 
   await writeCommand(bin, "uname", `printf '${platform}\\n'\n`);
-  await writeCommand(bin, clipboardCommand, `/usr/bin/tee '${clipboard}' >/dev/null\n`);
+  await writeCommand(
+    bin,
+    clipboardCommand,
+    `/usr/bin/tee '${clipboard}' >/dev/null\nexit ${clipboardFails ? 1 : 0}\n`,
+  );
 
   let expectedDockerHost = "";
   let expectedDockerSock = "";
@@ -204,7 +212,7 @@ export async function runLauncher(
       "podman",
       `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${socket}'; exit 0; fi
 if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
-if [ "$1" = info ]; then exit 0; fi
+if [ "$*" = info ]; then [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97; exit 0; fi
 if [ "$1" = image ] && [ "$2" = inspect ]; then [ '${missingBaseImages}' = true ] && exit 1; exit 0; fi
 if [ "$1" = pull ]; then printf '%s\n' "$2" >> '${imagePulls}'; exit 0; fi
 if [ "$1" = ps ]; then
@@ -390,17 +398,18 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       if (action !== "reset" && action !== "down" && !afterReset) {
         await writeFile(
           join(state, "demo.json"),
-          `${JSON.stringify({
-            consolePassword: "development-password",
-            consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
-            controlUiUrl: "http://127.0.0.1:18888/",
-            gatewayPassword: "gateway-development-password",
-            agentId: "agt_demo",
-            namespace: "demo-namespace",
-            namespaceId: "ns_demo",
-            consoleUsername: "admin@openclaw.local",
-            processId: String(process.pid),
-          })}\n`,
+          demoContents ??
+            `${JSON.stringify({
+              consolePassword: "development-password",
+              consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
+              controlUiUrl: "http://127.0.0.1:18888/",
+              gatewayPassword: "gateway-development-password",
+              agentId: "agt_demo",
+              namespace: "demo-namespace",
+              namespaceId: "ns_demo",
+              consoleUsername: "admin@openclaw.local",
+              processId: String(process.pid),
+            })}\n`,
         );
         if (ambiguousDemo) {
           const otherHarness = stateHarness === "openclaw" ? "codex" : "openclaw";
@@ -433,6 +442,8 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
   const { stdout } = await execute("scripts/k3d", args, {
     env: {
       ...process.env,
+      // A clipboard failure must reach the launcher even when Bash runs the final pipeline step itself.
+      BASHOPTS: clipboardFails ? "lastpipe" : process.env.BASHOPTS,
       DOCKER_HOST: "",
       OPENAI_API_KEY: apiKey,
       CODEX_ACCESS_TOKEN: "",
@@ -451,6 +462,12 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       PATH: clipboardCommand === "pbcopy" ? `${bin}:/usr/bin:/bin` : `${bin}:/bin`,
     },
   }).catch(async (error: unknown) => {
+    if (clipboardFails) {
+      assert.equal(await readFile(clipboard, "utf8"), "development-password");
+    } else if (action === "copy") {
+      // A clipboard helper that reads an empty stream can clear the clipboard.
+      await assert.rejects(access(clipboard), { code: "ENOENT" });
+    }
     if (namespaceListFailure) {
       await assert.rejects(access(resetCalled), { code: "ENOENT" });
       await access(join(state, "env"));

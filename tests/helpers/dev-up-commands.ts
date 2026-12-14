@@ -19,7 +19,7 @@ export async function writeExecutable(path: string, body: string): Promise<void>
   await chmod(path, 0o755);
 }
 
-// The external commands dev-up runs (the container engine, yq, uname, the project's occ,
+// The external commands dev-up runs (the container engine, uname, the project's occ,
 // and k3d, kubectl and helm for Kubernetes Compute) are bash scripts answered by the
 // fixture's command server (fixture-command-server.ts), so their logic below runs in
 // the test process: a command costs a bash start instead of a node start. The real CLI,

@@ -54,7 +54,8 @@ controlPlane:
 gatewayRouting:
   enabled: true
   gatewayClassName: eg
-  apiKeySecretName: occ-private-gateway-key
+  private:
+    apiKeySecretName: occ-private-gateway-key
 
 # Opt in only after provisioning Namespace IDs and the referenced immutable registry,
 # protected service configuration, App key, TLS certificate and separate public CA.

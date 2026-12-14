@@ -8,7 +8,7 @@ import { admitRepositoryNetworkPolicy } from "../packages/contracts/src/index.ts
 import {
   boxConfigFiles,
   gitRoute,
-} from "../apps/controller/src/drivers/sandbox/strands-box-config.ts";
+} from "../apps/controller/src/drivers/sandbox/strands-box/config.ts";
 
 function refuse(): never {
   throw new Error("Invalid stock Box render input");

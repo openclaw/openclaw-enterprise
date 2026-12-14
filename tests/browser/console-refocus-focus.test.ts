@@ -58,10 +58,18 @@ import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
 
+const namedProvider = {
+  key: "partner",
+  route: "oidc/partner",
+  label: "Partner SSO",
+  authorizationUrl: "https://partner.example.test/authorize",
+};
+
 test("a pending sign-in keeps keyboard focus without taking it back after a refusal", async (t) => {
   const fixture = await createConsoleAppFixture(t);
-  for (const attempt of ["password", "provider", "move", "late OIDC"] as const) {
-    const provider = attempt === "provider";
+  for (const attempt of ["password", "provider", "named", "move", "late OIDC"] as const) {
+    const named = attempt === "named";
+    const provider = attempt === "provider" || named;
     const lateDiscovery = attempt === "late OIDC";
     const { page } = await newPage(t, fixture, {
       browser,
@@ -76,10 +84,21 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
       outsideOrigins.push(origin);
       return route.abort();
     });
-    // Only discovery is simulated. The local Controller refuses Google start with no provider
-    // configured, and it rejects the wrong password through the real sign-in route.
+    // Model named discovery and its start refusal. The Controller still handles
+    // the unconfigured Google route and wrong passwords.
     await page.route("**/api/auth/providers", (route) =>
-      route.fulfill({ json: { data: { password: true, google: true }, meta: {} } }),
+      route.fulfill({
+        json: {
+          data: {
+            password: true,
+            google: true,
+            oidc: false,
+            oidcProviders: [namedProvider],
+            sessionBinding: true,
+          },
+          meta: {},
+        },
+      }),
     );
     const discovery = lateDiscovery
       ? await holdRequests(t, page, `${fixture.origin}/api/auth/providers`, {
@@ -117,24 +136,36 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     if (provider) {
       await page.keyboard.press("Tab");
     }
-    const trigger = provider ? google : submit;
+    const partner = page.getByRole("button", { name: "Continue with Partner SSO", exact: true });
+    if (named) {
+      await page.keyboard.press("Tab");
+    }
+    const providerButton = named ? partner : google;
+    const trigger = provider ? providerButton : submit;
     const sibling = provider ? submit : google;
     assert.equal(await hasFocus(trigger), true, `${attempt}: keyboard reaches the control`);
 
-    const path = provider ? "/api/auth/providers/google/start" : "/api/auth/sign-in/email";
+    const providerRoute = named ? "oidc/partner" : "google";
+    const path = provider
+      ? `/api/auth/providers/${providerRoute}/start`
+      : "/api/auth/sign-in/email";
     const url = `${fixture.origin}${path}`;
     const requests = apiRequests(page, fixture.origin);
     const held = await holdRequests(t, page, url, {
       once: true,
       method: "POST",
-      afterServer: true,
+      ...(named
+        ? { fulfill: apiErrorResponse(403, "FORBIDDEN", "Partner SSO sign-in is unavailable.") }
+        : { afterServer: true }),
     });
     const answered = responseTo(page, "POST", url);
     await page.keyboard.press("Enter");
     const upstream = await held.requested;
-    assert.ok(upstream, "the real Controller must answer before the hold");
     const expectedStatus = provider ? 403 : 401;
-    assert.equal(upstream.status(), expectedStatus);
+    if (!named) {
+      assert.ok(upstream, "the real Controller must answer before the hold");
+      assert.equal(upstream.status(), expectedStatus);
+    }
     assert.equal(await hasFocus(trigger), true, `${attempt}: focus stays during the request`);
     const oidc = page.getByRole("button", { name: "Continue with Example SSO", exact: true });
     if (discovery) {
@@ -146,6 +177,9 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     }
     assert.equal(await trigger.getAttribute("aria-disabled"), "true");
     assert.notEqual(await sibling.getAttribute("disabled"), null);
+    if (named) {
+      assert.notEqual(await google.getAttribute("disabled"), null);
+    }
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     if (attempt === "move") {
@@ -156,12 +190,15 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     held.release();
     assert.equal((await answered).status(), expectedStatus);
     const refusal = provider
-      ? "Google sign-in is unavailable. Try again or use your password."
+      ? `${named ? "Partner SSO" : "Google"} sign-in is unavailable. Try again or use your password.`
       : "Could not sign in. Check your email and password.";
     await page.getByText(refusal, { exact: true }).waitFor();
     assert.equal(await hasFocus(attempt === "move" ? password : trigger), true);
     assert.equal(await trigger.isEnabled(), true);
     assert.equal(await sibling.isEnabled(), true);
+    if (named) {
+      assert.equal(await google.isEnabled(), true);
+    }
     if (discovery) {
       assert.equal(await oidc.isEnabled(), true);
     }
@@ -1443,9 +1480,10 @@ test("refocusing at phone width with the navigation drawer open focuses the draw
 // brings it back to the page's first. That lap is not the reader coming back: the refocus recheck
 // it started held the page inert, so the next lap went from the header straight back to the
 // sidebar (finding 2879). Each recheck's session read is held here, so a held page stays held
-// while the lap runs. A refocus from elsewhere still rechecks.
+// while the lap runs. A refocus from elsewhere still rechecks the Agent page. Create Agent is a
+// form from the start, and a refocus never reloads a form, which would discard it.
 for (const view of ["Agent page", "Create Agent"] as const) {
-  test(`a Tab lap past the end of ${view} reaches its content again, and a refocus still rechecks`, async (t) => {
+  test(`a Tab lap past the end of ${view} reaches its content again, and a refocus ${view === "Agent page" ? "still rechecks" : "keeps its form"}`, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, `Tab lap ${view}`);
     const agent = await fixture.createAgent(namespace.id, "Tab lap Agent", nativeValues("v1"));
     const { page } = await newPage(t, fixture, { browser });
@@ -1521,6 +1559,16 @@ for (const view of ["Agent page", "Create Agent"] as const) {
     assert.equal(sessionReads, 0, "a Tab lap starts no recheck");
     assert.equal(await page.locator(heldView).count(), 0);
 
+    if (view === "Create Agent") {
+      // No refocus holds or reloads the form, so the lap is the only way focus returns to it.
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      await page.evaluate(() => globalThis.dispatchEvent(new Event("blur")));
+      await refocus(page);
+      assert.equal(await page.locator(heldView).count(), 0);
+      assert.equal(sessionReads, 0, "a refocus does not reload the form");
+      assert.equal(await page.locator("#create-agent-form").count(), 1);
+      return;
+    }
     // A refocus that no Tab started is the reader coming back: it rechecks and holds the page.
     await refocus(page);
     await page.locator(heldView).waitFor();
@@ -1541,25 +1589,19 @@ for (const view of ["Agent page", "Create Agent"] as const) {
     await page.locator(settledView).waitFor();
 
     // Nor is a Tab out that comes back after the lap window (10 s): the reader may have been
-    // elsewhere meanwhile, so the return rechecks. One page is enough for this shared handler.
-    if (view === "Agent page") {
-      holdSession();
-      assert.equal(await tabUntil("outside"), true, "Tab leaves the page");
-      await new Promise((resolve) => setTimeout(resolve, 10_500));
-      await page.keyboard.press("Tab");
-      await page.locator(heldView).waitFor();
-      await sessionReadsReach(3, "a return after the lap window rechecks");
-      releaseSession();
-      await page.locator(settledView).waitFor();
-    }
+    // elsewhere meanwhile, so the return rechecks.
+    holdSession();
+    assert.equal(await tabUntil("outside"), true, "Tab leaves the page");
+    await new Promise((resolve) => setTimeout(resolve, 10_500));
+    await page.keyboard.press("Tab");
+    await page.locator(heldView).waitFor();
+    await sessionReadsReach(3, "a return after the lap window rechecks");
+    releaseSession();
+    await page.locator(settledView).waitFor();
     // Each stage's exact count can absorb a late duplicate read from the stage before it, and
     // the last stage has no stage after it: once the last recheck has settled, no further
     // session read has been sent (finding 3120).
-    assert.equal(
-      sessionReads,
-      view === "Agent page" ? 3 : 2,
-      "the last recheck sends no duplicate session read",
-    );
+    assert.equal(sessionReads, 3, "the last recheck sends no duplicate session read");
   });
 }
 
@@ -1677,7 +1719,13 @@ test("recovery-only discovery preserves explicitly opened recovery sign-in", asy
     fulfill: {
       status: 200,
       json: {
-        data: { google: true, password: false, sessionBinding: true },
+        data: {
+          google: false,
+          oidc: false,
+          oidcProviders: [namedProvider],
+          password: false,
+          sessionBinding: true,
+        },
         meta: { requestId: "req_00000000-0000-4000-8000-000000000001" },
       },
     },
@@ -1691,14 +1739,13 @@ test("recovery-only discovery preserves explicitly opened recovery sign-in", asy
   assert.equal(await email.isVisible(), false);
   await page.getByRole("button", { name: "Recovery sign-in", exact: true }).click();
   assert.equal(await hasFocus(email), true);
-  assert.equal(await email.inputValue(), "");
+  await page.keyboard.type("recovery@example.com");
 
   discovery.release();
   assert.equal((await response).status(), 200);
-  await page.getByRole("button", { name: "Continue with Google", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Continue with Partner SSO", exact: true }).waitFor();
   assert.equal(await hasFocus(email), true);
   await page.getByText("Use the recovery account's email.", { exact: true }).waitFor();
-  await page.keyboard.type("recovery@example.com");
   assert.equal(await email.inputValue(), "recovery@example.com");
   assert.equal(
     requests.some(({ method, path }) => method === "POST" && path === "/api/auth/sign-in/email"),

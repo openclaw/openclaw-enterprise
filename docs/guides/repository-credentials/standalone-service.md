@@ -2,9 +2,7 @@
 
 Prepared GitHub App issuance belongs to the worker. The standalone
 native process cannot sign or issue tokens. Configure its prepared registry and
-worker socket through the [Kubernetes installation](installation.md). A
-[qualified legacy protected sender](../../reference/drivers/selection.md#select-a-protected-sender)
-is a separate path; it does not run this standalone process.
+worker socket through the [Kubernetes installation](installation.md).
 
 <a id="build-and-validate"></a>
 <a id="open-and-use-a-session"></a>
@@ -12,13 +10,8 @@ is a separate path; it does not run this standalone process.
 <a id="container-images"></a>
 <a id="inspect-and-close"></a>
 
-For local, independent clients, use the explicit
-[development token procedure](../../reference/repository-credentials/development-token.md).
-Both `developmentOnly: true` and `--development-authority` are required. This
-profile is not available through production Kubernetes projections.
-
 Install the dependencies, then build and validate a prepared configuration from
-the repository root:
+the repository root.
 
 ```sh
 pnpm install --frozen-lockfile

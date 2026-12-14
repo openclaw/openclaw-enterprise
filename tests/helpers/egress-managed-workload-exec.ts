@@ -8,7 +8,7 @@ import {
   openShellGatewayGrpcMetadata,
   type OpenShellGatewayClientOptions,
   type OpenShellSandboxObserver,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { CleanupRegistrar } from "./cleanup-registrar.ts";
 import { grpc, loader, openShellService, type Grpc } from "./openshell-grpc-sdk.ts";
 
@@ -100,7 +100,7 @@ export function createManagedWorkloadExec(
     assert.equal(selected.name, sandboxName);
     assert.equal(selected.workspace, workspace);
 
-    const metadata = await openShellGatewayGrpcMetadata(grpc, backend.auth);
+    const metadata = await openShellGatewayGrpcMetadata(grpc, backend.auth, undefined);
     // This is the supplier's durable *launch* admission ID, not its later egress
     // request ID. Commit uncertainty before sending, never retry or reattach.
     const requestId = randomUUID();

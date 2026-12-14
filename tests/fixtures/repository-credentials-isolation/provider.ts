@@ -1,29 +1,19 @@
-import { randomBytes } from "node:crypto";
 import { lstat, readFile, writeFile, rename } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
 import type { Socket } from "node:net";
-import { startGitHubFixture } from "../repository-credentials/github.ts";
 import { startGitSmartHttpFixture } from "../repository-credentials/git.ts";
 
 export type ProviderReport = {
   ready: boolean;
   pushedRef: string | null;
   errors: string[];
-  issues: unknown[];
-  tokens: { static?: boolean; revoked: boolean }[];
-  apiTrace: {
-    method: string | undefined;
-    target: string | undefined;
-    tokenIndex?: number | undefined;
-  }[];
   gitTrace: { path: string; gitProtocol?: string | string[] | undefined }[];
 };
 
 type Cleanup = () => void | Promise<void>;
 type FixtureContext = { after: (callback: Cleanup) => void };
-// Only this trusted fixture container sees provider material. The production
-// service still uses its fixed HTTPS origins and verifies their certificates.
+// The production service uses its fixed HTTPS origin and verifies its certificate.
 const cleanup: Cleanup[] = [];
 const context: FixtureContext = { after: (callback) => cleanup.push(callback) };
 const tls = {
@@ -33,7 +23,6 @@ const tls = {
   keyFile: "/inputs/tls.key",
   certFile: "/inputs/tls.crt",
 };
-const secrets: string[] = [];
 // Hold the first credential use once, so the host can probe the Agent container
 // while a Git launcher and helper are running against the gateway.
 let held = false;
@@ -63,35 +52,18 @@ async function holdOnce() {
   }
   throw new Error("fixture-hold-timeout");
 }
-const github = await startGitHubFixture(context, { tls, clock: { wallNow: Date.now } });
-secrets.push(tls.key.toString().split("\n")[1]!);
-{
-  // The token exists only here and in the service's read-only input mount. The host
-  // compares Agent surfaces against it and patterns derived from it; none of these
-  // values is ever passed into the Agent container.
-  const token = `ghp_${randomBytes(18).toString("hex")}`;
-  github.acceptStatic(token);
-  secrets.push(
-    token,
-    token.slice(4),
-    Buffer.from(token).toString("base64"),
-    Buffer.from(`x-access-token:${token}`).toString("base64"),
-  );
-  await writeFile("/inputs/token", `${token}\n`, { mode: 0o600 });
-}
+// Accept only the same synthetic installation token as the controlled Worker.
+const token = await readFile("/state/token", "utf8");
+const expected = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
 const git = await startGitSmartHttpFixture(context, {
   tls,
-  authorize: github.authorize,
+  authorize: (authorization) => authorization === expected,
 });
-const githubOrigin = new URL(github.origin);
-const gitOrigin = new URL(git.origin);
+const origin = new URL(git.origin);
 const relayErrors: string[] = [];
 const sockets = new Set<Socket>();
 const relay = createServer(tls, (incoming, outgoing) => {
-  const host = incoming.headers.host;
-  const origin =
-    host === "api.github.com" ? githubOrigin : host === "github.com" ? gitOrigin : undefined;
-  if (!origin) {
+  if (incoming.headers.host !== "github.com") {
     outgoing.writeHead(421).end();
     return;
   }
@@ -107,23 +79,12 @@ const relay = createServer(tls, (incoming, outgoing) => {
     outgoing.writeHead(400).end();
     return;
   }
-  // Include actual JWT and encoded Git authorization in the trusted comparison,
-  // so the probe covers more than plaintext installation-token serialization.
-  const authorization = incoming.headers.authorization;
-  if (authorization) {
-    for (const value of [authorization, authorization.slice(authorization.indexOf(" ") + 1)]) {
-      if (!secrets.includes(value)) {
-        secrets.push(value);
-      }
-    }
-  }
-  // Nothing is issued for a static token: hold its first authenticated Git request.
-  if (authorization && host === "github.com" && !held) {
+  if (incoming.headers.authorization === expected && !held) {
     let gone = false;
     incoming.once("close", () => (gone = !incoming.complete));
     incoming.pause();
     holdOnce().then(
-      () => (gone ? outgoing.destroy() : forward(incoming, outgoing, origin, target)),
+      () => (gone ? outgoing.destroy() : forward(incoming, outgoing, target)),
       () => {
         relayErrors.push("hold-failed");
         outgoing.destroy();
@@ -131,9 +92,9 @@ const relay = createServer(tls, (incoming, outgoing) => {
     );
     return;
   }
-  forward(incoming, outgoing, origin, target);
+  forward(incoming, outgoing, target);
 });
-function forward(incoming: IncomingMessage, outgoing: ServerResponse, origin: URL, target: string) {
+function forward(incoming: IncomingMessage, outgoing: ServerResponse, target: string) {
   const upstream = request(
     origin,
     {
@@ -176,20 +137,12 @@ async function snapshot() {
   try {
     const report: ProviderReport = {
       ready: true,
-      issues: github.issuesOfTokens,
-      tokens: github.tokenState(),
-      apiTrace: github.trace,
       gitTrace: git.trace,
-      errors: [...github.errors, ...relayErrors],
+      errors: relayErrors,
       pushedRef: await git.ref("refs/heads/isolation-feature").catch(() => null),
     };
-    for (const [name, value] of [
-      ["secrets", secrets],
-      ["report", report],
-    ]) {
-      await writeFile(`/state/${name}.tmp`, JSON.stringify(value), { mode: 0o600 });
-      await rename(`/state/${name}.tmp`, `/state/${name}.json`);
-    }
+    await writeFile("/state/report.tmp", JSON.stringify(report), { mode: 0o600 });
+    await rename("/state/report.tmp", "/state/report.json");
   } finally {
     writing = false;
   }

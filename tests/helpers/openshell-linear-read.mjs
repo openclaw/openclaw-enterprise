@@ -86,7 +86,14 @@ async function sendLinearRead({ namespaceId, agentId, sessionKey, prompt }) {
   let timer;
   try {
     const startup = loadYaml(await readFile(process.env.OCC_CONFIG_PATH, "utf8"));
-    const routing = startup.drivers.compute.configuration.gatewayRouting;
+    const { effectiveComputeSelection } = await import(
+      pathToFileURL(require.resolve("./src/composition/gateway-routing.ts"))
+    );
+    const { gatewayRouting: routing } = effectiveComputeSelection(
+      startup.drivers.compute,
+      true,
+      process.env.OCC_CHART_GATEWAY_ROUTING,
+    ).configuration;
     const { gatewayRoutingHostname } = await import(
       pathToFileURL(require.resolve("./src/drivers/compute/kubernetes/gateway-routing-hostname.ts"))
     );

@@ -6,6 +6,7 @@ import type { PlatformUnitOfWork } from "../../packages/occ/src/ports/platform-u
 import { PostgresPlatformState } from "../../packages/occ/src/state/postgres-state.ts";
 import { DependencyUnavailableError, ScopeViolationError } from "../../packages/occ/src/errors.ts";
 import { verifyRepositoryLifetime } from "../conformance/repository-lifetime.contract.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
 
 test(
@@ -25,7 +26,7 @@ test(
       ));
     await t.test("audit metadata preserves the original PostgreSQL ledger envelope", async (t) => {
       const occurredAt = "2026-09-24T10:00:00.123Z";
-      const baseline: Omit<AuditEvent, "id"> = {
+      const baseline = {
         installationId: installation.id,
         occurredAt,
         kind: "mutation",
@@ -33,7 +34,7 @@ test(
         action: "update",
         resource: { kind: "installation", id: installation.id },
         outcome: "success",
-      };
+      } satisfies Omit<AuditEvent, "id">;
 
       async function withRolledBackAudit(
         ids: readonly string[],
@@ -230,16 +231,22 @@ test(
             id: `aud_${randomUUID()}`,
             details: { __occAuditMetadata: {} },
           };
-          await withRolledBackAudit([event.id, minimal.id, rejected.id], async (unit) => {
+          // A rollback must discard staged events. On commit the writer owns validation.
+          await withRolledBackAudit([event.id], (unit) => unit.audit.append(event));
+          const healthBefore = store.auditDelivery.health();
+          await store.transact(async (unit) => {
             await unit.audit.append(event);
             await unit.audit.append(minimal);
-            // Redelivery keeps the stored fact and cannot use its ID for different evidence.
             await unit.audit.append({ ...event });
-            await assert.rejects(
-              unit.audit.append({ ...event, details: { count: 2 } }),
-              /audit event ID already identifies different evidence/,
-            );
-            await assert.rejects(unit.audit.append(rejected), ScopeViolationError);
+            await unit.audit.append({ ...event, details: { count: 2 } });
+            await unit.audit.append(rejected);
+          });
+          await waitUntil(
+            "accepted and rejected audit deliveries",
+            () => store.auditDelivery.health().queuedEvents === 0,
+          );
+          assert.equal(store.auditDelivery.health().lostEvents, healthBefore.lostEvents + 2);
+          await store.transact(async (unit) => {
             await assertDecoded(unit, event);
             await assertDecoded(unit, minimal);
             assert.equal((await unit.audit.list()).filter((row) => row.id === event.id).length, 1);

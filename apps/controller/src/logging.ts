@@ -259,6 +259,7 @@ const INSTALLATION_ID = new RegExp(`^ins_${UUID_V4}$`);
 const IDENTIFIER_FIELDS: ReadonlyMap<string, RegExp> = new Map([
   ["installationId", INSTALLATION_ID],
   ["credentialClientId", new RegExp(`^ccr_${UUID_V4}$`)],
+  ["credentialSourceId", new RegExp(`^cs_${UUID_V4}$`)],
   ["orphanedConfigurationId", new RegExp(`^cfg_${UUID_V4}$`)],
 ]);
 // On authentication events, the ID the API gives a request and answers with (`req_<UUID>`, or
@@ -456,6 +457,72 @@ function sanitizedEvent(
   const eventName =
     typeof rawEvent === "string" ? (safeString(rawEvent) ?? "occ.event") : "occ.event";
   const result: Record<string, unknown> = { event: eventName };
+  if (eventName === "audit.delivery_health") {
+    if (["healthy", "delayed", "gap"].includes(String(event.state))) {
+      result.state = event.state;
+    }
+    const reason = safeCode(event.reasonCode);
+    if (reason?.startsWith("AUDIT_")) {
+      result.reasonCode = reason;
+    }
+    for (const key of [
+      "queuedEvents",
+      "queuedBytes",
+      "failedDeliveries",
+      "lostEvents",
+      "unconfirmedEvents",
+      "lostContentItems",
+      "unconfirmedContentItems",
+    ]) {
+      const value = event[key];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+        result[key] = value;
+      }
+    }
+    for (const key of ["firstFailureAt", "lastFailureAt"]) {
+      const value = event[key];
+      if (
+        typeof value === "string" &&
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+      ) {
+        result[key] = value;
+      }
+    }
+    return result;
+  }
+  if (eventName === "audit.otlp_health") {
+    for (const key of [
+      "backlog",
+      "lagSeconds",
+      "overloadedWrites",
+      "failedRequests",
+      "rejectedEvents",
+      "unconfirmedEvents",
+    ]) {
+      const value = event[key];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+        result[key] = value;
+      }
+    }
+    if (
+      typeof event.latestAcceptance === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(event.latestAcceptance)
+    ) {
+      result.latestAcceptance = event.latestAcceptance;
+    }
+    if (
+      event.code === "AUDIT_OTLP_WORKER_UNAVAILABLE" ||
+      event.code === "AUDIT_OTLP_CONFIGURATION_INVALID" ||
+      event.code === "AUDIT_OTLP_AUTHORITY_UNSUPPORTED" ||
+      event.code === "AUDIT_OTLP_COLLECTOR_WARNING" ||
+      event.code === "AUDIT_OTLP_PERMANENT_REJECTION" ||
+      event.code === "AUDIT_OTLP_PARTIAL_REJECTION" ||
+      event.code === "AUDIT_OTLP_RESPONSE_UNCONFIRMED"
+    ) {
+      result.code = event.code;
+    }
+    return result;
+  }
   for (const [key, value] of Object.entries(event)) {
     if (CODE_FIELDS.has(key)) {
       const code = safeCode(value);
@@ -576,7 +643,9 @@ export function emitOccLogEvent(logger: OccLogger, event: Readonly<Record<string
   if (
     eventName.endsWith(".warning") ||
     eventName.endsWith("-warning") ||
-    WARNING_EVENTS.has(eventName)
+    WARNING_EVENTS.has(eventName) ||
+    (eventName === "audit.otlp_health" && record.code !== undefined) ||
+    (eventName === "audit.delivery_health" && ["delayed", "gap"].includes(String(record.state)))
   ) {
     logger.warn(record);
     return;

@@ -1,9 +1,10 @@
 # Platform console
 
-Open `/console/` on your OCC address to manage Agents, Namespace Secrets, and supported Slack settings,
+Open `/console/` on your OCC address to manage Agents, supported Slack settings,
 workspace files, and credentials. Authorized operators can also open an Agent's
 [native admin UI](#open-the-native-admin-ui). The console has no rollback, live
 runtime health, or browser chat through OCE.
+Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
 
 See [Create and deploy Agents](console/create-and-deploy.md) or
 [Understand Agent detail](../guides/console/agent-details.md). Operator setup and
@@ -46,13 +47,12 @@ HTML.
 
 ## Browse and select a Namespace
 
-**Credentials** lists Namespace Sources and Secrets; administrators can open [Connection templates](connection-templates.md). **Refresh** rereads. Configure models during creation. [Experimental Backends](backends.md) stay hidden. Namespaces open Agents.
+**Credentials** lists readable Sources. Administrators can also open [Connection templates and Credential clients](connection-templates.md). **Refresh** rereads. Configure models during creation. [Experimental Backends](backends.md) stay hidden. Namespaces open Agents.
 
 | Page          | Scope and permission                                                                                                 |
 | ------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Agents        | Selected Namespace; Namespace `read`, then exact Agent `read` filtering.                                             |
-| Secrets       | Selected Namespace; Namespace `read`, then exact Secret `read` filtering.                                            |
-| Sources       | Selected Namespace; Namespace `read`, then exact Credential Source `read` filtering.                                 |
+| Credentials   | Selected Namespace; Namespace `read`, then exact Credential Source `read` filtering.                                 |
 | Namespaces    | Installation-wide collection filtered by exact Namespace `read`.                                                     |
 | Observability | External [`observability.url`](configuration.md#installation-startup-configuration) link; Installation `administer`. |
 
@@ -92,7 +92,7 @@ route and Namespace. Sign-out, session changes, exit or Backend denial clear the
 
 A previously shown Configuration denial can leave Agent metadata visible after
 reload and refocus. Refocus still checks current access. If the read before a
-channel Secret save is denied, the Console clears the binding controls and keeps
+channel credential save is denied, the Console clears the binding controls and keeps
 the failed attempt's message. No save is sent. After access is restored, use
 **Refresh** to read saved state before retrying.
 
@@ -131,22 +131,12 @@ unavailable metadata and updates the snapshot.
 [Debug sidebar fields](console/debug-fields.md) defines every field, Docker and
 Kubernetes differences, inspection scope, and unavailable states.
 
-## Manage Namespace Secrets
+## Manage credentials
 
-In **Credentials**, view Secret metadata and consumers, create Secrets, replace
-values, or delete unreferenced Secrets.
-Creation needs collection `secret:create`; replacement and deletion need exact
-`secret:update` and `secret:delete`. Read access does not grant mutation or use.
-The API authorizes each operation; a refusal disables the submitted action.
-Names are fixed, values remain unreadable, and entered material is never saved
-in browser storage. Consumer counts retain read-permission and truncation limits.
-On return, the Console can restore the library search for the same session and
-Namespace. **Refresh** clears it.
-
-Follow [Manage Secrets in the console](../guides/console/secrets.md) for procedures,
-replacement delivery, deletion effects, and uncertain-write recovery.
-
-See [Managed static Sources](credential-sources/managed-static.md#console) for creation and reuse.
+[Manage credentials in the Console](../guides/console/secrets.md) explains how to
+create a Source, replace a static value and remove a credential. Exact Source
+`read` access shows metadata. Using or changing the Source requires separate
+permissions. Stored values are write-only.
 
 ## Agent creation and deployment
 
@@ -192,7 +182,7 @@ preservation.
 Select **Delete Agent** or the Agent's list-row Delete icon, then **Permanently
 delete Agent**. Exact Agent `delete` is required; `read` or `operate` is
 insufficient. Deletion removes the Agent, its versions, and its workspace data.
-Namespace Configurations and Secrets remain; see
+Namespace Configurations and Credential Sources remain. See
 [Agent deletion](agents.md#deletion).
 
 **Refresh deletion status** follows asynchronous cleanup. When the API confirms
@@ -220,7 +210,7 @@ version does not exist or your access does not include it, because a reader gran
 version cannot tell the two apart.
 After startup authentication fails, the Console tells readers without Agent update
 which grants they need and who grants them. Choosing another authentication source
-requires Agent update. Replacing a Secret value requires Secret update on that Secret.
+requires Agent update. Replacing a static Source value requires `update` on that Source.
 A refusal the API explains, such as an invalid field, a name already in use or a
 lifecycle change, shows the API's sentence; a rate limit says how long to wait.
 The console also shows named dependency refusals, recorded deployment and policy
@@ -242,7 +232,7 @@ session may not be revoked.
 
 ## Set initial workspace contents
 
-The create form's **Workspace files** section contains editable OpenClaw defaults
+The create form's **Workspace files** tab contains editable OpenClaw defaults
 for `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md`, as complete rendered
 templates: keep or replace each, or clear a field for an empty file.
 Textareas submit LF newlines. The form submits all four fields, including unchanged values,
@@ -279,15 +269,18 @@ For an unavailable gateway, follow the
 
 ## Open the native admin UI
 
-When [Agent native admin UI access](agent-native-admin.md) is enabled, all Agent
-detail tabs, including Configuration and Workspace files, show **Open chat** for chat access or **Open Agent UI** for administration
-in the header and its availability information to callers with exact Agent `operate` or `administer`. Chat access uses `operate`; native administration uses `administer`.
-It is hidden otherwise, when the Installation disables the feature, and until
-the next sign-in or new tab after a denial. The panel reports a stopped Agent
-(including before first deployment) as needing to be started, asks you to check
-deployment and refresh access when a desired-running Agent has no selected version, and reports when native admin is unsupported. Installation
-administrators can [share an Agent](console/agent-sharing.md) with an existing
-person.
+When browser access is available, the Agent header shows **Open chat** for
+`operate` or **Open Agent UI** for `administer`. See [native access](agent-native-admin.md).
+
+After a denied status check, the link stays hidden across navigation, reloads
+and background updates. If you regain access, click **Refresh** in the page
+header. The Console checks your permissions for this Agent. If they allow
+either action, it asks the Controller which link, if any, is available.
+You can also open a new tab or sign in again.
+
+The panel explains when the Agent needs to start, has no selected version
+or does not support browser access. Installation administrators can
+[share an Agent](console/agent-sharing.md) with an existing person.
 
 **Open Agent UI** opens the Agent's selected version in a new tab, even
 from a draft or older version. Its visible warning explains that Gateway managed mode restricts
@@ -300,7 +293,7 @@ domain; native chat or other Agent-host activity does not extend that session.
 
 Supported pages are `/console/login`, `/console/agents`,
 `/console/agents/new`, `/console/agents/:agentId`, `/console/backends`,
-`/console/namespaces`, `/console/secrets`, and `/console/settings`. `/console/` resolves the session
+`/console/namespaces`, `/console/credentials`, and `/console/settings`. `/console/` resolves the session
 and opens Agents. A page path with trailing slashes opens that page with status `200`, and the
 address bar then shows it without them; the query, tab and hash stay. Unknown console paths
 return `404` and show a generic not-found page.

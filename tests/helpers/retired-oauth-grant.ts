@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import { withPool } from "./postgres-database.mjs";
 import { createTestSecretDriver } from "./secret-driver.ts";
 
 interface SavedGrant {
@@ -97,8 +98,8 @@ export async function assertRetiredOAuthGrantRequiresConsent({
   device: SavedGrant;
 }) {
   const { credential_source_id: sourceId, secret_ref: secretRef } = template;
-  const pool = new pg.Pool({ connectionString: applicationUrl });
-  try {
+
+  async function checkGrant(pool: pg.Pool) {
     const state = new PostgresPlatformState(pool);
     const installation = await state.loadInstallation();
     assert.ok(installation);
@@ -111,7 +112,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
 
     // Keep a still-valid pre-upgrade credential in the private store. Neither its
     // remaining lifetime nor another renewal attempt can authorize new delivery.
-    const store = createTestSecretDriver().privateSecrets;
+    const store = createTestSecretDriver();
     const saved = privateGrant(template, new Date(Date.now() + 3_000_000));
     await store.create(secretRef, saved);
     await store.create(device.secret_ref, privateGrant(device, new Date(0)));
@@ -210,7 +211,8 @@ export async function assertRetiredOAuthGrantRequiresConsent({
       store.withValue(secretRef, async () => true),
       /does not exist/,
     );
-  } finally {
-    await pool.end();
   }
+
+  // Keep pg's default capacity and wait for every client before the caller drops the database.
+  await withPool(applicationUrl, checkGrant, { max: 10 });
 }

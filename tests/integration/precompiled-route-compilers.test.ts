@@ -70,12 +70,13 @@ function assertSharedSchemas(
 }
 
 function validatorSettings(entry: RecordedCompile) {
-  const { externalSchemas, options } = entry;
+  const { externalSchemas, options, schema } = entry;
+  assert.ok(typeof schema === "boolean" || isRecord(schema), "recorded validator schema");
   assertSharedSchemas(externalSchemas);
   assert.ok(isRecord(options), "recorded compiler options are an object");
   const { customOptions } = options;
   assert.ok(isRecord(customOptions), "recorded AJV custom options are an object");
-  return { externalSchemas, options, customOptions };
+  return { externalSchemas, options, customOptions, schema };
 }
 
 function compileSerializer(
@@ -228,13 +229,17 @@ test("precompiled validators accept, reject and rewrite requests like run-time o
   const oneSided: string[] = [];
   const entries = generated.inputs.filter((entry) => entry.kind === "validator");
   for (const [index, entry] of entries.entries()) {
+    const { externalSchemas, options, schema } = validatorSettings(entry);
+    const { method, url, part } = entry.route;
+    assert.ok(method === undefined || typeof method === "string", "recorded validator method");
+    assert.ok(url === undefined || typeof url === "string", "recorded validator URL");
+    assert.ok(part === undefined || typeof part === "string", "recorded validator HTTP part");
     const route = {
-      schema: entry.schema,
-      method: entry.route.method,
-      url: entry.route.url,
-      httpPart: entry.route.part,
+      schema,
+      ...(method === undefined ? {} : { method }),
+      ...(url === undefined ? {} : { url }),
+      ...(part === undefined ? {} : { httpPart: part }),
     };
-    const { externalSchemas, options } = validatorSettings(entry);
     const runtime = cachedRequestValidators(null)(externalSchemas, options)(route);
     const hits = artifact.hits;
     const precompiled = cachedRequestValidators(artifact)(externalSchemas, options)(route);
@@ -354,8 +359,8 @@ test("an input that differs from a recorded one in any compile setting misses th
     (input) => input.kind === "validator" && input.route.part === "body",
   );
   assert.ok(entry);
-  const route = { schema: entry.schema, httpPart: "body" };
-  const { externalSchemas, options, customOptions } = validatorSettings(entry);
+  const { externalSchemas, options, customOptions, schema } = validatorSettings(entry);
+  const route = { schema, httpPart: "body" };
   const nonEnumerable = structuredClone(entry.schema);
   assert.ok(isRecord(nonEnumerable), "the recorded body schema has keywords");
   Object.defineProperty(nonEnumerable, "maxProperties", { value: 0, enumerable: false });

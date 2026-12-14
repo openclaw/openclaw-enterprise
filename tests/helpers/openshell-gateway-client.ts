@@ -1,7 +1,7 @@
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 function unexpectedRpc(operation: keyof OpenShellGatewayClient) {
   return async (): Promise<never> => {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -315,17 +316,86 @@ esac
 }
 
 func TestPodmanComposeProviderPrefersDockerCompose(t *testing.T) {
-	// The Kubernetes-profile Compose command passes --project-directory, which
-	// standalone podman-compose does not support. With both providers installed,
-	// selection must pin docker-compose, which reaches Podman through the
-	// DOCKER_HOST endpoint startup pins, so a host that starts the Compose
-	// control plane can also stop it.
+	// With both providers installed, Kubernetes-profile startup prefers
+	// docker-compose, which reaches Podman through the pinned DOCKER_HOST.
 	r, err, calls := engineSelection(t, `{"Platform":{"Name":"PoDmAn Engine"},"Components":[{"Name":"Engine"}]}`, "podman", "", "", true, true, false)
 	if err != nil || r.engine != "podman" {
 		t.Fatalf("engine=%q error=%v calls=%q", r.engine, err, calls)
 	}
 	if r.env["PODMAN_COMPOSE_PROVIDER"] != filepath.Join(r.env["PATH"], "docker-compose") {
 		t.Fatalf("Podman provider was not docker-compose: %q", r.env["PODMAN_COMPOSE_PROVIDER"])
+	}
+}
+
+func TestPodmanComposeProviderHonorsExplicitSelection(t *testing.T) {
+	// Native QA installs podman-compose alongside any preinstalled docker-compose.
+	// Its explicit provider must reach the launcher even when both are on PATH.
+	r, err, _ := engineSelection(t, "", "podman", "", "", true, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.env["PODMAN_COMPOSE_PROVIDER"] = "podman-compose"
+	if err := r.selectEngine(context.Background(), "podman"); err != nil {
+		t.Fatal(err)
+	}
+	selected := filepath.Join(r.env["PATH"], "podman-compose")
+	if r.env["PODMAN_COMPOSE_PROVIDER"] != selected {
+		t.Fatalf("explicit Podman provider was replaced: %q", r.env["PODMAN_COMPOSE_PROVIDER"])
+	}
+	if err := os.Remove(selected); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.selectEngine(context.Background(), "podman"); err == nil || !strings.Contains(err.Error(), selected) || !strings.Contains(err.Error(), "PODMAN_COMPOSE_PROVIDER") {
+		t.Fatalf("expected the missing explicit provider and its setting: %v", err)
+	}
+	r.env["PODMAN_COMPOSE_PROVIDER"] = "podman-compose-typo"
+	if err := r.selectEngine(context.Background(), "podman"); err == nil || !strings.Contains(err.Error(), "PODMAN_COMPOSE_PROVIDER must name docker-compose or podman-compose") {
+		t.Fatalf("expected unsupported explicit provider to be rejected: %v", err)
+	}
+}
+
+func TestKubernetesComposePinsPodModeOnlyForPodmanCompose(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine            string
+		dockerCompose, wantFlag bool
+	}{
+		{"native Podman provider", "podman", false, true},
+		{"Docker Compose via Podman", "podman", true, false},
+		{"direct Docker", "docker", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err, _ := engineSelection(t, `{"Components":[{"Name":"Engine"}]}`, tc.engine, "", "", true, tc.dockerCompose, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Capture the actual argument boundaries at the selected engine.
+			dir := r.opts.Repository
+			log := filepath.Join(dir, "argv")
+			r.env["ARGV_LOG"] = log
+			r.env["PODMAN_COMPOSE_IN_POD"] = "true"
+			if tc.engine == "docker" {
+				r.env["PODMAN_COMPOSE_PROVIDER"] = "podman-compose"
+			}
+			if err := os.WriteFile(filepath.Join(dir, tc.engine), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_LOG\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			state := &developmentState{directory: filepath.Join(dir, "saved state"), ComposeProject: "owned"}
+			if err := r.compose(t.Context(), state, "up", "--no-build", "-d", "postgres"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"compose", "--project-name", "owned", "-f", filepath.Join(state.directory, "compose.yaml")}
+			if tc.wantFlag {
+				want = append(want, "--in-pod=false")
+			}
+			want = append(want, "up", "--no-build", "-d", "postgres")
+			if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, want) {
+				t.Fatalf("engine arguments = %q, want %q", args, want)
+			}
+		})
 	}
 }
 
@@ -382,4 +452,77 @@ func TestContainerEngineSelectionRetainsCapabilityGates(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPinEndpointDockerPrecedence(t *testing.T) {
+	t.Run("DOCKER_HOST wins over DOCKER_CONTEXT", func(t *testing.T) {
+		commands := fakeProfileCommands(t, map[string]string{
+			"docker": `*) echo "unexpected docker $*" >&2; exit 99 ;;`,
+		})
+		r := &runner{
+			engine: "docker",
+			env: map[string]string{
+				"PATH":           os.Getenv("PATH"),
+				"DOCKER_HOST":    "unix:///run/explicit-docker.sock",
+				"DOCKER_CONTEXT": "other-context",
+			},
+		}
+		if err := r.pinEndpoint(context.Background()); err != nil {
+			t.Fatalf("pinEndpoint: %v", err)
+		}
+		if r.env["DOCKER_HOST"] != "unix:///run/explicit-docker.sock" {
+			t.Fatalf("DOCKER_HOST = %q, want unix:///run/explicit-docker.sock", r.env["DOCKER_HOST"])
+		}
+		if _, present := r.env["DOCKER_CONTEXT"]; present {
+			t.Fatalf("DOCKER_CONTEXT was not cleared after pinning: %q", r.env["DOCKER_CONTEXT"])
+		}
+		if got := commands(); len(got) != 0 {
+			t.Fatalf("pinEndpoint invoked docker despite explicit DOCKER_HOST: %v", got)
+		}
+	})
+
+	t.Run("DOCKER_CONTEXT resolves when DOCKER_HOST is empty", func(t *testing.T) {
+		commands := fakeProfileCommands(t, map[string]string{
+			"docker": `"context inspect named-context") echo '[{"Endpoints":{"docker":{"Host":"unix:///run/named-context.sock"}}}]' ;;`,
+		})
+		r := &runner{
+			engine: "docker",
+			env: map[string]string{
+				"PATH":           os.Getenv("PATH"),
+				"DOCKER_HOST":    "",
+				"DOCKER_CONTEXT": "named-context",
+			},
+		}
+		if err := r.pinEndpoint(context.Background()); err != nil {
+			t.Fatalf("pinEndpoint: %v", err)
+		}
+		if r.env["DOCKER_HOST"] != "unix:///run/named-context.sock" {
+			t.Fatalf("DOCKER_HOST = %q, want unix:///run/named-context.sock", r.env["DOCKER_HOST"])
+		}
+		if got := commands(); len(got) != 1 || got[0] != "docker context inspect named-context" {
+			t.Fatalf("unexpected docker calls: %v", got)
+		}
+	})
+
+	t.Run("current docker context resolves when both are empty", func(t *testing.T) {
+		commands := fakeProfileCommands(t, map[string]string{
+			"docker": `
+"context show") echo default-ctx ;;
+"context inspect default-ctx") echo '[{"Endpoints":{"docker":{"Host":"unix:///run/default-ctx.sock"}}}]' ;;
+`,
+		})
+		r := &runner{
+			engine: "docker",
+			env:    map[string]string{"PATH": os.Getenv("PATH")},
+		}
+		if err := r.pinEndpoint(context.Background()); err != nil {
+			t.Fatalf("pinEndpoint: %v", err)
+		}
+		if r.env["DOCKER_HOST"] != "unix:///run/default-ctx.sock" {
+			t.Fatalf("DOCKER_HOST = %q, want unix:///run/default-ctx.sock", r.env["DOCKER_HOST"])
+		}
+		if got := commands(); len(got) != 2 {
+			t.Fatalf("unexpected docker calls: %v", got)
+		}
+	})
 }

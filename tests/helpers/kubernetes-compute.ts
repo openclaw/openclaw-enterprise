@@ -22,8 +22,8 @@ interface TestKubernetesComputeDriverOptions {
   servicePrincipalCredentials?:
     KubernetesComputeDriverOptions["servicePrincipalCredentials"] | undefined;
   readonly sandboxDriver?: DriverSelection["sandboxDriver"];
+  readonly credentialDeliveryRegistration?: DriverSelection["credentialDeliveryRegistration"];
   scratchVolumes?: NonNullable<KubernetesComputeDriverOptions["runtime"]>["scratchVolumes"];
-  readonly protectedDriver?: DriverSelection["protectedDriver"];
 }
 
 interface ConformanceKubernetesOptionsInput {
@@ -60,8 +60,8 @@ export function createTestKubernetesComputeDriver(
     modelProvider,
     servicePrincipalCredentials = { mode: "disabled" },
     sandboxDriver,
+    credentialDeliveryRegistration,
     scratchVolumes,
-    protectedDriver,
   }: TestKubernetesComputeDriverOptions = {},
 ): KubernetesComputeDriver {
   const resources = {
@@ -129,7 +129,7 @@ export function createTestKubernetesComputeDriver(
       id,
       channelDrivers,
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
-      ...(protectedDriver === undefined ? {} : { protectedDriver }),
+      ...(credentialDeliveryRegistration && { credentialDeliveryRegistration }),
       ...(placed ? { nodeEnrollment: unexpectedNodeEnrollment() } : {}),
     },
   );

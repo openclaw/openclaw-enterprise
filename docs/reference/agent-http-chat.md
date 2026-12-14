@@ -42,6 +42,15 @@ history transfer, ordering guarantee, turn queue or idempotency key. Shared Agen
 workspace and tool permissions still apply. A retry can execute tools again.
 OCC never repeats a chat request automatically.
 
+The Gateway can also send background utility-model requests after HTTP chat
+turns, including Activity recaps. With `agents.defaults.utilityModel` unset,
+the pinned runtime selects the primary provider's declared small model when
+available (otherwise the primary model) and can issue up to 40 recap requests
+per session per hour. Because a request without `user` starts a new session,
+each independent turn can trigger an additional provider request. To disable
+utility routing, see
+[Stop background model requests](../guides/agent-http-chat.md#stop-background-model-requests).
+
 ## Availability and failures
 
 After authentication, lookup and exact-Agent authorization, OCC first checks for
@@ -51,10 +60,10 @@ running revision, or mismatched Compute owner returns `503` before endpoint
 resolution. Compute maps `unsupported` to `501`, and `disabled` or `unavailable`
 to `503`. Only `available` permits forwarding.
 
-OCC also returns `503` before forwarding if it has recorded a
-[withdrawal of the running version's model Source](credential-sources/withdrawal.md#chat-after-model-source-withdrawal),
-even while revocation is pending. Withdrawing a separate Source used only for
-Git or another API does not trigger this check.
+For `strands-box`, OCC also returns `503` before endpoint resolution while
+[withdrawal of the running revision's Harness model Source](credential-sources/withdrawal.md#chat-after-model-source-withdrawal)
+is pending. This guard does not apply to other Drivers or a Source used only for
+Git or another API.
 
 Kubernetes Compute supports the private route for single-cluster runtime
 configurations. It rejects unsupported authority or topology before checking
@@ -67,8 +76,12 @@ and body.
 Requests are limited to 20 MiB and 60 seconds to receive the body (`413` and
 `408`). Upstream connection establishment has a 10-second deadline; the admitted
 request has a 10-minute deadline. A stricter native limit still applies. SSE
-uses backpressure. After response headers are sent, an interruption closes the
-connection rather than replacing it with an OCC error body.
+uses backpressure. Non-streamed replies up to 256 KiB wait for the final
+admission check before committing response headers, so a pre-header check failure
+or check timeout returns the normal `502` error envelope (and a connection or
+request deadline returns `504`) without leaking body bytes. Streamed replies and non-streamed replies above 256 KiB commit headers
+early, withhold the final 128 bytes until the check succeeds, and close the
+connection on interruption rather than replacing it with an OCC error body.
 
 The deadline aborts the upstream connection. The pinned runtime then ends the
 turn within seconds; a command that is already running can finish in the
@@ -78,7 +91,10 @@ interval closes the connection first: the caller gets a connection reset,
 not `504`.
 
 OCC rechecks credential validity, principal status, permission and the selected
-revision every 25 seconds and before final delivery, with a 5-second deadline. Revocation, dependency
+revision every 25 seconds and before ending the response. Each check has a
+5-second deadline. A JSON caller can receive the entire body before the final
+check. For HTTP 200 streams, OCC [holds the completion suffix](../flows/agent-http-chat.md)
+until the check passes. Revocation, dependency
 failure, stop, deletion, replacement or client disconnect aborts the upstream
 connection. Aborting does not prove execution stopped or undo tool effects. A
 request that waits behind a turn when its Gateway ends is not kept. Silence or
@@ -110,7 +126,7 @@ subject to the 8 KiB JSON record limit and shared audit storage limit.
 | `openclaw.api.request.admitted`                                                                       | After authentication, before the handler starts. Control Plane audit must be on.                            |
 | `openclaw.api.request.result`                                                                         | When Control Plane audit is on and OCC prepares an API response, such as a refusal before forwarding.       |
 | `openclaw.agents.chat.admitted`                                                                       | After OCC checks permission and selects the revision, before forwarding. This applies with audit on or off. |
-| `openclaw.agents.chat.completed`, `openclaw.agents.chat.failed` or `openclaw.agents.chat.interrupted` | When the relay ends. This applies with audit on or off.                                                     |
+| `openclaw.agents.chat.completed`, `openclaw.agents.chat.failed` or `openclaw.agents.chat.interrupted` | Before calling `end` after the final check, or in interruption cleanup. Best effort, with audit on or off.  |
 
 OCC must save the required admission records before forwarding the message.
 If PostgreSQL cannot save them, OCC returns `503` without forwarding the
@@ -120,12 +136,16 @@ permission denial records outcome `denied`) and interrupts open requests at the
 next check.
 
 `openclaw.agents.chat.*` records identify the request, caller, authentication
-method, Agent, Namespace, revision, timing, streaming mode, result, and
-`messageCount` (submitted `messages` entries). A result can include
-`completionIdHash`, a SHA-256 hash of the completion ID returned by the
-Gateway. These records exclude message text, response text, credentials, and
-raw conversation labels. If writing a terminal record fails, OCC logs
-`http.audit_append_failed`; it cannot undo the turn.
+method, Agent, Namespace, revision, timing, streaming mode, result,
+`messageCount` (submitted `messages` entries), and, for interrupted relays,
+`interruptionReason`. A result can include `completionIdHash`, a SHA-256 hash
+of the completion ID returned by the Gateway. These records exclude message
+text, response text, credentials, and raw conversation labels. The result
+describes the relay decision, not confirmed delivery. Interrupted relays also
+emit a local `http.chat_interrupted` operational log and increment
+`occ_agent_chat_interruptions_total` before terminal audit persistence. If
+writing a terminal record fails, OCC logs `http.audit_append_failed`; it cannot
+undo the turn.
 
 The [Agent audit API](../guides/topics/audit-log.md#read-an-agents-audit-events)
 returns these records as `http_chat`. Their request ID connects admission and

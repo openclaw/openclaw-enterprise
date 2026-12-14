@@ -41,7 +41,7 @@ GitHub source.
 Fragments on those links must match a GitHub heading slug or HTML anchor in the
 target (`github-anchors.ts`). HTML examples in code and comments do not create
 fragment targets. Parsed HTML elements contribute `id` targets; only `<a>` elements
-contribute `name` targets. `scripts/check-specs.mjs` applies the same check to
+contribute `name` targets. `scripts/check-specs.ts` applies the same check to
 spec links.
 Markdown links in full-line comments under `deploy/examples/` (`.yaml` and
 `.yml`) use the same validation.

@@ -1,11 +1,8 @@
-import { randomUUID } from "node:crypto";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { isRecord } from "./records.ts";
 
-const ghVersion = "2.103.2";
 const imageIdPattern = /^sha256:[a-f0-9]{64}$/;
 
 type ImageId = `sha256:${string}`;
@@ -141,7 +138,6 @@ export async function prepareRepositoryCredentials(
         version: 1,
         lane: "repository-credentials-container",
         sourceCommit,
-        ghVersion,
         images: { service, client, qualification },
       },
       null,
@@ -157,77 +153,4 @@ export async function prepareRepositoryCredentials(
     REPOSITORY_CREDENTIALS_SERVICE_IMAGE: service.id,
     REPOSITORY_CREDENTIALS_CLIENT_IMAGE: client.id,
   };
-}
-
-export async function prepareRepositoryCredentialsFile({
-  clientImage,
-  execFile,
-}: {
-  clientImage: unknown;
-  execFile: RunCommand;
-}) {
-  if (!isImageId(clientImage)) {
-    throw new Error("A prepared client image is required");
-  }
-  const uid = process.getuid?.();
-  const gid = process.getgid?.();
-  if (uid === undefined || gid === undefined) {
-    throw new Error("Repository credential binary extraction requires a POSIX user and group ID.");
-  }
-  const directory = await mkdtemp(join(process.env.RUNNER_TEMP ?? tmpdir(), "openclaw-ci-gh-"));
-  const binary = join(directory, "gh");
-  const container = `openclaw-ci-gh-${randomUUID()}`;
-  const docker = process.env.OCC_DOCKER_BIN ?? "docker";
-  const cleanup = () => rm(directory, { recursive: true, force: true });
-  try {
-    // Extract the checksum-verified delivered binary. Do not trust the runner's
-    // gh installation or expose its home directory to the extraction container.
-    try {
-      await execFile(
-        docker,
-        [
-          "run",
-          "--rm",
-          "--name",
-          container,
-          "--network",
-          "none",
-          "--read-only",
-          "--cap-drop",
-          "ALL",
-          "--security-opt",
-          "no-new-privileges",
-          "--user",
-          `${uid}:${gid}`,
-          "--mount",
-          `type=bind,src=${directory},dst=/output`,
-          "--entrypoint",
-          "node",
-          clientImage,
-          "-e",
-          'require("node:fs").copyFileSync("/usr/local/bin/gh", "/output/gh")',
-        ],
-        { timeoutMs: 60_000 },
-      );
-    } finally {
-      await execFile(docker, ["rm", "-f", container], { timeoutMs: 30_000 }).catch(
-        (error: unknown) => {
-          if (!(error instanceof Error) || !/No such container/i.test(error.message)) {
-            throw error;
-          }
-        },
-      );
-    }
-    await chmod(binary, 0o755);
-    const version = await execFile(binary, ["--version"], { timeoutMs: 10_000 });
-    const errorMessage = `Expected gh ${ghVersion}`;
-    const reportedVersion = /^gh version (\S+)/.exec(commandStdout(version, errorMessage))?.[1];
-    if (reportedVersion !== ghVersion) {
-      throw new Error(errorMessage);
-    }
-    return { env: { REPOSITORY_CREDENTIALS_GH_BINARY: binary }, cleanup };
-  } catch (error) {
-    await cleanup();
-    throw error;
-  }
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   AgentResponse,
   ChannelDirectoryLookupResponse,
@@ -74,7 +74,7 @@ async function createDirectorySource(
   const owner = new OCCTokenServiceDriver(
     "directory-owner",
     ownerController.installation.id,
-    secretDriver.privateSecrets,
+    secretDriver,
     instanceId,
     state,
   );
@@ -147,16 +147,10 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
   );
 });
 
-test("Channel directory lookup reaches only the named provider's Driver", async () => {
+test("Channel directory lookup reaches only the named provider's Driver", async (t) => {
   // Count credential reads: refused lookups must not resolve the Source at all.
   const secretDriver = createTestSecretDriver();
-  const store = secretDriver.privateSecrets;
-  const withValue = store.withValue.bind(store);
-  let secretReads = 0;
-  store.withValue = (ref, use) => {
-    secretReads += 1;
-    return withValue(ref, use);
-  };
+  const reads = t.mock.method(secretDriver, "withValue");
   const { controller, fixture, namespace } = await readyNamespaceFixture(
     await configuredController(secretDriver),
     "channel-provider-dispatch",
@@ -241,7 +235,7 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
   const legacyHydration = await lookup({ ids: ["U123"] });
   assert.equal(legacyHydration.status, 200, JSON.stringify(legacyHydration.body));
   assert.equal(otherInputs.length, 0);
-  const readsBeforeRefusals = secretReads;
+  const readsBeforeRefusals = reads.mock.callCount();
 
   // A named provider reaches only its own Driver, with the context that Driver defines.
   slackCalls.length = 0;
@@ -283,7 +277,7 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
   assert.equal(otherInputs.length, 1);
   assert.deepEqual(slackCalls, []);
   // One successful routed lookup resolved the Source; no refusal did.
-  assert.equal(secretReads, readsBeforeRefusals + 1);
+  assert.equal(reads.mock.callCount(), readsBeforeRefusals + 1);
 
   // A Driver's own refusal keeps its field path and code, never its message.
   const foreign = checkedInjectedBody(
@@ -345,13 +339,13 @@ test("Slack directory refuses a non-bot Source before sending its value to Slack
 test("Channel directory lookup checks the exact edit target and Source before and after resolution", async () => {
   const token = "synthetic-channel-directory-token";
   const secretDriver = createTestSecretDriver({ id: "secret-directory-integration" });
-  const originalWithValue = secretDriver.privateSecrets.withValue.bind(secretDriver.privateSecrets);
+  const originalWithValue = secretDriver.withValue.bind(secretDriver);
   let revokeOnRead: Restriction | undefined;
   let qualified = true;
   const controller = await configuredController(secretDriver, () => qualified);
   const fixture = controller.fixture;
   let custodyReads = 0;
-  secretDriver.privateSecrets.withValue = (ref, use) =>
+  secretDriver.withValue = (ref, use) =>
     originalWithValue(ref, (value) => {
       custodyReads += 1;
       if (revokeOnRead !== undefined) {
@@ -375,7 +369,11 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const obsoleteBody = await controller.request("POST", path, {
     body: { secretId: source.id, kind: "users", query: "mem" },
   });
-  assert.equal(obsoleteBody.status, 400, "the cutover contract accepts sourceId, not secretId");
+  assert.equal(obsoleteBody.status, 400);
+  const secretId = await controller.request("POST", path, {
+    body: { ...body, sourceId: "sec_00000000-0000-4000-8000-000000000000" },
+  });
+  assert.equal(secretId.status, 400, "sourceId accepts only Credential Source IDs");
   const unavailable = await controller.request("POST", path, { body });
   assert.equal(checkedInjectedBody(unavailable, 501, ErrorResponse).error.code, "NOT_IMPLEMENTED");
 

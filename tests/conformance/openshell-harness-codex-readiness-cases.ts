@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer, request as httpRequest } from "node:http";
@@ -6,10 +7,9 @@ import { createServer as createTcpServer, Socket } from "node:net";
 import { Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { TLSSocket } from "node:tls";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellServiceTransportError } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellServiceTransportError } from "../../apps/controller/src/backends/openshell/service-transport.ts";
 import type {
   AgentRevision,
   SandboxHarnessStatusContext,
@@ -189,15 +189,14 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
       url: `https://codex.example.test:${advertisedPort}/`,
       advertisedUrl: `https://codex.example.test:${advertisedPort}/`,
     });
-    const driver = new OpenShellSandboxDriver(
+    const driver = new ManagedOpenShellSandbox(
       {
-        integrationMode: "legacy",
         gateway: {},
         kubernetes: {
           serviceAccount: { mode: "gatewayConfigured" },
           sandboxDataMount: {
             subPath: "workspace",
-            mountPath: "/sandbox/enterprise",
+            mountPath: "/sandbox/oce/workspace",
             readOnly: false,
           },
         },

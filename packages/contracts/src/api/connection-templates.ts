@@ -1,13 +1,26 @@
 import { Type } from "typebox";
-import { staticKeyHttpMethodPattern } from "../connection-templates.ts";
+import { STANDARD_HTTP_METHODS, staticKeyHttpMethodPattern } from "../connection-templates.ts";
 import { ConnectionTemplateId, Meta, NamespaceId } from "./common.ts";
 import { HttpsUrl, OAuthScope } from "./oauth.ts";
+
+const StandardHttpMethodSchema = Type.Union(
+  STANDARD_HTTP_METHODS.map((method) => Type.Literal(method)),
+);
+
+const ConnectionDestinationMethodsSchema = Type.Array(StandardHttpMethodSchema, {
+  minItems: 1,
+  maxItems: STANDARD_HTTP_METHODS.length,
+  uniqueItems: true,
+  description:
+    "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+});
 
 const ConnectionEndpointSchema = Type.Object(
   {
     host: Type.String({ minLength: 1, maxLength: 253 }),
     port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535 })),
     path: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: "^/" })),
+    methods: Type.Optional(ConnectionDestinationMethodsSchema),
   },
   { additionalProperties: false },
 );
@@ -31,7 +44,12 @@ const StaticKeyDestinationsSchema = Type.Array(
 
 export const ConnectionDestinationsSchema = Type.Array(
   Type.Object(
-    { host: Type.String(), port: Type.Integer(), path: Type.String() },
+    {
+      host: Type.String(),
+      port: Type.Integer(),
+      path: Type.String(),
+      methods: Type.Optional(ConnectionDestinationMethodsSchema),
+    },
     { additionalProperties: false },
   ),
   { minItems: 1 },
@@ -73,6 +91,22 @@ const manual = {
 };
 const mcp = { mode: Type.Literal("mcp_discovery"), serverUrl: HttpsUrl, issuer: HttpsUrl };
 const strict = { additionalProperties: false };
+const serverScopes = {
+  serverUrl: HttpsUrl,
+  scopes: Type.Array(OAuthScope, { minItems: 1, uniqueItems: true }),
+};
+const sharedMcp = {
+  mode: Type.Literal("mcp_discovery"),
+  issuer: HttpsUrl,
+  authorizationParameters: Type.Optional(Parameters),
+  mcpServers: Type.Array(Type.Object(serverScopes, strict), {
+    minItems: 2,
+    maxItems: 16,
+    description:
+      "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+  }),
+};
+const expectedVersion = Type.Integer({ minimum: 1 });
 const create = { displayName: DisplayName, namespaceId: Type.Optional(NamespaceId) };
 const rename = { displayName: Type.Optional(DisplayName) };
 export const CreateConnectionTemplateBody = Type.Union([
@@ -85,6 +119,7 @@ export const CreateConnectionTemplateBody = Type.Union([
   ),
   Type.Object({ ...create, ...fields, ...manual }, strict),
   Type.Object({ ...create, ...fields, ...mcp }, strict),
+  Type.Object({ ...create, ...sharedMcp }, strict),
 ]);
 export const UpdateConnectionTemplateBody = Type.Union([
   Type.Object({ displayName: DisplayName }, strict),
@@ -95,8 +130,15 @@ export const UpdateConnectionTemplateBody = Type.Union([
     },
     strict,
   ),
-  Type.Object({ ...rename, ...fields, ...manual }, strict),
-  Type.Object({ ...rename, ...fields, ...mcp }, strict),
+  Type.Object(
+    { ...rename, ...fields, ...manual, expectedVersion: Type.Optional(expectedVersion) },
+    strict,
+  ),
+  Type.Object(
+    { ...rename, ...fields, ...mcp, expectedVersion: Type.Optional(expectedVersion) },
+    strict,
+  ),
+  Type.Object({ ...rename, ...sharedMcp, expectedVersion }, strict),
 ]);
 export const ConnectionTemplateParams = Type.Object(
   { connectionTemplateId: ConnectionTemplateId },
@@ -111,6 +153,7 @@ const Observed = Type.Object(
     serverUrl: HttpsUrl,
     resource: HttpsUrl,
     issuers: Type.Array(HttpsUrl),
+    sharedGrantGroup: Type.Optional(Type.String()),
     requestedScopes: Type.Array(OAuthScope),
     resourceScopes: Type.Optional(Type.Array(OAuthScope)),
     issuer: Type.Optional(HttpsUrl),
@@ -138,6 +181,14 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
     scopes: Scopes,
     authorizationParameters: Parameters,
     mcp: Type.Optional(Type.Object({ serverUrl: HttpsUrl, resource: HttpsUrl }, strict)),
+    mcpServers: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { ...serverScopes, resource: HttpsUrl, requestedScopes: Type.Array(OAuthScope) },
+          strict,
+        ),
+      ),
+    ),
     observed: Type.Optional(Observed),
     useSharedCallback: Type.Boolean({
       readOnly: true,

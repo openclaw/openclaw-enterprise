@@ -92,7 +92,7 @@ type SecretOverrideCollision = readonly [
 
 function generatedGatewaySecretCollisions(rootSecret: string): readonly SecretCollision[] {
   return [
-    [gatewayRoutingValues, "oce-agent-gateways-tls", "gatewayRouting.tlsSecretName"],
+    [gatewayRoutingValues, "oce-agent-gateways-tls", "gatewayRouting.private.tlsSecretName"],
     [gatewayRoutingValues, rootSecret, "the generated Gateway root CA"],
   ];
 }
@@ -159,7 +159,7 @@ export function registerExecutionClusterSecretCases({
         [googleLoginValues, "occ-google-login", "auth.google.secretName"],
         ...generatedGatewaySecretCollisions(gatewayRootSecret),
         [databaseCaValues, "occ-rds-ca", "database.caSecretName"],
-        [sandboxValues, "preview-wildcard", "gatewayRouting.sandbox.tlsSecretName"],
+        [sandboxValues, "preview-wildcard", "gatewayRouting.public.tlsSecretName"],
       ];
       for (const [values, secret, role] of collisions) {
         for (const key of ["apiKubeconfigSecretName", "workerKubeconfigSecretName"]) {
@@ -204,14 +204,6 @@ export function registerDatabaseCaCases({
     "database CA mounts stay distinct from active production volume mounts",
     tooling,
     async () => {
-      const authorityValues = {
-        "egressAuthority.enabled": "true",
-        "egressAuthority.tlsSecretName": "authority-server-tls",
-        "egressAuthority.issuerSecretName": "gateway-jwt-keys",
-        "egressAuthority.clients[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
-          "openshell-system",
-        "egressAuthority.clients[0].podSelector.matchLabels.app": "openshell-gateway",
-      };
       const optionalFeatures = {
         ...repositoryCredentialValues,
         ...gatewayRoutingValues,
@@ -221,7 +213,10 @@ export function registerDatabaseCaCases({
       for (const features of [
         {},
         optionalFeatures,
-        { ...authorityValues, "backend.openshell.clientSecretName": "dedicated-openshell-admin" },
+        {
+          "backend.openshell.clientSecretName": "dedicated-openshell-admin",
+          "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
+        },
       ]) {
         const objects = await resources((await render(features)).stdout);
         // Derive the existing mounts from shipped workloads, independently of the validation list.
@@ -273,8 +268,7 @@ export function registerDatabaseCaCases({
       // Paths reserved by optional features remain available when those features are disabled.
       for (const mountPath of [
         "/etc/openclaw/openshell",
-        "/etc/openclaw/egress/tls",
-        "/etc/openclaw/egress/issuer",
+        "/etc/openclaw/openshell-operator",
         "/etc/openclaw/execution",
         "/etc/openclaw/repository-registry",
         "/etc/openclaw/repository-ca",
@@ -374,7 +368,7 @@ export function registerDedicatedSecretCases({
       const collisions: readonly SecretOverrideCollision[] = [
         [
           chatgptValues,
-          "gatewayRouting.apiKeySecretName",
+          "gatewayRouting.private.apiKeySecretName",
           "occ-chatgpt-admin",
           "backend.chatgpt.secretName",
         ],
@@ -387,15 +381,15 @@ export function registerDedicatedSecretCases({
         [databaseCaValues, "database.caSecretName", "occ-gateway-api-key", "database.caSecretName"],
         [
           sandboxValues,
-          "gatewayRouting.sandbox.tlsSecretName",
+          "gatewayRouting.public.tlsSecretName",
           "occ-gateway-api-key",
-          "gatewayRouting.sandbox.tlsSecretName",
+          "gatewayRouting.public.tlsSecretName",
         ],
       ];
       for (const [values, setting, secret, holder] of collisions) {
         await assert.rejects(
           render({ ...gatewayRoutingValues, ...values, [setting]: secret }),
-          dedicatedSecretRefusal("gatewayRouting.apiKeySecretName", secret, holder),
+          dedicatedSecretRefusal("gatewayRouting.private.apiKeySecretName", secret, holder),
           `${setting} = ${secret}`,
         );
         // The same values with distinct names render.
@@ -404,21 +398,21 @@ export function registerDedicatedSecretCases({
       // Without the ChatGPT Backend the chart does not reserve that name.
       await render({
         ...gatewayRoutingValues,
-        "gatewayRouting.apiKeySecretName": "occ-chatgpt-admin",
+        "gatewayRouting.private.apiKeySecretName": "occ-chatgpt-admin",
       });
     },
   );
 
   const externalGatewayCaValues = {
     ...externalGatewayRoutingValues,
-    "gatewayRouting.issuerRef.kind": "ClusterIssuer",
-    "gatewayRouting.issuerRef.group": "cert-manager.io",
-    "gatewayRouting.caSecretName": "occ-private-ca",
-    "gatewayRouting.caSecretKey": "ca.crt",
+    "gatewayRouting.private.issuerRef.kind": "ClusterIssuer",
+    "gatewayRouting.private.issuerRef.group": "cert-manager.io",
+    "gatewayRouting.private.caSecretName": "occ-private-ca",
+    "gatewayRouting.private.caSecretKey": "ca.crt",
   };
   const gatewayCertificateSecretCollisions: readonly SecretCollision[] = [
     ...generatedGatewaySecretCollisions(gatewayRootSecret),
-    [externalGatewayCaValues, "occ-private-ca", "gatewayRouting.caSecretName"],
+    [externalGatewayCaValues, "occ-private-ca", "gatewayRouting.private.caSecretName"],
   ];
 
   test(
@@ -451,7 +445,7 @@ export function registerDedicatedSecretCases({
         [{}, "occ-auth", "auth.secretName"],
         ...gatewayCertificateSecretCollisions,
         [databaseCaValues, "occ-rds-ca", "database.caSecretName"],
-        [sandboxValues, "preview-wildcard", "gatewayRouting.sandbox.tlsSecretName"],
+        [sandboxValues, "preview-wildcard", "gatewayRouting.public.tlsSecretName"],
         [chatgptValues, "occ-chatgpt-admin", "backend.chatgpt.secretName"],
       ];
       for (const [feature, secret, role] of collisions) {
@@ -518,19 +512,19 @@ export function registerDedicatedSecretCases({
           { ...gatewaySandboxValues, ...googleLoginValues },
           "auth.google.secretName",
           "preview-wildcard",
-          "gatewayRouting.sandbox.tlsSecretName",
+          "gatewayRouting.public.tlsSecretName",
         ],
         [
           { ...gatewaySandboxValues, ...repositoryCredentialValues },
           "repositoryCredentials.tlsSecretName",
           "preview-wildcard",
-          "gatewayRouting.sandbox.tlsSecretName",
+          "gatewayRouting.public.tlsSecretName",
         ],
         [
           gatewaySandboxValues,
-          "gatewayRouting.sandbox.tlsSecretName",
+          "gatewayRouting.public.tlsSecretName",
           "oce-agent-gateways-tls",
-          "gatewayRouting.tlsSecretName",
+          "gatewayRouting.private.tlsSecretName",
         ],
       ];
       for (const [base, setting, secret, holder] of collisions) {
@@ -555,7 +549,7 @@ export function registerDedicatedSecretCases({
     };
     const settings = [
       "database.caSecretName",
-      "gatewayRouting.caSecretName",
+      "gatewayRouting.private.caSecretName",
       "repositoryCredentials.publicCaSecretName",
     ];
     for (const [index, first] of settings.entries()) {
@@ -594,16 +588,16 @@ export function registerDedicatedSecretCases({
         "database.caSecretName",
       ],
       [
-        "gatewayRouting.apiKeySecretName",
+        "gatewayRouting.private.apiKeySecretName",
         "occ-trust-bundle",
-        "gatewayRouting.apiKeySecretName",
+        "gatewayRouting.private.apiKeySecretName",
         "database.caSecretName",
       ],
       [
-        "gatewayRouting.tlsSecretName",
+        "gatewayRouting.private.tlsSecretName",
         "occ-trust-bundle",
         "database.caSecretName",
-        "gatewayRouting.tlsSecretName",
+        "gatewayRouting.private.tlsSecretName",
       ],
     ] as const) {
       await assert.rejects(

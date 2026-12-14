@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellWorkspaceSecret,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
 
 const options = {
@@ -28,56 +28,6 @@ function registration(namespaceId: string) {
     clientSecret: randomUUID(),
   };
 }
-
-test(
-  "OpenShell Client administration does not offer consent without grant renewal",
-  options,
-  async (t) => {
-    const { inject, controller, namespaceId } = await createPostgresOpenShellTokenService(t, {
-      operatorTls: true,
-      publicOrigin: "https://console.example.test",
-    });
-    const input = registration(namespaceId);
-    const client = await inject("POST", "/credential-clients", input);
-    assert.equal(client.statusCode, 201, client.body);
-    const oauthClientId = client.json().data.id;
-    const template = await inject("POST", "/connection-templates", {
-      mode: "manual",
-      namespaceId,
-      displayName: "Matching OAuth Template",
-      issuer: input.issuer,
-      authorizationUrl: input.issuer + "/authorize",
-      tokenUrl: input.allowedTokenUrls[0],
-      scopes: ["read"],
-      destinations: [{ host: "api.example.test", path: "/resource" }],
-    });
-    assert.equal(template.statusCode, 201, template.body);
-    const connectionTemplateId = template.json().data.id;
-    const path = `/namespaces/${namespaceId}/connections`;
-    const choices = await inject(
-      "GET",
-      path + "/oauth-clients?connectionTemplateId=" + connectionTemplateId,
-    );
-    assert.equal(choices.statusCode, 200, choices.body);
-    assert.deepEqual(choices.json().data, []);
-    const direct = await inject("POST", path, { connectionTemplateId, oauthClientId });
-    assert.equal(direct.statusCode, 409, direct.body);
-    assert.match(direct.body, /selected TokenService cannot renew OAuth grants/);
-    const unknown = await inject("POST", path, {
-      connectionTemplateId,
-      oauthClientId: `ccr_${randomUUID()}`,
-    });
-    assert.equal(unknown.statusCode, 409, unknown.body);
-    assert.match(unknown.body, /correct the connection template/);
-    // A pending consent would block Client removal.
-    assert.equal((await inject("DELETE", "/credential-clients/" + oauthClientId)).statusCode, 204);
-    assert.deepEqual(await controller.cleanupCredentialClients(), []);
-    assert.equal(
-      (await inject("DELETE", "/connection-templates/" + connectionTemplateId)).statusCode,
-      204,
-    );
-  },
-);
 
 test(
   "OpenShell preserves a Client's endpoint list and refuses a same-name replacement",
@@ -151,10 +101,24 @@ test(
     assert.equal(unavailable.statusCode, 503, unavailable.body);
     assert.equal(created.mock.callCount(), 0);
 
+    // The Gateway returns the committed Secret. Losing Workspace reads after
+    // either write must not turn its successful response into a failed request.
+    const updated = t.mock.method(client, "updateSecret");
+    const offline = t.mock.method(
+      client,
+      "getWorkspace",
+      async (...args: Parameters<typeof read>) => {
+        if (created.mock.callCount() || updated.mock.callCount()) {
+          throw new Error("Workspace unavailable after the write");
+        }
+        return read(...args);
+      },
+    );
     const published = await inject("POST", "/credential-clients", input);
     assert.equal(published.statusCode, 201, published.body);
     assert.equal(created.mock.callCount(), 1);
     const original = await created.mock.calls[0]!.result!;
+    created.mock.resetCalls();
     created.mock.restore();
     assert.deepEqual(original.allowedEndpoints, [...input.allowedTokenUrls].sort());
     const metadata = published.json().data;
@@ -182,6 +146,8 @@ test(
       kind: "oauth2",
       clientSecret: replacement,
     });
+    offline.mock.restore();
+    updated.mock.restore();
     assert.equal(rotated.statusCode, 200, rotated.body);
     const next = await client.getSecret(workspace, original.name, t.signal);
     assert.equal(next?.id, original.id);

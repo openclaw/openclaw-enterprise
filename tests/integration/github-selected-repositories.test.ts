@@ -1,3 +1,9 @@
+import { openShellAdmissionSandbox } from "./sandbox-driver-installation-fixture.ts";
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+} from "../../apps/controller/src/composition/github-repository-admission.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -113,25 +119,16 @@ test("selected repository response requires exact IDs, names and permissions and
   }
 });
 
-import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-} from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import {
-  createGitHubRepositoryDeliveryResolver,
   validateGitHubRepositoryRegistry,
   resolveSelectedRepositoryGrant,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
-import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
-import type { AgentRevision, RepositoryNetworkGrant } from "../../packages/contracts/src/index.ts";
-import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
+import type { RepositoryNetworkGrant } from "../../packages/contracts/src/index.ts";
 import {
-  isGitHubAppRepositoriesWithinCeiling,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
-} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
+} from "../../apps/controller/src/connections/github-app-enrollment.ts";
 
 test("ordinary fresh selections resolve one or N repositories without broadening explicit historical grants", () => {
   const createRegistry = (bPermissions = grant.permissions) =>
@@ -278,7 +275,7 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
     namespaceId: "team",
     name: "GitHub app",
     type: "github-app-installation" as const,
-    clientId: "ccr_1",
+    credentialClientId: "ccr_1",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "tsi_1",
     state: "ready" as const,
@@ -293,9 +290,7 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
 
   // A qualified Installation ceiling pins the owner for a short-name registry entry.
   const pinnedCeiling = [{ repository: "org-a/app", access: "read" as const }];
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, pinnedCeiling), false);
   assert.equal(isGitHubAppSourceScopeCurrent(source(orgB), registry, pinnedCeiling), false);
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, pinnedCeiling), true);
   assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, pinnedCeiling), true);
 
   // Combining a qualified ceiling with a short-name entry still pins the qualified owner.
@@ -303,13 +298,13 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
     { repository: "org-a/app", access: "read" as const },
     { repository: "app", access: "write" as const },
   ];
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, mixedCeiling), false);
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, mixedCeiling), true);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgB), registry, mixedCeiling), false);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, mixedCeiling), true);
 
   // An empty ceiling delegates nothing; a short-name-only ceiling accepts either owner.
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, []), false);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, []), false);
   assert.equal(
-    isGitHubAppRepositoriesWithinCeiling(orgB, registry, [{ repository: "app", access: "read" }]),
+    isGitHubAppSourceScopeCurrent(source(orgB), registry, [{ repository: "app", access: "read" }]),
     true,
   );
 
@@ -388,7 +383,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     namespaceId: "team",
     name: id,
     type: "github-app-installation" as const,
-    clientId: "ccr_1",
+    credentialClientId: "ccr_1",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "tsi_1",
     state: "ready" as const,
@@ -406,7 +401,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
   ]);
   const singleSource = makeSource("cs_single", [{ repositoryId: "101", repository: "org-a/app" }]);
   const tightenedCeiling = [{ repository: "org-a/app", access: "read" as const }];
-  const prepared = prepareOpenShellRepositorySource(registry, {
+  const prepared = prepareGitHubRepositorySource(registry, {
     namespaceId: "team",
     access: {
       githubAppClientId: "ccr_1",
@@ -422,7 +417,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     { repository: "org-a/app", access: "read" },
   ]);
   assert.deepEqual(
-    openShellRepositorySourceCeiling(registry, {
+    githubRepositorySourceCeiling(registry, {
       namespaceId: "team",
       source: sharedSource,
       bindings: appBindings,
@@ -431,7 +426,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     [],
   );
   assert.deepEqual(
-    openShellRepositorySourceCeiling(registry, {
+    githubRepositorySourceCeiling(registry, {
       namespaceId: "team",
       source: singleSource,
       bindings: appBindings,
@@ -440,7 +435,8 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     [{ repository: "org-a/app", access: "read" }],
   );
   assert.equal(
-    admitOpenShellRepositoryCredentials(registry, {
+    admitGitHubRepositoryCredentials(registry, {
+      sandbox: openShellAdmissionSandbox(),
       namespaceId: "team",
       source: sharedSource,
       bindings: appBindings,
@@ -450,7 +446,8 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     undefined,
   );
   assert.ok(
-    admitOpenShellRepositoryCredentials(registry, {
+    admitGitHubRepositoryCredentials(registry, {
+      sandbox: openShellAdmissionSandbox(),
       namespaceId: "team",
       source: singleSource,
       bindings: appBindings,
@@ -521,57 +518,6 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
       providerRequestOptions(scope, "issue", "fixture-jwt", undefined).body,
     ) as { repository_ids: number[]; permissions: Record<string, string> };
     assert.deepEqual(requestBody.permissions, resolvedGrant.permissions);
-    // Delivery resolution must expose the same narrowed permission map as token minting.
-    const base = completeSandboxRevision({
-      id: "rev_00000000-0000-4000-8000-000000000001",
-      namespaceId: "team",
-      agentId: "agt_00000000-0000-4000-8000-000000000001",
-      sandboxDriverId: "openshell",
-      harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    });
-    const ceiling = grants.map(({ repository, access }) => ({ repository, access }));
-    const revision: AgentRevision = {
-      ...base,
-      namespaceId: "team",
-      repositoryCredentials: {
-        driver: { id: "github", implementation: "github" },
-        deadlineWallMs: Date.now() + 600_000,
-        bindings,
-      },
-      sandboxPolicy: {
-        driverId: "openshell",
-        implementation: "openshell",
-        version: 1,
-        defaults: {},
-        additions: [],
-        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, ceiling)!,
-      },
-      egressPlan: {
-        id: "plan-native",
-        generation: 1,
-        driver: { id: "openshell", implementation: "openshell", configurationId: "a".repeat(64) },
-        sandboxDriverId: "openshell",
-        egressDriverId: "openshell",
-        execution: {
-          installationId: "installation",
-          namespaceId: "team",
-          agentId: base.agentId,
-          servicePrincipalId: base.servicePrincipalId,
-          revisionId: base.id,
-          executionId: "a".repeat(32),
-        },
-        repositoryGit: {
-          driver: { id: "github", implementation: "github" },
-          deadlineWallMs: Date.now() + 600_000,
-          bindings,
-        },
-        repositoryGitAuthorization: "network-policy",
-        routes: [],
-      },
-    };
-    const { delivery } = createGitHubRepositoryDeliveryResolver(registry)(revision);
-    assert.ok("scope" in delivery && delivery.scope === "github-repository");
-    assert.deepEqual(delivery.permissions, requestBody.permissions);
     return requestBody.permissions;
   };
 

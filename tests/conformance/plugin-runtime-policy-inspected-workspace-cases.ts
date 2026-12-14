@@ -4,8 +4,8 @@ import test from "node:test";
 import { runInContext } from "node:vm";
 
 import { gatewayRuntimeEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import { workspaceNodeNetworkPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-workspace-node-policy.ts";
-import { admitsRepositoryWorkspace } from "../../apps/controller/src/drivers/sandbox/repository-workspace.ts";
+import { workspaceNodeNetworkPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
+import { admitsRepositoryWorkspace } from "../../apps/controller/src/drivers/sandbox/openshell/repository-workspace.ts";
 import { WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding } from "../helpers/plugin-runtime.ts";
 import {
   codexGatewayConfig,

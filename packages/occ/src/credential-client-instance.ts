@@ -26,8 +26,12 @@ export function oauthClientInstance(
   return { ...owner(client), kind: client.kind, issuer: client.issuer };
 }
 
-function githubAppInstance(client: Extract<StoredCredentialClient, { kind: "github-app" }>) {
-  return { ...owner(client), kind: client.kind, appId: client.appId };
+export function githubAppInstance(client: Extract<StoredCredentialClient, { kind: "github-app" }>) {
+  return {
+    ...owner(client),
+    kind: client.kind,
+    appId: client.appId,
+  };
 }
 
 export function clientInstance(client: StoredCredentialClient) {
@@ -37,7 +41,5 @@ export function clientInstance(client: StoredCredentialClient) {
 export function clientRegistration(
   client: StoredCredentialClient,
 ): CredentialClientSecretRegistration {
-  return client.kind === "oauth2"
-    ? { ...oauthClientInstance(client), allowedTokenUrls: client.allowedTokenUrls }
-    : githubAppInstance(client);
+  return { ...clientInstance(client), allowedTokenUrls: client.allowedTokenUrls };
 }

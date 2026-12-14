@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 
-// The same exact refusal covers each dispatch state; the retry hint is advisory.
-export const refusal =
-  "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\nx-should-retry: false\r\n\r\n";
-
 export function faultObserver(socket, command = "status") {
   return new Promise((resolve, reject) => {
     let reply = "";
@@ -25,44 +21,6 @@ export function faultObserver(socket, command = "status") {
       }
     });
   });
-}
-
-// Deliberately project truth predicates, never return a proof, custody nonce,
-// credential, or provider response. use_id joins the real supplier request ID.
-export async function receipts(pool, installation, selection = "prepared_github") {
-  const {
-    enforcement: { instanceId, peerKeyId },
-    sandboxId,
-    plan: { execution },
-  } = installation;
-  const rows = (
-    await pool.query(
-      `
-    WITH actual AS (
-      SELECT use_id AS id, observation, outcome, settled, binding,
-        authorized_dispatch AS dispatch, authorized_dispatch->'association' AS a
-      FROM occ.egress_send_receipts WHERE instance_id=$1
-    )
-    SELECT id, observation, outcome, settled,
-      (a->'execution'=$2::jsonb AND a->'installation'->>'sandboxId'=$3 AND
-       a->'installation'->>'instanceId'=$1 AND a->'installation'->>'peerKeyId'=$4 AND
-       length(a->>'exchangeId') > 0 AND length(a->>'responseId') > 0 AND length(a->>'custodyId') > 0 AND
-       count(*) over (partition by a->>'custodyId')=1 AND
-       a->'installation'->>'authorityScope'='execution' AND a->'installation'->>'policyHash'=$6 AND
-       binding->'material'->>'kind'=$5 AND CASE WHEN $5='no_material_required' THEN
-       (binding->'material') - ARRAY['kind','source','binding','grantHash','isolationId'] = '{}'::jsonb AND
-       binding #>> '{material,source,provider,id}' = 'credential-free-repository-metadata' AND
-       dispatch->>'injectionDigest' = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
-       ELSE
-       (binding->'material'->>'ownerEpoch')::bigint > 0 AND
-       (binding->'material'->'family'->>'generation')::bigint > 0 END AND length(dispatch->>'requestDigest')=64 AND
-       length(dispatch->>'injectionDigest')=64 AND
-       (dispatch->>'sendStartBy')::timestamptz <= (binding->>'deadlineAt')::timestamptz) AS exact
-    FROM actual ORDER BY id`,
-      [instanceId, execution, sandboxId, peerKeyId, selection, installation.enforcement.policyHash],
-    )
-  ).rows;
-  return rows;
 }
 
 export function agentClients({ inAgent }, origin, path) {
@@ -116,23 +74,6 @@ function readTlsThroughFin(target) {
       process.stdout.write(Buffer.concat(received));
     }
   });
-}
-
-export function assertIdentityResponse(raw, expected) {
-  const identity = JSON.stringify(expected);
-  const [headers, body, ...extra] = raw.split("\r\n\r\n");
-  const [status, ...fields] = headers.split("\r\n");
-  assert.ok(status === "HTTP/1.1 200 OK", "expected approved provider status");
-  assert.deepEqual(
-    fields.map((value) => value.toLowerCase()).sort(),
-    [
-      "cache-control: no-store",
-      "connection: close",
-      "content-length: " + Buffer.byteLength(identity),
-      "content-type: application/json",
-    ].sort(),
-  );
-  assert.ok(body === identity && extra.length === 0, "complete exact approved bytes only");
 }
 
 // Bypass the protected HTTP transport entirely. Connect by IP to the *same* live,

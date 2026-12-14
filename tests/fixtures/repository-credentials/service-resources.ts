@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { buffer } from "node:stream/consumers";
 import { chmod } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Clock } from "../../../apps/controller/src/drivers/repo/access/backend-contracts.ts";
 import type { CredentialServiceOwner } from "../../../apps/controller/src/drivers/repo/access/internal-contracts.ts";
 import type {
@@ -11,19 +14,15 @@ import type {
   RepositoryCredentialSessionResult,
   ServiceConfig,
 } from "../../../apps/controller/src/drivers/repo/access/service-contracts.ts";
-import type {
-  GitHubFactoryOptions,
-  GitHubTokenConfiguration,
-} from "../../../apps/controller/src/drivers/repo/github/access/types.ts";
 import { appFunction } from "./app-functions.ts";
 import type { FixtureOwner } from "./resources.ts";
 import { temporaryDirectory, type createTlsMaterial } from "./process.ts";
-import { githubTokenConfigurationData } from "./builders.ts";
-import { fixtureRepositoryId, fixtureRepository, type startGitHubFixture } from "./github.ts";
+import { registryFixtureData } from "./registry/material.ts";
+import { fixtureRepositoryId, fixtureRepository } from "./github.ts";
 
 type FixtureClock = Clock & { advance?(milliseconds: number): Promise<void> };
 type TlsMaterial = Awaited<ReturnType<typeof createTlsMaterial>>;
-type TokenOverrides = Partial<GitHubTokenConfiguration>;
+
 type ListenerOptions = Pick<StartListenersOptions, "config" | "factory"> & {
   clock: FixtureClock;
   tls: TlsMaterial;
@@ -32,62 +31,118 @@ type ListenerOptions = Pick<StartListenersOptions, "config" | "factory"> & {
   log?: StartListenersOptions["log"];
 };
 
-type TokenFactoryOptions = {
+// These transport tests control the Worker socket and the Git upstream. The
+// broker still opens a bound session, checks each request and obtains a permit
+// over the wire. Worker issuance and settlement have separate PostgreSQL tests.
+export async function startPreparedGitFixtureOwner(
+  resources: FixtureOwner,
+  socketPath: string,
+  token: string,
+  {
+    clock = { wallNow: Date.now },
+    beforeUse,
+  }: {
+    clock?: Pick<Clock, "wallNow">;
+    beforeUse?: (() => Promise<void>) | undefined;
+  } = {},
+) {
+  const owner = createServer(async (request, response) => {
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "/v1/prepared-git/use");
+    const use = JSON.parse((await buffer(request)).toString());
+    assert.match(use.requestDigestSha256, /^[0-9a-f]{64}$/);
+    await beforeUse?.();
+    response.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        exchangeId: use.exchangeId,
+        preparationAttemptId: "fixture-attempt",
+        materialVersion: "fixture-version",
+        sendStartBy: new Date(
+          Math.min(Date.parse(use.deadlineAt), clock.wallNow() + 5000),
+        ).toISOString(),
+        value: token,
+      }),
+    );
+  });
+  resources.after(() => owner[Symbol.asyncDispose]());
+  await once(owner.listen(socketPath), "listening");
+}
+
+export async function createPreparedGitFixtureFactory({
+  config,
+  clock,
+  repository = fixtureRepository,
+  pushRef = "refs/heads/agent-feature",
+  gitOrigin,
+}: {
   config: ServiceConfig;
   clock: Clock;
-  token: string;
-  configuration?: TokenOverrides | undefined;
   repository?: string;
-  repositoryId?: string;
-  trustedEndpoints?: GitHubFactoryOptions["trustedEndpoints"];
-  providerInstanceId?: string;
-};
-
-type StaticTokenOptions = Pick<ListenerOptions, "config" | "clock" | "tls"> & {
-  github: Pick<Awaited<ReturnType<typeof startGitHubFixture>>, "origin" | "acceptStatic">;
+  pushRef?: string | undefined;
   gitOrigin?: string;
-  token?: string;
-  configuration?: TokenOverrides | undefined;
-};
-
-/** Development token authority: the service owns `token`; GitHub never issues one. */
-export async function createGitHubTokenServiceFactory(
-  resources: FixtureOwner,
-  {
-    config,
-    clock,
-    token,
-    configuration = {},
-    repository = fixtureRepository,
-    repositoryId = fixtureRepositoryId,
-    trustedEndpoints,
-    providerInstanceId = "github-fixture",
-  }: TokenFactoryOptions,
-) {
-  const [createGitHubDriverFactory, createGitHubStaticTokenOwner, validateGitHubConfiguration] =
-    await Promise.all([
-      appFunction("drivers/repo/github/access/factory", "createGitHubDriverFactory"),
-      appFunction("drivers/repo/github/access/static-token", "createGitHubStaticTokenOwner"),
-      appFunction("drivers/repo/github/access/config", "validateGitHubConfiguration"),
-    ]);
-  const owner = createGitHubStaticTokenOwner({ token: Buffer.from(token) });
-  resources.after(() => owner.close());
-  return createGitHubDriverFactory({
-    configuration: validateGitHubConfiguration(
-      githubTokenConfigurationData({
-        providerInstanceId,
-        repositoryId,
-        repository,
-        tokenFile: "/unused-fixture-token",
-        ...configuration,
-      }),
+}) {
+  const namespaceId = "namespace-fixture";
+  const backendId = "github-fixture";
+  const repositoryRef = "repo-a";
+  const data = registryFixtureData({
+    definitions: [
+      { repositoryRef, repository, repositoryId: fixtureRepositoryId, pushRefAllowlist: [pushRef] },
+    ],
+    namespaceId,
+    backendId,
+    maximumDurationSeconds: config.sessionPolicy.maximumDurationSeconds,
+  });
+  const [validateRegistry, resolve, createFactory] = await Promise.all([
+    appFunction("drivers/repo/github/access/registry", "validateGitHubRepositoryRegistry"),
+    appFunction("drivers/repo/github/access/registry", "resolveGitHubRepositoryBinding"),
+    appFunction(
+      "drivers/repo/github/access/warm-registry-factory",
+      "createPreparedGitHubRegistryFactory",
     ),
-    authority: owner,
+  ]);
+  const registry = validateRegistry(data, backendId);
+  const socketPath = join(dirname(config.gateway.controlSocket), "prepared-git-use.sock");
+  const factory = createFactory({
+    registry,
+    socketPath,
+    clock,
     gatewayOrigin: config.gateway.publicOrigin,
     limits: config.limits,
-    clock,
-    ...(trustedEndpoints === undefined ? {} : { trustedEndpoints }),
+    ...(gitOrigin && { gitOrigin }),
   });
+  const selection = { namespaceId, repositoryRef, profile: "git-write" };
+  const expectedBinding = resolve(registry, selection).grant;
+  const sessionInput = (durationSeconds: number) => ({
+    ...selection,
+    expectedBinding,
+    durationSeconds,
+    deadlineWallMs: clock.wallNow() + durationSeconds * 1000,
+    preparedOnly: true as const,
+  });
+  return { factory, sessionInput, socketPath };
+}
+
+const fixtureGitToken = `ghs_${"p".repeat(36)}`;
+
+export function acceptsPreparedGitToken(authorization: string | undefined) {
+  return (
+    authorization === `Basic ${Buffer.from("x-access-token:" + fixtureGitToken).toString("base64")}`
+  );
+}
+
+export async function startPreparedGitFixture(
+  resources: FixtureOwner,
+  options: {
+    config: ServiceConfig;
+    clock: Clock;
+    gitOrigin: string;
+    pushRef?: string | undefined;
+    beforeUse?: () => Promise<void>;
+  },
+) {
+  const prepared = await createPreparedGitFixtureFactory(options);
+  await startPreparedGitFixtureOwner(resources, prepared.socketPath, fixtureGitToken, options);
+  return prepared;
 }
 
 async function shutdownService(service: CredentialServiceOwner, clock: FixtureClock) {
@@ -153,52 +208,6 @@ export async function startServiceListeners(
   });
   lifetime.listeners = listeners;
   return { service, listeners };
-}
-
-/**
- * A development token factory in front of the fake GitHub, which accepts the static host
- * `token` on git and REST without issuing it. Git goes to `gitOrigin` (default: GitHub).
- */
-export async function createStaticTokenServiceFactory(
-  resources: FixtureOwner,
-  {
-    config,
-    clock,
-    tls,
-    github,
-    gitOrigin = github.origin,
-    token = `gho_${"t".repeat(36)}`,
-    configuration,
-  }: StaticTokenOptions,
-) {
-  const tokenIndex = github.acceptStatic(token);
-  const factory = await createGitHubTokenServiceFactory(resources, {
-    config,
-    clock,
-    token,
-    configuration,
-    trustedEndpoints: { apiOrigin: github.origin, gitOrigin, ca: tls.ca },
-  });
-  return { token, tokenIndex, factory };
-}
-
-/**
- * createStaticTokenServiceFactory, then startServiceListeners with the same options. The
- * listeners trust the fake GitHub and `gitOrigin` unless the options name the origins.
- */
-export async function startStaticTokenService(
-  resources: FixtureOwner,
-  options: StaticTokenOptions &
-    Pick<ListenerOptions, "trustedUpstreamOrigins" | "upstreamOrigins" | "log">,
-) {
-  const { github, gitOrigin = github.origin } = options;
-  const created = await createStaticTokenServiceFactory(resources, options);
-  const started = await startServiceListeners(resources, {
-    upstreamOrigins: [...new Set([github.origin, gitOrigin])],
-    ...options,
-    factory: created.factory,
-  });
-  return { ...created, ...started };
 }
 
 export async function writeSessionClientConfiguration(

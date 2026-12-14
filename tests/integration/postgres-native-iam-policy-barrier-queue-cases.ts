@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import type {
   PlatformUnitOfWork,
   PostgresPlatformState,
@@ -89,9 +90,9 @@ export async function runBarrierQueueCases(
               unit,
               `SELECT pg_catalog.pg_backend_pid() AS pid,
                 pg_catalog.pg_current_xact_id()::text AS xid,
-                n.xmin::text AS namespace_xid, w.xmin::text AS work_xid, a.xmin::text AS audit_xid
-                FROM occ.namespaces AS n, occ.controller_work AS w, occ.audit_events AS a
-                WHERE n.id = $1 AND w.idempotency_key = $2 AND a.id = $3`,
+                n.xmin::text AS namespace_xid, w.xmin::text AS work_xid, EXISTS (SELECT 1 FROM occ.audit_events WHERE id = $3) AS audited
+                FROM occ.namespaces AS n, occ.controller_work AS w
+                WHERE n.id = $1 AND w.idempotency_key = $2`,
               [input.namespace.id, input.work.idempotencyKey, input.audit.id],
             )
           ).rows;
@@ -106,15 +107,14 @@ export async function runBarrierQueueCases(
               typeof identity.namespace_xid === "string" &&
               "work_xid" in identity &&
               typeof identity.work_xid === "string" &&
-              "audit_xid" in identity &&
-              typeof identity.audit_xid === "string",
-            "expected the transaction and tuple IDs for the staged namespace, Work and audit",
+              "audited" in identity,
+            "expected the transaction and tuple IDs for the staged namespace and Work",
           );
           assert.equal(identity.pid, baseline.pid);
           const transactionId = tupleTransactionId(identity.xid);
           assert.equal(identity.namespace_xid, transactionId);
           assert.equal(identity.work_xid, transactionId);
-          assert.equal(identity.audit_xid, transactionId);
+          assert.equal(identity.audited, false);
           assert.deepEqual(await effects(contender, input), {
             namespaces: 0,
             work: 0,
@@ -124,6 +124,10 @@ export async function runBarrierQueueCases(
         },
       );
       assert.equal(result, input.work.idempotencyKey);
+      await waitUntil(
+        "audit delivery after policy commit",
+        () => boundedState.auditDelivery.health().queuedEvents === 0,
+      );
       assert.deepEqual(await effects(contender, input), { namespaces: 1, work: 1, audit: 1 });
       assert.equal(await authorityAvailable(), true);
       assert.deepEqual(await policyLocks(baseline.pid), []);
@@ -202,6 +206,10 @@ export async function runBarrierQueueCases(
             await contender.query("COMMIT");
             assert.equal(await transaction, input.work.idempotencyKey);
             assert.equal(called, true);
+            await waitUntil(
+              "audit delivery after policy commit",
+              () => boundedState.auditDelivery.health().queuedEvents === 0,
+            );
             assert.deepEqual(await effects(contender, input), {
               namespaces: 1,
               work: 1,
@@ -241,6 +249,10 @@ export async function runBarrierQueueCases(
               installation.id,
               intent === "write",
             ]);
+            await waitUntil(
+              "audit delivery after policy commit",
+              () => boundedState.auditDelivery.health().queuedEvents === 0,
+            );
             assert.deepEqual(await effects(contender, input), {
               namespaces: 1,
               work: 1,

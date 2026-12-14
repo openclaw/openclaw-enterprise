@@ -592,6 +592,19 @@ test("pinned manifests bound cached files and chunked responses before verificat
   );
   assert.equal(oversized.requests(), 1, "oversized content is not retried");
   await assert.rejects(stat(join(directory, "download.yaml")), { code: "ENOENT" });
+
+  // Custom maxBytes bounds both streamed responses and cached files.
+  const customOversized = await flakyServer(t, [answer(200, "0123456789abcdefX")]);
+  await assert.rejects(
+    downloadPinnedArtifact({
+      artifact: { ...artifact, path: "custom.bin", url: customOversized.url },
+      directory,
+      maxBytes: 16,
+    }),
+    /Agent Sandbox download failed: manifest exceeds its 16 bytes size limit/,
+  );
+  assert.equal(customOversized.requests(), 1);
+  await assert.rejects(stat(join(directory, "custom.bin")), { code: "ENOENT" });
 });
 
 test("fetchPinnedBytes retries 5xx, 618, resets and timeouts, then returns the body", async (t) => {

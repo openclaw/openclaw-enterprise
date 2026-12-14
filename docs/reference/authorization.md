@@ -24,26 +24,25 @@ AccessBinding ──► Role ──► Permission
 ## Supported policy surface
 
 Fresh native-IAM bootstrap provisions the human administrator and one
-Installation-scoped, non-Agent ServicePrincipal. Each receives its own binding
-to the same administrator Role, with no Namespace or resource filter:
+Installation-scoped non-Agent ServicePrincipal. Separate unfiltered bindings
+grant both the same administrator Role.
 
-| Resource kind                                | Actions                                                                 |
-| -------------------------------------------- | ----------------------------------------------------------------------- |
-| `installation`                               | `administer`, `read`                                                    |
-| `namespace`                                  | `create`, `read`, `delete`, `publish_plugins`                           |
-| `configuration`, `preset`, `service_account` | `create`, `read`, `update`, `delete`                                    |
-| `secret`                                     | `create`, `read`, `update`, `delete`, `operate`                         |
-| `credential_source`                          | `create`, `read`, `update`, `delete`, `operate`                         |
-| `agent`                                      | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `administer` |
-| `agent_revision`                             | `read`                                                                  |
+| Resource kind                                | Actions                                                                                  |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `installation`                               | `administer`, `read`                                                                     |
+| `namespace`                                  | `create`, `read`, `delete`, `publish_plugins`                                            |
+| `configuration`, `preset`, `service_account` | `create`, `read`, `update`, `delete`                                                     |
+| `credential_source`                          | `create`, `read`, `update`, `delete`, `operate`                                          |
+| `agent`                                      | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `administer`, `manage_policy` |
+| `agent_revision`                             | `read`                                                                                   |
+| `sandbox_policy`                             | `read`, `update`                                                                         |
 
 These grants cover existing and future Namespaces in this Installation, subject
 to exact authorization and matching Restrictions. They confer no Kubernetes or
-provider authority. Rerunning bootstrap does not rewrite stored grants, so an
-Installation bootstrapped before an action was added to this seed lacks it until
-an administrator grants it; `credential_source:update` is one such action.
-Custom Roles never gain permissions automatically. The
-Preset upgrade extends only the unchanged built-in administrator Role; see
+provider authority. Rerunning bootstrap leaves stored grants unchanged. Upgrades
+can extend an unchanged built-in administrator Role with credential source,
+Preset, sandbox policy, and plugin publication permissions. Check the stored
+Role after upgrading. These upgrades leave custom Roles unchanged. See
 [Preset upgrade eligibility](presets.md#crud-and-permissions). Removing the original human account does not
 remove the service identity. See
 [bootstrap authentication](authentication.md#installation-and-account-ownership)
@@ -193,7 +192,7 @@ write before calling the Driver, so a later denial cannot leave an external gran
 
 Human-session policy mutations retain the assigning session through the transaction.
 Completed revocation prevents a pending write. PostgreSQL validates session expiry
-during COMMIT and rolls back policy and its success audit if the session expired.
+during COMMIT and rolls back policy if the session expired. State discards the staged success event.
 A protected write may finish before logout completes.
 See the [Namespace IAM flow](../flows/namespace-iam-policy.md) for the implementation.
 
@@ -249,41 +248,40 @@ interface CreateAccessBindingRequest {
 ```
 
 Role creation requires 1–64 duplicate-free Permissions with supported action/kind
-pairs. Unsupported pairs such as `secret:read_logs` return `400 INVALID_REQUEST`
+pairs. Unsupported pairs such as `credential_source:read_logs` return `400 INVALID_REQUEST`
 at `/permissions`. Although the HTTP enum includes `create`, OCC rejects it at
 `/permissions/<i>/action`. Creation cannot produce Group or Namespace-wide bindings.
 
-Hypothetically, allow an Agent to use one model Secret. POST this Role body to
+To let an Agent use one model Source, POST this Role body to
 `/namespaces/:namespaceId/iam/roles`:
 
 ```json
 {
-  "name": "Use a model Secret",
-  "permissions": [{ "action": "operate", "resourceKind": "secret" }]
+  "name": "Use a model Source",
+  "permissions": [{ "action": "operate", "resourceKind": "credential_source" }]
 }
 ```
 
 Then POST this AccessBinding body to
 `/namespaces/:namespaceId/iam/access-bindings` in the same Namespace, replacing
 placeholders with the returned Role's `id`, the Agent's immutable
-`servicePrincipalId`, and an existing Secret's ID:
+`servicePrincipalId`, and the Source ID:
 
 ```json
 {
   "subjectKind": "identity",
   "subjectId": "<agent-service-principal-id>",
   "roleId": "<role-id>",
-  "resourceKind": "secret",
-  "resourceId": "<secret-id>"
+  "resourceKind": "credential_source",
+  "resourceId": "<source-id>"
 }
 ```
 
-The Role permits `operate` on the **Secret kind**; the binding limits that grant
-to **one Secret ID**. Another Secret needs another binding. For the CLI steps, see
-[Let an Agent use a Secret](../guides/topics/iam.md#let-an-agent-use-a-secret).
-A caller who can
-[operate the Secret](authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
-writes them by deploying.
+The Role permits Source use. The binding limits that permission to one Source.
+With managed transactional Native IAM, OCC can
+[grant access at deployment](authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
+Otherwise the selected IAM policy must already allow the Agent to use that Source.
+For the CLI procedure, see [Let an Agent use a Source](../guides/topics/iam.md#let-an-agent-use-a-source).
 
 The subject must be an existing human Principal or a ServicePrincipal in the
 path Namespace, by its ID: an email address is refused with a message that says
@@ -296,9 +294,8 @@ ServiceAccount resource is not an IAM identity. Caller IDs, scope, wildcard
 targets, Groups, and unknown permissions are rejected. An invalid Permission,
 or a subject, Role or target that is not usable in the path Namespace (including an Agent being
 deleted), returns `400 INVALID_REQUEST` with the offending field as the detail
-path. Native IAM commits validated policy and its
-attributable audit event together; later requests on other replicas see it
-without a restart.
+path. Later requests on other replicas see committed Native IAM policy without a
+restart. PostgreSQL queues [audit delivery](../flows/audit-ledger.md) after confirming the commit.
 
 For human discovery, grant exact Namespace `read` and separately grant the
 required actions on each exact Agent. Human enrollment and grants are separate.
@@ -306,7 +303,7 @@ required actions on each exact Agent. Human enrollment and grants are separate.
 Roles and bindings cannot be updated. Create replacements and explicitly
 remove old bindings. A referenced Role cannot be deleted (`409`), and deleting
 one binding preserves equivalent and unrelated bindings. Deleting a
-Configuration, Preset, Secret, credential source, or ServiceAccount removes the
+Configuration, Preset, Credential Source, or ServiceAccount removes the
 bindings that target it in the same transaction, and its delete audit event lists
 them (`removedAccessBindings`). Agent deletion completes asynchronously and then
 removes the bindings that target the Agent or its AgentRevisions or name its
@@ -369,8 +366,9 @@ tiers on the exact Agent and version: Pod status and Events need Agent
 `operate` and `read` plus Agent revision `read`; container log text needs Agent
 `read_logs` or `administer` and Agent `read`, which cover every version of that
 Agent, including later deployments. A matching
-`read_logs` Restriction denies log text even to a holder of `administer`. Each
-follow poll is authorized again, so revoking a grant stops the next poll.
+`read_logs` Restriction denies log text even to a holder of `administer`.
+OCC checks access on each follow poll. Removing a binding blocks the next poll
+only if the caller loses the required access.
 
 The selected IAM Driver loads current authoritative policy for each identity
 lookup and decision, so account and permission changes reach every controller

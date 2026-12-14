@@ -1,32 +1,11 @@
-import type { CredentialPolicyReductionState } from "./credential-policy-reduction.ts";
-import type {
-  StoredCredentialSource as CredentialSource,
-  CredentialSource as TokenServiceCredentialSource,
-  CredentialWithdrawal,
-  EgressInstallation,
-  EgressMaterialEvidence,
-  ProtectedEgressSource,
-  SecretReference,
-} from "@openclaw-enterprise/contracts";
+import type { CredentialSource, CredentialWithdrawal } from "@openclaw-enterprise/contracts";
+
+/** Allow deployment to save its first reference, or interrupted registration to finish. */
+export const GIT_SOURCE_GRACE_MS = 5 * 60_000;
 
 export type StoredCredentialWithdrawal = CredentialWithdrawal;
 
 export interface CredentialSourceReadRepository {
-  listCredentialPolicyReductions(
-    namespaceId: string,
-    revisionId: string,
-  ): Promise<readonly CredentialPolicyReductionState[]>;
-  isEgressMaterialRejected(evidence: EgressMaterialEvidence): Promise<boolean>;
-  findEgressInstallation(
-    senderId: string,
-    sandboxId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
-  findRevisionEgressInstallation(
-    namespaceId: string,
-    revisionId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
   findCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
@@ -35,7 +14,7 @@ export interface CredentialSourceReadRepository {
   listCredentialSources(namespaceId: string): Promise<readonly Readonly<CredentialSource>[]>;
   /** Page across ready Namespaces by Source ID for maintenance by the selected owner. */
   scanReadyTokenServiceSourceIds(
-    type: TokenServiceCredentialSource["type"],
+    type: CredentialSource["type"],
     tokenServiceInstanceId: string,
     limit: number,
     afterId?: string,
@@ -56,37 +35,27 @@ export type CredentialSourceBlockingReference = "reference" | "withdrawal_work";
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
   requestOAuthRevocation(namespaceId: string, sourceId: string, principalId: string): Promise<void>;
   confirmOAuthRevocation(namespaceId: string, sourceId: string, at: string): Promise<void>;
-  rejectEgressMaterial(evidence: EgressMaterialEvidence): Promise<void>;
-  recordEgressInstallation(installation: EgressInstallation): Promise<void>;
-  retireEgressInstallation(namespaceId: string, revisionId: string): Promise<void>;
-  saveCredentialPolicyReduction(
-    namespaceId: string,
-    revisionId: string,
-    sourceId: string,
-    expected: CredentialPolicyReductionState | undefined,
-    next: CredentialPolicyReductionState,
-  ): Promise<boolean>;
-  admitEgressSource(
-    namespaceId: string,
-    sourceId: string,
-    expectedGeneration: number,
-    egress: ProtectedEgressSource,
-  ): Promise<Readonly<CredentialSource> | undefined>;
-
   lockCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
   ): Promise<Readonly<CredentialSource> | undefined>;
-  createCredentialSource(source: CredentialSource): Promise<Readonly<CredentialSource>>;
-  /**
-   * Points each existing Secret input field at a replacement same-Namespace Secret. The field
-   * set is fixed by the source type; only the referenced Secret IDs change.
-   */
-  replaceCredentialSourceSecrets(
+  /** Deployment-owned Git Sources can be retired after their final reference clears. */
+  listDueGitSources(
+    instanceId: string,
+    now: string,
+    limit: number,
+  ): Promise<readonly { namespaceId: string; id: string }[]>;
+  /** Extend a deployment reservation, or claim a due check under the Namespace and Source locks. */
+  deferGitSourceCleanup(
     namespaceId: string,
-    credentialSourceId: string,
-    secrets: Readonly<Record<string, SecretReference>>,
-  ): Promise<Readonly<CredentialSource> | undefined>;
+    id: string,
+    next: string,
+    dueBy?: string,
+  ): Promise<boolean>;
+  createCredentialSource(
+    source: CredentialSource,
+    deployment?: boolean,
+  ): Promise<Readonly<CredentialSource>>;
   /** Moves a registering source to `ready` after the owner confirms registration. */
   markCredentialSourceReady(
     namespaceId: string,

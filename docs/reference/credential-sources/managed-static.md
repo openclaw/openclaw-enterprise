@@ -2,24 +2,28 @@
 
 TokenService owns a managed static Source and its credential. OCC controls who may create, bind, update, or delete it. This example uses an OpenAI model; see [implementation status](../credential-sources.md#implementation-status) for provider coverage and work still in progress.
 
+OCC TokenService stores credentials through the selected [Secret Driver](../drivers/secret.md). Kubernetes and [Vault KV v2](../drivers/vault-private-store.md) use the same Source APIs, permissions, and delivery paths.
+
 ## Console
 
 Open **Credentials**, select a Namespace, and select **Create Credential Source**. Choose **OpenAI API key**, **Codex PAT**, **Static credential**, or an approved Static Template; then enter the Source name and write-only value. Plain static includes no model preset or Template. Creation and usable Template discovery require Credential Source `create` in the Namespace. If Template discovery fails for another reason, built-in choices remain available; the API checks permission and TokenService support on submission. A `409` can occur after custody begins. Refresh the inventory; if the Source is absent, ask an operator to check the credential owner before retrying. For OAuth choices, see [connect an account](../connection-templates.md#connect-an-account).
 
-In Create Agent, **Model credential** lists ready static model Sources with a matching preset and no Template association. The draft Credentials tab offers the same compatible Sources. Use the HTTP API or CLI to bind a Source associated with a Static Template for model authentication. Agent save checks exact Source `operate`; listing establishes only `read`. Console refuses unsupported configured OpenClaw destinations. For Codex, deployment checks the effective Harness destination. When using an OpenAI Source, if the Installation default differs, set the Harness destination override to Provider base URL `https://api.openai.com/v1` and Provider protocol **Responses**. A Codex PAT Source uses a fixed destination. When Console can read its public preset, it excludes the previous model provider override and disables new model provider overrides. If the Agent has an active revision, complete Stop before deploying a managed Source from the saved draft.
+In **Create Agent** and the draft **Credentials** tab, **Model credential** lists readable, ready Sources compatible with the selected Harness and delivery profile. Direct API keys use static Sources without a Template. Trusted-interceptor API keys use plain static Sources without a model preset or Template. Managed Proxy uses the supported model presets, and Embedded can also use a Static Template Source where enabled. Agent save checks `operate` on the exact Source. A readable listing does not grant use. See [Create and deploy](../console/create-and-deploy.md) for selection and enrollment.
+
+For startup delivery, API keys use the Installation-configured provider destination; a Codex PAT keeps its fixed destination. Embedded OpenClaw uses its saved Configuration. These placements do not support a Harness model provider override. Save a new Source selection on the draft and deploy a new version to apply it. For managed Proxy, a compatible API-key Source can use a Harness provider override. Codex PAT and built-in OAuth Sources retain their fixed destination; Console disables an incompatible override when it can read the Source metadata. Complete Stop before deploying a replacement managed Source for an active revision.
 
 ## Native model requests
 
 ### OpenAI API key
 
-On first deploy, a Dedicated Agent with no saved grant for the destination uses
-the preset’s exact requests if the Installation ceiling permits its stock executable.
-OpenClaw uses `/usr/local/bin/node`. Codex requires exactly one qualified Codex binary.
-For a custom OpenClaw runtime, save an exact grant for its actual executable.
+On OpenShell, a Dedicated Agent uses the preset’s exact requests with no saved
+network grant and no Installation ceiling entry. OCC renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
+a custom OpenClaw runtime needs no extra step. A saved exact rule for the host
+loses that port; a saved wildcard rule covering it blocks deployment.
 
 For the static OpenAI API-key preset, the temporary transport exception covers
 `POST api.openai.com:443/v1/responses`. Dedicated Codex with standalone web
-search also permits the fixed executable to send `POST api.openai.com:443/v1/alpha/search`.
+search also permits `POST api.openai.com:443/v1/alpha/search`.
 A matching plaintext request can receive the API key until native substitution
 enforces HTTPS.
 
@@ -32,9 +36,8 @@ Installation-wide or belong to the Agent's Namespace.
 The endpoint host must be a DNS hostname. A Template can list a private IPv4
 address, but OpenShell cannot compile a credential rule for an IP literal, so
 deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
-apply to Template-backed Sources. If the selected executable or one of its
-descendants sends a matching plaintext request, the Proxy may inject the key
-even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+apply to Template-backed Sources. If any process in the Sandbox sends a matching
+plaintext request, the Proxy may inject the key even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
 proposes requiring TLS by default. The exception remains until OCE ships and
 verifies that enforcement on credentialed routes.
 
@@ -43,9 +46,8 @@ base path, depending on the protocol. For example, a Responses base URL ending i
 `/api/v1` requires `POST /api/v1/responses`. OCC checks the exact request against
 the current Template, narrows any matching wildcard to that request, records
 `{ id, version }` on the revision's Source snapshot, and projects `OPENAI_API_KEY`
-as a Bearer credential. The Installation `sandboxNetworkPolicyCeiling` must allow
-that request for one unambiguous executable (one stock Codex binary,
-`/usr/local/bin/node`, or one saved Agent network grant for a custom OpenClaw runtime).
+as a Bearer credential. The Template approves the request; the Installation
+`sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
 
 - **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
@@ -59,7 +61,7 @@ that request for one unambiguous executable (one stock Codex binary,
 
 The native Proxy has a temporary transport exception for manually enrolled and
 ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
-HTTP request on port 443. Deployment requires the Installation ceiling to permit the following seven model and account requests on one stock Codex executable. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
+HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-plugin-requests) under the same transport exception.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |
@@ -101,83 +103,30 @@ revoke access,
 
 Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as in the example above. A Template-associated Source cannot also use `config.provider_preset`; POST or PATCH returns `409` before changing custody or configuration.
 
-`secret` is write-only and accepts one nonempty credential. Its field name does not grant destination authority. A static Source authorizes a model destination through either `config.provider_preset` or an associated Static Template; without either, the Source cannot authorize a model destination. The response contains sanitized Source metadata. OCC does not store a Namespace Secret reference or return the credential.
+Supply one nonempty credential in `secret`. OCC returns Source metadata and
+creates no Namespace Secret. For managed Credential Proxy delivery, a provider
+preset or an approved Static Template defines the model requests. The value
+alone authorizes no destination.
+
+[Direct startup](../harness-execution.md#harness-authentication) can use a plain
+static Source. It requires development mode because Agent tools can read the
+key. Check the model endpoint before deployment.
 
 If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
 
-### Preview OpenShell custody
+<a id="preview-openshell-custody"></a>
 
-Use this preview only in a disposable development Installation. Select the bundled Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.
-Set `drivers.token_service: { id: openshell, configuration: {} }` and add
-`token_service: openshell` to the OpenShell Backend's `drivers`.
+### Use OpenShell custody
 
-Configure one fixed HTTPS Gateway. Its database must hold Providers and credentials.
-OCC requires the active built-in `default` Workspace UUID and exactly one advertised credential driver,
-`openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`.
-TokenService rechecks store identity before Workspace operations.
-
-Use a dedicated Platform Admin identity for management. It must read Gateway info
-and the default Workspace. Keep management and operator credentials outside tenant workloads.
-
-#### Static Sources
-
-The preview accepts static credentials, including Sources without presets, `openai` keys
-and `codex-pat`. OAuth and GitHub App Sources are unavailable.
-TokenService rejects values over 8,192 UTF-8 bytes or containing NUL, CR or LF before any Gateway write.
-
-TokenService stores each Source credential in its own Provider. PostgreSQL stores the Workspace and Provider IDs.
-The Proxy attaches the Provider over the management connection without exporting credentials.
-Console and hosted Apps discovery require separate operator mTLS to retrieve a PAT outside the Sandbox.
-
-Bind each Source once per Sandbox. OpenShell provides one placeholder, which the Sandbox
-maps to the binding's environment at launch. Send it in `Authorization` with the client's
-chosen prefix. Earlier preview profiles support only withdrawal and Source deletion.
-
-Provider RPCs select by name. Recreating a Workspace, Provider or Profile between verification
-and mutation can change which resource the Gateway modifies. See [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931).
-
-[Live verification at `5c41b32aa`](https://github.com/openclaw/openclaw-enterprise/pull/7349)
-covered a Dedicated OpenClaw Agent's OpenAI turn, synthetic replacement, withdrawal and Source deletion.
-Live Codex PAT authentication and Plugin execution remain unverified.
-
-#### Namespace OAuth Clients
-
-You can [register Clients](../connection-templates.md#register-a-client).
-This Driver cannot renew OAuth grants yet, so OCC hides these Clients from the consent
-picker and rejects direct consent requests before authorization.
-
-Configure the Backend's separate `operatorTls` identity. Start the Gateway with
-`--enable-workspace-secrets true --enable-operator-auth true --enable-secret-reveal true`.
-Confidential Clients require a ready Namespace with generated placement.
-Never reuse a managed Workspace name. Pending writes can outlive the Workspace.
-
-Give OCC exclusive control. Leave the member list empty, even for OCC.
-Before accessing a Client Secret, TokenService calls
-[`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
-and refuses access if it finds any explicit Workspace User or Workspace Admin.
-Someone can still add members after this check.
-
-Restrict [Platform Admins and authenticated operators](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/auth/workspace_authz.rs#L125-L205)
-separately. Both can administer Workspaces without membership. An empty Gateway
-admin role gives every authenticated user Platform Admin access to Workspaces.
-
-Each confidential Client uses one Workspace Secret (maximum 8,192 UTF-8 bytes).
-Supply up to 16 exact canonical HTTPS token URLs without queries (maximum 2,048 UTF-8 bytes each).
-Rotation preserves the Secret and destinations.
-
-Retire Clients before deleting the Workspace. If deletion has already started,
-the Worker can still remove a retired Client's matching Secret. Retry Workspace
-deletion after cleanup. If the original Gateway confirms the Workspace is gone,
-the Worker finishes retirement. A replacement with the same name blocks cleanup.
-
-After failed registration, the Worker checks the original Workspace and records
-the Secret ID before deleting an orphan. A missing Secret can mean a write is still in progress.
-Follow [registration recovery](../connection-templates.md#recover-an-interrupted-client-registration).
-Never delete a replacement by name alone.
+For Gateway configuration, size limits and supported credentials, see the
+[OpenShell custody guide](openshell.md).
 
 ## Deploy an Agent with the source
 
-Use a development Installation with the same TokenService that enrolled the Source. For OpenShell custody, keep the [preview selections](#preview-openshell-custody) above. For OCC custody, use OCC TokenService and an OpenShell Sandbox registration that exposes `credential_proxy_delivery`. Omit the legacy `drivers.credential_proxy` selection, which causes the policy PUT below to return `409`. This example uses one model Source and no Repository credentials. OpenShell custody accepts distinct static Sources but not GitHub App Sources, and one Sandbox can bind each native Source only once. OCC custody also supports eligible Git and OAuth Plugin bindings. See [current support](../credential-sources.md#implementation-status) and [supported Driver selections](../drivers/selection.md#supported-selections).
+Use the TokenService that enrolled the Source. This example uses an OpenShell
+Sandbox and an [explicit Credential Proxy selection](../drivers/selection.md#select-a-credential-proxy).
+For OpenShell custody, follow the [Installation setup](openshell.md#configure-the-installation).
+See [current support](../credential-sources.md#implementation-status) for delivery limits.
 
 This example covers dedicated OpenClaw. Codex requires a separate Configuration; see [implementation status](../credential-sources.md#implementation-status) for coverage.
 
@@ -230,25 +179,7 @@ This example covers dedicated OpenClaw. Codex requires a separate Configuration;
    ```
 
 3. The deploying caller needs `agent:deploy` and `credential_source:operate` on the Source. With OCC-managed transactional Native IAM, deployment creates a missing exact Agent service-principal grant when the caller can operate the Source. Otherwise, grant the Agent service principal `credential_source:operate` before deployment.
-4. If the OpenClaw runtime uses a different executable, save the Agent's Sandbox networking policy. Enabling editing requires Installation and Agent `administer`; reading requires Agent and SandboxPolicy `read`; saving requires Agent `manage_policy` and SandboxPolicy `update`. See [policy authority](../sandbox-policies.md#authority-and-admission). Send `PATCH /namespaces/:namespaceId/agents/:agentId/sandbox-policy/networking/editing` with `{ "enabled": true }`. Send `GET /namespaces/:namespaceId/agents/:agentId/sandbox-policy/networking` and use `data.policy.version` as `expectedVersion` in `PUT /namespaces/:namespaceId/agents/:agentId/sandbox-policy/networking`. For example, if the current version is `1`:
-
-   ```json
-   {
-     "expectedVersion": 1,
-     "additions": [
-       {
-         "id": "model-egress",
-         "binary": "<actual runtime executable>",
-         "host": "api.openai.com",
-         "ports": [{ "from": 443, "to": 443 }]
-       }
-     ]
-   }
-   ```
-
-   Replace the executable placeholder with the actual runtime executable allowed by the Installation network ceiling. OCC requires one matching grant and derives the `POST /v1/responses` injection rule from the model provider and Source authority.
-
-5. Send `POST /namespaces/:namespaceId/agents/:agentId/deploy`. OCC checks the Source and policy before queuing deployment. Compute waits for applied network policy and credential delivery, and Worker checks Source authorization again before activation.
+4. Send `POST /namespaces/:namespaceId/agents/:agentId/deploy`. OCC checks the Source and policy before queuing deployment. Compute waits for applied network policy and credential delivery, and Worker checks Source authorization again before activation.
 
 The [implementation status](../credential-sources.md#implementation-status) lists gaps in guided creation, provider coverage, replacement, recovery, withdrawal, and enforcement qualification. The [lifecycle flow](../../flows/credential-source-lifecycle.md) explains the current implementation.
 
@@ -258,9 +189,21 @@ Exact GET requires `credential_source:read`; list requires Namespace `read` and 
 
 ## Update a source
 
-Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes. You can replace a credential while an active Agent revision uses the Source.
+Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes.
 
-For OCC custody, TokenService commits the replacement and notifies the Credential Proxy. The Proxy updates existing delivery Providers. OpenShell Credential Proxy delivery requires a single-line credential without NUL, CR, or LF characters. If delivery fails, PATCH returns `503 DEPENDENCY_UNAVAILABLE` and the replacement stays in custody while existing delivery copies keep their previous value. For a transient delivery failure, use [manual credential delivery retry](../credential-sources.md#retry-credential-delivery) to deliver it without resending the secret. If the Proxy refused the replacement because of the OpenShell single-line format requirement, retry will keep failing; send `PATCH` with a corrected single-line secret instead.
+**Stock Strands Box** takes a snapshot of the static model key at startup.
+Stop the Agent and verify retirement before updating the Source. Then
+deploy a new revision under the same registration. See
+[managed model key replacement](../../guides/deploy/credential-lifecycle.md#replace-an-occ-tokenservice-managed-model-key).
+
+**OpenShell with OCC custody** can update delivery copies while an Agent runs.
+TokenService commits the replacement before notifying Credential Proxy. If
+delivery fails after commit, PATCH returns `503 DEPENDENCY_UNAVAILABLE`.
+The replacement stays in custody. Some copies may already have it.
+For a transient failure, correct the cause and
+[retry delivery](../credential-sources.md#retry-credential-delivery) without
+resending the secret. OpenShell requires a single line without NUL, CR or LF.
+For an invalid value, send a corrected secret with PATCH.
 
 For OpenShell custody, TokenService updates the Source's Workspace Provider. OpenShell propagates the change to attached Sandboxes. A successful manual push confirms that OCC can read the Provider metadata. Verify delivery by checking the running Sandbox. See the [Source update flow](../../flows/credential-source-lifecycle.md#deliver-source-updates).
 
