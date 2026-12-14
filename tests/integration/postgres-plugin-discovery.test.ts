@@ -1828,13 +1828,9 @@ test(
         const { id: pluginId, digest, archiveSha256 } = preview.json().data;
         assert.equal(pluginId, mixed.id);
         assert.notEqual(digest, mixed.digest);
-        const conflict = await inject(
-          "POST",
-          "/plugin-releases",
-          { ...subset, digest, archiveSha256 },
-          app,
-        );
-        assert.equal(conflict.statusCode, 409, conflict.body);
+        const publishSubset = () =>
+          inject("POST", "/plugin-releases", { ...subset, digest, archiveSha256 }, app);
+        assert.equal((await publishSubset()).statusCode, 409);
 
         // The same digest in both scopes appears once. Removing the local copy
         // before deployment forces admission to load the Installation release.
@@ -1930,6 +1926,7 @@ test(
           const pinned = await pluginReleases.findPinned(namespaceId, mixed.digest);
           assert.equal(pinned?.archiveSha256, mixed.body.archiveSha256);
         });
+        assert.equal((await publishSubset()).statusCode, 409);
         assert.equal((await publishShared()).statusCode, 200);
         // The application role can restore publication, but cannot replace the pinned package.
         await assert.rejects(

@@ -1104,6 +1104,14 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
     method: "tools/call",
     toolName: "list_notes",
   });
+
+  // A direct URL declares no version. Its catalog entry can change after removal.
+  assert.equal((await controller.request("DELETE", path + "/" + digest)).status, 204);
+  const updated = { ...input, displayName: "Updated notes" };
+  const next = await preview(updated);
+  assert.equal(next.data.id, pluginId);
+  const body = { ...updated, digest: next.data.digest, archiveSha256: next.data.archiveSha256 };
+  assert.equal((await controller.request("POST", path, { body })).status, 200);
 });
 
 async function gitSnapshotArchive(files, wrapper, sha) {
@@ -1898,9 +1906,9 @@ test("plugin management targets one scope while Agent discovery combines release
     assert.deepEqual(published.data, review.data);
     return body;
   };
-  const body = await publishSkill(shared, "shared-notes", "1.0.0");
+  const body = await publishSkill(shared, "shared-notes", "unversioned");
   const { digest, archiveBase64 } = body;
-  const sharedId = "occ-plugin:import-probe@1.0.0";
+  const sharedId = "occ-plugin:import-probe@unversioned";
   const listUpload = () => request("POST", shared + "/marketplace", { body: { archiveBase64 } });
   assert.deepEqual((await listUpload()).data, { entries: [], standalone: true });
   const catalog = async () => {
@@ -1968,6 +1976,23 @@ test("plugin management targets one scope while Agent discovery combines release
   admin.permissions = permissions;
   assert.equal((await request("DELETE", shared + "/" + digest)).status, 204);
   assert.deepEqual(await catalog(), [localId]);
+  // Omitting the version cannot overwrite an explicit "unversioned" release with the same ID.
+  const changed = {
+    archiveBase64: await pluginArchive([
+      [".codex-plugin/plugin.json", JSON.stringify({ name: "import-probe" })],
+      ["skills/new/SKILL.md", "---\nname: new\ndescription: New skill.\n---\n"],
+    ]),
+  };
+  const replacement = await request("POST", shared + "/preview", { body: changed });
+  assert.equal(replacement.data.id, sharedId);
+  const retry = await request("POST", shared, {
+    body: {
+      ...changed,
+      digest: replacement.data.digest,
+      archiveSha256: replacement.data.archiveSha256,
+    },
+  });
+  assert.equal(retry.status, 409, JSON.stringify(retry.body));
 
   fixture.controller.installPluginDrivers([]);
   const disabled = await request("GET", local);
@@ -2526,6 +2551,14 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assert.equal(revision.id, deployed.data.id);
   assert.equal(revision.plugins.importedReleases[pluginId].digest, saved.data.digest);
   assert.equal(JSON.stringify(revision).includes("contentBase64"), false);
+  // The pinned release stays in the stored revision. A revision read returns the same plugin
+  // selection as the deploy response.
+  const read = await controller.request(
+    "GET",
+    `${nsPath}/agents/${agent.data.id}/revisions/${deployed.data.id}`,
+  );
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.deepEqual(read.data.plugins, deployed.data.plugins);
   const release = await controller.fixture.platformState.read((view) =>
     view.pluginReleases.findPinned(ns.id, revision.plugins.importedReleases[pluginId].digest),
   );

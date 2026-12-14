@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -105,6 +105,9 @@ async function createPrMerge(repo: string, root: string) {
   };
   await copyManifest("gateway-routing");
   await copyManifest("qa-matrix");
+  await copyManifest("dev-up-podman");
+  const planner = "scripts/ci/qa-advisory.mjs";
+  await copyFile(join(repo, planner), join(source, planner));
   git(source, "add", ".");
   git(source, "commit", "-m", "base");
   git(source, "checkout", "-b", "feature");
@@ -246,9 +249,7 @@ export function registerAdvisoryCases(repo: string) {
     });
     const podman = getJob(workflow, "podman");
     assert.equal(podman.needs, "eligibility");
-    assert.deepEqual(asRecord(podman.strategy)?.matrix, {
-      lane: ["dev-up-podman", "qa-matrix"],
-    });
+    const podmanMatrix = asRecord(podman.strategy)?.matrix;
     const local = getJob(workflow, "local-installation");
     const shard = "${{ matrix.shard }}";
     const file = "${{ matrix.file }}";
@@ -293,11 +294,18 @@ export function registerAdvisoryCases(repo: string) {
         repo = "example/oce",
         baseSha = base,
         testFile = undefined,
-      }: { author?: string; repo?: string; baseSha?: string; testFile?: string | undefined } = {},
+        paths = undefined,
+      }: {
+        author?: string;
+        repo?: string;
+        baseSha?: string;
+        testFile?: string | undefined;
+        paths?: string;
+      } = {},
     ) => ({
       action: "synchronize",
       number: 7,
-      inputs: testFile === undefined ? undefined : { test_file: testFile },
+      inputs: { test_file: testFile, paths },
       pull_request: {
         user: { login: author },
         labels: labels.map((name) => ({ name })),
@@ -416,6 +424,11 @@ export function registerAdvisoryCases(repo: string) {
       const result = await run(payload, name);
       assert.equal(result.status, 0, result.stderr);
       const stepOutputs = parseOutputs(result.output);
+      assert.ok(stepOutputs.paths, "Every admitted job needs a case owner");
+      if (name === "push") {
+        assert.ok(!stepOutputs.paths.includes("tooling/select-tests"));
+        assert.match(result.summary, /"omitted": \[\s+"dev-up-k3d"/);
+      }
       const selection = { ...ctx, steps: { selection: { outputs: stepOutputs } } };
       const declaredOutputs = asRecord(eligibility.outputs);
       assert.ok(declaredOutputs);
@@ -434,6 +447,11 @@ export function registerAdvisoryCases(repo: string) {
         isFull && !selectedManual,
         [name, ...labels, testFile, "podman"].filter(Boolean).join("/"),
       );
+      if (isFull && !selectedManual) {
+        assert.deepEqual(evaluate(podmanMatrix, jobContext), {
+          lane: ["dev-up-podman", "qa-matrix"],
+        });
+      }
       if (gatewayEnabled) {
         assert.equal(
           gatewayFile === undefined ? "" : evaluate(gatewayFile, jobContext),
@@ -505,6 +523,64 @@ export function registerAdvisoryCases(repo: string) {
         assert.match(result.summary, new RegExp(head));
       }
     }
+    const pathSelection = async (paths: string) => {
+      const request = event([], { paths });
+      const result = await run(request, "workflow_dispatch");
+      assert.equal(result.status, 0, result.stderr);
+      const outputs = parseOutputs(result.output);
+      const job = { ...context(request, "workflow_dispatch"), needs: { eligibility: { outputs } } };
+      return {
+        outputs,
+        qa: asRecord(evaluate(asRecord(qa.strategy)?.matrix, job))?.include,
+        podman: evaluate(podmanMatrix, job),
+      };
+    };
+    // The two outcomes share a browser and one Agent per installation. A topic,
+    // its child and either outcome must never duplicate that setup.
+    for (const paths of [
+      "credentials/manage-source",
+      "installation/remove-namespace",
+      "credentials/manage-source,installation/remove-namespace",
+    ]) {
+      const selected = await pathSelection(paths);
+      assert.deepEqual(selected.qa, [
+        qaRow("compose", "Codex", "console-secrets", false),
+        qaRow("kubernetes", "Codex", "console-secrets", false),
+      ]);
+      assert.equal(selected.outputs.paths, paths);
+      assert.equal(selected.outputs.podman, "false");
+    }
+    const agent = await pathSelection("agent");
+    assert.deepEqual(await pathSelection("agent,agent/chat"), agent);
+    assert.deepEqual(agent.podman, { lane: ["qa-matrix"] });
+    assert.deepEqual(agent.qa, [
+      qaRow("compose", "Codex", "http-chat", false),
+      qaRow("kubernetes", "Codex", "http-chat", false),
+      qaRow("kubernetes", "OpenClaw", "http-chat", true),
+      qaRow("compose", "OpenClaw", "http-chat", true),
+    ]);
+    // Several routing files need one native job. Only a single file can use --file.
+    assert.equal(agent.outputs.oidc, "true");
+    assert.equal(agent.outputs["oidc-file"], undefined);
+    assert.equal(
+      (await pathSelection("automation/manage-schedule")).outputs["oidc-file"],
+      browserFile,
+    );
+    assert.deepEqual((await pathSelection("installation/initialize")).podman, {
+      lane: ["dev-up-podman"],
+    });
+    // Vault and the standard Secret Driver must never share a cluster.
+    assert.deepEqual((await pathSelection("credentials/start-gateway")).qa, [
+      qaRow("kubernetes", "Codex", "gateway-startup-credentials", false),
+      qaRow("kubernetes", "Codex", "vault-gateway-startup-credentials", true),
+    ]);
+    const focusedWithPaths = await run(event([keycloak], { paths: "agent" }));
+    assert.equal(focusedWithPaths.status, 0);
+    assert.equal(parseOutputs(focusedWithPaths.output).qa, "false");
+    assert.equal(
+      parseOutputs(focusedWithPaths.output).paths,
+      "identity/sign-in,installation/initialize,network/enforce-egress,tooling/select-tests",
+    );
     // Admission and cancellation use the added label, while selection uses all current labels.
     const concurrencyGroup = asRecord(workflow.concurrency)?.group;
     assert.ok(typeof concurrencyGroup === "string", "Missing advisory concurrency group");
@@ -563,6 +639,25 @@ export function registerAdvisoryCases(repo: string) {
       }),
       "Selected manual run from a branch",
     );
+    for (const paths of [
+      "agent/cha",
+      "agent/",
+      "agent/chat,",
+      "agent,unknown",
+      "identity/provision-staging",
+      "repository/compare-downloads",
+      " ",
+    ]) {
+      await assertRefused(run(event([], { paths }), "workflow_dispatch"), paths);
+    }
+    await assertRefused(
+      run(event([], { testFile: qaFile, paths: "agent" }), "workflow_dispatch"),
+      "Two filters",
+    );
+    await assertRefused(
+      run(event([], { paths: "agent" }), "workflow_dispatch", { GITHUB_REF: "refs/heads/feature" }),
+      "Path outside main",
+    );
     const openshellManifest = join(checkout, manifestDirectory, "openshell.json");
     const registeredOpenshell = await readFile(openshellManifest, "utf8");
     try {
@@ -570,15 +665,20 @@ export function registerAdvisoryCases(repo: string) {
       // The first tied maximum trades slots with the first row; neither other row moves.
       const [firstFile, middle, firstMax, secondMax] = full.openshell;
       assert.ok(firstFile && middle && firstMax && secondMax);
+      const shard = (path: string, ...expectedTests: string[]) => ({
+        path,
+        expectedTests,
+        ownership: { cases: Object.fromEntries(expectedTests.map((name) => [name, "agent/chat"])) },
+      });
       await writeFile(
         openshellManifest,
         JSON.stringify({
           ...manifest,
           files: [
-            { path: firstFile },
-            { path: middle, expectedTests: ["single case"] },
-            { path: firstMax, expectedTests: ["first case", "second case"] },
-            { path: secondMax, expectedTests: ["third case", "fourth case"] },
+            shard(firstFile, "original case"),
+            shard(middle, "single case"),
+            shard(firstMax, "first case", "second case"),
+            shard(secondMax, "third case", "fourth case"),
           ],
         }),
       );
