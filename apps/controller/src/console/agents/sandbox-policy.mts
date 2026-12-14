@@ -1584,7 +1584,11 @@ export function renderAgentSandboxPolicy(
         footerStatus.textContent = "Applying…";
       } else if (failed) {
         footerStatus.textContent = "Application unconfirmed";
-      } else if (unapplied && policy.repositoryNetworkPolicy === undefined) {
+      } else if (
+        unapplied &&
+        !protectedExecution() &&
+        policy.repositoryNetworkPolicy === undefined
+      ) {
         footerStatus.textContent = "Saved rules awaiting application";
       }
       const canReview =
@@ -2457,18 +2461,23 @@ export function renderAgentSandboxPolicy(
         currentPolicy.version > 1 ||
         outcomeRequested)
     ) {
-      outcome = {
-        tone: "info",
-        title: "Saved for later",
-        text:
-          currentPolicy.repositoryNetworkPolicy !== undefined
-            ? agent.desiredRuntimeState === "running"
-              ? `${REPOSITORY_POLICY_DEPLOY_GUIDANCE} To end current access, stop the Agent and confirm its workload has stopped.`
-              : REPOSITORY_POLICY_DEPLOY_GUIDANCE
-            : currentPolicy.applied?.revisionId === revisionId
-              ? "Your rules are saved. The running Agent still uses its previously applied rules."
-              : "Your rules are saved. Apply them explicitly or deploy a new version when ready.",
-      };
+      let text: string;
+      if (currentPolicy.repositoryNetworkPolicy !== undefined) {
+        text =
+          agent.desiredRuntimeState === "running"
+            ? `${REPOSITORY_POLICY_DEPLOY_GUIDANCE} To end current access, stop the Agent and confirm its workload has stopped.`
+            : REPOSITORY_POLICY_DEPLOY_GUIDANCE;
+      } else if (protectedExecution()) {
+        text = currentPolicy.additions.length
+          ? "Remove the saved network rules before deploying a new version."
+          : "The running version keeps its fixed network policy until the next deployment.";
+      } else {
+        text =
+          currentPolicy.applied?.revisionId === revisionId
+            ? "Your rules are saved. The running Agent still uses its previously applied rules."
+            : "Your rules are saved. Apply them explicitly or deploy a new version when ready.";
+      }
+      outcome = { tone: "info", title: "Saved for later", text };
     } else if (confirmed && (outcomeRequested || application?.state === "applied")) {
       outcome = {
         tone: "success",
