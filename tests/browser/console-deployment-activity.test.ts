@@ -106,8 +106,8 @@ async function deploymentFixture(t: TestContext) {
           },
           revisions: {
             ...view.revisions,
-            async findRevision(namespaceId: string, agentId: string, id: string) {
-              const record = await view.revisions.findRevision(namespaceId, agentId, id);
+            async findRevisionForBrowsing(namespaceId: string, agentId: string, id: string) {
+              const record = await view.revisions.findRevisionForBrowsing(namespaceId, agentId, id);
               if (id === revisionId && control.missingRevision) {
                 assert.equal(
                   record?.id,
