@@ -149,6 +149,7 @@ export function registerWriterHandoffCases({
       const runs: Promise<void>[] = [];
       for (const [scenario, refusal] of [
         ["initial-zero", /worker Deployment .* is at zero replicas without a confirmed stop/u],
+        ["release-changed", /the Helm release changed before stopping Agents/u],
         ["worker-zero", /worker Deployment .* is at zero replicas without a confirmed stop/u],
         ["worker-uid", /OCC worker Deployment identity or replicas changed during Agent Stop/u],
         [
@@ -258,11 +259,16 @@ exec "$real_python" "$@"
 
             const run = (...args: string[]) => f.run("--channel-egress-one-off", ...args);
             if (refusal) {
+              const releaseChanged = scenario === "release-changed";
+              if (releaseChanged) {
+                await f.failNext("change-helm-at-api-preview");
+              }
+              const beforeAgentStop = scenario === "initial-zero" || releaseChanged;
               const result = await expectUpgradeFailure(run(), "the writer fence must refuse");
               const events = await f.events();
               assert.deepEqual(
                 events.filter((event) => event === "channel-agent-stop"),
-                scenario === "initial-zero" ? [] : ["channel-agent-stop"],
+                beforeAgentStop ? [] : ["channel-agent-stop"],
               );
               assert.deepEqual(
                 events.filter((event) =>
@@ -275,7 +281,7 @@ exec "$real_python" "$@"
               assert.equal(result.code, 1);
               assert.match(result.stderr, refusal);
               const held = await f.state();
-              assert.equal(held.version, 1);
+              assert.equal(held.version, releaseChanged ? 2 : 1);
               assert.equal(held.helmSubmissions ?? 0, 0);
               assert.equal(held.dispatches, 0);
               assert.equal(held.api, 1);
@@ -290,7 +296,7 @@ exec "$real_python" "$@"
                 assert.equal(existsSync(join(f.evidence, name)), false);
               }
               const journal = join(f.evidence, "channel-agent-operations.json");
-              if (scenario === "initial-zero") {
+              if (beforeAgentStop) {
                 assert.equal(existsSync(journal), false);
               } else {
                 const operations: unknown = JSON.parse(await readFile(journal, "utf8"));
@@ -985,6 +991,17 @@ exec "$real_python" "$@"
     assert.deepEqual(await f.events(), []);
     const refused = await f.state();
     assert.deepEqual([refused.api, refused.worker], [1, 1]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+  });
+
+  test("a Helm revision change during the Worker preview leaves both writers running", async (t) => {
+    const f = await fixture(t, { controllerOnly: true });
+    await f.failNext("change-helm-at-worker-preview");
+    await assert.rejects(f.run(), /the Helm release changed before stopping OCC writers/u);
+    assert.deepEqual(await f.events(), []);
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [1, 1, 2]);
+    assert.equal(state.helmSubmissions ?? 0, 0);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
   });
 

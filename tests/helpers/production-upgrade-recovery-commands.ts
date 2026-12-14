@@ -1309,6 +1309,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             return fail(1, `admission webhook "writer-policy.test" denied the ${writer} stop`);
           }
           if (preview) {
+            if (take(`change-helm-at-${component}-preview`)) {
+              state.version = journalInteger(state.version, "Helm revision", 1) + 1;
+              save();
+            }
             if (component !== "worker" || !take("empty-worker-patch-preview")) {
               const nonzero = component === "worker" && take("nonzero-worker-patch-preview");
               out(String(nonzero ? state.worker : replicas));

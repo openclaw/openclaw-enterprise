@@ -2306,11 +2306,11 @@ require_settled_initializers() {
 require_unchanged_helm_status() {
   helm status "$release" "${helm_args[@]}" --output json >"$1"
   # Helm 4 includes live resources that change during quiescence. Compare
-  # every other release field before this attempt writes candidate settings.
+  # every other release field before stopping workloads or submitting changes.
   jq -e --slurpfile observed "$evidence_dir/current-helm-status.json" '
     (del(.info.resources)) == ($observed[0] | del(.info.resources))
   ' "$1" >/dev/null ||
-    die "the Helm release changed before submission; API and worker remain stopped; this attempt made no candidate writes; investigate before continuing."
+    die "${2:-the Helm release changed before submission; API and worker remain stopped; this attempt made no candidate writes; investigate before continuing.}"
 }
 
 migration_secret_identities() {
@@ -3456,6 +3456,8 @@ if ((helm_complete == 0)); then
         preview_writer_stop worker Worker
       fi
       preview_writer_stop api API
+      require_unchanged_helm_status "$evidence_dir/before-agent-stop-guard.json" \
+        "the Helm release changed before stopping Agents. This attempt stopped no Agents or OCC writers. Reconcile the release before continuing."
       quiescence_remaining
       python3 scripts/upgrade-channel-egress stop --evidence-dir "$evidence_dir" \
         --occ "$occ" --timeout-seconds "$timeout_seconds" ||
@@ -3496,6 +3498,8 @@ if ((helm_complete == 0)); then
     # Check admission for the exact Worker stop before stopping the API.
     preview_writer_stop worker Worker "$stop_recovery_note"
   fi
+  require_unchanged_helm_status "$evidence_dir/before-writer-stop-guard.json" \
+    "the Helm release changed before stopping OCC writers. No additional OCC writer was stopped. Reconcile the release before continuing.${stop_recovery_note:+ $stop_recovery_note}"
   # These writes are sequential; a later conflict can leave the API stopped.
   for component in api worker; do
     if jq -e '.spec.replicas == 0' "$evidence_dir/observed-$component-deployment.json" >/dev/null; then

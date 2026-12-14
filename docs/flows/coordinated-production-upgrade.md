@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-10
-last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
+updated: 2026-12-14
+last_updated_session: authoring-run/b21390da-8b9f-4c81-bdb7-781af6b2e582
 ---
 
 # Production image upgrade flow
@@ -48,12 +48,12 @@ graph TD
     D -->|No| RI{"Secret and writer checks permit shutdown?"}
     RI -->|No| X
     RI -->|Yes| CH{"One-off channel transition?"}
-    CH -->|Yes| CP{"Writer previews passed?"}
+    CH -->|Yes| CP{"Writer previews passed and release unchanged?"}
     CP -->|No| X
     CP -->|Yes| AS["Stop Agents or verify recorded Stops"]
     AS --> WR{"Writer identities and receipt match?"}
     WR -->|No| X
-    WR -->|Yes| E["Check Worker and required inventory<br/>before stopping writers"]
+    WR -->|Yes| E["Recheck inventory and Helm before writer shutdown"]
     CH -->|No| E
     E --> DBP{"Separate migration still required?"}
     DBP -->|Yes| PAUSE["Exit 3 with writers stopped"]
@@ -253,16 +253,18 @@ shutdown, exclusive ownership, resource reconciliation and database history.
 Stop other writers and autoscalers; keep nodes reachable.
 `observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
 
-At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
-(attempt, UID, generation) before Agent Stop, preserving PATCH inputs and skipping
-Worker PATCH and inventory.
+Stopped Workers require private `worker-stop-confirmed.json` (attempt,
+UID, generation) before Agent Stop. Preserve PATCH inputs. Skip Worker PATCH and inventory.
 
-For a [one-off channel transition](channel-egress.md#0-install-or-upgrade-channel-routing),
-check Worker patch access, preview running writers' PATCHes before Agent Stop (or
-verify recorded Stops if stopped), and recheck Deployments and receipt (blocking
-UID, generation, or replica changes). Running Workers require named patch checks
-(denials block; inconclusive warns) and refreshed inventory (changes require
-recorded channel Stops); preview Worker before API shutdown with zero-replica previews.
+For [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing),
+check Worker patch access, preview running writers’ PATCHes and recheck Helm
+before Agent Stop. Verify recorded Stops on resume. Recheck receipt, Deployment
+UIDs, generations and replicas.
+
+Running Workers require named patch checks (denials block, inconclusive warns)
+and fresh inventory (changes require recorded Stops). Preview Worker shutdown
+before stopping both writers. Require zero preview replicas. Recheck Helm after
+previews. Release drift blocks further stops.
 
 PATCHes test UID, fresh resource version, and replicas; `observe_stopped_writer`
 confirms zero original API replicas before Worker shutdown (conflicts may leave
@@ -279,10 +281,10 @@ requires both). Preserve evidence and
 [reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence);
 destructive recovery requires human risk review.
 
-After drain, run `verify_pair_nodes`. Helm status drift blocks writes except live
-Helm v4 `.info.resources`. Replace settings atomically; resource-version checks
-preserve unrelated Secret data, and switches retain both Secrets while selecting
-the successor and checksum in both writer templates.
+After drain, run `verify_pair_nodes`. Recheck Helm before submission.
+Ignore only Helm v4's live `.info.resources`.
+Resource-version checks preserve unrelated Secret data on atomic replacement.
+Switches retain both Secrets, selecting successor and checksum for both writers.
 
 `upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values, passing
 `installation.upgradeAttemptId` to hooks and initializers; `record_submission`
@@ -396,6 +398,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-14 15:36: Check Helm before shutdown. (authoring-run/b21390da-8b9f-4c81-bdb7-781af6b2e582 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 

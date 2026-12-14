@@ -869,15 +869,10 @@ if [[ "$1" == status ]]; then
     printf '%s\\n' "$count" >"$count_file"
     resources=',"resources":{"v1/Deployment":[{"kind":"Deployment","name":"api","replicas":'"$count"'}]}'
   fi
-  # Return a different stable revision on the third read (the pre-submission
-  # guard) to prove a refused drift check precedes the Installation Secret switch.
+  # Change the release only after the Worker stops, regardless of earlier status checks.
   if [[ "\${HELM_SUBMISSION_DRIFT:-}" == 1 ]]; then
-    drift_file="$LIVE_VALUES_FILE.helm-submission-count"
-    drift=0
-    [[ ! -f "$drift_file" ]] || drift=$(cat "$drift_file")
-    drift=$((drift + 1))
-    printf '%s\\n' "$drift" >"$drift_file"
-    ((drift < 3)) || version=$((revision + 1))
+    read_writer worker
+    ((replicas)) || version=$((revision + 1))
   fi
   printf '{"name":"oce","namespace":"openclaw-system","info":{"status":"%s"%s},"version":%s}\\n' "$state" "$resources" "$version"
 elif [[ "$*" == *'get values'* ]]; then
@@ -1437,7 +1432,6 @@ esac
     await writeFile(liveInstallation, installationDocument, { mode: 0o600 });
     await rm(commandLog, { force: true });
     await rm(`${liveValues}.helm-status-count`, { force: true });
-    await rm(`${liveValues}.helm-submission-count`, { force: true });
   }
 
   // Helm v4 includes live info.resources in `helm status`. Quiescing API and
