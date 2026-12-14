@@ -8,6 +8,10 @@ inputs:
     description: Exact manifest file for focused proof. Empty runs the complete lane.
     required: false
     default: ""
+  advisory-paths:
+    description: Resolved QA Advisory scenarios to check against the completed lane and its cleanup.
+    required: false
+    default: ""
   suite-view:
     description: Suite registry view used by selection, preparation, and execution.
     required: false
@@ -609,6 +613,15 @@ runs:
         path: ${{ runner.temp }}/results/${{ inputs.lane }}.json
         if-no-files-found: ignore
         retention-days: 7
+    - name: Verify selected QA Advisory cases and cleanup
+      id: verify-advisory
+      if: always() && inputs.advisory-paths != ''
+      shell: bash
+      env:
+        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
+      run: node scripts/ci/qa-advisory-results.ts
     - name: Summarize QA phase timing
       if: always() && inputs.lane == 'qa-matrix'
       continue-on-error: true
@@ -697,6 +710,7 @@ runs:
           upload-browser-diagnostics=${{ steps.upload-browser-diagnostics.conclusion }}
           aggregate-results=${{ steps.aggregate-results.conclusion }}
           attempt-results=${{ steps.attempt-results.conclusion }}
+          verify-advisory=${{ steps.verify-advisory.conclusion }}
       run: |
         declare -A conclusions
         first=unavailable

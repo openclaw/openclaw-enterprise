@@ -22,7 +22,7 @@ import {
   AGENT_WITH_NODE_ENTRYPOINT,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
-  bundledReleases,
+  bundledImages,
   planPluginDeployment,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -345,9 +345,7 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
     "the dedicated worker verifies the Microsoft Graph skill and supplies its placeholder only through the direct reader",
     imageTestOptions,
     async () => {
-      const graph = bundledReleases.find(
-        ({ packageName }) => packageName === "oce-microsoft-graph",
-      );
+      const graph = bundledImages.find(({ packageName }) => packageName === "oce-microsoft-graph");
       assert.ok(graph && "skill" in graph);
       const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_OCE_SOURCE_" + "A".repeat(24);
       const settings = managedPackages({
@@ -909,7 +907,7 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts",
         "apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts",
         "apps/controller/plugins/marketplace.json",
-        ...bundledReleases.map(
+        ...bundledImages.map(
           ({ packageName }) =>
             `apps/controller/plugins/${packageName}/ai.openclaw.oce/release.json`,
         ),
