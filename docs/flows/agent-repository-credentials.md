@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/9f84640b-92f5-4389-a242-7f858a86deff"
+updated: "2026-12-10"
+last_updated_session: "authoring-run/34c5127d-21b2-45e5-b4c5-ef96d2685b8a"
 ---
 
 # Agent repository credential flow
@@ -126,16 +126,14 @@ hash. The Console includes `apiLimits.pull_requests: write` when an admin
 selects Write and the App permits it. Unedited grants keep their saved limits.
 New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
 The Console and OCC require matching token permissions.
-If preflight finds a changed assignment, the Console offers **Reload draft**.
-Otherwise Save and Clear send the saved version. Unassigned Agents have none.
-`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
-server's assignment version before discovery.
-At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
+Save and Clear send the assignment version. On first assignment, Save sends `null` to require that the Agent still has no GitHub account.
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` records the version before discovery.
+`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
 Under the Agent lock, `packages/occ/src/repository-policy.ts:validateRepositoryClientSelection`
-checks assignment authority, the prepared version and any submitted version
-before applying the removal-only exception. A mismatch returns
+checks assignment authority, the prepared version and any submitted condition
+before the removal-only exception. A mismatch returns
 `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
-The Console offers **Reload draft** even for identical concurrent removals.
+Assignment conflicts at preflight or save offer **Reload draft**, even for identical removals.
 Deployment rechecks selected IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -410,6 +408,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
+- 2026-12-10 21:08: Trace the first GitHub assignment check. (authoring-run/34c5127d-21b2-45e5-b4c5-ef96d2685b8a - 8365faddef581d8214417e66578abeef6ae1c590)
 - 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
 
 [Earlier changes](agent-repository-credentials/history.md)

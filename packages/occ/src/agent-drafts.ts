@@ -214,7 +214,7 @@ export interface ValidateAgentCreateInput {
 }
 
 export interface UpdateAgentInput {
-  readonly expectedRepositoryAssignmentVersion?: string;
+  readonly expectedRepositoryAssignmentVersion?: string | null;
   readonly repositoryStandingApproval?: RepositoryStandingApprovalChange;
   readonly namespaceId: string;
   readonly agentId: string;
