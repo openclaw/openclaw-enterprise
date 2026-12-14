@@ -57,10 +57,13 @@ have no supported in-place upgrade command.
 - [ ] Upgrade the controller first if it supports the deployed runtime.
       Otherwise, follow the release-specific sequence.
 - [ ] [Check operator access](#check-operator-access) while the incumbent serves traffic.
-- [ ] Freeze concurrent Helm changes, disable OCC autoscalers and restart automation,
-      and stop all other database writers through recovery. Freeze Agent deployments
-      and settle existing deployment work for every release; also freeze draft edits
-      for runtime releases.
+- [ ] [Pause and settle](#stop-and-recover-safely) Agent deployments and
+      [repository access saves](../repository-credentials.md#assign-repositories)
+      (manual and automated). Record pending edits. After recovery, editors
+      reload Console tabs, review edits, then resume.
+- [ ] Freeze drafts for runtime upgrades.
+- [ ] Stop other Helm and database writes through recovery.
+      Disable OCC autoscalers and automatic restarts.
 
 ### Check operator access
 
@@ -340,11 +343,10 @@ read. After a partial runtime failure, keep the healthy control plane and recove
 the affected Agents individually. Never delete persistent resources to make the
 upgrade appear clean.
 
-A write can commit after a timeout or HTTP `503`. Once the database owner
-confirms the transaction has ended, check the resource and its
-[audit record](../../flows/audit-ledger.md) with authorized reads. Do not
-retry a committed write. If the outcome remains unknown, keep writers
-paused and do not retry.
+Writes can commit after a timeout or HTTP `503`. Once the database owner
+confirms transaction completion, use authorized reads to check the resource
+and its [audit record](../../flows/audit-ledger.md). Never retry committed
+or uncertain writes. Keep writers paused while uncertain.
 
 If the candidate accepted writes, preserve them before restoring older data and
 reconcile them before reopening traffic, or repair the candidate in place.

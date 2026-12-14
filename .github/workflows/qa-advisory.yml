@@ -9,7 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       test_file:
-        description: Exact advisory test file path from the repository. Leave blank or enter all for the full plan.
+        description: Exact Advisory test file. Leave both inputs blank for the full plan.
+        required: false
+        type: string
+      paths:
+        description: Comma-separated topics or scenarios, such as agent/chat,credentials. Leave test_file blank.
         required: false
         type: string
   # Every 6 hours, so the local installation rehearsal (skipped on push) runs on main without a label.
@@ -58,10 +62,18 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       openshell: ${{ steps.selection.outputs.openshell }}
+      openshell-shared: ${{ steps.selection.outputs.openshell-shared }}
+      openshell-shared-matrix: ${{ steps.selection.outputs.openshell-shared-matrix }}
+      openshell-slots: ${{ steps.selection.outputs.openshell-slots }}
+      openshell-shared-slots: ${{ steps.selection.outputs.openshell-shared-slots }}
+      shared: ${{ steps.selection.outputs.shared }}
       installation: ${{ steps.selection.outputs.installation }}
       qa: ${{ steps.selection.outputs.qa }}
-      full-advisory: ${{ steps.selection.outputs.full-advisory }}
+      podman: ${{ steps.selection.outputs.podman }}
+      podman-matrix: ${{ steps.selection.outputs.podman-matrix }}
+      paths: ${{ steps.selection.outputs.paths }}
       oidc: ${{ steps.selection.outputs.oidc }}
+      oidc-title: ${{ steps.selection.outputs.oidc-title }}
       oidc-file: ${{ steps.selection.outputs.oidc-file }}
       focused: ${{ steps.selection.outputs.focused }}
       openshell-matrix: ${{ steps.selection.outputs.openshell-matrix }}
@@ -79,89 +91,31 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, readFileSync } from 'node:fs';
           import { basename } from 'node:path';
+          import { advisoryJobTitle, planEvent } from './scripts/ci/qa-advisory.mjs';
+          import { advisoryRuntimeConsumers } from './scripts/ci/qa-runtime-image.mjs';
 
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-          const labels = new Set((event.pull_request?.labels ?? []).map(({ name }) => name.toLowerCase()));
-          const full = process.env.GITHUB_EVENT_NAME !== 'pull_request' || labels.has('full-qa');
-          const focused = !full;
-          const select = (lane, requested, prioritizeLargest = false) => {
-            const files = JSON.parse(readFileSync(`scripts/ci/test-suites/${lane}.json`, 'utf8')).files;
-            const paths = requested ?? files.map(({ path }) => path);
-            assert(requested !== undefined || paths.length > 0, 'A full selection requires a nonempty manifest.');
-            assert(paths.every((path) => files.filter((file) => file.path === path).length === 1), 'Each selected file must occur once in its manifest.');
-            assert.equal(new Set(paths).size, paths.length, 'Selected files must be unique.');
-            if (prioritizeLargest && requested === undefined) {
-              // Give the first shard with the most declared cases an early slot without shifting other shards.
-              let largest = 0;
-              let largestCount = 0;
-              for (const [index, { expectedTests }] of files.entries()) {
-                const count = Array.isArray(expectedTests) ? expectedTests.length : 0;
-                if (count > largestCount) {
-                  largest = index;
-                  largestCount = count;
-                }
-              }
-              if (largest > 0) {
-                [paths[0], paths[largest]] = [paths[largest], paths[0]];
-              }
-            }
-            return paths.map((file) => ({ file, shard: basename(file).replace(/\.test\.(mjs|ts)$/, '') }));
-          };
-          let openshellFiles = [];
-          let installationFiles = [];
-          const qa = [];
-          if (full) {
-            openshellFiles = undefined;
-            installationFiles = process.env.GITHUB_EVENT_NAME === 'push' ? [] : undefined;
-            qa.push(
-              { installation: 'compose', preset: 'Codex', scenarios: 'console-secrets,agent-audit,http-chat', focused: false },
-              { installation: 'kubernetes', preset: 'Codex', scenarios: 'console-secrets,http-chat,gateway-startup-credentials', focused: false },
-              { installation: 'kubernetes', preset: 'Codex', scenarios: 'vault-gateway-startup-credentials', focused: true },
-              { installation: 'kubernetes', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
-              { installation: 'compose', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
-            );
-          } else {
-            if (labels.has('qa-openshell-compose')) {
-              openshellFiles.push('tests/integration/local-first-agent-openshell-real.test.mjs');
-            }
-            if (labels.has('qa-openshell-k3d')) {
-              openshellFiles.push('tests/integration/local-first-agent-openshell-k3d-real.test.mjs');
-            }
-            if (labels.has('qa-keycloak-installation')) {
-              installationFiles.push('tests/integration/dev-up-k3d-keycloak-real.test.ts');
-            }
-            if (labels.has('qa-openclaw-model-ui')) {
-              qa.push({ installation: 'kubernetes', preset: 'OpenClaw', scenarios: 'model-ui', focused: true });
-            }
-          }
+          const { focused, paths, testFile, invocations } = planEvent(event, process.env);
+          const consumers = new Set(advisoryRuntimeConsumers(invocations));
+          const shards = (lane, shared = false) => invocations.filter((job) =>
+            job.lane === lane && consumers.has(job) === shared)
+            .map((job) => ({
+              file: job.file, shard: basename(job.file).replace(/\.test\.(mjs|ts)$/, ''),
+              title: advisoryJobTitle(job),
+            }));
           const groups = {
-            openshell: select('openshell', openshellFiles, process.env.GITHUB_EVENT_NAME === 'schedule'),
-            installation: select('dev-up-k3d', installationFiles),
-            qa,
+            openshell: shards('openshell'),
+            'openshell-shared': shards('openshell', true),
+            installation: shards('dev-up-k3d'),
+            qa: invocations.filter((job) => job.matrix && !job.podman)
+              .map((job) => ({ ...job.matrix, title: advisoryJobTitle(job) })),
           };
-          let oidc = full;
-          let oidcFile = '';
-          const testFile = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? (event.inputs?.test_file ?? '') : '';
-          const hasFileFilter = testFile !== '' && testFile !== 'all';
-          if (hasFileFilter) {
-            assert.equal(process.env.GITHUB_REF, 'refs/heads/main', 'test_file requires refs/heads/main.');
-            const candidates = {
-              ...groups,
-              // All planned QA profiles run this same file with different scenarios.
-              qa: select('qa-matrix', ['tests/integration/qa-matrix-real.test.mjs']),
-              oidc: select('gateway-routing'),
-            };
-            const matches = Object.entries(candidates).flatMap(([group, rows]) =>
-              rows.filter(({ file }) => file === testFile).map(({ file }) => ({ group, file })),
-            );
-            assert.equal(matches.length, 1, 'test_file must match exactly one file in the planned advisory jobs.');
-            const [{ group, file }] = matches;
-            groups.openshell = group === 'openshell' ? groups.openshell.filter((row) => row.file === file) : [];
-            groups.installation = group === 'installation' ? groups.installation.filter((row) => row.file === file) : [];
-            groups.qa = group === 'qa' ? qa : [];
-            oidc = group === 'oidc';
-            if (oidc) oidcFile = file;
-          }
+          const podmanJobs = invocations.filter((job) => job.podman)
+            .map((job) => ({ lane: job.lane, title: advisoryJobTitle(job) }));
+          const podman = podmanJobs.map(({ lane }) => lane);
+          const routing = invocations.find(({ lane }) => lane === 'gateway-routing');
+          const oidc = Boolean(routing);
+          const oidcFile = routing?.file ?? '';
           const source = { sha: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
           if (focused) {
             assert.equal(process.env.GITHUB_REF, `refs/pull/${event.number}/merge`);
@@ -178,19 +132,35 @@ jobs:
             }
             Object.assign(source, { pr: event.number, ref: process.env.GITHUB_REF, parents });
           }
-          for (const [name, include] of Object.entries(groups)) {
+          // Keep the existing ten OpenShell slots across both matrices. Jobs
+          // that build their own runtime can start while the producer runs.
+          const sharedSlots = Math.min(groups['openshell-shared'].length, groups.openshell.length ? 9 : 10);
+          appendFileSync(process.env.GITHUB_OUTPUT, [
+            `shared=${consumers.size > 0}`, `openshell-slots=${Math.max(1, 10 - sharedSlots)}`,
+            `openshell-shared-slots=${Math.max(1, sharedSlots)}`, '',
+          ].join('\n'));
+          for (const [name, include] of Object.entries({ ...groups, podman: podmanJobs })) {
             appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${include.length > 0}\n${name}-matrix=${JSON.stringify({ include })}\n`);
           }
-          appendFileSync(process.env.GITHUB_OUTPUT, `full-advisory=${full && !hasFileFilter}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `oidc=${oidc}\nfocused=${focused}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `paths=${paths.join(',')}\noidc=${oidc}\nfocused=${focused}\n`);
+          if (routing) {
+            appendFileSync(process.env.GITHUB_OUTPUT, `oidc-title=${advisoryJobTitle(routing)}\n`);
+          }
           if (oidcFile) {
             appendFileSync(process.env.GITHUB_OUTPUT, `oidc-file=${oidcFile}\n`);
           }
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Advisory selection and source:\n\n\`\`\`json\n${JSON.stringify({ ...source, groups, oidc, ...(testFile && testFile !== 'all' && { testFile }) }, null, 2)}\n\`\`\`\n`);
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Advisory selection and source:\n\n\`\`\`json\n${JSON.stringify({ ...source, groups, oidc, oidcFile, podman, paths, ...(testFile && { testFile }), ...(process.env.GITHUB_EVENT_NAME === 'push' && { omitted: ['dev-up-k3d'] }) }, null, 2)}\n\`\`\`\n`);
           JS
 
+  runtime-artifact:
+    name: runtime-artifact
+    needs: eligibility
+    if: needs.eligibility.outputs.shared == 'true'
+    uses: ./.github/workflows/ci-runtime-artifact.yml
+
+  # GitHub shows unexpanded names when selection is skipped. Keep each job identifiable.
   local-installation:
-    name: QA advisory (local installation / ${{ matrix.shard }})
+    name: QA installation (${{ matrix.title }})
     needs: eligibility
     if: needs.eligibility.outputs.installation == 'true'
     runs-on: ubuntu-22.04
@@ -211,6 +181,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           lane: dev-up-k3d
+          advisory-paths: ${{ needs.eligibility.outputs.paths }}
+          advisory-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"
@@ -221,7 +193,7 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh report
 
   qa:
-    name: QA advisory (${{ matrix.installation }} / ${{ matrix.preset }} / ${{ matrix.scenarios }})
+    name: QA matrix (${{ matrix.title }})
     needs: eligibility
     if: needs.eligibility.outputs.qa == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
@@ -275,6 +247,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           lane: qa-matrix
+          advisory-paths: ${{ needs.eligibility.outputs.paths }}
+          advisory-index: ${{ strategy.job-index }}
           test-file: tests/integration/qa-matrix-real.test.mjs
           profile: full
           node-version: "24.22.1"
@@ -296,16 +270,15 @@ jobs:
         run: rm -rf -- "$RUNNER_TEMP/qa-matrix-credentials"
 
   podman:
-    name: QA advisory (native Podman and OpenShell, ${{ matrix.lane }})
+    name: QA Podman (${{ matrix.title }})
     needs: eligibility
-    if: needs.eligibility.outputs.full-advisory == 'true'
+    if: needs.eligibility.outputs.podman == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: integration-qa-pr
     strategy:
       fail-fast: false
-      matrix:
-        lane: [dev-up-podman, qa-matrix]
+      matrix: ${{ fromJSON(needs.eligibility.outputs.podman-matrix) }}
     env:
       CI: "1"
       CONTAINER_HOST: unix:///run/podman/podman.sock
@@ -359,6 +332,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           lane: ${{ matrix.lane }}
+          advisory-paths: ${{ needs.eligibility.outputs.paths }}
+          advisory-index: ${{ strategy.job-index }}
           profile: podman
           node-version: "24.22.1"
           artifact-prefix: qa-advisory-podman-${{ matrix.lane }}
@@ -379,9 +354,15 @@ jobs:
         run: rm -rf -- "$RUNNER_TEMP/qa-matrix-credentials"
 
   oidc-agent-chat:
-    name: QA advisory (native Agent browser)
-    needs: eligibility
-    if: needs.eligibility.outputs.oidc == 'true'
+    name: QA gateway routing (${{ needs.eligibility.outputs.oidc-title }})
+    needs: [eligibility, runtime-artifact]
+    if: >-
+      ${{ !cancelled() && needs.eligibility.result == 'success' &&
+      needs.eligibility.outputs.oidc == 'true' &&
+      (needs.eligibility.outputs.shared != 'true' || needs.runtime-artifact.result == 'success') }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 120
     environment: integration-qa-pr
@@ -399,6 +380,13 @@ jobs:
           OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR: ${{ runner.temp }}/native-browser-evidence
         with:
           lane: gateway-routing
+          require-runtime-artifact: ${{ needs.eligibility.outputs.shared }}
+          runtime-artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
+          runtime-artifact-sha256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
+          runtime-artifact-source-sha: ${{ needs.runtime-artifact.outputs.source-sha }}
+          runtime-artifact-run-id: ${{ needs.runtime-artifact.outputs.run-id }}
+          runtime-artifact-attempt: ${{ needs.runtime-artifact.outputs.producer-attempt }}
+          advisory-paths: ${{ needs.eligibility.outputs.paths }}
           test-file: ${{ needs.eligibility.outputs.oidc-file }}
           profile: full
           node-version: "24.22.1"
@@ -412,12 +400,16 @@ jobs:
           path: |
             ${{ runner.temp }}/native-browser-evidence/**/*.png
             ${{ runner.temp }}/native-browser-evidence/**/*.webm
-          # The topology test exercises routing without recording browser media.
-          if-no-files-found: ${{ steps.native-browser-lane.outcome == 'success' && needs.eligibility.outputs.oidc-file != 'tests/integration/harness-topology-k3d-routing-real.test.mjs' && 'error' || 'warn' }}
+          # A path can select only the proxy check. It records no browser media.
+          if-no-files-found: >-
+            ${{ steps.native-browser-lane.outcome == 'success' &&
+                needs.eligibility.outputs.oidc-file != 'tests/integration/harness-topology-k3d-routing-real.test.mjs' &&
+                (!github.event.inputs.paths || needs.eligibility.outputs.oidc-file != 'tests/integration/agent-network-proxy-kubernetes-real.test.ts') &&
+                'error' || 'warn' }}
           retention-days: 7
 
   openshell:
-    name: QA advisory (OpenShell / ${{ matrix.shard }})
+    name: QA OpenShell (${{ matrix.title }})
     needs: eligibility
     if: needs.eligibility.outputs.openshell == 'true'
     # OpenShell requires Landlock, which the Blacksmith kernel does not provide.
@@ -428,7 +420,7 @@ jobs:
     strategy:
       fail-fast: false
       # Bound provider concurrency while independent security workflows use separate clusters.
-      max-parallel: 10
+      max-parallel: ${{ fromJSON(needs.eligibility.outputs.openshell-slots) }}
       matrix: ${{ fromJSON(needs.eligibility.outputs.openshell-matrix) }}
     env:
       # The packaged browser has Ubuntu's AppArmor user-namespace permission.
@@ -438,27 +430,55 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
     steps:
-      - name: Verify Landlock support
-        run: |
-          python3 - <<'PYTHON'
-          import ctypes
-          import os
-          import platform
-
-          assert platform.machine() == "x86_64", "This probe requires the x86_64 runner."
-          # x86_64 __NR_landlock_create_ruleset, LANDLOCK_CREATE_RULESET_VERSION.
-          libc = ctypes.CDLL(None, use_errno=True)
-          abi = libc.syscall(444, 0, 0, 1)
-          if abi < 3:
-              raise SystemExit(f"OpenShell requires Landlock ABI >=3; got {abi}, errno={ctypes.get_errno()}")
-          print(f"Kernel {os.uname().release}: Landlock ABI {abi}")
-          PYTHON
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/run-ci-lane
         with:
           lane: openshell
+          advisory-paths: ${{ needs.eligibility.outputs.paths }}
+          advisory-index: ${{ strategy.job-index }}
+          test-file: ${{ matrix.file }}
+          profile: full
+          node-version: "24.22.1"
+          artifact-prefix: qa-advisory-${{ matrix.shard }}
+          job-timeout-minutes: 120
+
+  openshell-shared:
+    name: QA shared OpenShell (${{ matrix.title }})
+    needs: [eligibility, runtime-artifact]
+    permissions:
+      contents: read
+      actions: read
+    if: needs.eligibility.outputs.openshell-shared == 'true' && needs.runtime-artifact.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: integration-qa-pr
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.eligibility.outputs.openshell-shared-slots) }}
+      matrix: ${{ fromJSON(needs.eligibility.outputs.openshell-shared-matrix) }}
+    env:
+      OCC_TEST_BROWSER_EXECUTABLE: /usr/bin/google-chrome
+      NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
+      CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/run-ci-lane
+        with:
+          lane: openshell
+          require-runtime-artifact: ${{ needs.eligibility.outputs.shared }}
+          runtime-artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
+          runtime-artifact-sha256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
+          runtime-artifact-source-sha: ${{ needs.runtime-artifact.outputs.source-sha }}
+          runtime-artifact-run-id: ${{ needs.runtime-artifact.outputs.run-id }}
+          runtime-artifact-attempt: ${{ needs.runtime-artifact.outputs.producer-attempt }}
+          advisory-paths: ${{ needs.eligibility.outputs.paths }}
+          advisory-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"

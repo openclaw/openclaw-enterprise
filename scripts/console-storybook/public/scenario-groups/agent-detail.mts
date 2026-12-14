@@ -346,6 +346,7 @@ export function createAgentDetailScenarios({
   const slackSourceId = slackSlot.sources[0]!.id;
   const microsoftGraph = {
     id: "occ-plugin:microsoft-graph@1.0.1",
+    releaseSha256: "a".repeat(64),
     name: "Microsoft Graph",
     description:
       "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
@@ -353,6 +354,7 @@ export function createAgentDetailScenarios({
   };
   const googleWorkspaceEntry = {
     id: "occ-plugin:google@1.1.2",
+    releaseSha256: "a".repeat(64),
     name: "Google Workspace",
     tools: [],
   };
@@ -412,6 +414,7 @@ export function createAgentDetailScenarios({
 
   const pluginsWhileLoading = {
     ...slackMcpBase,
+    pluginCapabilities: { ...slackMcpBase.pluginCapabilities, catalog: "combined" },
     path: draft,
     credentialSources: [],
     pluginDiscovery: {
@@ -1913,7 +1916,7 @@ export function createAgentDetailScenarios({
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
           "Reset the story and open the same picker. Open occ-plugin:google@1.1.2 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -1963,13 +1966,23 @@ export function createAgentDetailScenarios({
         ...slackMcpBase,
         name: "Load tools with the Agent's existing account grant",
         credentialSources: [],
+        pluginDiscovery: {
+          ...slackMcpBase.pluginDiscovery,
+          details: {
+            [slackPluginId]: {
+              ...slackEntry,
+              tools: [
+                ...slackPlugin.detail.tools,
+                { id: "Slack_search_public", name: "Slack_search_public", ownerId: slackPluginId },
+              ],
+            },
+          },
+        },
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: "a".repeat(64),
-              servers: { account: { sourceId: slackSourceId, toolNames: [] } },
-            },
+            releaseSha256: "a".repeat(64),
+            driverPolicy: { servers: { account: { sourceId: slackSourceId, tools: {} } } },
           },
         },
         pluginCapabilities: {
@@ -1990,8 +2003,8 @@ export function createAgentDetailScenarios({
           "The caller cannot select the Source, but the saved Agent retains its verified bound grant. The current account is read-only and Load tools can use the Agent's grant.",
         steps: [
           "Check that Current account (Agent access only) is selected but cannot be chosen as a new binding.",
-          "Choose Load tools. Both simulated MCP tools start disabled. Choose Enable all and check that both tools turn on.",
-          "Filter by send and choose Disable matching. Clear the filter. Only slack_search_public should remain enabled. Choose Disable all.",
+          "Choose Load tools. Enable slack_search_public, then Slack_search_public. The two names have separate switches and policies.",
+          "Choose Enable all. Filter by send and choose Disable matching. Clear the filter. Both search tools should remain enabled. Choose Disable all.",
           "Choose Install without an account. The Agent-only account is no longer selectable; restoring it requires credential access.",
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
@@ -2114,13 +2127,17 @@ export function createAgentDetailScenarios({
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
+            releaseSha256: "a".repeat(64),
             driverPolicy: {
-              releaseSha256: "a".repeat(64),
               servers: {
                 account: {
                   sourceId: slackSourceId,
-                  toolNames: slackPlugin.detail.tools.map(({ id }) => id),
-                  tools: { [slackSendTool.id]: { approval: "all_actions" } },
+                  tools: Object.fromEntries(
+                    slackPlugin.detail.tools.map(({ id }) => [
+                      id,
+                      id === slackSendTool.id ? { approval: "all_actions" } : {},
+                    ]),
+                  ),
                 },
               },
             },

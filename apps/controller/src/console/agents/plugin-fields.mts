@@ -112,7 +112,7 @@ type ManagedTools = {
   sourceId: string | null;
   canDiscover: boolean;
   tools: readonly Tool[];
-  toolNames: readonly string[];
+  policies: Record<string, PluginToolPolicy>;
 };
 type PolicyScope = "tools" | "toolDefaults";
 type WritePolicy = <Key extends keyof PluginToolPolicy>(
@@ -193,16 +193,7 @@ function serverBinding(selection: EditableSelection, slot: AccountSlot) {
 
 function boundAccount(selection: EditableSelection, slot: AccountSlot) {
   const server = serverBinding(selection, slot);
-  // Public access is explicit. An absent binding leaves the server disconnected.
-  if (server?.public) {
-    return null;
-  }
   return server ? server.sourceId : accountEntries(selection)?.[slot.id];
-}
-
-function selectedToolNames(selection: EditableSelection, slot: AccountSlot) {
-  const names = serverBinding(selection, slot)?.toolNames;
-  return Array.isArray(names) ? names.filter((id): id is string => typeof id === "string") : [];
 }
 
 function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
@@ -223,22 +214,23 @@ export function bindPluginAccount(
   sourceId: string | null,
 ) {
   const policy = selection.driverPolicy;
-  const sameRelease = policy?.releaseSha256 === slot.releaseSha256;
+  const sameRelease = selection.releaseSha256 === slot.releaseSha256;
   if (sameRelease && sourceId === boundAccount(selection, slot)) {
     return;
   }
   const field = slot.toolDiscovery ? "servers" : "credentials";
   const current = sameRelease ? policy?.[field] : undefined;
   const bindings = isObject(current) ? { ...current } : {};
-  if (sourceId === null && slot.toolDiscovery) {
-    bindings[slot.id] = { public: true, toolNames: [] };
+  if (slot.toolDiscovery && sourceId !== "") {
+    bindings[slot.id] = { sourceId, tools: {} };
   } else if (sourceId) {
-    bindings[slot.id] = slot.toolDiscovery ? { sourceId, toolNames: [] } : sourceId;
+    bindings[slot.id] = sourceId;
   } else {
     delete bindings[slot.id];
   }
   if (Object.keys(bindings).length) {
-    selection.driverPolicy = { releaseSha256: slot.releaseSha256, [field]: bindings };
+    selection.releaseSha256 = slot.releaseSha256;
+    selection.driverPolicy = { [field]: bindings };
   } else {
     delete selection.driverPolicy;
   }
@@ -647,24 +639,11 @@ export function createPluginFields({
     } else if (result?.status === "loaded" && !result.tools?.length) {
       picker.append(element("p", { className: "hint" }, "This server returned no tools."));
     }
-    const toolNames = selectedToolNames(selected, slot);
+    const policies = serverPolicies(selected, slot);
+    const toolNames = Object.keys(policies);
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
-    // MCP aliases are case-insensitive. A renamed tool needs a fresh selection
-    // after the user removes the old name and its approval.
-    const savedNames = new Map(toolNames.map((name) => [name.toLowerCase(), name]));
-    const listed = discovered.map((tool) => {
-      const saved = savedNames.get(tool.id.toLowerCase());
-      return saved && saved !== tool.id
-        ? {
-            ...tool,
-            available: false,
-            unavailableReason: `Disable ${saved} before enabling ${tool.id}.`,
-          }
-        : tool;
-    });
-    const discoveredIds = new Set(listed.map((tool) => tool.id));
-    const savedIds = new Set([...toolNames, ...Object.keys(serverPolicies(selected, slot))]);
-    const unavailable: Tool[] = [...savedIds]
+    const discoveredIds = new Set(discovered.map((tool) => tool.id));
+    const unavailable: Tool[] = toolNames
       .filter((id) => !discoveredIds.has(id))
       .map((id) => ({
         id,
@@ -675,7 +654,7 @@ export function createPluginFields({
       }));
     return {
       picker,
-      managed: { slot, sourceId, canDiscover, tools: [...listed, ...unavailable], toolNames },
+      managed: { slot, sourceId, canDiscover, tools: [...discovered, ...unavailable], policies },
     };
   }
 
@@ -692,37 +671,28 @@ export function createPluginFields({
       if (!policy || !server || boundAccount(selection, slot) !== sourceId) {
         return;
       }
-      const allowed = new Set(selectedToolNames(selection, slot));
-      const tools = { ...serverPolicies(selection, slot) };
+      const tools = new Map(Object.entries(serverPolicies(selection, slot)));
       if ("enabled" in change) {
-        if (change.enabled) {
-          if (!managed.canDiscover || policy.releaseSha256 !== slot.releaseSha256) {
-            return;
-          }
-          for (const id of change.ids) {
-            allowed.add(id);
-          }
-        } else {
-          for (const id of change.ids) {
-            allowed.delete(id);
-            delete tools[id];
-          }
-        }
-      } else if (change.approval) {
-        if (!allowed.has(change.toolId) || policy.releaseSha256 !== slot.releaseSha256) {
+        if (
+          change.enabled &&
+          (!managed.canDiscover || selection.releaseSha256 !== slot.releaseSha256)
+        ) {
           return;
         }
-        tools[change.toolId] = { approval: change.approval };
+        for (const id of change.ids) {
+          if (!change.enabled) {
+            tools.delete(id);
+          } else if (!tools.has(id)) {
+            tools.set(id, {});
+          }
+        }
       } else {
-        delete tools[change.toolId];
+        if (!tools.has(change.toolId) || selection.releaseSha256 !== slot.releaseSha256) {
+          return;
+        }
+        tools.set(change.toolId, change.approval ? { approval: change.approval } : {});
       }
-
-      server.toolNames = [...allowed];
-      if (Object.keys(tools).length) {
-        server.tools = tools;
-      } else {
-        delete server.tools;
-      }
+      server.tools = Object.fromEntries(tools);
     });
   }
 
@@ -758,12 +728,13 @@ export function createPluginFields({
         .filter((tool) => tool.available !== false)
         .map((tool) => tool.id),
     );
-    const allowed = managed && new Set(managed.toolNames);
     const actions = element("div", { className: "plugin-tool-bulk" });
     function action(enabled: boolean, matches: Tool[], filtered: boolean) {
       const ids = matches
         .filter((tool) => {
-          const current = allowed ? allowed.has(tool.id) : selected.tools?.[tool.id]?.enabled;
+          const current = managed
+            ? Object.hasOwn(managed.policies, tool.id)
+            : selected.tools?.[tool.id]?.enabled;
           if (enabled) {
             return entry.available !== false && available.has(tool.id) && !current;
           }
@@ -1136,12 +1107,13 @@ export function createPluginFields({
     hasDefaultReviewers: boolean;
     hasToolReviewers: boolean;
   }) {
-    const savedTool =
-      selected && managed
-        ? serverPolicies(selected, managed.slot)[tool.id]
-        : selected?.tools?.[tool.id];
+    const managedEnabled = !!managed && Object.hasOwn(managed.policies, tool.id);
+    const savedTool = managed
+      ? managedEnabled
+        ? managed.policies[tool.id]
+        : undefined
+      : selected?.tools?.[tool.id];
     const savedPolicy = selected === null ? null : (savedTool ?? {});
-    const managedEnabled = managed?.toolNames.includes(tool.id) ?? false;
     let badgeText: string | null;
     if (tool.available === false) {
       badgeText = "Unavailable";
@@ -1415,19 +1387,15 @@ export function createPluginFields({
     } else {
       setText(feedback, "");
     }
-    const entries = new Map(
-      (catalog?.knownEntries ?? catalog?.entries ?? []).map((entry) => [entry.id, entry]),
-    );
+    const knownEntries = catalog?.knownEntries ?? catalog?.entries ?? [];
+    const entries = new Map(knownEntries.map((entry) => [entry.id, entry]));
     for (const id of Object.keys(values ?? {})) {
       if (!entries.has(id)) {
         entries.set(id, { id, name: id, tools: null });
       }
     }
     const availableIds = new Set(
-      (catalog?.status === "ready"
-        ? catalog.entries
-        : (catalog?.knownEntries ?? catalog?.entries ?? [])
-      ).map((entry) => entry.id),
+      (catalog?.status === "ready" ? catalog.entries : knownEntries).map((entry) => entry.id),
     );
     if (tabs[0].activeId && !availableIds.has(tabs[0].activeId)) {
       clearDetails(tabs[0]);
@@ -1541,11 +1509,24 @@ export function createPluginFields({
           checked: selected.enabled,
           "aria-label": `Enable ${entry.name}`,
         });
+        // A saved ID alone cannot tell us whether the plugin needs a release pin.
+        const loadHint =
+          !selected.enabled &&
+          !knownEntries.includes(entry) &&
+          (catalog?.checkingCapabilities || catalog?.status === "loading")
+            ? element("span", { className: "hint" }, "Loading plugin details…")
+            : null;
+        setUnavailable(enabled, Boolean(loadHint), loadHint);
         enabled.addEventListener("change", () =>
           updateSelection(entry.id, (selection) => {
             selection.enabled = enabled.checked;
-            if (!enabled.checked && credentialSlots.length) {
-              delete selection.driverPolicy;
+            if (enabled.checked && entry.releaseSha256) {
+              selection.releaseSha256 = entry.releaseSha256;
+            } else if (!enabled.checked) {
+              delete selection.releaseSha256;
+              if (credentialSlots.length) {
+                delete selection.driverPolicy;
+              }
             }
           }),
         );
@@ -1555,6 +1536,7 @@ export function createPluginFields({
             "div",
             { className: "plugin-controls" },
             element("label", { className: "plugin-toggle" }, enabled, "Enable plugin"),
+            loadHint,
             element(
               "button",
               {
@@ -1618,7 +1600,7 @@ export function createPluginFields({
             );
           }
           const current = boundAccount(selected, slot);
-          const savedDigest = selected.driverPolicy?.releaseSha256;
+          const savedDigest = selected.releaseSha256;
           const isPublic = slot.publicAccess && current === null;
           const stale =
             (isPublic || typeof current === "string") && savedDigest !== slot.releaseSha256;
@@ -1649,7 +1631,7 @@ export function createPluginFields({
             return (
               active?.enabled === true &&
               boundAccount(active, slot) === current &&
-              active.driverPolicy?.releaseSha256 === savedDigest
+              active.releaseSha256 === savedDigest
             );
           };
           const setAccount = (sourceId: string | null) => {
@@ -1922,7 +1904,10 @@ export function createPluginFields({
       } else if (values !== null) {
         const add = button(`Add ${entry.name}`, () =>
           update((all) => {
-            all[entry.id] = { enabled: true };
+            all[entry.id] = {
+              enabled: true,
+              ...(entry.releaseSha256 && { releaseSha256: entry.releaseSha256 }),
+            };
           }),
         );
         add.dataset.policyUnsupported = String(
@@ -2351,7 +2336,7 @@ export function createPluginFields({
           (slot) =>
             slot.pluginId === entry.id &&
             slot.toolDiscovery &&
-            selectedToolNames(selection, slot).length > 0,
+            Object.keys(serverPolicies(selection, slot)).length > 0,
         );
         if (!hasTool) {
           return `Select at least one tool for ${entry.name}.`;
