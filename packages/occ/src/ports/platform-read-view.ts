@@ -51,11 +51,16 @@ export const platformReadMethods = deepFreeze({
     "hasRepositoryExecutionRedeployRequired",
     "hasOutstandingCredentialWithdrawalWork",
   ],
-  installations: ["findInstallation", "getInstallation"],
+  installations: [
+    "findInstallation",
+    "getInstallation",
+    "getBootstrapActor",
+    "getSandboxNetworkPolicyCeiling",
+  ],
   namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
-  pluginReleases: ["find", "list"],
+  pluginReleases: ["findPinned", "findPublished", "list", "listScope"],
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",

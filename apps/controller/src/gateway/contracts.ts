@@ -1,5 +1,11 @@
 import { WORKSPACE_FILE_NAMES } from "@openclaw-enterprise/contracts";
-import type { AgentRevision, WorkspaceFileName } from "@openclaw-enterprise/contracts";
+import type {
+  AgentRevision,
+  WorkspaceFileName,
+  CreateAgentAutomationBody,
+  UpdateAgentAutomationBody,
+} from "@openclaw-enterprise/contracts";
+import type { Static } from "typebox";
 
 const ALLOWED_WORKSPACE_FILES = new Set<string>(WORKSPACE_FILE_NAMES);
 
@@ -69,4 +75,28 @@ export class ControllerWorkspaceFileUnknownOutcomeError extends Error {
 
 export function isAllowedWorkspaceFileName(name: string): name is WorkspaceFileName {
   return ALLOWED_WORKSPACE_FILES.has(name);
+}
+
+type AutomationPage = { offset: number; limit: number };
+type AutomationCreate = { kind: "create"; body: Static<typeof CreateAgentAutomationBody> };
+type AutomationList = { kind: "list"; page: AutomationPage };
+type AutomationGet = { kind: "get"; id: string };
+type AutomationUpdate = {
+  kind: "update";
+  id: string;
+  body: Static<typeof UpdateAgentAutomationBody>;
+};
+type AutomationDelete = { kind: "delete"; id: string; expectedConfigRevision: string };
+type AutomationRuns = { kind: "runs"; id: string; page: AutomationPage };
+
+export type AutomationCommand =
+  | AutomationCreate
+  | AutomationList
+  | AutomationGet
+  | AutomationUpdate
+  | AutomationDelete
+  | AutomationRuns;
+
+export function isAutomationMutation(command: AutomationCommand): boolean {
+  return command.kind === "create" || command.kind === "update" || command.kind === "delete";
 }

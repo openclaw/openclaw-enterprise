@@ -121,7 +121,7 @@ Make exactly one skills_read call with name "companion-east" and relativePath "$
       const release = JSON.parse(fs.readFileSync(dir + "/release.json", "utf8"));
       if (!mount?.split(" ")[5].split(",").includes("ro") || !release.ids.includes(process.argv[1])) process.exit(1);
     `,
-      "occ-import:" + release.digest,
+      "occ-plugin:companion-check@1.0.0",
     );
     const read = { sessionKey: positive, turnMarker: readTag, toolName: "skills_read" };
     for (const { name, marker } of checks) {

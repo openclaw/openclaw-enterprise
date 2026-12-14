@@ -220,15 +220,19 @@ test(
       return { status: response.status, body: resource };
     }
 
-    async function createUser(name: string): Promise<string> {
-      const response = await request("/Users", "POST", {
+    function userInput(name: string) {
+      return {
         schemas: [userSchema],
         userName: name,
         externalId: name + "-external",
         displayName: "Directory " + name,
         emails: [{ value: name + "@example.test", type: "work", primary: true }],
         active: true,
-      });
+      };
+    }
+
+    async function createUser(name: string): Promise<string> {
+      const response = await request("/Users", "POST", userInput(name));
       assert.equal(response.status, 201);
       const id = object(response.body).id;
       assert.ok(typeof id === "string");
@@ -741,13 +745,42 @@ test(
         const largeUsers: string[] = [];
         for (let offset = 0; offset < 5001; offset += 16) {
           const size = Math.min(16, 5001 - offset);
-          largeUsers.push(
-            ...(await settled(
-              Array.from({ length: size }, (_, index) =>
-                createUser("group-bulk-" + (offset + index)),
-              ),
-            )),
+          // Give each batch its own peer so setup never depends on the SCIM burst refill rate.
+          const remoteAddress = address();
+          const responses = await settled(
+            Array.from({ length: size }, (_, index) =>
+              server.inject({
+                method: "POST",
+                url: "/scim/v2/Users",
+                remoteAddress,
+                headers: {
+                  authorization: "Bearer " + token,
+                  "x-forwarded-host": "untrusted.example.test",
+                  "content-type": "application/scim+json",
+                },
+                payload: userInput("group-bulk-" + (offset + index)),
+                signal: AbortSignal.timeout(15_000),
+              }),
+            ),
           );
+          for (const response of responses) {
+            const status = response.statusCode;
+            assert.equal(status, 201, `SCIM bulk User creation returned HTTP ${status}`);
+            assert.ok(response.headers["cache-control"] === "no-store");
+            assert.ok(/^application\/scim\+json/.test(String(response.headers["content-type"])));
+            let body: unknown;
+            try {
+              body = response.json<unknown>();
+            } catch {
+              assert.fail(`SCIM bulk User creation returned invalid JSON (HTTP ${status})`);
+            }
+            const user = object(body);
+            assert.ok(typeof user.id === "string");
+            const location = advertised + "/Users/" + user.id;
+            assert.ok(response.headers.location === location);
+            assert.ok(object(user.meta).location === location);
+            largeUsers.push(user.id);
+          }
         }
         const created = group(await request("/Groups", "POST", groupInput("Large Team")), 201);
         const payload = {

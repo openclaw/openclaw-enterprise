@@ -7,6 +7,8 @@ import type {
   DriverCapability,
   NamespaceLifecycleParticipant,
   PluginDriver,
+  PluginDesiredState,
+  RevisionHarnessDescriptor,
   SandboxDriver,
 } from "@openclaw-enterprise/contracts";
 import { assertConfigurationSchema } from "@openclaw-enterprise/contracts";
@@ -28,6 +30,39 @@ import {
   selectedNamespaceLifecycle,
   type NamespaceLifecycleBinding,
 } from "./namespace-lifecycle.ts";
+
+export type CatalogOperation = "discoverCatalog" | "getCatalogPlugin";
+
+/** The picker needs both operations. Each HTTP route needs only its own method. */
+export function supportsCatalogDiscovery(driver: PluginDriver, operation?: CatalogOperation) {
+  if (driver.discoveryCredential !== "none" && typeof driver.discoveryAccount !== "function") {
+    return false;
+  }
+  return operation
+    ? typeof driver[operation] === "function"
+    : typeof driver.discoverCatalog === "function" && typeof driver.getCatalogPlugin === "function";
+}
+
+/** A catalog can recognize its selections without a network request. */
+export function catalogOwner(
+  drivers: readonly PluginDriver[],
+  harness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
+  id: string,
+) {
+  return drivers.find((driver) => driver.catalogForHarness?.(harness)?.accepts(id));
+}
+
+/** One local catalog owns both packaged components and readable Namespace releases. */
+export function combinedPluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
+  return drivers.find(
+    (driver) =>
+      driver.inspectPackage &&
+      driver.catalogKind === "combined" &&
+      (driver.catalogForHarness
+        ? driver.catalogForHarness({ id: harnessId, mode: "dedicated" })
+        : driver.harnessId === harnessId),
+  );
+}
 
 export interface RegisteredDriver {
   readonly harnessId?: string;
@@ -391,9 +426,22 @@ export class DriverRegistry {
     });
   }
 
-  pluginDriver(harnessId: string, selection = false): PluginDriver {
+  pluginDriver(harnessId: string, selection?: PluginDesiredState): PluginDriver {
     const drivers = this.enabledPluginDrivers();
-    const driver = drivers.find((item) => item.harnessId === harnessId);
+    const primary = drivers.find((driver) => driver.harnessId === harnessId);
+    const harness = { id: harnessId, mode: "dedicated" } as const;
+    const owners = new Set<PluginDriver | undefined>();
+    for (const id of Object.keys(selection ?? {})) {
+      // The default Driver handles IDs from its external catalog.
+      owners.add(catalogOwner(drivers, harness, id) ?? primary);
+      if (owners.size > 1) {
+        throw new ConfigurationHarnessError(
+          `Plugin ${id} cannot be combined with selections from another Plugin Driver.`,
+        );
+      }
+    }
+    const [owner] = owners;
+    const driver = owners.size ? owner : (primary ?? combinedPluginDriver(drivers, harnessId));
     if (!driver) {
       if (selection && drivers.length > 0) {
         throw new ConfigurationHarnessError(
