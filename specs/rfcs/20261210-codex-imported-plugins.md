@@ -14,13 +14,11 @@ An Agent owner who uses a Codex model API key needs to read skills and call remo
 
 [Catalog requests](../../docs/reference/drivers/plugin.md#selection-and-catalogs) can specify `"catalog": "namespace"` to read published releases without a hosted account. Use `"catalog": "combined"` to include compatible bundled plugins. The OpenClaw Control Plane (OCC) appends readable releases on the first page. External catalog searches receive no Namespace releases.
 
-Bundled and published entries expose `releaseSha256` in the Agent catalog. Copy it to the selection’s top-level `releaseSha256` when enabling a release, including skills without accounts. Saving and deploying check that the selected digest still matches. Removing the last connection keeps the selection pinned. Only component settings belong in `driverPolicy`, so credential-free selections remain removable when the driver is unavailable.
-
 For MCP details, send `managedConnection` with the published slot and either a Source ID or explicit `sourceId: null` for anonymous discovery. Both use the same MCP client and network checks. Listing tools grants no runtime access.
 
 ### IAM
 
-Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. OCC checks Source grants before resolving credentials. Each server can use a managed account, connect anonymously if the release permits it, or remain disconnected. Use the same required `sourceId` for discovery and saved settings. A null value selects public access. Omit the server to disconnect it. The keys of its `tools` map enable exact tool names. Each value is an empty object or a policy override. An empty map permits account setup in a draft. Never retry a failed managed connection anonymously. Reject public destinations that could receive injected credentials.
+Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. OCC checks Source grants before resolving credentials. Each server can use a managed account, connect anonymously if the release permits it, or remain disconnected. Save `public: true` and the selected tool names for a public connection. Never retry a failed managed connection anonymously. Reject public destinations that could receive injected credentials.
 
 ### Database entities
 

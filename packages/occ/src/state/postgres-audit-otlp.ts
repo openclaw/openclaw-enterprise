@@ -241,29 +241,22 @@ export function createPostgresAuditOtlp(
          ), expired AS (
            DELETE FROM occ.audit_otlp_pauses
            WHERE $10 = 0 AND retry_at <= statement_timestamp()
-         ), retry_targets AS (
-           SELECT slot FROM occ.audit_otlp_outbox
-           WHERE lease_id = $1
-             AND event_id = ANY($2::text[])
-             AND NOT (event_id = ANY($11::text[]))
+         ), targets AS MATERIALIZED (
+           -- Match approval revocation's slot order across both retries and removals.
+           SELECT slot, event_id = ANY($2::text[]) AS retry FROM occ.audit_otlp_outbox
+           WHERE lease_id = $1 AND NOT (event_id = ANY($11::text[]))
            ORDER BY slot ${lockClause}
          ), retried AS (
            UPDATE occ.audit_otlp_outbox q
            SET lease_id = NULL, sending = false, attempts = attempts + 1,
              available_at = clock_timestamp() + ($3::int * interval '1 millisecond')
-           FROM retry_targets
-           WHERE q.slot = retry_targets.slot
+           FROM targets
+           WHERE q.slot = targets.slot AND targets.retry
            RETURNING 1
-         ), remove_targets AS (
-           SELECT slot FROM occ.audit_otlp_outbox
-           WHERE lease_id = $1
-             AND NOT (event_id = ANY($2::text[]))
-             AND NOT (event_id = ANY($11::text[]))
-           ORDER BY slot ${lockClause}
          ), removed AS (
            DELETE FROM occ.audit_otlp_outbox q
-           USING remove_targets
-           WHERE q.slot = remove_targets.slot
+           USING targets
+           WHERE q.slot = targets.slot AND NOT targets.retry
            RETURNING q.event_id
          )
          UPDATE occ.audit_otlp_health SET
