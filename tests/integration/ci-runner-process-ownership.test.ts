@@ -9,10 +9,15 @@ import { fileURLToPath } from "node:url";
 import { isRecord } from "../../scripts/ci/records.ts";
 import {
   createRunnerFixture as fixture,
+  detachedProcessLive,
   heldClock,
   killRecordedProcessGroupMembers,
   laneArgs,
   procStat,
+  readObserverGroup,
+  readProcessState,
+  readProcStat,
+  readyProcess,
   runnerArtifactPaths,
   runnerEnv,
   runRunnerAsync,
@@ -103,7 +108,7 @@ function readProcessReceipt(path: string) {
   assert.ok(isProcessId(grandchild));
   assert.ok(file === undefined || isProcessId(file));
   assert.ok(grandchildPgid === undefined || grandchildPgid === runner);
-  assert.notEqual(pgid, procStat(process.pid)?.pgid);
+  assert.notEqual(pgid, readObserverGroup());
   return { runner, pgid: runner, grandchild, file, grandchildPgid };
 }
 
@@ -160,6 +165,133 @@ test("run records timeout cancellation without leaking child output", async (t) 
   assert.doesNotMatch(report, timeoutSecret);
   const record = timeoutRecord(report);
   assert.equal(record.timeoutMs, 100);
+});
+
+test("cleanup assertions distinguish process exit from failed /proc reads", () => {
+  // Supply just the kernel records so either read can fail independently of process timing.
+  const afterSession = `${" 0".repeat(15)} 123 0`; // Fields 7–23, including start time 123.
+  const tail = `42${afterSession}`;
+  const live = `43 (worker ) name) S 1 42 ${tail}`;
+  type RecordOrError = string | Error;
+  function reader(stat: RecordOrError | RecordOrError[], status: RecordOrError = "ShdPnd:\t0\n") {
+    const current = () => (Array.isArray(stat) ? stat.shift() : stat);
+    return (path: string) => {
+      assert.ok(path === "/proc/43/stat" || path === "/proc/43/status");
+      const record = path === "/proc/43/stat" ? current() : status;
+      assert.ok(record !== undefined, "unexpected extra stat read");
+      if (record instanceof Error) {
+        throw record;
+      }
+      return record;
+    };
+  }
+  function survivors(stat: string | Error, status?: string | Error) {
+    return unkilled([43], 42, reader(stat, status));
+  }
+
+  // The observer can report an unmapped group. The same PID and bytes must
+  // still fail every target check, even when the target is the test PID.
+  const unmapped = (path: string) => {
+    assert.equal(path, `/proc/${process.pid}/stat`);
+    return `${process.pid} (observer) S 0 0 0${afterSession}`;
+  };
+  assert.equal(
+    readObserverGroup(() => `${process.pid} (observer) S 1 42 ${tail}`),
+    42,
+  );
+  assert.equal(readObserverGroup(unmapped), 0);
+  assert.throws(() => readObserverGroup((path) => unmapped(path).slice(0, -2)), /Invalid process/u);
+  assert.throws(() => readyProcess(process.pid, unmapped), /Invalid process group/u);
+  assert.throws(() => readProcStat(process.pid, unmapped), /Invalid process group/u);
+  assert.equal(procStat(process.pid, unmapped), undefined);
+
+  const detached = { pid: 43, start: "123" };
+  assert.deepEqual(readyProcess(43, reader([live])), { ...detached, ppid: 1, pgid: 42 });
+  const invalidParent = `43 (worker) S 2147483648 42 ${tail}`;
+  assert.throws(() => readyProcess(43, reader(invalidParent)), /parent PID/u);
+  // Admission requires a known live state. Merely ruling out Z and X is insufficient.
+  assert.throws(() => readyProcess(43, reader(live.replace(" S ", " Q "))), /expected a live/u);
+  assert.deepEqual(survivors(live), [43]);
+  const io = Object.assign(new Error("read failed"), { code: "EIO" });
+  assert.throws(() => survivors(io), io);
+  assert.throws(() => survivors(live, io), io);
+  assert.throws(() => detachedProcessLive(detached, "assert", reader(io)), io);
+  assert.throws(() => readyProcess(43, reader(io)), io);
+
+  // A cleanup command can still answer kill(pid, 0) as a zombie in an unmapped group.
+  const zombie = `43 (worker) Z 1 0 0${afterSession}`;
+  assert.equal(readProcessState(43, reader(zombie)), "Z");
+  assert.equal(readProcessState(43, reader(zombie.replace(" Z ", " S "))), "S");
+  assert.equal(readProcessState(43, reader(zombie.slice(0, -2))), undefined);
+  assert.equal(readProcessState(43, reader(io)), undefined);
+
+  // Reaping can race a stat read even after Linux sampled a live state. Only
+  // the next observation can establish exit or identify a replacement process.
+  const reaping = `43 (worker) R 0 -1 -1 0 -1${" 0".repeat(13)} 123${" 0".repeat(30)}\n`;
+  const replacement = live.replace(" 123 ", " 456 ");
+  assert.deepEqual(readProcStat(43, reader([reaping, replacement])), {
+    state: "S",
+    ppid: 1,
+    pgid: 42,
+    start: "456",
+  });
+  assert.equal(detachedProcessLive(detached, "assert", reader([reaping, live])), true);
+  assert.equal(detachedProcessLive(detached, "assert", reader([reaping, replacement])), false);
+  const admission = [reaping, live];
+  assert.throws(() => readyProcess(43, reader(admission)), /expected a live fixture process/u);
+  assert.deepEqual(admission, [live]);
+  const teardown = [reaping, live];
+  assert.equal(detachedProcessLive(detached, "teardown", reader(teardown)), false);
+  assert.deepEqual(teardown, [live]);
+  assert.throws(() => readProcStat(43, reader([reaping, io])), io);
+  assert.throws(() => readProcStat(43, reader([reaping, reaping])), /Invalid process group/u);
+  for (const invalid of [
+    reaping.slice(0, -1),
+    `${reaping.slice(0, -3)}\n`,
+    reaping.replace("43 (", "44 ("),
+    reaping.replace(" 0 -1 -1 ", " 1 -1 -1 "),
+    reaping.replace(" 0 -1 -1 ", " 0 -1 42 "),
+    reaping.replace(" 0 -1 -1 ", " 0 42 -1 "),
+  ]) {
+    assert.throws(() => readProcStat(43, reader([invalid, live])), /Invalid process group/u);
+  }
+
+  for (const code of ["ENOENT", "ESRCH"]) {
+    const gone = Object.assign(new Error(code), { code });
+    assert.throws(() => readyProcess(43, reader(gone)), gone);
+    assert.deepEqual(survivors(gone), []);
+    assert.deepEqual(unkilled([43], 42, reader([reaping, gone])), []);
+    assert.deepEqual(survivors(live, gone), []);
+    assert.equal(detachedProcessLive(detached, "assert", reader(gone)), false);
+  }
+  // A short read ending mid-PGID could look like a different group.
+  assert.throws(() => survivors("43 (worker) S 1 4"), /Invalid process group/u);
+  for (const group of ["", "invalid", "0", "1e2", "2147483648"]) {
+    assert.throws(() => survivors(`43 (worker) S 1 ${group} ${tail}`), /Invalid process group/u);
+  }
+
+  // A cut inside the start time can look like PID reuse.
+  assert.throws(() => survivors(live.slice(0, -3)), /Invalid process group or start time/u);
+  // Even a matching start prefix cannot prove exit or authorize teardown.
+  const truncated = reader(live.slice(0, -2));
+  assert.throws(() => detachedProcessLive(detached, "assert", truncated), /Invalid process group/u);
+  assert.equal(detachedProcessLive(detached, "teardown", truncated), false);
+  for (const purpose of ["assert", "teardown"] as const) {
+    // Detached identities follow the original start time, even with SIGKILL pending.
+    assert.equal(detachedProcessLive(detached, purpose, reader(live, "ShdPnd:\t100\n")), true);
+    assert.equal(detachedProcessLive({ ...detached, start: "12" }, purpose, reader(live)), false);
+  }
+
+  assert.deepEqual(survivors(`43 (worker) S 1 44 ${tail}`, io), []);
+  for (const state of ["Z", "X"]) {
+    const dead = `43 (worker) ${state} 1 42 ${tail}`;
+    assert.deepEqual(survivors(dead, io), []);
+    assert.equal(detachedProcessLive(detached, "assert", reader(dead, io)), false);
+  }
+  // Cutting the last digit from 0x1000 makes it look like SIGKILL (0x100).
+  assert.deepEqual(survivors(live, "ShdPnd:\t100"), [43]);
+  assert.deepEqual(survivors(live, "ShdPnd:\t4100\n"), []); // SIGTERM and SIGKILL
+  assert.deepEqual(survivors(live, "SigPnd:\t100\nShdPnd:\t4000\n"), [43]);
 });
 
 test(
