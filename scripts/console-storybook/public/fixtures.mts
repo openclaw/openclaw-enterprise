@@ -1876,7 +1876,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       }
       if (resource === "iam/roles") {
         if (method === "GET") {
-          return response(roles.map((role) => role.response));
+          const ids = url.searchParams.get("ids")?.split(",");
+          return response(
+            roles.filter(({ id }) => !ids || ids.includes(id)).map((role) => role.response),
+          );
         }
         if (method === "POST") {
           const input: object = Object(body);
@@ -1887,7 +1890,20 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       }
       if (resource === "iam/access-bindings") {
         if (method === "GET") {
-          return response(bindings.map((binding) => binding.response));
+          const kind = url.searchParams.get("resourceKind");
+          const id = url.searchParams.get("resourceId");
+          return response(
+            bindings
+              .map((binding) => binding.response)
+              .filter(
+                (binding) =>
+                  !kind ||
+                  ("resourceKind" in binding &&
+                    binding.resourceKind === kind &&
+                    "resourceId" in binding &&
+                    binding.resourceId === id),
+              ),
+          );
         }
         if (method === "POST") {
           const input: object = Object(body);

@@ -14,10 +14,29 @@ import type { PresetReadRepository } from "./presets.ts";
 import type { RepositorySessionReadRepository } from "./repository-sessions.ts";
 import type { OAuthCredentialReadRepository } from "./oauth-credentials.ts";
 import type { ServiceAccountReadRepository } from "./service-accounts.ts";
-import type { IAMPolicyReadRepository } from "@openclaw-enterprise/contracts";
+import type {
+  AccessBinding,
+  IAMPolicyReadRepository,
+  ResourceKind,
+  Role,
+} from "@openclaw-enterprise/contracts";
 import { deepFreeze } from "@openclaw-enterprise/utils";
 import { bindRepository } from "./repository-factory.ts";
 import type { RepositoryTransactionLifetime } from "./transaction.ts";
+
+export interface BindingTarget {
+  readonly resourceKind: ResourceKind;
+  readonly resourceId: string;
+}
+
+// OCC can narrow a list at the store before presenting a read view to the IAM Driver.
+export interface PlatformIAMPolicyReadRepository extends IAMPolicyReadRepository {
+  listRoles(namespaceId: string, ids?: ReadonlySet<string>): Promise<readonly Readonly<Role>[]>;
+  listAccessBindings(
+    namespaceId: string,
+    target?: BindingTarget,
+  ): Promise<readonly Readonly<AccessBinding>[]>;
+}
 
 export interface PlatformReadView {
   readonly sandboxPolicies: SandboxPolicyReadRepository;
@@ -35,7 +54,7 @@ export interface PlatformReadView {
   readonly agents: AgentReadRepository;
   readonly workspaceSetups: WorkspaceSetupReadRepository;
   readonly revisions: AgentRevisionReadRepository;
-  readonly iamPolicy: IAMPolicyReadRepository;
+  readonly iamPolicy: PlatformIAMPolicyReadRepository;
   readonly repositorySessions: RepositorySessionReadRepository;
   readonly provisioning: AgentProvisioningReadRepository;
   readonly operations: PlatformOperationReadRepository;
