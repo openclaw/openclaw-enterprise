@@ -2262,7 +2262,6 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
       baseUrl: `https://${host}/v1`,
       protocol: "openai-responses",
       models: [{ id: "qwen3-8b" }, { id: "qwen3-coder" }],
-      defaultModelId: "qwen3-8b",
       connectionTemplateId: template.data.id,
     },
   });
@@ -2276,7 +2275,8 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   const providers = page.getByLabel("Provider", { exact: true });
   await providers.selectOption(provider.data.id);
   const models = page.getByLabel("Models offered by this provider");
-  assert.equal(await models.inputValue(), "qwen3-8b");
+  // Enrollment comes before the model picker, even when the provider has no default.
+  assert.equal(await models.inputValue(), "");
   assert.equal(await page.getByRole("button", { name: "Enter model ID manually" }).count(), 0);
   const sourceId = await enterModelCredential(page, "test-inference-key");
   const source = await fixture.request(

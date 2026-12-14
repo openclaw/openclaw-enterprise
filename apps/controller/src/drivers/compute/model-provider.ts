@@ -1,4 +1,3 @@
-import { modelSelections } from "./kubernetes/configuration-rules.ts";
 import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
 import type {
   ModelProvider,
@@ -10,7 +9,7 @@ import {
   keyedSettingPath,
   StoredCredentialSourceConfigError,
 } from "@openclaw-enterprise/occ";
-import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
+import { asRecord } from "@openclaw-enterprise/utils";
 import { normalizeOpenAiBaseUrl, openAiBaseUrlRewritesIpv4 } from "../openai-endpoint.ts";
 
 export const MODEL_PROVIDER_REFERENCE_REQUIREMENT =
@@ -110,7 +109,8 @@ export function resolveKubernetesModelProvider(
   const settings = normalizeHarnessSettings({
     modelProvider: { baseUrl: provider.baseUrl, protocol: provider.protocol },
   });
-  const primary = nativeOpenAiModelSelections(configuration)?.[0];
+  const selections = nativeOpenAiModelSelections(configuration);
+  const primary = selections?.[0];
   if (
     !primary ||
     (primary.provider !== "openai" && !(harness.id === "codex" && primary.provider === "codex"))
@@ -119,22 +119,28 @@ export function resolveKubernetesModelProvider(
       "Select a provider-qualified model for the named Model Provider.",
     );
   }
-  const selected = new Set<string>();
-  const entries = new Map(provider.models.map((row) => [row.id, row]));
-  for (const { reference } of modelSelections(configuration)) {
-    const ref = typeof reference === "string" ? splitModelRef(reference) : undefined;
-    if (!ref?.id || ref.provider !== primary.provider || !entries.has(ref.id)) {
-      throw new ConfigurationHarnessError(
-        "Each selected model must be an explicit model offered by the named Model Provider.",
-      );
-    }
-    selected.add(ref.id);
-  }
+  // The Harness has already checked which extra catalog rows are selectable. A policy
+  // wildcard, disabled utility model or alias does not itself request a catalog row.
   const models = asRecord(configuration.models);
   const providers = asRecord(models?.providers);
+  const catalog = asRecord(providers?.[primary.provider])?.models;
+  const references = new Map(selections?.map((ref) => [ref.reference, ref.id]));
+  const selected = new Set(references.values());
+  for (const row of Array.isArray(catalog) ? catalog : []) {
+    const id = asRecord(row)?.id;
+    if (typeof id === "string") {
+      selected.add(references.get(id) ?? id);
+    }
+  }
+  const entries = new Map(provider.models.map((row) => [row.id, row]));
   const rows = [...selected].map((id) => {
-    const row = entries.get(id)!;
-    return { ...row, name: row.name ?? id };
+    const row = id && entries.get(id);
+    if (!row) {
+      throw new ConfigurationHarnessError(
+        "Each selected model must be offered by the named Model Provider.",
+      );
+    }
+    return { ...row, name: row.name ?? row.id };
   });
   const values = {
     ...configuration,

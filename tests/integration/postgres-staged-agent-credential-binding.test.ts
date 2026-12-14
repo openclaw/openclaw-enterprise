@@ -6768,6 +6768,15 @@ test(
               kind: "agent",
               values: {
                 ...values,
+                // Neither a disabled utility model nor a policy selector is a catalog entry.
+                agents: {
+                  ...values.agents,
+                  defaults: {
+                    ...values.agents.defaults,
+                    utilityModel: "",
+                    ...(harness === "codex" ? { modelPolicy: { allow: ["codex/*"] } } : {}),
+                  },
+                },
                 models: {
                   providers: {
                     [harness === "codex" ? "codex" : "openai"]: {

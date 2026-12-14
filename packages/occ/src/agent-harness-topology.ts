@@ -443,6 +443,11 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     const configuration = await readConfiguration();
     // Apply deployment's rules when a draft uses a stored Configuration.
     refuseStoredConfigurationSettings(configuration.values);
+    // Credential enrollment precedes model selection when the provider has no default.
+    // The draft has already checked the template. Save and deploy resolve the selected model.
+    if (agent.modelProvider && auth?.method === "planned" && !selectsModel(configuration.values)) {
+      return;
+    }
     let configuredHarnessId: string;
     try {
       configuredHarnessId = resolveConfiguredHarnessId(configuration.values);
