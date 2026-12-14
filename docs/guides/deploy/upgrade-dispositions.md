@@ -26,12 +26,26 @@ is paused, no work is pending, and nobody else is changing the goal. Type
 goal. If you already clicked **Resume**, check the outcome in the chat
 without sending the command.
 
+A restored chat can show a worker's reply even if a new Codex parent thread
+can no longer assign that worker a task. Check the last task and any writes
+before assigning more work. With Codex 0.164.0, a worker resumed after
+shutdown can use the parent's model even if the worker ID stays the same.
+If the next task requires a specific model and you can't verify the selection,
+select the model explicitly when starting a new worker for that distinct task.
+
 On OpenShell, a controller that predates credential routes for every process in
 the Sandbox cannot configure or withdraw a revision that names `/**`. Sandbox
 policies already applied stay as they are. A Source update fails for every
 Agent that shares the Source, and a withdrawal is accepted but not applied
 until the controller is upgraded again. Before rolling back to it, stop the
 Agents deployed after the upgrade.
+
+Back up the original Kubernetes Secrets for each Agent's app-server token and
+local Gateway password, if configured. Recreating projected Secrets cannot
+recover them. After a restore, read the
+[runtime credential status](../../reference/console/create-and-deploy.md#initial-runtime-credentials).
+If `transportConfigured` is false for an Agent with revision history, restore
+its missing Secrets before redeploying. Verify model access separately.
 
 | Surface                                                | Disposition                                         | Upgrade behavior                                                                                                                                                                                                                                                                                                               | Required operator action                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------------------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
