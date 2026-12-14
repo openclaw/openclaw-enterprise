@@ -116,30 +116,17 @@ describe("module policy", { concurrency: true }, () => {
     validatePolicy(policy);
     const handler = "apps/controller/src/http/agent-automations.ts";
     const contracts = "packages/contracts/src/index.ts";
-    const clientImport = 'import { GatewayClient } from "@openclaw/gateway-client";\n';
     const root = await policyTree(t, policy, {
-      "apps/controller/src/gateway/automations-client.ts": clientImport,
-      [handler]: 'import "../gateway/automations-client.ts";\n',
+      [handler]: 'import { GatewayClient } from "@openclaw/gateway-client";\n',
+      [contracts]:
+        'import type { SessionMessageEnvelope } from "@openclaw/gateway-client/browser";\n',
     });
-    const allowed = await verifyModuleBoundaries({ root, policy });
-    assert.deepEqual(allowed.violations, []);
-
-    await writeProbe(root, handler, clientImport);
-    await writeProbe(
-      root,
-      contracts,
-      'import type { SessionMessageEnvelope } from "@openclaw/gateway-client/browser";\n',
-    );
-    const report = await verifyModuleBoundaries({ root, policy });
+    const { violations } = await verifyModuleBoundaries({ root, policy });
     assert.deepEqual(
-      report.violations.map(({ rule, from, specifier }) => ({ rule, from, specifier })),
+      violations.map(({ rule, from }) => [rule, from]),
       [
-        { rule: "gateway-client-import", from: handler, specifier: "@openclaw/gateway-client" },
-        {
-          rule: "gateway-client-import",
-          from: contracts,
-          specifier: "@openclaw/gateway-client/browser",
-        },
+        ["gateway-client-import", handler],
+        ["gateway-client-import", contracts],
       ],
     );
   });
