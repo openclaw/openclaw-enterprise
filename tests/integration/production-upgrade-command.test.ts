@@ -949,7 +949,7 @@ test("resume warns about Installation writes before approval even if the local f
   const values = JSON.stringify({ installation: { secretName: "occ-staged" } });
   const installation = JSON.stringify({
     drivers: {
-      plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+      plugin: [{ id: "codex-plugin", configuration: { catalogSource: "hosted" } }],
     },
   });
   const candidateValues = join(f.directory, "candidate-values.yaml");
@@ -1255,6 +1255,15 @@ test("recovery history requires the exact pair, a completed runner, and one curr
 test("the same local candidate is explained by plan and apply without printing its contents", async (t) => {
   const f = await fixture(t);
   const selectedProfile = await selectCheckout(f);
+  // Upgrades must not turn recorded metadata reads into credentialed hosted calls implicitly.
+  const legacy = { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } };
+  await writeFile(
+    join(f.rendered, "installation.yaml"),
+    JSON.stringify({ drivers: { plugin: [legacy] } }),
+  );
+  const unreviewed = run("plan", f);
+  assert.equal(unreviewed.status, 2);
+  assert.match(unreviewed.stderr, /catalogSource.*hosted/);
   const values = join(f.rendered, "candidate-values.yaml");
   const installation = join(f.rendered, "candidate-installation.yaml");
   const receipt = join(f.rendered, "compatibility.json");
@@ -1278,7 +1287,7 @@ test("the same local candidate is explained by plan and apply without printing i
     installation,
     JSON.stringify({
       drivers: {
-        plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+        plugin: [{ id: "codex-plugin", configuration: { catalogSource: "hosted" } }],
       },
     }),
     { mode: 0o600 },
@@ -1443,7 +1452,7 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.equal(wrongPair.status, 1);
   assert.equal(wrongPair.stderr, "controller compatibility receipt verification failed\n");
 
-  const noReport = run("plan", f);
+  const noReport = run("plan", f, ["--", "--candidate-installation", installation]);
   assert.equal(noReport.status, 0, noReport.stderr);
   assert.doesNotMatch(noReport.stdout, historyWarning);
   assert.ok(!noReport.stdout.includes(unconfirmedWarning));

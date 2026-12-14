@@ -76,8 +76,12 @@ and body.
 Requests are limited to 20 MiB and 60 seconds to receive the body (`413` and
 `408`). Upstream connection establishment has a 10-second deadline; the admitted
 request has a 10-minute deadline. A stricter native limit still applies. SSE
-uses backpressure. After response headers are sent, an interruption closes the
-connection rather than replacing it with an OCC error body.
+uses backpressure. Non-streamed replies up to 256 KiB wait for the final
+admission check before committing response headers, so a pre-header check failure
+or check timeout returns the normal `502` error envelope (and a connection or
+request deadline returns `504`) without leaking body bytes. Streamed replies and non-streamed replies above 256 KiB commit headers
+early, withhold the final 128 bytes until the check succeeds, and close the
+connection on interruption rather than replacing it with an OCC error body.
 
 The deadline aborts the upstream connection. The pinned runtime then ends the
 turn within seconds; a command that is already running can finish in the
@@ -132,13 +136,16 @@ permission denial records outcome `denied`) and interrupts open requests at the
 next check.
 
 `openclaw.agents.chat.*` records identify the request, caller, authentication
-method, Agent, Namespace, revision, timing, streaming mode, result, and
-`messageCount` (submitted `messages` entries). A result can include
-`completionIdHash`, a SHA-256 hash of the completion ID returned by the
-Gateway. These records exclude message text, response text, credentials, and
-raw conversation labels. The result describes the relay decision, not confirmed
-delivery. If writing a terminal record fails, OCC logs `http.audit_append_failed`;
-it cannot undo the turn.
+method, Agent, Namespace, revision, timing, streaming mode, result,
+`messageCount` (submitted `messages` entries), and, for interrupted relays,
+`interruptionReason`. A result can include `completionIdHash`, a SHA-256 hash
+of the completion ID returned by the Gateway. These records exclude message
+text, response text, credentials, and raw conversation labels. The result
+describes the relay decision, not confirmed delivery. Interrupted relays also
+emit a local `http.chat_interrupted` operational log and increment
+`occ_agent_chat_interruptions_total` before terminal audit persistence. If
+writing a terminal record fails, OCC logs `http.audit_append_failed`; it cannot
+undo the turn.
 
 The [Agent audit API](../guides/topics/audit-log.md#read-an-agents-audit-events)
 returns these records as `http_chat`. Their request ID connects admission and

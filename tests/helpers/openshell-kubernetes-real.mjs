@@ -1,4 +1,3 @@
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { DEPLOYMENT_FAILURE_STEPS, runtimeFailureCause } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
@@ -1465,6 +1464,8 @@ export function createOpenShellKubernetesFixture({
   ) {
     const namespace = gatewayNamespaceFor(workspace);
     const instance = openShellGatewayServiceName(workspace);
+    const { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } =
+      await import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts");
     await applyOpenShellGatewayNetworkPolicies(workspace, namespace);
     await ensureOpenShellJwtSecret(namespace, instance);
     function installChart(release, chart, values) {

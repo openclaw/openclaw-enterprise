@@ -31,7 +31,7 @@ test("Installation startup selects one bundled Agent PluginDriver or leaves it a
 
 test("Installation startup registers each configured plugin catalog and rejects duplicate owners", async (t) => {
   const selections = [
-    { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+    { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
     { id: "occ-plugin", configuration: {} },
   ];
   const { pluginDrivers } = await load(t, selections);
@@ -66,18 +66,6 @@ test("Installation startup accepts explicit native Codex catalog reader configur
   });
 });
 
-test("Installation selects hosted discovery by default and can select the curated catalog", async (t) => {
-  for (const [configuration, credential] of [
-    [{}, "required"],
-    [{ catalogSource: "hosted" }, "required"],
-    [{ catalogSource: "openai-curated" }, "none"],
-  ]) {
-    const loaded = await load(t, [{ id: "codex-plugin", configuration }]);
-    assert.equal(loaded.pluginDrivers?.[0]?.discoveryCredential, credential);
-    assert.deepEqual(loaded.installation.drivers.plugin?.[0]?.configuration, configuration);
-  }
-});
-
 test("Installation rejects untrusted PluginDriver packages, unknown selections and configuration", async (t) => {
   const refusal = (path: string, code: string, message: string) => [{ path, code, message }];
   for (const [selection, expected] of [
@@ -94,7 +82,7 @@ test("Installation rejects untrusted PluginDriver packages, unknown selections a
       refusal("", "UNKNOWN_FIELD", "Configuration does not satisfy additionalProperties."),
     ],
     [
-      { id: "codex-plugin", configuration: { catalogSource: "unknown" } },
+      { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
       refusal("/catalogSource", "INVALID_VALUE", "Configuration does not satisfy enum."),
     ],
     ...[1, null].map((catalogSource) => [

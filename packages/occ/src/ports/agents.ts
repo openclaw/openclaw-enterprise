@@ -15,6 +15,7 @@ import type {
   HarnessExecutionMode,
   PluginApprovers,
   PluginDesiredState,
+  PluginDriver,
   PluginDriverIdentity,
   RepositoryAccess,
   SandboxPolicy,
@@ -125,5 +126,6 @@ export interface AgentRevisionRepository extends AgentRevisionReadRepository {
     revision: AgentRevision,
     firstDeploymentDigest?: string,
     selectedPluginBindings?: readonly SelectedPluginBinding[],
+    revisionSelections?: PluginDriver["revisionSelections"],
   ): Promise<Readonly<AgentRevision>>;
 }

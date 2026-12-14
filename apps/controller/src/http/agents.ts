@@ -135,7 +135,11 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     compute: { id: revision.compute.id, implementation: revision.compute.implementation },
     sandboxDriverId: revision.sandboxDriverId,
     secretBindings: revision.secretBindings,
-    plugins: revision.plugins,
+    // The pinned Namespace releases stay in the stored revision; the response carries the selection.
+    plugins: revision.plugins && {
+      driver: revision.plugins.driver,
+      plugins: revision.plugins.plugins,
+    },
     pluginApprovers: revision.pluginApprovers,
     ...(revision.repositoryCredentials === undefined
       ? {}

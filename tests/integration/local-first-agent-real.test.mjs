@@ -1584,10 +1584,16 @@ test(
               rule.endpoints.map(({ host, ports }) => ({ host, ports })),
               [{ host: "example.com", ports: [443] }],
             );
-            assert.ok(sandbox.spec.policy.network_policies["source-control"]);
-            assert.ok(sandbox.spec.policy.network_policies["workspace-node-enrollment"]);
+            const policies = sandbox.spec.policy.network_policies;
+            if (stack.ownsInstallation) {
+              assert.ok(policies["oce-public-git-reads"]);
+              assert.equal(Object.hasOwn(policies, "source-control"), false);
+            }
+            assert.ok(policies["workspace-node-enrollment"]);
           },
         });
+      } else if (stack.ownsInstallation) {
+        assert.fail("Fresh OpenShell setup did not record the python-web startup rule.");
       } else {
         context.diagnostic(
           "Existing stack has no python-web startup rule; override delivery was not exercised.",

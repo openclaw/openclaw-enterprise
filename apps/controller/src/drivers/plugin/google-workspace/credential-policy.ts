@@ -1,12 +1,11 @@
 import {
-  intersectCredentialRequests,
   pathCovered,
-  type ConnectionTemplateVersion,
-  type StoredCredentialSource as CredentialSource,
   type PluginDeploymentNetworkRequirement,
 } from "@openclaw-enterprise/contracts";
-import type { ManagedCliInstall, ManagedCredentialSlot } from "../managed-catalog.ts";
+
 import { googleCatalog, googleDiscoveryRoutes } from "./operations.ts";
+
+type Executable = { executable: string; binaryPath: string };
 
 const googleDiscovery = googleDiscoveryRoutes().map(({ host, path }) => ({
   host,
@@ -41,7 +40,7 @@ const googleActions = Object.values(googleCatalog.operations).flatMap(
 );
 
 function googleRequest(
-  install: ManagedCliInstall,
+  install: Executable,
   { host, method, path }: { host: string; method: string; path: string },
 ): PluginDeploymentNetworkRequirement["match"] {
   return {
@@ -53,7 +52,7 @@ function googleRequest(
 }
 
 function googleNetworks(
-  install: ManagedCliInstall,
+  install: Executable,
   purpose: "action" | "discovery",
 ): PluginDeploymentNetworkRequirement[] {
   const routes = purpose === "action" ? googleActions : googleDiscovery;
@@ -72,35 +71,10 @@ function googleNetworks(
 
 export const googleWorkspaceCredentialPolicy = {
   packageName: "oce-google-workspace",
-  deploymentNetworks(install: ManagedCliInstall) {
+  deploymentNetworks(install: Executable) {
     return {
       networkOnly: googleNetworks(install, "discovery"),
       credential: googleNetworks(install, "action"),
     };
-  },
-  accepts(
-    install: ManagedCliInstall,
-    slot: ManagedCredentialSlot,
-    source: CredentialSource,
-    template?: ConnectionTemplateVersion,
-  ): boolean {
-    return (
-      source.ownerCapability === "token_service" &&
-      source.state === "ready" &&
-      source.type === "oauth2-refresh-token" &&
-      source.consent.kind === "connection_template" &&
-      source.consent.revocationRequestedBy === undefined &&
-      source.consent.revokedAt === undefined &&
-      template !== undefined &&
-      template.templateId === source.connectionTemplateId &&
-      template.mode === "manual" &&
-      template.issuer === slot.issuer &&
-      template.tokenUrl === slot.tokenEndpoint &&
-      googleActions.some(
-        (route) =>
-          intersectCredentialRequests([googleRequest(install, route)], template.destinations)
-            .length > 0,
-      )
-    );
   },
 };
