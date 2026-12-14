@@ -44,7 +44,8 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     harnessAuth: { loginMode, environment: [] },
     enabledChannels: [],
     workspaceSetup: initialSetup ? setup : undefined,
-    codexLaunch: {
+    program: {
+      kind: "codex-app-server",
       providerOwned: scratch !== undefined,
       protected: false,
       withNode: node === "setup-file",
@@ -95,7 +96,7 @@ test("scratch requirements keep the durable workspace and exact admitted writabl
       environment: {},
       loggingLevel: "info",
       auth: { loginMode: "api_key", environment: [] },
-      provider: true,
+      program: { kind: "codex-app-server", providerOwned: true, protected: false },
     });
     return (scratch) => driver["sandboxRequirements"](launch, ownership.agentId, scratch);
   }));

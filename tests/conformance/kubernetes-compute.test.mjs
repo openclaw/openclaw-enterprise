@@ -6240,7 +6240,11 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     loggingLevel: "info",
     harnessAuth: driver.harnessAuthForRevision(revision, native.context, namespaceAddress),
     enabledChannels: [],
-    nativeRuntime: { configuration: JSON.stringify(nativeInference) },
+    program: {
+      kind: "native-worker",
+      configuration: JSON.stringify(nativeInference),
+      providerOwned: false,
+    },
   });
   driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined);
   assertExecStringsWithinBudget([gatewayDeployment, workerDeployment]);
@@ -7321,6 +7325,7 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
     images: { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: "agent-projected-identity",
     role: "agent",
+    program: { kind: "codex-app-server", providerOwned: false, protected: false },
     environment: {},
     loggingLevel: "info",
     harnessAuth: preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
@@ -7335,7 +7340,7 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
       environment: {},
       loggingLevel: "info",
       auth: preparedAuth(selected, kubernetesNamespaceName(tenant.id), false),
-      provider: true,
+      program: { kind: "codex-app-server", providerOwned: true, protected: false },
     });
   const requirements = launch(driver);
   /** @type {unknown} */
@@ -7389,7 +7394,7 @@ test("the OpenShell gateway allowlist admits every label Compute puts on a Harne
     environment: {},
     loggingLevel: "info",
     auth: preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
-    provider: true,
+    program: { kind: "codex-app-server", providerOwned: true, protected: false },
   });
   /** @type {unknown} */
   const requirements = driver.sandboxRequirements(launch, agentId);
@@ -9274,7 +9279,7 @@ test("SandboxDriver Harness Pods get transport ingress and only workspace-node e
     environment: {},
     loggingLevel: "info",
     auth: preparedAuth(driver, execution.name, false),
-    provider: true,
+    program: { kind: "codex-app-server", providerOwned: true, protected: false },
   });
   assert.equal(harness[ORDINARY_PROFILE_LABEL], "provider-fenced-v1");
   const gatewayLabels = profileNetworkWorkload(driver, revision, "gateway").spec.template.metadata

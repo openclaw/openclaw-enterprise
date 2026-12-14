@@ -110,6 +110,7 @@ export function providerReadinessFixture({
     images: { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: agentName,
     role: "agent",
+    program: { kind: "codex-app-server", providerOwned: false, protected: false },
     environment: {},
     loggingLevel: "info",
     harnessAuth: preparedAuth(driver, namespace, false),

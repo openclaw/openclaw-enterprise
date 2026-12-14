@@ -651,6 +651,7 @@ export function checkGatewayAndHarnessStorage() {
     images: { runtime: "agent:local", workspaceSetup },
     serviceAccountName: "agent",
     role: "agent",
+    program: { kind: "codex-app-server", providerOwned: false, protected: false },
     environment: {},
     loggingLevel: "info",
     harnessAuth: preparedAuth(driver, name, false),

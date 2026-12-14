@@ -169,6 +169,7 @@ interface KubernetesFixtureMethods {
     images: Readonly<{ runtime: string; workspaceSetup: string }>;
     serviceAccountName: string;
     role: "gateway" | "agent";
+    program?: { kind: "codex-app-server"; providerOwned: boolean; protected: boolean };
     environment: Readonly<Record<string, string>>;
     loggingLevel: LoggingLevel;
     configuration?: GatewayConfiguration;

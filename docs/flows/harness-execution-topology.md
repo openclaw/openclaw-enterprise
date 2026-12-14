@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-13
-last_updated_session: authoring-run/b71da713-3574-49f3-8d00-41b31135f11c
+updated: 2026-12-14
+last_updated_session: authoring-run/6250e2ec-d0e9-4052-a47a-506f524a3555
 ---
 
 # Harness Execution Topology Flow
@@ -79,7 +79,7 @@ For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the
 
 `apps/controller/src/worker.ts:ControllerWorker`
 
-The worker rechecks authority and Harness on claim. For dedicated Kubernetes replacements, it stops every predecessor, including embedded revisions, before `ComputeDriver.prepareRevision`. Yield leaves the candidate untouched.
+On claim, the worker rechecks authority and Harness. Dedicated Kubernetes replacement stops all predecessors, including embedded ones, before `ComputeDriver.prepareRevision`. Yield leaves the candidate untouched.
 
 Worker caches confirmed stops for one claim lease, twice on repeat success. Failed
 preparation or predecessor reactivation clears the cache; returning predecessors
@@ -90,16 +90,16 @@ block readiness. Exclusive replacement supersedes predecessor work. See
 supplies native administration controls to the Gateway child after OCE setup.
 Dedicated Gateways enforce tool policy, including [MCP routing](agent-plugins.md#2-admit-an-immutable-plugin-deployment), in both administration modes.
 
+`apps/controller/src/drivers/compute/openclaw-program.ts:openClawProgram` selects the
+Gateway, native worker or Codex app-server by Harness ID and mode.
+
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.prepareRevision`
-
-Docker starts embedded gateways or dedicated Codex containers but rejects
-harness-auth bindings before deployment; no Agent path is deployable.
-`dockerGatewayConfigurationDocument` admits supported authentication fields/modes;
+supports embedded OpenClaw and dedicated Codex. Docker rejects Harness
+authentication bindings, blocking Agent deployment.
+`dockerGatewayConfigurationDocument` checks [authentication settings](../reference/drivers/docker-compute.md#gateway-authentication).
 `reconcileGateway` generates `OPENCLAW_GATEWAY_PASSWORD` only for new containers.
-The [Docker gateway authentication reference](../reference/drivers/docker-compute.md#gateway-authentication)
-owns mode and password rules.
 
-The Strands supervisor and workload share read-only runtime objects. `listenerCertificate` binds the supervisor certificate and Pod UID to the revision.
+Strands shares read-only runtime objects between supervisor and workload. `listenerCertificate` binds the supervisor certificate and Pod UID to the revision.
 [SSH](pr-24-ssh-compute.md) supports runtime authentication for unmanaged embedded OpenClaw. Operator credentials stay on the host. OCC checks Gateway readiness without model validation.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.prepareRevision`
@@ -107,7 +107,9 @@ The Strands supervisor and workload share read-only runtime objects. `listenerCe
 `prepareRevisionWorkloads` calls `validateExecutionOrWithdrawPublicGithubRead`;
 `validateRevisionExecution` refuses provider changes or removal before credential
 reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
-separately reads saved launch facts for cleanup and public-reader withdrawal.
+reads saved launch facts for cleanup and public-reader withdrawal.
+During preparation and activation, `dedicatedProgram` checks saved provider
+markers and passes worker configuration or Codex settings to `harnessLaunch`.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
 checks ownership, routing preconditions and Deployment authorization.
@@ -351,8 +353,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-14 22:58: Trace program selection and rendering. (authoring-run/6250e2ec-d0e9-4052-a47a-506f524a3555 - dba787681304e3e7994a25ae7ce908e6c50b15e6)
 - 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)
-- 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
-- 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)
 
 [Earlier changes](harness-execution-topology/history.md).

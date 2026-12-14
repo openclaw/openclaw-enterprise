@@ -354,6 +354,7 @@ export function registerKubernetesDeployment(): void {
       },
       serviceAccountName: "agent-plugin-compute",
       role: "agent",
+      program: { kind: "codex-app-server", providerOwned: false, protected: false },
       environment: {},
       loggingLevel: "info",
       harnessAuth: driver.harnessAuthForRevision(candidate, harnessAuthContext(candidate), {

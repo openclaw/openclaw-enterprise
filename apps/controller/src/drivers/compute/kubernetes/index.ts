@@ -283,6 +283,7 @@ import {
   usesGatewayPasswordEnvironment,
 } from "./configuration-rules.ts";
 import { managedGatewayConfiguration, validateGatewayToolPolicy } from "../gateway-tool-policy.ts";
+import { openClawProgram, type OpenClawProgram } from "../openclaw-program.ts";
 import { nodeProgramArguments } from "../node-program.ts";
 import { codexGatewayModelConfiguration } from "../codex-model-configuration.ts";
 import {
@@ -757,13 +758,38 @@ interface GatewaySecretEnvironmentProjection {
   readonly backendRef: Pick<SecretEnvironmentProjection["backendRef"], "name" | "key">;
 }
 
-interface DeploymentInput {
+interface NativeWorker {
+  readonly kind: "native-worker";
+  readonly configuration: string;
+}
+
+type DedicatedSelection = NativeWorker | { readonly kind: "codex-app-server" };
+type DedicatedProgram =
+  | (NativeWorker & { readonly providerOwned: boolean })
+  | (CodexLaunch & { readonly kind: "codex-app-server" });
+
+function withWorkspaceNode(
+  program: DedicatedProgram,
+  withNode: boolean,
+  workspaceSetup: WorkspaceSetup | undefined,
+): DedicatedProgram {
+  return withNode && program.kind === "codex-app-server"
+    ? { ...program, withNode, workspaceSetup: workspaceSetup !== undefined }
+    : program;
+}
+
+type DeploymentInput = DeploymentSettings &
+  (
+    | { readonly role: "gateway"; readonly program?: never }
+    | { readonly role: "agent"; readonly program: DedicatedProgram }
+  );
+
+interface DeploymentSettings {
   readonly name: string;
   readonly ownership: Ownership;
   readonly namespace: KubernetesNamespaceAddress;
   readonly images: { readonly runtime: string; readonly workspaceSetup: string };
   readonly serviceAccountName: string;
-  readonly role: "gateway" | "agent";
   readonly environment: Readonly<Record<string, string>>;
   readonly loggingLevel: LoggingLevel;
   readonly configuration?: GatewayConfigurationSnapshot | undefined;
@@ -776,9 +802,7 @@ interface DeploymentInput {
   readonly pluginWarnings?: readonly PluginDeploymentWarning[] | undefined;
   readonly workspaceSetup?: WorkspaceSetup | undefined;
   readonly repositoryMaterial?: ResolvedRepositoryMaterialSpec | undefined;
-  readonly nativeRuntime?: NativeRuntimeSnapshot | undefined;
   readonly providerEndpoint?: SandboxHarnessEndpoint | undefined;
-  readonly codexLaunch?: CodexLaunch | undefined;
   readonly runtimeAuditCredentialId?: string | undefined;
   readonly scratch?: KubernetesScratchVolume | undefined;
 }
@@ -1278,10 +1302,6 @@ interface PreparedHarnessAuth {
   readonly startupEnvironment?: string;
   readonly loginMode: HarnessWorkloadRequirements["loginMode"];
   readonly environment: readonly V1EnvVar[];
-}
-
-interface NativeRuntimeSnapshot {
-  readonly configuration: string;
 }
 
 // Box computes the verifier from the revision-owned transport Secret. Its
@@ -3701,11 +3721,15 @@ function nativeRuntimeConfiguration(
   };
 }
 
-function nativeRuntimeSnapshot(revision: AgentRevision): NativeRuntimeSnapshot | undefined {
-  if (revision.harness.id !== "openclaw" || revision.harness.mode !== "dedicated") {
-    return undefined;
+function revisionProgram(
+  revision: AgentRevision,
+  kind: OpenClawProgram,
+): { readonly kind: "gateway" } | DedicatedSelection {
+  if (kind !== "native-worker") {
+    return { kind };
   }
   return {
+    kind,
     configuration: JSON.stringify(
       nativeRuntimeConfiguration(
         revision.configuration,
@@ -3765,13 +3789,10 @@ function requireDedicatedMainAgentDefault(
 }
 
 function requireNativeWorkerSandbox(
-  harness: RevisionHarnessDescriptor,
+  program: OpenClawProgram | undefined,
   sandboxDriver: SandboxDriver | undefined,
 ): void {
-  if (harness.id !== "openclaw" || harness.mode !== "dedicated") {
-    return;
-  }
-  if (!provisionsDedicatedOpenClaw(sandboxDriver)) {
+  if (program === "native-worker" && !provisionsDedicatedOpenClaw(sandboxDriver)) {
     throw new ConfigurationFailure(DEDICATED_OPENCLAW_SANDBOX_REQUIRED);
   }
 }
@@ -3831,32 +3852,10 @@ function gatewayAuditPluginDocument(
 
 function gatewayConfigurationDocument(
   revision: AgentRevision,
-  nativeRuntime: NativeRuntimeSnapshot | undefined,
+  program: OpenClawProgram,
   pluginRuntime?: PluginRuntimeSpec,
 ): OpenClawConfigurationDocument {
-  let document: OpenClawConfigurationDocument;
-  if (nativeRuntime === undefined) {
-    const configuration =
-      pluginRuntime?.kind === "codex" && pluginRuntime.modelEndpoint !== undefined
-        ? codexGatewayModelConfiguration(revision.configuration, pluginRuntime.modelEndpoint)
-        : revision.configuration;
-    if (revision.harness.id !== "codex" || revision.harness.mode !== "dedicated") {
-      document = configuration;
-    } else {
-      // The Gateway owns a local logical workspace. Codex and file transfer map it to
-      // the Harness workspace through remoteWorkspaceRoot; that mount is not in this Pod.
-      const copy = structuredClone(configuration);
-      const agents = asRecord(copy.agents) ?? {};
-      agents.defaults = { ...asRecord(agents.defaults), workspace: HARNESS_WORKSPACE };
-      for (const [id, entry] of Object.entries(asRecord(agents.entries) ?? {})) {
-        const agent = asRecord(entry);
-        if (id.trim().toLowerCase() === "main" && agent !== undefined) {
-          agent.workspace = HARNESS_WORKSPACE;
-        }
-      }
-      document = { ...copy, agents: agents as Record<string, OpenClawConfigurationValue> };
-    }
-  } else {
+  if (program === "native-worker") {
     const cloudWorkers = asRecord(revision.configuration.cloudWorkers) ?? {};
     const profiles = asRecord(cloudWorkers.profiles) ?? {};
     if (profiles[NATIVE_WORKER_PROFILE] !== undefined) {
@@ -3869,9 +3868,27 @@ function gatewayConfigurationDocument(
     if (openai !== undefined) {
       delete openai.apiKey;
     }
-    document = copy;
+    return copy;
   }
-  return document;
+  const configuration =
+    pluginRuntime?.kind === "codex" && pluginRuntime.modelEndpoint !== undefined
+      ? codexGatewayModelConfiguration(revision.configuration, pluginRuntime.modelEndpoint)
+      : revision.configuration;
+  if (program === "gateway") {
+    return configuration;
+  }
+  // The Gateway owns a local logical workspace. Codex and file transfer map it to
+  // the Harness workspace through remoteWorkspaceRoot; that mount is not in this Pod.
+  const copy = structuredClone(configuration);
+  const agents = asRecord(copy.agents) ?? {};
+  agents.defaults = { ...asRecord(agents.defaults), workspace: HARNESS_WORKSPACE };
+  for (const [id, entry] of Object.entries(asRecord(agents.entries) ?? {})) {
+    const agent = asRecord(entry);
+    if (id.trim().toLowerCase() === "main" && agent !== undefined) {
+      agent.workspace = HARNESS_WORKSPACE;
+    }
+  }
+  return { ...copy, agents: agents as Record<string, OpenClawConfigurationValue> };
 }
 
 // Until finding 996, Compute rendered an omitted or auto gateway.bind as submitted. A revision
@@ -5364,21 +5381,22 @@ export class KubernetesComputeDriver implements ComputeDriver {
     configuration: OpenClawConfigurationDocument,
     secretBindings?: SecretBindings | null,
     revision?: AgentRevision,
-  ): void {
+  ): OpenClawProgram {
     // Agent save passes null bindings and checks only what depends on the Agent. What the
     // Installation provides (a Sandbox Driver for dedicated OpenClaw, the channel runtime) waits
     // for deployment, and so do the Configuration's channel bindings: OCC's Configuration save
     // runs the same rule (requireChannelSecretBindings), and deployment repeats it for a row
     // stored before that.
     const agentSave = secretBindings === null;
+    const program = openClawProgram(harness);
     if (!agentSave) {
-      requireNativeWorkerSandbox(harness, this.sandboxDriver);
+      requireNativeWorkerSandbox(program, this.sandboxDriver);
     }
-    const openclaw = harness.id === "openclaw";
-    const embedded = harness.mode === "embedded" && openclaw;
-    const dedicated = harness.mode === "dedicated";
-    const codex = dedicated && harness.id === "codex";
-    const native = dedicated && openclaw;
+    const embedded = program === "gateway";
+    const codex = program === "codex-app-server";
+    const native = program === "native-worker";
+    const dedicated = native || codex;
+    const openclaw = embedded || native;
     if (native && asRecord(configuration.cloudWorkers)?.requiredProfile !== undefined) {
       throw callerSettingError(
         "cloudWorkers.requiredProfile",
@@ -5390,13 +5408,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
     requireOpenClawRoster(configuration);
     // The same rules as Configuration save, with its messages, for a row stored before them.
     this.validateConfigurationContent(configuration, undefined, stage === "admission");
-    if (native || codex) {
+    if (dedicated) {
       requireDedicatedMainAgentDefault(
         configuration,
         native ? "Dedicated OpenClaw" : "Dedicated Codex",
       );
     }
-    if ((!embedded && !codex && !native) || !auth) {
+    if (program === undefined || !auth) {
       throw new ConfigurationFailure(
         "Harness authentication is incompatible with the selected topology.",
       );
@@ -5531,7 +5549,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (codex) {
       requireCodexGatewayConfigurationShape(configuration);
     }
-    if (native || codex) {
+    if (dedicated) {
       managedGatewayConfiguration(configuration, configuration, codex, callerSettingError);
     }
     // Preparation and the Gateway entrypoint would refuse these only after a dedicated
@@ -5556,7 +5574,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     requireChannelTopology(
       providers,
       {
-        embedded: harness.mode === "embedded",
+        embedded,
         channelRuntime: agentSave || this.options.runtime?.channelEgress !== undefined,
       },
       callerSettingError,
@@ -5582,6 +5600,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (!agentSave) {
       this.validateChannelSecretBindings(configuration, secretBindings);
     }
+    return program;
   }
 
   // Installation storage is checked again during preparation. A provider-owned Harness
@@ -7422,15 +7441,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
       revision,
       repositoryConsumer?.role,
     );
-    const embedded = revision.harness.mode === "embedded";
-    if (
-      (embedded && revision.harness.id !== "openclaw") ||
-      (!embedded &&
-        (revision.harness.mode !== "dedicated" ||
-          (revision.harness.id !== "codex" && revision.harness.id !== "openclaw")))
-    ) {
+    const kind = openClawProgram(revision.harness);
+    if (kind === undefined) {
       throw new ConfigurationFailure("AgentRevision Harness execution topology is unsupported.");
     }
+    const embedded = kind === "gateway";
     const sandboxDriver = this.sandboxDriverForRevision(revision);
     const providerOwnsHarnessEndpoint = sandboxDriver?.harnessEndpoint !== undefined;
     const stagedPluginIds = new Set(
@@ -7439,7 +7454,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ),
     );
     requireManagedCredentialRuntime(revision.plugins?.plugins, stagedPluginIds);
-    requireNativeWorkerSandbox(revision.harness, sandboxDriver);
+    requireNativeWorkerSandbox(kind, sandboxDriver);
     if (sandboxDriver !== undefined && embedded) {
       throw new ConfigurationFailure("SandboxDriver support is limited to dedicated Harnesses.");
     }
@@ -7475,7 +7490,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       );
     }
     const gatewayNamespace = await this.requireGatewayNamespace(revision, namespace);
-    const nativeRuntime = nativeRuntimeSnapshot(admittedRevision);
+    const program = revisionProgram(admittedRevision, kind);
+    const native = program.kind === "native-worker";
+    const codex = program.kind === "codex-app-server";
     const tenantOwnership = { namespaceId: revision.namespaceId };
     const observed = await this.getNamespace(namespace);
     if (observed === undefined) {
@@ -7707,7 +7724,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.runtimeAuditTargetInNamespace(gatewayNamespace) !== undefined;
     const baseDocument = gatewayConfigurationDocument(
       admittedRevision,
-      nativeRuntime,
+      program.kind,
       pluginRuntime?.runtime,
     );
     const nativeDocument = runtimeAuditEnabled
@@ -7729,7 +7746,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     if (withRestSkill !== undefined) {
       const rendering = previousDocument(
-        gatewayConfigurationDocument(withRestSkill, nativeRuntime, pluginRuntime?.runtime),
+        gatewayConfigurationDocument(withRestSkill, program.kind, pluginRuntime?.runtime),
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));
@@ -7951,10 +7968,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // a deadline) until the Harness reports. A redeploy keeps the Service on
       // the serving revision until activation.
       const initialDedicatedCodexGateway =
-        !embedded &&
+        codex &&
         this.options.runtime !== undefined &&
         existingGateway === undefined &&
-        nativeRuntime === undefined &&
         sandboxDriver?.provisionHarness === undefined;
       const deferInitialDedicatedGatewayForPluginStatus =
         !embedded &&
@@ -8009,7 +8025,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           !initialDedicatedCodexGateway) ||
         this.options.runtime === undefined ||
         (existingGateway?.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === revision.id &&
-          (!providerOwnsHarnessEndpoint || revision.harness.id === "openclaw"))
+          (!providerOwnsHarnessEndpoint || !codex))
       ) {
         await reconcileGatewayDeployment(gatewayEnvironment);
       }
@@ -8084,7 +8100,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ) {
         return incomplete();
       }
-      if (embedded) {
+      if (program.kind === "gateway") {
         if (repositoryMaterial !== undefined) {
           if (!(await this.repositoryMaterialReady(revision, namespace, repositoryMaterial))) {
             return incomplete();
@@ -8141,7 +8157,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         }
         await this.reconcilePublicGithubReadNetworkPolicy(revision, namespace, pluginRuntime);
       }
-      if (nativeRuntime === undefined && !providerOwnsHarnessEndpoint) {
+      if (codex && !providerOwnsHarnessEndpoint) {
         await this.reconcileHarnessRoute(revision, namespace);
       }
       if (initialDedicatedCodexGateway) {
@@ -8155,12 +8171,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // start and receives the setup code through a file, so enrollment does not
       // replace the Harness or restart its Gateway. Native workers and
       // SandboxDriver Harnesses still add the node once the setup exists.
-      const nodeSetupFile =
-        nativeRuntime === undefined && sandboxDriver?.provisionHarness === undefined;
+      const nodeSetupFile = codex && sandboxDriver?.provisionHarness === undefined;
       const node = nodeSetupFile
         ? await this.workspaceNodeWiring(revision, namespace)
         : await this.prepareWorkspaceNode(revision, namespace);
-      const codexLaunch = this.codexLaunch(revision, sandboxDriver);
+      const dedicatedProgram = withWorkspaceNode(
+        this.dedicatedProgram(revision, sandboxDriver, program),
+        node !== undefined,
+        workspaceSetup,
+      );
       if (
         sandboxDriver?.provisionHarness !== undefined &&
         this.nodeEnrollment !== undefined &&
@@ -8195,12 +8214,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           pluginRuntime,
           workspaceSetup,
           repositoryMaterial: repositoryConsumer?.role === "agent" ? repositoryMaterial : undefined,
-          nativeRuntime,
-          provider: true,
-          codexLaunch:
-            node === undefined
-              ? codexLaunch
-              : { ...codexLaunch, withNode: true, workspaceSetup: workspaceSetup !== undefined },
+          program: dedicatedProgram,
         });
         const requirements = this.sandboxRequirements(
           node === undefined
@@ -8208,7 +8222,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             : this.harnessLaunchWithNode(description, {
                 name: node.name,
                 ca: node.ca,
-                native: nativeRuntime !== undefined,
+                native,
                 revision,
                 setupFile: false,
                 provider: true,
@@ -8238,7 +8252,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         // must go before the revision is ready (finding 1657). A withdrawal that fails
         // keeps the revision unready; the provider completes it on the next adoption.
         const withdrawProviderExposure = async (): Promise<void> => {
-          if (nativeRuntime === undefined || sandboxDriver.withdrawHarnessExposure === undefined) {
+          if (codex || sandboxDriver.withdrawHarnessExposure === undefined) {
             return;
           }
           await this.prepareRevisionStage("sandbox_provision", async () => {
@@ -8353,8 +8367,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         if (staged !== undefined) {
           const configuration = expected!;
           const signal = sandboxContext.signal;
-          let serving =
-            nodeEnrolled && nativeRuntime !== undefined && this.nodeEnrollment !== undefined;
+          let serving = nodeEnrolled && native && this.nodeEnrollment !== undefined;
           if (!serving && sandboxDriver.harnessStatus !== undefined) {
             try {
               const status = await sandboxDriver.harnessStatus({
@@ -8485,7 +8498,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           );
         }
         const providerEndpoint =
-          nativeRuntime !== undefined || sandboxDriver.harnessEndpoint === undefined
+          native || sandboxDriver.harnessEndpoint === undefined
             ? undefined
             : await this.prepareRevisionStage("sandbox_provision", () =>
                 sandboxDriver.harnessEndpoint!(harnessContext),
@@ -8548,7 +8561,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           return incomplete();
         }
         if (!(await this.workspaceNodeReady(revision, namespace))) {
-          if (nativeRuntime !== undefined && !nodeEnrolled) {
+          if (native && !nodeEnrolled) {
             // Only a connection attributes the Agent's device to this revision.
             // A disconnected setup receipt must keep startup diagnostics available.
             if (await this.workspaceNodeEnrolled(revision, namespace)) {
@@ -8607,7 +8620,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         // Enrollment may have completed after this pass rendered the Gateway. Native workers
         // need its exact device binding and completed rollout before the revision can serve.
         if (
-          nativeRuntime !== undefined &&
+          native &&
           (configuration.nativeWorkerNodeId === undefined ||
             !(await this.gatewayReady(
               gatewayOwnership,
@@ -8633,16 +8646,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
         pluginRuntime,
         workspaceSetup,
         repositoryMaterial: repositoryConsumer?.role === "agent" ? repositoryMaterial : undefined,
-        nativeRuntime,
-        codexLaunch: {
-          ...codexLaunch,
-          withNode: node !== undefined,
-          workspaceSetup: workspaceSetup !== undefined,
-        },
+        program: dedicatedProgram,
         scratch: this.scratchAdmission(revision).binding,
       });
       if (node !== undefined) {
-        if (nativeRuntime === undefined) {
+        if (codex) {
           this.addWorkspaceNode(agentDeployment, node.name, node.ca, revision, nodeSetupFile);
         } else {
           this.addNativeWorker(agentDeployment, node.name, node.ca);
@@ -8710,7 +8718,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             revision,
             sandboxDriver?.provisionHarness === undefined
               ? revisionName
-              : providerOwnsHarnessEndpoint || nativeRuntime !== undefined
+              : providerOwnsHarnessEndpoint || native
                 ? `${agentName}-inactive`
                 : undefined,
           ),
@@ -8775,7 +8783,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ) {
         return incomplete();
       }
-      if (nativeRuntime !== undefined && configuration.nativeWorkerNodeId === undefined) {
+      if (native && configuration.nativeWorkerNodeId === undefined) {
         return incomplete();
       }
       return agentReadiness;
@@ -8887,7 +8895,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     this.verifyGatewayRoutingConfiguration(admittedRevision);
     const workspaceSetup = this.workspaceSetupForRevision(admittedRevision, context);
-    this.validateAdmittedHarnessAuth(
+    const kind = this.validateAdmittedHarnessAuth(
       "preparation",
       revision.harness,
       revision.harnessAuth,
@@ -8903,7 +8911,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     this.validateGatewayBindings(revision, context);
     const harnessAuth = this.harnessAuthForRevision(admittedRevision, context);
     const gatewayNamespace = await this.requireGatewayNamespace(revision, namespace);
-    const nativeRuntime = nativeRuntimeSnapshot(admittedRevision);
+    const program = revisionProgram(admittedRevision, kind);
     const agentName = `agent-${sha256Hex(revision.agentId, 12)}`;
     const gatewayName = `gateway-${sha256Hex(revision.agentId, 12)}`;
     const gatewayOwnership = { namespaceId: revision.namespaceId, agentId: revision.agentId };
@@ -8928,7 +8936,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         );
       }
     }
-    if (revision.harness.mode === "embedded") {
+    if (program.kind === "gateway") {
       if (sandboxDriver !== undefined) {
         throw new ConfigurationFailure("SandboxDriver support is limited to dedicated Harnesses.");
       }
@@ -9090,7 +9098,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           ],
         }
       : harnessAuth;
-    const codexLaunch = this.codexLaunch(revision, sandboxDriver);
+    const dedicatedProgram = this.dedicatedProgram(revision, sandboxDriver, program);
     const renderAgentDeployment = (
       environment: Readonly<Record<string, string>>,
       withNode = false,
@@ -9108,8 +9116,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         pluginRuntime,
         workspaceSetup,
         repositoryMaterial: sandboxDriver === undefined ? repositoryMaterial : undefined,
-        nativeRuntime,
-        codexLaunch: { ...codexLaunch, withNode, workspaceSetup: workspaceSetup !== undefined },
+        program: withWorkspaceNode(dedicatedProgram, withNode, workspaceSetup),
         scratch: this.scratchAdmission(revision).binding,
       });
     let providerEndpoint: SandboxHarnessEndpoint | undefined;
@@ -9126,13 +9133,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
         }
         const launch = await this.lifecycle.beforeWorkloadStart(revision);
         try {
-          const nodeSetupFile = nativeRuntime === undefined;
+          const nodeSetupFile = program.kind === "codex-app-server";
           const node = nodeSetupFile
             ? await this.workspaceNodeWiring(revision, namespace)
             : await this.prepareWorkspaceNode(revision, namespace);
           const replacement = renderAgentDeployment(launch.environment, node !== undefined);
           if (node !== undefined) {
-            if (nativeRuntime === undefined) {
+            if (nodeSetupFile) {
               this.addWorkspaceNode(replacement, node.name, node.ca, revision, nodeSetupFile);
             } else {
               this.addNativeWorker(replacement, node.name, node.ca);
@@ -9174,9 +9181,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           pluginRuntime,
           workspaceSetup,
           repositoryMaterial,
-          nativeRuntime,
-          provider: true,
-          codexLaunch,
+          program: dedicatedProgram,
         }),
         revision.agentId,
         this.scratchAdmission(revision).binding,
@@ -9184,7 +9189,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       if (!(await this.providerHarnessReady(revision, namespace, requirements.labels))) {
         throw new Error("The exact AgentRevision workload is not ready.");
       }
-      if (nativeRuntime === undefined && sandboxDriver.harnessEndpoint !== undefined) {
+      if (program.kind === "codex-app-server" && sandboxDriver.harnessEndpoint !== undefined) {
         const sandboxContext = await this.sandboxNamespaceContext(
           this.sandboxNamespaceForRevision(revision, namespace),
           namespace,
@@ -9274,7 +9279,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           revision,
           sandboxDriver?.provisionHarness === undefined
             ? revisionName
-            : providerOwnsHarnessEndpoint || nativeRuntime !== undefined
+            : providerOwnsHarnessEndpoint || program.kind === "native-worker"
               ? `${agentName}-inactive`
               : undefined,
         ),
@@ -9282,7 +9287,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ownership,
       namespace,
     );
-    if (nativeRuntime === undefined && !providerOwnsHarnessEndpoint) {
+    if (program.kind === "codex-app-server" && !providerOwnsHarnessEndpoint) {
       await this.reconcileHarnessRoute(revision, namespace);
     }
     for (const { resource: policy, namespace: target } of policies) {
@@ -13087,11 +13092,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly pluginWarnings?: readonly PluginDeploymentWarning[] | undefined;
     readonly workspaceSetup?: WorkspaceSetup | undefined;
     readonly repositoryMaterial?: ResolvedRepositoryMaterialSpec | undefined;
-    readonly nativeRuntime?: NativeRuntimeSnapshot | undefined;
-    readonly provider: boolean;
-    readonly codexLaunch?: CodexLaunch | undefined;
+    readonly program: DedicatedProgram;
   }): HarnessLaunchDescription {
-    const { ownership, auth, nativeRuntime, workspaceSetup, repositoryMaterial } = input;
+    const { ownership, auth, program, workspaceSetup, repositoryMaterial } = input;
+    const { providerOwned } = program;
+    const codex = program.kind === "codex-app-server";
     const agentId = required(ownership.agentId, "Harness Agent ID");
     const environment: SandboxEnvironmentVariable[] = [];
     let inlineMcp = false;
@@ -13136,15 +13141,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     environment.push(
       ...Object.entries(input.environment).map(([name, value]) => ({ name, value })),
       { name: "LOG_FORMAT", value: "json" },
-      ...(nativeRuntime === undefined
-        ? [{ name: "RUST_LOG", value: `${input.loggingLevel},codex_otel=off` }]
-        : []),
+      ...(codex ? [{ name: "RUST_LOG", value: `${input.loggingLevel},codex_otel=off` }] : []),
     );
     if (this.options.runtime !== undefined) {
-      if (
-        nativeRuntime === undefined &&
-        !auth.environment.some(({ name }) => name === APP_TOKEN_SHA)
-      ) {
+      if (codex && !auth.environment.some(({ name }) => name === APP_TOKEN_SHA)) {
         environment.push({
           name: "APP_SERVER_TOKEN",
           valueFrom: {
@@ -13166,7 +13166,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           value: `${repositoryMaterial === undefined ? "" : `${REPOSITORY_CLIENT_BIN}:`}/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
         },
       );
-      if (nativeRuntime === undefined) {
+      if (codex) {
         environment.push(
           { name: "APP_SERVER_PORT", value: String(AGENT_TRANSPORT_PORT) },
           { name: "CODEX_HOME", value: "/home/node/.codex" },
@@ -13174,9 +13174,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       } else {
         environment.push({
           name: "OPENCLAW_NATIVE_INFERENCE_CONFIG",
-          value: nativeRuntime.configuration,
+          value: program.configuration,
         });
-        if (input.provider) {
+        if (providerOwned) {
           environment.push({ name: "APP_SERVER_PORT", value: String(AGENT_TRANSPORT_PORT) });
         }
       }
@@ -13201,15 +13201,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
                   ? ""
                   : workspaceSetupVerifier(
                       workspaceSetup,
-                      input.provider
+                      providerOwned
                         ? { environment: "OPENCLAW_WORKSPACE_DIR" }
                         : "/home/node/workspace",
                     )) +
-                  (nativeRuntime === undefined
-                    ? codexLaunchEntrypoint(
-                        input.codexLaunch ?? { providerOwned: input.provider, protected: false },
-                      )
-                    : nativeWorkerEntrypoint(inlineMcp)),
+                  (codex ? codexLaunchEntrypoint(program) : nativeWorkerEntrypoint(inlineMcp)),
               ),
             ],
       retainedDirectories: HARNESS_RETAINED_DIRECTORIES,
@@ -13242,13 +13238,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
             },
           }),
       environment,
-      files: input.provider ? this.sandboxWorkloadFiles(input.pluginRuntime) : [],
+      files: providerOwned ? this.sandboxWorkloadFiles(input.pluginRuntime) : [],
       credentialAttachments: [],
       labels: {
         ...this.ownershipMetadata(ownership).labels,
         "app.kubernetes.io/name": input.name,
         "openclaw.dev/workload-role": "agent",
-        [NETWORK_PROFILE_LABEL]: input.provider
+        [NETWORK_PROFILE_LABEL]: providerOwned
           ? PROVIDER_FENCED_NETWORK_PROFILE
           : ORDINARY_NETWORK_PROFILE,
       },
@@ -16934,15 +16930,18 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (
       this.options.runtime === undefined ||
       sandbox?.provisionHarness === undefined ||
-      revision.harness.id !== "codex" ||
-      revision.harness.mode !== "dedicated"
+      openClawProgram(revision.harness) !== "codex-app-server"
     ) {
       return undefined;
     }
     return sandbox.implementation === "openshell" ? OPENSHELL_CODEX_LAUNCH : PROXY_CODEX_LAUNCH;
   }
 
-  private codexLaunch(revision: AgentRevision, sandbox: SandboxDriver | undefined): CodexLaunch {
+  private dedicatedProgram(
+    revision: AgentRevision,
+    sandbox: SandboxDriver | undefined,
+    program: DedicatedSelection,
+  ): DedicatedProgram {
     const saved = this.savedRuntimeAdmission(revision);
     const prefix = CODEX_LAUNCH_PREFIXES.find((marker) => saved?.startsWith(marker));
     // Existing OpenShell Sandboxes compare the complete launch command on retry.
@@ -16955,8 +16954,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       throw new ConfigurationFailure("AgentRevision Compute admission is invalid.");
     }
-    const auth = revision.harnessAuth;
     const providerOwned = sandbox?.provisionHarness !== undefined;
+    if (program.kind === "native-worker") {
+      return { ...program, providerOwned };
+    }
+    const auth = revision.harnessAuth;
     let openShellProgram: CodexLaunch["openShellProgram"] = "ordinary";
     if (
       revision.executionAdmission.version === 8 &&
@@ -16980,6 +16982,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ({ consumer }) => consumer.kind === "credential_source",
       ) === true;
     return {
+      ...program,
       providerOwned,
       protected: false,
       ...(needsNativePluginFiles(revision) && { nativePlugins: true }),
@@ -19120,7 +19123,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   private async writeGatewayDeployment(
     revision: AgentRevision,
     context: ComputeRevisionContext | undefined,
-    input: Omit<DeploymentInput, "role" | "images" | "loggingLevel"> & {
+    input: Omit<DeploymentSettings, "images" | "loggingLevel"> & {
       configuration: GatewayConfigurationSnapshot;
     },
   ): Promise<void> {
@@ -19157,15 +19160,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     pluginWarnings = [],
     workspaceSetup,
     repositoryMaterial,
-    nativeRuntime,
+    program,
     providerEndpoint,
-    codexLaunch,
     runtimeAuditCredentialId,
     scratch,
   }: DeploymentInput): ManagedKubernetesObject {
     const image = images.runtime;
-    const providerOwnsHarness = codexLaunch?.providerOwned === true;
-    if (nativeRuntime !== undefined && (embedded || role !== "agent")) {
+    if (program?.kind === "native-worker" && (embedded || role !== "agent")) {
       throw new ConfigurationFailure(
         "Dedicated OpenClaw runtime requires a dedicated Harness workload.",
       );
@@ -19195,9 +19196,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             pluginWarnings,
             workspaceSetup,
             repositoryMaterial,
-            nativeRuntime,
-            provider: providerOwnsHarness,
-            codexLaunch,
+            program,
           })
         : undefined;
     const metadata = this.ownershipMetadata(ownership);
@@ -19679,7 +19678,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       if (
         role === "gateway" &&
         !embedded &&
-        nativeRuntime === undefined &&
         configuration?.nativeWorkerProfile === undefined &&
         !harnessAuth?.environment.some(({ name }) => name === APP_TOKEN_SHA)
       ) {
@@ -19890,7 +19888,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     const runtimeNodeSelector = selectedNodes === undefined ? {} : { nodeSelector: selectedNodes };
     const codexSeccompProfile =
-      role === "agent" && nativeRuntime === undefined && runtime?.codexSeccompProfile !== undefined
+      role === "agent" &&
+      program.kind === "codex-app-server" &&
+      runtime?.codexSeccompProfile !== undefined
         ? {
             seccompProfile: {
               type: "Localhost",
@@ -20028,7 +20028,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
                       }
                     : { httpGet: { path: "/readyz", port } }),
                   periodSeconds: 2,
-                  ...(nativeRuntime === undefined ? {} : { timeoutSeconds: 3 }),
+                  ...(program?.kind === "native-worker" ? { timeoutSeconds: 3 } : {}),
                 },
                 resources:
                   role === "gateway"
