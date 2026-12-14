@@ -302,6 +302,8 @@ async function setupExportFixture(
     return result.json().data.id as string;
   };
   const binding = await grant();
+  // Drain the initial grant audit before export approval so it cannot take a test event's slot.
+  await waitUntil("grant audit drain", () => app.state.auditDelivery.health().queuedEvents === 0);
 
   const approveAgent = (
     targetPool: pg.Pool,
@@ -1014,6 +1016,56 @@ test(
     assert.ok(resumed.every(({ receivedAt }) => receivedAt >= resumeAt));
   },
 );
+
+test("Mixed audit retries and removals lock slots in revocation order", options, async (t) => {
+  const app = await setupExportFixture(t);
+  const { pool, migrator, collector, receipts, respond } = app;
+
+  const first = app.event();
+  const second = app.event();
+  await writeBulk(pool, [first, second]);
+  const slots = await pool.query<{ event_id: string }>(
+    "SELECT event_id FROM occ.audit_otlp_outbox WHERE event_id IN ($1, $2) ORDER BY slot",
+    [first.id, second.id],
+  );
+  assert.equal(slots.rows.length, 2);
+  const exhausted = slots.rows[0]!.event_id;
+  const retry = slots.rows[1]!.event_id;
+  await pool.query("UPDATE occ.audit_otlp_outbox SET attempts=7 WHERE event_id=$1", [exhausted]);
+
+  let held: ServerResponse | undefined;
+  respond((response) => {
+    held = response;
+  });
+  const worker = await app.startWorker(collector);
+  const reply = await waitFor("both send intents to reach the Collector", () => held);
+  assert.deepEqual([...receipts[0]!.ids].sort(), [exhausted, retry].sort());
+  respond(acknowledge);
+
+  // Take the first lock revocation needs. Settlement must leave the second slot free
+  // so revocation can finish while the worker waits to retire the exhausted event.
+  const admin = await migrator.connect();
+  try {
+    await admin.query("BEGIN");
+    const lock = "SELECT slot FROM occ.audit_otlp_outbox WHERE event_id=$1 FOR UPDATE NOWAIT";
+    await admin.query(lock, [exhausted]);
+    reply.writeHead(503).end();
+    await waitUntil("settlement waiting on the exhausted slot", async () => {
+      const result = await admin.query(
+        "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+      );
+      return result.rows.length > 0;
+    });
+    assert.equal((await admin.query(lock, [retry])).rowCount, 1);
+    await admin.query("DELETE FROM occ.audit_otlp_approvals WHERE agent_id=$1", [app.agent.id]);
+  } finally {
+    await admin.query("ROLLBACK");
+    admin.release();
+  }
+  await waitForDrain(pool, "the surviving retry after revocation rolls back");
+  await worker.stop();
+  assert.deepEqual(receivedIds(receipts.slice(1)), [retry]);
+});
 
 test("Exhausted audit retries report the gap and preserve the ledger", options, async (t) => {
   const app = await setupExportFixture(t);

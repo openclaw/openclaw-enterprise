@@ -3702,7 +3702,7 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   const firstAgentSmokeRunner = present(
     present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"])["runs-on"],
   );
-  assert.equal(firstAgentSmokeRunner, "blacksmith-8vcpu-ubuntu-2404");
+  assert.equal(firstAgentSmokeRunner, "blacksmith-4vcpu-ubuntu-2404");
   assert.ok(selfHostedLabels.includes(firstAgentSmokeRunner));
   for (const row of table) {
     assert.deepEqual(Object.keys(row), ["lane", "title", "profile", "timeout", "runner"]);

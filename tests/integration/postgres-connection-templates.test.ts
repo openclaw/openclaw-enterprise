@@ -19,14 +19,20 @@ import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
   type PostgresPlatformState,
+  RepositoryCredentialAuthorityError,
   ResourceConflictError,
 } from "../../packages/occ/src/index.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
-import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
+import {
+  waitForLockWaiter,
+  withNamespaceChildInsert,
+  withNamespaceLockHeld,
+} from "../helpers/postgres-locks.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { signedInHeaders } from "../helpers/production-sign-in.mjs";
 import {
@@ -1592,6 +1598,8 @@ test(
       { apiOrigin, ca: tls.cert, clock },
       admission.live,
     );
+    const signSpy = t.mock.method(owner, "signClientAssertion");
+    const keyReadSpy = t.mock.method(driver, "withValue");
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
     bindGitHubApp(controller, owner, undefined, { apiOrigin, ca: tls.cert, clock });
@@ -1821,6 +1829,249 @@ test(
     );
     const refreshed = await lookup;
     assert.equal(refreshed.statusCode, 200, refreshed.body);
+
+    // GitHub discovery holds FOR SHARE on assigned Namespaces so Agent stop
+    // (lockNamespace FOR NO KEY UPDATE) cannot commit between the running check
+    // and JWT signing, while concurrent FK checks (FOR KEY SHARE) still proceed.
+    const stopConfig = await inject("POST", `/namespaces/${namespaceId}/configurations`, {
+      kind: "agent",
+      values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+    });
+    assert.equal(stopConfig.statusCode, 201, stopConfig.body);
+    const stopAgentCreated = await inject("POST", `/namespaces/${namespaceId}/agents`, {
+      name: `Discovery stop race ${randomUUID()}`,
+      configurationId: stopConfig.json().data.id,
+      harnessAuth: { method: "runtime" },
+    });
+    assert.equal(stopAgentCreated.statusCode, 201, stopAgentCreated.body);
+    const stopAgentId: string = stopAgentCreated.json().data.id;
+    const stopAgentDeployed = await inject(
+      "POST",
+      `/namespaces/${namespaceId}/agents/${stopAgentId}/deploy`,
+      { development: true },
+    );
+    assert.equal(stopAgentDeployed.statusCode, 202, stopAgentDeployed.body);
+
+    let stopFinished = false;
+    let pendingStop: ReturnType<typeof inject> | undefined;
+    const discoveryPaused = Promise.withResolvers<number>();
+    const releaseDiscovery = Promise.withResolvers<void>();
+    t.after(() => releaseDiscovery.resolve());
+    const signsBeforeRace = signSpy.mock.callCount();
+    const keyReadsBeforeRace = keyReadSpy.mock.callCount();
+    const tokensBeforeRace = github.issuesOfTokens.length;
+    const discovery = controller.verifyGitHubMembership(
+      client.id,
+      fixtureInstallationId,
+      t.signal,
+      principal.id,
+      async (unit) => {
+        const running = await unit.agents.findAgent(namespaceId, stopAgentId);
+        assert.equal(running?.desiredRuntimeState, "running");
+        const { rows } = await state.queryInTransaction(unit, "SELECT pg_backend_pid() AS pid");
+        discoveryPaused.resolve(Number((rows[0] as { pid: number }).pid));
+        await releaseDiscovery.promise;
+      },
+    );
+    try {
+      const discoveryPid = await Promise.race([
+        discoveryPaused.promise,
+        discovery.then(() => {
+          throw new Error("verifyGitHubMembership finished before pausing in beforeRead");
+        }),
+      ]);
+      pendingStop = inject("POST", `/namespaces/${namespaceId}/agents/${stopAgentId}/stop`).then(
+        (response) => {
+          stopFinished = true;
+          return response;
+        },
+      );
+      await waitForLockWaiter(
+        pool,
+        discoveryPid,
+        "Agent stop waiting behind GitHub discovery FOR SHARE lock",
+        { queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%" },
+      );
+      assert.equal(stopFinished, false, "stopAgent must not commit before discovery signs");
+      // Foreign-key FOR KEY SHARE checks must remain unblocked while discovery holds FOR SHARE.
+      await withNamespaceChildInsert(
+        t,
+        state,
+        { namespaceId, agentId: stopAgentId, actorId: principal.id },
+        async () => {},
+      );
+      releaseDiscovery.resolve();
+      await discovery;
+      assert.equal(signSpy.mock.callCount(), signsBeforeRace + 1);
+      assert.ok(keyReadSpy.mock.callCount() > keyReadsBeforeRace);
+      assert.equal(github.issuesOfTokens.length, tokensBeforeRace + 1);
+      const stopResponse = await pendingStop;
+      assert.equal(stopResponse.statusCode, 202, stopResponse.body);
+      assert.equal(stopFinished, true);
+    } finally {
+      releaseDiscovery.resolve();
+      await discovery.catch(() => {});
+      await pendingStop?.catch(() => {});
+    }
+
+    // Reverse direction: a running Agent stops inside a lockNamespace() (FOR NO KEY UPDATE)
+    // transaction while verifyGitHubMembership() waits on FOR SHARE. This proves lock
+    // serialization, fresh READ COMMITTED visibility in beforeRead, and that a beforeRead refusal
+    // aborts before reading the private key, signing a JWT, or calling GitHub (the Worker's own
+    // checkAssignment refusal is exercised in postgres-staged-strands-github-admission.test.ts).
+    const reverseAgentCreated = await inject("POST", `/namespaces/${namespaceId}/agents`, {
+      name: `Discovery reverse stop race ${randomUUID()}`,
+      configurationId: stopConfig.json().data.id,
+      harnessAuth: { method: "runtime" },
+    });
+    assert.equal(reverseAgentCreated.statusCode, 201, reverseAgentCreated.body);
+    const reverseAgentId: string = reverseAgentCreated.json().data.id;
+    const reverseAgentDeployed = await inject(
+      "POST",
+      `/namespaces/${namespaceId}/agents/${reverseAgentId}/deploy`,
+      { development: true },
+    );
+    assert.equal(reverseAgentDeployed.statusCode, 202, reverseAgentDeployed.body);
+
+    const lockHeld = Promise.withResolvers<number>();
+    const releaseLock = Promise.withResolvers<void>();
+    const holdNamespace = state.transact(async (unit) => {
+      await unit.namespaces.lockNamespace(namespaceId);
+      const lockedAgent = await unit.agents.lockAgent(namespaceId, reverseAgentId);
+      assert.equal(lockedAgent?.desiredRuntimeState, "running");
+      const { rows } = await state.queryInTransaction(unit, "SELECT pg_backend_pid() AS pid");
+      lockHeld.resolve(Number((rows[0] as { pid: number }).pid));
+      await releaseLock.promise;
+      const stopped = await unit.agents.transitionAgentDesiredRuntimeState(
+        namespaceId,
+        reverseAgentId,
+        "running",
+        "stopped",
+      );
+      assert.equal(stopped?.desiredRuntimeState, "stopped");
+    });
+    t.after(() => releaseLock.resolve());
+    const signsBeforeStopped = signSpy.mock.callCount();
+    const keyReadsBeforeStopped = keyReadSpy.mock.callCount();
+    const traceBeforeStopped = github.trace.length;
+    const tokensBeforeStopped = github.issuesOfTokens.length;
+    let blockedDiscovery: Promise<ReadonlyMap<string, string>> | undefined;
+    try {
+      const holderPid = await Promise.race([
+        lockHeld.promise,
+        holdNamespace.then(() => {
+          throw new Error("lockNamespace holder finished before pausing");
+        }),
+      ]);
+      blockedDiscovery = controller.verifyGitHubMembership(
+        client.id,
+        fixtureInstallationId,
+        t.signal,
+        principal.id,
+        async (unit) => {
+          const currentAgent = await unit.agents.findAgent(namespaceId, reverseAgentId);
+          if (currentAgent?.desiredRuntimeState !== "running") {
+            throw new RepositoryCredentialAuthorityError("REPOSITORY_BINDING_UNAVAILABLE");
+          }
+        },
+      );
+      await waitForLockWaiter(
+        pool,
+        holderPid,
+        "GitHub discovery waiting behind lockNamespace FOR NO KEY UPDATE",
+        { queryLike: "%FROM occ.namespaces%FOR SHARE%" },
+      );
+      releaseLock.resolve();
+      await holdNamespace;
+      await assert.rejects(blockedDiscovery, RepositoryCredentialAuthorityError);
+      assert.equal(
+        signSpy.mock.callCount(),
+        signsBeforeStopped,
+        "discovery must not sign a GitHub App JWT when beforeRead refuses after the lock wait",
+      );
+      assert.equal(
+        keyReadSpy.mock.callCount(),
+        keyReadsBeforeStopped,
+        "discovery must not read the GitHub App private key when beforeRead refuses after the lock wait",
+      );
+      assert.equal(
+        github.trace.length,
+        traceBeforeStopped,
+        "discovery must not send authenticated GitHub requests when stop commits during the lock wait",
+      );
+      assert.equal(
+        github.issuesOfTokens.length,
+        tokensBeforeStopped,
+        "discovery must not mint an installation token when stop commits during the lock wait",
+      );
+    } finally {
+      releaseLock.resolve();
+      await holdNamespace.catch(() => {});
+      await blockedDiscovery?.catch(() => {});
+    }
+
+    // Repository-assignment and installation-limit edits lock affected and target Namespaces
+    // with FOR NO KEY UPDATE before the Client: they must neither wait for nor block concurrent
+    // foreign-key FOR KEY SHARE child inserts while still serializing behind lockNamespace().
+    const beforeEdit = (await inject("GET", path + "?savedOnly=true")).json().data;
+    const afterChildInsertVersion = await withNamespaceChildInsert(
+      t,
+      state,
+      { namespaceId, agentId: stopAgentId, actorId: principal.id },
+      async () => {
+        const assignmentEdit = await within(
+          inject("PUT", path, {
+            version: beforeEdit.version,
+            changes: [{ ...repositories[0], namespaces: [{ namespaceId, access: "read" }] }],
+          }),
+          "GitHub repository-assignment edit while a concurrent child insert holds FOR KEY SHARE",
+          5_000,
+        );
+        assert.equal(assignmentEdit.statusCode, 200, assignmentEdit.body);
+        const limitEdit = await within(
+          inject("PUT", path, {
+            version: assignmentEdit.json().data.version,
+            installationLimits: [{ ...repositories[0], access: "read" }],
+          }),
+          "GitHub installation-limit edit while a concurrent child insert holds FOR KEY SHARE",
+          5_000,
+        );
+        assert.equal(limitEdit.statusCode, 200, limitEdit.body);
+        return limitEdit.json().data.version as string;
+      },
+    );
+    const expandedNamespaces = [
+      { namespaceId, access: "read" },
+      { namespaceId: peerId, access: "read" },
+    ];
+    const { peerAssign } = await withNamespaceLockHeld(
+      pool,
+      peerId,
+      async ({ waitForBlocked, assertNotHeld }) => {
+        const peerAssign = inject("PUT", path, {
+          version: afterChildInsertVersion,
+          changes: [{ ...repositories[0], namespaces: expandedNamespaces }],
+        });
+        await waitForBlocked(
+          "GitHub repository-assignment edit waiting behind lockNamespace FOR NO KEY UPDATE",
+          { queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%" },
+        );
+        await assertNotHeld(
+          "SELECT id FROM occ.oauth_clients WHERE id=$1 FOR UPDATE NOWAIT",
+          [client.id],
+          "repository-assignment edit must lock target Namespaces before the Client",
+        );
+        return { peerAssign };
+      },
+    );
+    const addedPeer = await peerAssign;
+    assert.equal(addedPeer.statusCode, 200, addedPeer.body);
+    const restoredPeer = await inject("PUT", path, {
+      version: addedPeer.json().data.version,
+      changes: [{ ...repositories[0], namespaces: [{ namespaceId, access: "read" }] }],
+    });
+    assert.equal(restoredPeer.statusCode, 200, restoredPeer.body);
+
     // Cancellation after a complete observation must refuse the caller and
     // preserve the removal, even if token cleanup succeeds after cancellation.
     github.setRepositories([]);

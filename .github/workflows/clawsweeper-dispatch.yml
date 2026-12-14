@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   hosted-target-admission:
-    uses: openclaw/clawsweeper/.github/workflows/hosted-target-admission.yml@dfc88842100d8d3852d7fd11aae6bd0031d283c3 # reviewed upstream main
+    uses: openclaw/clawsweeper/.github/workflows/hosted-target-admission.yml@5bae515e14904f2c96d308fac30acfb2856f2bc5 # reviewed upstream main
     with:
       target_repo: ${{ github.repository }}
     secrets:

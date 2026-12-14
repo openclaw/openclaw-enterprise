@@ -160,14 +160,6 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   // external service should ever receive this package's fabricated account or calls.
   const peer = await startImportedMcpEndpoint(t, fixture.kubectl, gatewayImage);
   const peerUrl = new URL(peer.url);
-  const { controller, createApp, inject, state, principal, pool } = await createPostgresAgentApp(
-    t,
-    {
-      label: "native-optional-plugin",
-      authSecret: "native-optional-plugin-postgres-session-secret",
-      appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
-    },
-  );
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
   const ports = [{ from: 443, to: 443 }];
@@ -183,6 +175,23 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     host: "storage.googleapis.com",
     ports,
   };
+  // The first controller seeds the saved ceiling. Later startup cannot replace it.
+  const sandboxNetworkPolicyCeiling = [
+    modelGrant,
+    independent,
+    { id: "google", binary: google.binaryPath, host: "*.googleapis.com", ports },
+    { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
+    { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
+  ];
+  const { controller, createApp, inject, state, principal, pool } = await createPostgresAgentApp(
+    t,
+    {
+      label: "native-optional-plugin",
+      authSecret: "native-optional-plugin-postgres-session-secret",
+      controllerOptions: { sandboxNetworkPolicyCeiling },
+      appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
+    },
+  );
   const configuration = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
     platformNamespace,
@@ -225,13 +234,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   configuration.drivers.configuration.id = controller.selectedDriver("configuration").id;
   Object.assign(startup, {
     runtime: { nativeWorkerSupport: "custom-image" },
-    sandboxNetworkPolicyCeiling: [
-      modelGrant,
-      independent,
-      { id: "google", binary: google.binaryPath, host: "*.googleapis.com", ports },
-      { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
-      { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
-    ],
+    sandboxNetworkPolicyCeiling,
   });
   Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");
   Object.assign(configuration.drivers.compute.configuration, { gatewayRouting: gateway.routing });

@@ -11,8 +11,8 @@ import {
   PluginPackageInspectionError,
   canonicalPluginPackageContent,
   isAllowedSecretBindingDestination,
-  type ImportedMcpServer,
-  type ImportedPluginSkill,
+  type PluginMcpServer,
+  type PluginSkillFiles,
   type InspectedPluginPackage,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
@@ -427,7 +427,7 @@ function readSkillFiles(
   dir: string,
   format: InspectedPluginPackage["format"],
   icons: readonly string[],
-): ImportedPluginSkill["files"] | string {
+): PluginSkillFiles["files"] | string {
   // Keep binary icons in the catalog. Retain previously supported text files,
   // including SVGs, to preserve existing release digests.
   const children = [...files].filter(
@@ -575,7 +575,7 @@ function unwrapMcpServers(source: unknown): unknown {
 
 const httpTransports = new Set<unknown>([undefined, "http", "streamable-http", "streamable_http"]);
 
-function hostedServer(name: string, value: unknown, portable: boolean): ImportedMcpServer | string {
+function hostedServer(name: string, value: unknown, portable: boolean): PluginMcpServer | string {
   if (!validMcpSlot(name)) {
     return "Use a non-reserved MCP server name of 1 to 128 printable characters.";
   }
@@ -755,7 +755,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
   if (!rootIsSelection && !(codex && declaredRoots.length)) {
     roots.add("skills");
   }
-  const skills: ImportedPluginSkill[] = [];
+  const skills: PluginSkillFiles[] = [];
   const icons = new Map<string, string[]>();
   function addSkill(dir: string, index: number, source = files, basename = posix.basename(dir)) {
     const skillIcons = skillIconPaths(files, dir);
@@ -872,7 +872,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
       }
     }
   }
-  const mcpServers: ImportedMcpServer[] = [];
+  const mcpServers: PluginMcpServer[] = [];
   const sortedServers = [...servers].sort(([a], [b]) =>
     Buffer.compare(Buffer.from(a), Buffer.from(b)),
   );
