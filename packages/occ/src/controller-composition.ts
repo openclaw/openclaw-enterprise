@@ -681,7 +681,8 @@ export function createControllerComposition(
     repositoryCeiling: (namespaceId) =>
       repositoryPolicy.namespaceRepositoryNetworkPolicyCeiling(namespaceId),
     installationId: admittedInstallation.id,
-    ceiling: sandboxNetworkPolicyCeiling,
+    ceilingSeed: sandboxNetworkPolicyCeiling,
+    ceilingSeedSupplied: options.sandboxNetworkPolicyCeiling !== undefined,
     authority,
     transactions,
     record: workRecorder.record,
@@ -773,9 +774,8 @@ export function createControllerComposition(
   });
   const agentPlugins = createAgentPluginValidation({
     authority,
-    pluginDriver: (harnessId, forConfiguration) =>
-      drivers.pluginDriver(harnessId, forConfiguration),
-    computeImplementation: () => selectedCompute().implementation,
+    pluginDriver: (harnessId, selections) => drivers.pluginDriver(harnessId, selections),
+    selectedCompute,
     sandboxImplementation: () => drivers.selection("sandbox")?.implementation,
   });
   function dedicatedModelDelivery() {
@@ -786,7 +786,7 @@ export function createControllerComposition(
     );
   }
   const pluginDiscovery = createPluginDiscovery({
-    dedicatedModelDelivery,
+    enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
     transactions,
     authority,
     qualifyPluginCredentialSource: agentCredentialAccess.qualifyPluginCredentialSource,
@@ -798,9 +798,10 @@ export function createControllerComposition(
     validatePluginPlacement: agentPlugins.validatePluginPlacement,
   });
   const pluginReleases = createPluginReleases({
+    installationId: admittedInstallation.id,
     authority,
     transactions,
-    pluginDriver: () => drivers.pluginDriver("openclaw"),
+    pluginDriver: () => drivers.enabledPluginDrivers().find((driver) => driver.inspectPackage),
   });
   const modelCredentialSourcePresets = () =>
     drivers.hasSelection("credential_proxy") && drivers.hasSelection("token_service")
@@ -980,6 +981,7 @@ export function createControllerComposition(
     nativeWorkers,
   });
   const provisioningWorker = createProvisioningWorker({
+    holdAuthority: authority.holdAuthority,
     installationId: admittedInstallation.id,
     now: resourceValues.now,
     timestamp: resourceValues.timestamp,
@@ -1006,9 +1008,15 @@ export function createControllerComposition(
     prepareGitHubAppSource: managedCredentialSources.prepareDeploymentGitHubAppSource,
     sandboxPolicy: sandboxPolicyOperations,
     plugins: agentPlugins,
+    prepareHostedAccountRequests: async (principalId, input) => {
+      const delivery = dedicatedModelDelivery();
+      if (delivery === "direct" || delivery === "interceptor") {
+        return undefined;
+      }
+      return pluginDiscovery.prepareHostedAccountRequests(principalId, input);
+    },
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
-    pluginDriver: (harnessId, forConfiguration) =>
-      drivers.pluginDriver(harnessId, forConfiguration),
+    pluginDriver: (harnessId, selections) => drivers.pluginDriver(harnessId, selections),
     selectedCompute,
     sandboxDriver: sandboxPolicyOperations.sandboxDriver,
     nativeWorkers,
@@ -1022,7 +1030,10 @@ export function createControllerComposition(
     agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,
     supportsCredentialDeployment: options.supportsCredentialDeployment,
-    sandboxNetworkPolicyCeiling,
+    sandboxNetworkPolicyCeiling: () =>
+      transactions.read(
+        async (state) => (await sandboxPolicyOperations.requireInstallationCeiling(state)).rules,
+      ),
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     credentialAccess: agentCredentialAccess,

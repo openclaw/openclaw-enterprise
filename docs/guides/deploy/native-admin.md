@@ -25,7 +25,8 @@ browser onboarding and reopening the same conversation.
 - Private workspace routing already works for the target Agents. Private routing is enabled by default, but its controllers, GatewayClass, service-key Secret, and Helm values must be ready. Helm rejects an explicit routing opt-out while native admin is enabled.
 - A public wildcard DNS name and HTTPS certificate route traffic to the OCC API Service, not to Envoy. Use a previously unused `agentNativeAdmin.domain` for the first pilot rollout; do not reuse a domain from prior native UI experiments because OCC does not evict already registered browser service workers.
 - The configured Agent domain is separate from the console host and does not include a wildcard, scheme, port, or path.
-- In shared-cookie mode, configure HTTPS Console and Agent DNS hosts under a common non-public suffix. OCC derives the shared session cookie domain; for `console.oce.example.com` and `agents.oce.example.com`, it is `oce.example.com`. Every host that receives this cookie must be a trusted OCE ingress endpoint. The Agent suffix is required even when native access is disabled.
+- The Agent DNS suffix is required even with native access disabled. Use HTTPS hosts with a common non-public suffix. For `console.oce.example.com` and `agents.oce.example.com`, OCC derives the shared cookie domain `oce.example.com`. Every host receiving that cookie must be a trusted OCE ingress endpoint.
+- In shared-cookie mode, keep cookie domains disjoint across Installations. Identical scopes let a second sign-in overwrite the first cookie. Nested scopes can send duplicate cookies, which OCE rejects.
 - Each pilot Agent uses native trusted-proxy authentication with `occ-workspace-files` granted `operator.admin`, native `controlUi.enabled: true`, the derived Agent origin in `controlUi.allowedOrigins`, and a runtime qualified for delegated browser identity.
 - Users have exact Agent `operate` for chat or `administer` for administration. A runtime must enforce the narrow chat scopes before chat-only access is available.
 
@@ -55,11 +56,10 @@ agentNativeAdmin:
   domain: agents.oce.example.com
 ```
 
-Keep the existing OIDC sign-in and recovery-user settings. Console and Agent
-hosts must use HTTPS on the same registrable site. Google sign-in, OIDC and
-sandbox preview cannot be combined with this mode. The exchange creates no user
-or grant; the signed-in person needs `operate` for chat or `administer` for
-administration on the exact Agent. See the
+Host-only exchange requires guarded OIDC and HTTPS hosts on the same registrable
+site. Preserve the recovery user. Keep Google sign-in and sandbox preview disabled.
+The exchange creates no user or grant. Chat requires `operate` on the Agent.
+Administration requires `administer` on that Agent. See the
 [session boundary](../../reference/agent-native-admin.md#host-only-session-exchange).
 
 Expose the API Service through your existing public ingress layer. The chart does not create this route. This example shows the required shape; adapt the Ingress class, certificate, and selectors to your cluster:

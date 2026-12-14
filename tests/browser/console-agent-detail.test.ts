@@ -67,7 +67,7 @@ import {
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
-import { refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
+import { refocus, refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   withholdPermissionSummary,
   agentStopRequests,
@@ -288,9 +288,9 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   // A real later revocation must close credential custody as well as the Agent PATCH path.
   await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
   await picker.selectOption("new");
-  await page.getByLabel("Model credential Source name", { exact: true }).fill("Not admitted");
-  await page.getByLabel("Model credential value", { exact: true }).fill("synthetic-unsent-value");
-  const create = page.getByRole("button", { name: "Create credential", exact: true });
+  await page.getByLabel("Source name", { exact: true }).fill("Not admitted");
+  await page.getByLabel("Credential value", { exact: true }).fill("synthetic-unsent-value");
+  const create = page.getByRole("button", { name: "Create Source", exact: true });
   assert.equal(await create.isEnabled(), true);
   const denial = restrict(fixture.policy, "update", "agent", {
     namespaceId: namespace.id,
@@ -299,7 +299,8 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   const revoked = responseTo(page, "GET", fixture.origin + path + "/permissions");
   await refocusHeld(t, page);
   assert.equal(object(object(await (await revoked).json()).data).update, false);
-  assert.equal(await create.isDisabled(), true);
+  assert.equal(await picker.isDisabled(), true);
+  await create.waitFor({ state: "hidden" });
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     0,
@@ -317,7 +318,7 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   );
 });
 
-test("changing authentication method cancels pending enrollment and clears the typed credential", async (t) => {
+test("canceling model credential creation clears the key before switching to a PAT", async (t) => {
   const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Authentication method switch", { ready: true });
@@ -352,17 +353,50 @@ test("changing authentication method cancels pending enrollment and clears the t
   const method = page.getByLabel("Authentication source", { exact: true });
   await method.selectOption("api_key");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const value = page.getByLabel("Model credential value", { exact: true });
+  const value = page.getByLabel("Credential value", { exact: true });
   await value.fill("synthetic-api-key-that-must-not-be-reused");
   const oldInput = await value.evaluateHandle((node) => node as HTMLInputElement);
 
-  // Switching to PAT invalidates the previous write-only API key enrollment. If Add new is
-  // reopened, the input must be empty, and the saved compatible PAT must still be saveable.
+  const modal = page.getByRole("dialog", { name: "Create Credential Source" });
+  assert.equal(await modal.getByLabel("Preset or Connection Template").inputValue(), "plain");
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "detached" });
+  // The pending key cannot carry over, and the saved PAT must still be selectable.
   await method.selectOption("codex_pat");
   assert.equal(await oldInput.evaluate((node) => node.value), "");
   const picker = page.getByLabel("Model credential", { exact: true });
   await picker.selectOption("new");
-  assert.equal(await page.getByLabel("Model credential value", { exact: true }).inputValue(), "");
+  assert.equal(
+    await modal.getByLabel("Preset or Connection Template").inputValue(),
+    "model:codex-pat",
+  );
+  assert.equal(await value.inputValue(), "");
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
+
+  // A create receipt can arrive before this Source is listed. It only applies to its own method.
+  await method.selectOption("api_key");
+  await picker.selectOption("new");
+  // Reopen before the browser delivers the previous dialog's queued close event.
+  // The submit button must target the visible form even in that same turn.
+  const submitsToOpenDialog = await picker.evaluate((select: HTMLSelectElement) => {
+    document.querySelector<HTMLDialogElement>("dialog[open]")!.requestClose();
+    select.value = "new";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const submit = document.querySelector<HTMLButtonElement>("dialog[open] button[type=submit]");
+    return submit?.form?.closest("dialog")?.open;
+  });
+  assert.equal(submitsToOpenDialog, true);
+  await modal.getByLabel("Source name").fill("New API key");
+  await value.fill("synthetic-new-api-key");
+  await modal.getByRole("button", { name: "Create Source", exact: true }).click();
+  await modal.waitFor({ state: "detached" });
+  assert.match(await picker.inputValue(), /^cs_/);
+  await method.selectOption("codex_pat");
+  assert.equal(await picker.locator("option:checked").getAttribute("value"), "");
   await picker.selectOption(pat.id);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const saving = responseTo(page, "PATCH", fixture.origin + path);
@@ -374,7 +408,7 @@ test("changing authentication method cancels pending enrollment and clears the t
   });
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
-    0,
+    1,
   );
 });
 
@@ -741,13 +775,11 @@ test("session expiry clears an unsent model credential value without creating a 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
   await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const field = page.getByLabel("Model credential value", { exact: true });
+  const field = page.getByLabel("Credential value", { exact: true });
   await field.fill("synthetic-unsent-value");
   const input = await field.evaluateHandle((node) => node as HTMLInputElement);
   await expireSessionsWhenSettled(page, fixture);
-  const refused = responseTo(page, "GET", fixture.origin + path);
-  await page.getByRole("button", { name: "Refresh Source list", exact: true }).click();
-  assert.equal((await refused).status(), 401);
+  await refocus(page);
   await page.getByText("Your session has expired").waitFor();
   assert.equal(await input.evaluate((node) => node.value), "");
   assert.equal(pathRequests(requests, "POST", path).length, 0);
@@ -840,32 +872,40 @@ test("the Agent Network proxy editor sends a Source reference and refuses URL cr
   const sourcesPath = `/namespaces/${namespace.id}/credential-sources`;
   // Opening the draft and editing the endpoint do not discover unrelated credentials.
   assert.ok(!requests.some(({ method, path }) => method === "GET" && path === sourcesPath));
-  const listing = page.waitForResponse(
-    (response) =>
-      response.url() === fixture.origin + sourcesPath && response.request().method() === "GET",
-  );
+  // A member can create and operate on a known Source without discovering any Sources.
+  const denial = restrict(fixture.policy, "read", "credential_source", {
+    namespaceId: namespace.id,
+  });
+  const listing = responseTo(page, "GET", fixture.origin + sourcesPath);
   await picker.focus();
-  assert.equal((await listing).status(), 200);
+  const listed = await listing;
+  assert.equal(listed.status(), 200);
+  assert.deepEqual((await listed.json()).data, []);
   await page.getByRole("button", { name: "Refresh proxy credential list", exact: true }).waitFor();
   await picker.selectOption("new");
-  await page.getByLabel("Proxy credential Source name").fill("Proxy Basic authentication");
+  await page.getByLabel("Source name").fill("Proxy Basic authentication");
   const credential = `Basic ${Buffer.from(`proxy-user:${password}`).toString("base64")}`;
-  await page.getByLabel("Proxy credential value").fill(credential);
+  await page.getByLabel("Credential value").fill(credential);
   // The pending response will select the created Source. Keep the editor locked until then.
   const enrollment = await holdRequests(t, page, fixture.origin + sourcesPath, {
     method: "POST",
     afterServer: true,
     once: true,
   });
-  await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
   await enrollment.requested;
   assert.equal(await picker.isDisabled(), true);
   enrollment.release();
   await page.getByText(/^Credential Source created:/).waitFor();
+  assert.doesNotMatch(
+    await page.locator("#agent-network-proxy-credential-status").innerText(),
+    /Listing confirms read access/,
+  );
+  liftRestriction(fixture.policy, denial);
   assert.equal(await picker.isEnabled(), true);
   const sourceId = await picker.inputValue();
   assert.match(sourceId, /^cs_/);
-  assert.equal(await page.getByLabel("Proxy credential value").inputValue(), "");
+  assert.equal(await page.locator("#credential-source-value").count(), 0);
 
   // Inspect the request the Console sends. The enforcing Kubernetes lane covers proxy admission.
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;

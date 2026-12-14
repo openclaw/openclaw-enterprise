@@ -18,6 +18,38 @@ const discoverMcp = [
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
+  credentialsEditWorkspaceServers: {
+    group: "Pages/Credentials",
+    name: "Edit Google Workspace servers and scopes",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "google-workspace-scopes",
+    actions: [{ selector: 'button[aria-label="Edit Team Workspace"]', click: true }],
+    description:
+      "Team Workspace shares a sign-in across three MCP servers. Each server lists its saved scopes.",
+    steps: [
+      "Clear gmail.messages.readonly and drive. Keep gmail.modify and drive.readonly selected.",
+      "Clear the Calendar server.",
+      "Choose Save new version. Reopen Team Workspace and check that only the two selected scopes remain checked.",
+      "Clear the Drive server and save again. Choose Add MCP servers on Team Workspace and check that only Gmail and gmail.modify are selected.",
+      "Expand OAuth settings. Check that the saved hd parameter still has the value example.com.",
+    ],
+    gap: "Storybook simulates discovery and saving. It does not change a Google account.",
+  },
+  credentialsImportGoogleWorkspace: {
+    group: "Pages/Credentials",
+    name: "Import Google Workspace",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "google-workspace",
+    actions: [...openTemplate, click("Import JSON")],
+    description:
+      "Import the Google Workspace plugin example and choose the services this template allows.",
+    steps: [
+      "Choose the bundled google-workspace.json file, then select Use JSON. All three MCP servers and their six scopes should be checked.",
+      "Clear the Gmail server. Under Drive, clear drive and keep drive.readonly. Keep both Calendar scopes.",
+      "Choose Create template. Reopen the template and check the three saved scopes.",
+    ],
+    gap: "Storybook simulates discovery and saving. It does not contact Google.",
+  },
   credentialsImportTemplate: {
     group: "Pages/Credentials",
     name: "Import template JSON",
@@ -112,7 +144,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Compare the Availability cells for Repository automation and Engineering repository App.",
       "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
-      "Choose Register client. Switch between OAuth 2.0 and GitHub App and inspect each kind's write-only fields and shared Availability picker.",
+      "Choose Register client. Switch between OAuth 2.0 and GitHub App. Cancel and check that expanded token URLs stay open.",
     ],
   },
   credentialsDeleteTemplate: {
@@ -287,6 +319,18 @@ export const connectionTemplateScenarios = {
     description:
       "Key rotation preserves the App ID, approved installation URLs and existing installation tokens.",
   },
+  credentialsRotateAfterApprovalChange: {
+    group: "Pages/Credentials",
+    name: "Rotate after an approval change",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-rotate",
+    description:
+      "This preview simulates another administrator removing one of two approved installations while you rotate the key.",
+    steps: [
+      "Choose Rotate for Release automation. Select an inert text file named sample.pem. Never supply a real key.",
+      "Choose Rotate. Check for the success message and one remaining installation token URL.",
+    ],
+  },
   credentialsMemberAccess: {
     group: "Pages/Credentials",
     name: "Namespace member",
@@ -441,6 +485,9 @@ export const connectionTemplateScenarios = {
       | "unconfirmed-save"
       | "discovery-register"
       | "discovery-manage"
+      | "discovery-rotate"
+      | "google-workspace"
+      | "google-workspace-scopes"
       | "discovery-empty"
       | "discovery-failed"
       | "discovery-loading"
@@ -450,6 +497,7 @@ export const connectionTemplateScenarios = {
       | "github-app-namespaces";
     readOnlyPermissionSummary?: true;
     description: string;
+    gap?: string;
     steps?: readonly string[];
   }
 >;

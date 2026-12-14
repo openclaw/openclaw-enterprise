@@ -1,6 +1,6 @@
 import {
   enterModelCredential,
-  enterManualModel,
+  enterModelId,
   submitCreateAgent,
   createAgentThroughForm,
   waitForCreateFormReads,
@@ -218,13 +218,12 @@ test("a refused Create stays a draft for a reload and a return, and the retry re
   await page.getByLabel("Name", { exact: true }).fill("Existing Agent");
   await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
-  await enterModelCredential(page, "synthetic-refused-key");
+  const sourceId = await enterModelCredential(page, "synthetic-refused-key");
   const name = page.getByLabel("Agent name", { exact: true });
   await name.waitFor();
   assert.equal(await asksBeforeUnload(page), true);
 
-  // Another create takes the name after the preflight, so the Credential Source and Configuration are saved
-  // before the API refuses the Agent.
+  // Another create takes the name after preflight. Only the Configuration is saved on submit.
   await raceAgentName(page, fixture, namespace.id, "Existing Agent");
   await submitCreateAgent(page, fixture, namespace.id, { status: 409 });
   await page.getByText(AGENT_NAME_CONFLICT).waitFor();
@@ -237,20 +236,15 @@ test("a refused Create stays a draft for a reload and a return, and the retry re
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await name.waitFor();
   assert.equal(await name.inputValue(), "Existing Agent");
-  // The kept form names, and reuses, the Credential Source and Configuration the refused attempt saved.
-  const savedLine = page.getByText(
-    /^Credential Source saved: \S+\. Configuration saved: \S+\. Retries reuse/,
-  );
+  const savedLine = page.getByText(/^Configuration saved: \S+\. Retries reuse/);
   await savedLine.waitFor();
-  const savedMatch = /^Credential Source saved: (\S+)\. Configuration saved: (\S+)\./.exec(
-    text(await savedLine.textContent()),
-  );
+  const savedMatch = /^Configuration saved: (\S+)\./.exec(text(await savedLine.textContent()));
   assert.ok(savedMatch);
-  const [, sourceId, configurationId] = savedMatch;
+  const [, configurationId] = savedMatch;
 
   // The restored form shows the Source that the retry will use.
   assert.equal(await page.getByLabel("Model credential", { exact: true }).inputValue(), sourceId);
-  assert.equal(await page.getByLabel("Model credential", { exact: true }).isDisabled(), true);
+  assert.equal(await page.getByLabel("Model credential", { exact: true }).isEnabled(), true);
   await name.fill("Kept Agent");
   const data = agentFields(await createAgentThroughForm(page, fixture, namespace.id));
   await page.waitForURL((url) => url.pathname === `/console/agents/${data.id}`);
@@ -293,23 +287,20 @@ test("a draft kept after a refusal between the Credential Source and the Configu
   await page.getByLabel("Name", { exact: true }).fill("Refused configuration Agent");
   await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
-  await enterModelCredential(page, "synthetic-refused-key");
+  const sourceId = await enterModelCredential(page, "synthetic-refused-key");
   const name = page.getByLabel("Agent name", { exact: true });
   await name.waitFor();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  const savedLine = page.getByText(/^Credential Source saved: \S+\. Retries reuse/);
-  await savedLine.waitFor();
-  const savedMatch = /^Credential Source saved: (\S+)\./.exec(text(await savedLine.textContent()));
-  assert.ok(savedMatch);
-  const [, sourceId] = savedMatch;
-
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /retry|later|requests/i })
+    .waitFor();
   await sidebarLink(page, "Agents").click();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await name.waitFor();
-  await savedLine.waitFor();
-  // A retry keeps the saved Source fixed and neither re-enrolls nor silently grants it.
+  // A retry keeps the saved Source selected and neither re-enrolls nor silently grants it.
   const picker = page.getByLabel("Model credential", { exact: true });
-  assert.equal(await picker.isDisabled(), true);
+  assert.equal(await picker.inputValue(), sourceId);
 
   const data = agentFields(await createAgentThroughForm(page, fixture, namespace.id));
   await page.waitForURL((url) => url.pathname === `/console/agents/${data.id}`);
@@ -1075,7 +1066,7 @@ test("Source choices carried through Reload draft do not ask before a reload", a
     .waitFor();
 });
 
-test("Reload draft retains an inline Slack Source without discovery access", async (t) => {
+test("Reload draft retains a newly created Slack Source without discovery access", async (t) => {
   const { fixture, namespace, agent, enroll } = await createSlackAgent(t, "Inline Source reload");
   const { source: otherApp } = await enroll("Concurrent app token", "xapp");
   const { page } = await newPage(t, fixture);
@@ -1084,14 +1075,14 @@ test("Reload draft retains an inline Slack Source without discovery access", asy
   let drawer = page.getByRole("dialog", { name: "Edit Slack", exact: true });
   let bot = drawer.getByLabel("Slack bot token", { exact: true });
   await bot.selectOption("new");
-  const field = bot.locator("..");
-  await field.getByLabel("Slack bot token Source name").fill("Inline bot token");
-  await field.getByLabel("Slack bot token value").fill("xoxb-inline-reload-token");
+  const field = page.getByRole("dialog", { name: "Create Credential Source" });
+  await field.getByLabel("Source name").fill("Inline bot token");
+  await field.getByLabel("Credential value").fill("xoxb-inline-reload-token");
   const sourcePath = `${fixture.origin}/namespaces/${namespace.id}/credential-sources`;
   const created = page.waitForResponse(
     (response) => response.url() === sourcePath && response.request().method() === "POST",
   );
-  await field.getByRole("button", { name: "Create credential", exact: true }).click();
+  await field.getByRole("button", { name: "Create Source", exact: true }).click();
   const enrollment = await created;
   assert.equal(enrollment.status(), 201);
   const source = record(record(await enrollment.json()).data);
@@ -1152,16 +1143,16 @@ test("Slack Source creation holds Back and keeps recovery after cancel", async (
   const drawer = page.getByRole("dialog", { name: "Configure Slack", exact: true });
   const bot = drawer.getByLabel("Slack bot token", { exact: true });
   await bot.selectOption("new");
-  const field = bot.locator("..");
-  await field.getByLabel("Slack bot token Source name").fill("Pending bot token");
-  await field.getByLabel("Slack bot token value").fill("xoxb-pending-fixture-token");
+  const field = page.getByRole("dialog", { name: "Create Credential Source" });
+  await field.getByLabel("Source name").fill("Pending bot token");
+  await field.getByLabel("Credential value").fill("xoxb-pending-fixture-token");
   const path = `/namespaces/${namespace.id}/credential-sources`;
   const held = await holdRequests(t, page, fixture.origin + path, {
     once: true,
     method: "POST",
     afterServer: true,
   });
-  await field.getByRole("button", { name: "Create credential", exact: true }).click();
+  await field.getByRole("button", { name: "Create Source", exact: true }).click();
 
   // The Source is already durable, but only this page can receive and select its exact ID.
   // Back must leave the page mounted rather than abandon the reply and invite a duplicate.
@@ -1187,13 +1178,13 @@ test("Slack Source creation holds Back and keeps recovery after cancel", async (
   // A conflict is not proof that the owner did not store a credential. Keep the nonsecret
   // recovery marker when the reader leaves this view and returns within the document.
   await bot.selectOption("new");
-  await field.getByLabel("Slack bot token Source name").fill("Pending bot token");
-  await field.getByLabel("Slack bot token value").fill("xoxb-retry-fixture-token");
+  await field.getByLabel("Source name").fill("Pending bot token");
+  await field.getByLabel("Credential value").fill("xoxb-retry-fixture-token");
   const conflict = page.waitForResponse(
     (response) =>
       response.url() === fixture.origin + path && response.request().method() === "POST",
   );
-  await field.getByRole("button", { name: "Create credential", exact: true }).click();
+  await field.getByRole("button", { name: "Create Source", exact: true }).click();
   assert.equal((await conflict).status(), 409);
   await field.getByRole("button", { name: "Cancel", exact: true }).click();
   await drawer.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1290,8 +1281,8 @@ test("an uncertain Create outcome keeps no draft", async (t) => {
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await startDefaultPreset(page);
-  await enterManualModel(page, "synthetic-guard-model-key", "gpt-5.1");
   await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
+  await enterModelId(page, "gpt-5.1");
   await page.getByLabel("Agent name", { exact: true }).fill("Uncertain Agent");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^Outcome unknown\. The result could not be confirmed\./).waitFor();
@@ -1380,8 +1371,8 @@ test("a repository-scoped Agent refusal keeps no draft", async (t) => {
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await startDefaultPreset(page);
-  await enterManualModel(page, "synthetic-guard-model-key", "gpt-5.1");
   await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
+  await enterModelId(page, "gpt-5.1");
   await page.getByLabel("Agent name", { exact: true }).fill("Repository Agent");
   await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/application").click();

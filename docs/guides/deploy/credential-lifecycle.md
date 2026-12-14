@@ -142,12 +142,15 @@ Complete [Installation setup](deploy-first-agent.md#prepare-the-installation).
 In **Create Agent**, choose a supported Dedicated Harness and **OpenAI API key**
 or Codex **Service Accounts**. Under **Model credential**, select a readable,
 ready Source in the same Namespace that matches the authentication method, or
-choose **Add new credential…** and enter the key or PAT. Creating a Source needs
-`credential_source:create`; selecting it needs exact `credential_source:operate`.
-For a PAT, choose **Save service account token** before hosted Apps discovery.
+choose **Add new credential…**. The **Create Credential Source** dialog
+selects the preset for the delivery profile. Enter a name and key or PAT,
+then select **Create Source**. The Console selects the new Source immediately.
+You can use a saved PAT for hosted Apps discovery before you save the Agent.
+Creating a Source requires `credential_source:create`. Binding it requires
+exact `credential_source:operate`. Canceling Agent setup leaves the Source in Credentials.
 
-Select the model and enable browser chat if needed, then create the Agent. Source
-authentication saves a draft; it does not deploy it. Follow steps 3–5 of the
+Select the model and enable browser chat if needed, then create the Agent.
+If the Console saves a draft, follow steps 3–5 of the
 [Console deployment procedure](deploy-first-agent.md#use-a-personally-owned-codex-login):
 run `deployment_preflight`, deploy the draft, and use `wait_deployment` to apply
 Kubernetes peer policies and check the result. Verify a model response. If Source creation has an unknown outcome, open **Credentials** and refresh the

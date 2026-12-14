@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-10"
-last_updated_session: "authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18"
+updated: "2026-12-11"
+last_updated_session: "authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd"
 ---
 
 # Agent sandbox policy flow
@@ -46,10 +46,39 @@ Other admission checks apply.
 
 ## Execution Trace
 
+### 0. Initialize and manage the Installation ceiling
+
+API composition calls
+`packages/occ/src/sandbox-policy.ts:initializeSandboxNetworkPolicyCeiling` before exposing
+routes. It takes the exclusive ceiling lock and creates absent state. After commit,
+it queues audit evidence attributed to the bootstrap identity. Concurrent starts serialize the seed; an
+existing record, including empty rules, is unchanged. No startup fingerprint or
+dedicated ownership session survives initialization. Workers never seed state.
+
+`apps/controller/src/console/network-policy-ceiling.mts:renderNetworkPolicyCeiling`
+retains drafts and requires server preview before an explicit save.
+
+`apps/controller/src/http/installation-handlers.ts:createInstallationHandlers` dispatches the
+Installation endpoints under exact-Installation `administer`.
+`updateInstallationSandboxNetworkPolicyCeiling` fences authority, validates grants,
+locks exclusively, rechecks the version, and commits rules. The State owner then queues
+attributable [audit evidence](audit-ledger.md); delivery can fail independently.
+Preview uses the same checks without writes or reconciliation. Preview and save check
+Installation authority before reading bodies and share the finite 32 MiB policy
+request limit, including an explicit `maxBodyBytes` override.
+
+Admission and worker application explicitly use Read Committed, taking the shared
+ceiling lock before Namespace and Agent locks. They read committed updates;
+unrelated Stop and credential operations avoid this lock. Outer controller transactions
+request `{ readCommitted: true }` for these operations; unrelated mutations retain
+the normal transaction settings. Missing or invalid
+state fails explicitly. See the
+[ceiling contract](../reference/sandbox-policies.md#installation-ceiling).
+
 ### 1. Admit and persist desired additions
 
-`apps/controller/src/index.ts` delegates authorization before reading policy request
-bodies through `OpenClawController` to
+`apps/controller/src/http/request-admission.ts:authorizeBeforeBody` delegates authorization
+before reading policy request bodies through `OpenClawController` to
 `packages/occ/src/sandbox-policy.ts`. Save requires Agent `manage_policy` and
 SandboxPolicy `update`; apply also requires policy `read`. Admission repeats checks.
 
@@ -68,7 +97,7 @@ intervals stay within the compiled ceiling count. See [limits](../reference/sand
 `validateAgentSandboxPolicy` checks Agent and policy authorization, editing, version,
 pending work, grant schemas and Driver rules. `networkGrantAdmissionDetails` in
 `packages/contracts/src/deployment-policy.ts` checks executables, hosts and ports against the
-Installation ceiling and Sandbox wildcard and range support. Preview writes nothing; save and deploy repeat admission.
+persisted Installation ceiling and Sandbox wildcard and range support. Preview writes nothing; save and deploy repeat admission.
 
 Validation names failed fields and checks. Stale or denied requests retain resource errors.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.
@@ -78,7 +107,7 @@ On OpenShell, model admission derives the preset or Template requests for every 
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
-`manage_policy` and SandboxPolicy `update` and locks Namespace and Agent.
+`manage_policy` and SandboxPolicy `update`, takes the shared ceiling lock, then locks Namespace and Agent.
 When a managed credential revision is active, the controller refuses saves
 with nonempty additions and allows authorized callers to clear additions. It
 also refuses live application to that revision. Unreadable scoped revisions
@@ -178,9 +207,11 @@ inspected GitHub reads, even without a Git credential.
 For a saved repository policy and a bound Channel Secret,
 `packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
 deployment admission before handing the Secret to the Channel provider.
-The Channel handoff and final deployment admission start PostgreSQL transactions
-at Read Committed. The policy preview reuses the Channel handoff transaction.
-The IAM reads after the lock wait see permission changes committed by the
+The Channel handoff and final deployment admission use Read Committed and
+take the shared Installation ceiling lock before the Namespace lock.
+`admitPreparedDeployment` takes the lock for final admission. The policy preview
+reuses the Channel handoff transaction and its lock. The IAM reads after the
+lock wait see permission changes committed by the
 previous lock holder, even when the connection defaults to Repeatable Read.
 A platform dependency failure returns a retryable `503 DEPENDENCY_UNAVAILABLE`
 with bounded request diagnostics. An incompatible Compute topology or an
@@ -311,9 +342,17 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
+- 2026-12-11 11:12: Trace the shared ceiling lock in deployment admission and Channel policy preview. (authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd - b49a2c7cfb)
+
+- 2026-12-10 13:44: Preserve the saved Installation ceiling alongside Sandbox Driver defaults. (authoring-run/17830cb8-65a9-4feb-8cc5-d5d7a4abaab2 - 27747be511)
+
 - 2026-12-10: Trace Strands Box public Git reads.
 - 2026-12-10: Trace OpenShell public Git defaults, OpenClaw worker CA trust, and managed baseline checks.
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
+
+- 2026-12-08 08:38: Trace current Installation handlers, request admission, and asynchronous audit delivery after the main refactor. (authoring-run/d37176fd-2d0b-4247-a17e-262e58f194cf - 8b20080792)
+
+- 2026-12-07 18:11: Integrate persisted ceiling ownership with current Source-backed admission and 16,384-rule capacity. (authoring-run/1ec79df7-1542-406e-8108-dcb950ecb7dc - ca345f4548)
 
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
 - 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)

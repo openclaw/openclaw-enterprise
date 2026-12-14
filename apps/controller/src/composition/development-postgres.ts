@@ -232,6 +232,7 @@ export async function composePostgresDevelopment(
       },
       drivers?.repositoryAdmission,
     );
+    const ceilingInitialization = await controller.initializeSandboxNetworkPolicyCeiling();
     controller.registerDriver(iamDriver);
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
@@ -397,6 +398,11 @@ export async function composePostgresDevelopment(
       },
       ...(workspaceFilesAccess === undefined ? {} : { workspaceFilesAccess }),
     });
+    if (ceilingInitialization.seedIgnored) {
+      app.log.warn(
+        "The startup network policy ceiling is seed-only. Use Installation Settings to change the saved ceiling.",
+      );
+    }
     app.get("/healthz", async () => ({ status: "ok" }));
     const checkDatabaseReadiness = createPostgresReadinessCheck(pool);
     app.get("/readyz", async () => {

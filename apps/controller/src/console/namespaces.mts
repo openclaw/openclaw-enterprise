@@ -14,7 +14,7 @@ import {
 import type { createNavigation } from "./navigation.mjs";
 import { describeFailure, displayDate, explainedConflict } from "./agents/list.mjs";
 import { createNamespaceDeletion } from "./namespace-deletion.mjs";
-import { pluginImportControl } from "./plugin-import.mjs";
+import { openPluginImport } from "./plugin-import.mjs";
 import {
   ASK_INSTALLATION_ADMINISTRATOR,
   askAdministratorTo,
@@ -234,12 +234,16 @@ export function renderNamespaces(
       const row = element("li", { className: "resource-linked namespace-row" });
       let publishAllowed = false;
       let currentStatus: Namespace["status"] | undefined = item.status;
-      const importPlugin = button("Import plugin", () => openPluginImport(item, importPlugin), {
-        tone: "link",
-        size: "sm",
-        "data-refocus-key": `${item.id} namespace-plugin-import`,
-        "aria-label": `Import plugin into ${item.name ?? item.id}`,
-      });
+      const importPlugin = button(
+        "Import plugin",
+        () => openPluginImport(context, importPlugin, [item]),
+        {
+          tone: "link",
+          size: "sm",
+          "data-refocus-key": `${item.id} namespace-plugin-import`,
+          "aria-label": `Import plugin into ${item.name ?? item.id}`,
+        },
+      );
       importPlugin.hidden = true;
       function updateImportAvailability() {
         importPlugin.hidden =
@@ -318,57 +322,6 @@ export function renderNamespaces(
   }
   if (refused) {
     showRefused();
-  }
-
-  function openPluginImport(namespace: Namespace, opener: HTMLButtonElement) {
-    const titleId = `import-plugin-${namespace.id}`;
-    const dialog = element("dialog", { className: "dialog", "aria-labelledby": titleId });
-    let writing = false;
-    const close = button("Close", () => {
-      if (!writing) {
-        dialog.close();
-      }
-    });
-    const importer = pluginImportControl(
-      {
-        namespaceId: namespace.id,
-        request: context.request,
-        isCurrent: () => context.isCurrent() && dialog.open,
-        onExpired: context.onExpired,
-      },
-      () => {},
-      {
-        expanded: true,
-        onWritingChange(value) {
-          writing = value;
-          close.disabled = value;
-        },
-      },
-    );
-    dialog.append(
-      element("h2", { id: titleId }, `Import plugin into ${namespace.name ?? namespace.id}`),
-      importer,
-      element("div", { className: "dialog-actions" }, close),
-    );
-    dialog.addEventListener("cancel", (event) => {
-      if (writing) {
-        event.preventDefault();
-      }
-    });
-    dialog.addEventListener(
-      "close",
-      () => {
-        dialog.remove();
-        if (context.isCurrent() && opener.isConnected) {
-          opener.focus();
-        }
-      },
-      { once: true },
-    );
-    dismissOnBackdrop(dialog);
-    context.view.append(dialog);
-    dialog.showModal();
-    dialog.querySelector<HTMLInputElement>('input[type="file"]')?.focus();
   }
 
   function openCreate() {

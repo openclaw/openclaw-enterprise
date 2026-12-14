@@ -20,6 +20,7 @@ import {
 import { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { AGENT_NAME_CONFLICT, NAMESPACE_NAME_CONFLICT } from "../helpers/refusal-text.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import {
@@ -363,6 +364,12 @@ export async function withValidationBeforeIam(
 ) {
   const { iamDriver, auditSink } = fixture;
   assert(auditSink instanceof InMemoryAuditSink);
+  // Earlier committed mutations reach the external audit sink asynchronously. Settle
+  // those deliveries before checking that malformed requests create no new evidence.
+  const committed = await fixture.platformState?.transact((view) => view.audit.list());
+  await waitUntil("prior committed audit events reach the sink", async () =>
+    (committed ?? []).every(({ id }) => auditSink.events.some((event) => event.id === id)),
+  );
   const originalLookup = iamDriver.lookupIdentity;
   const originalAuthorize = iamDriver.authorize;
   let identityLookups = 0;

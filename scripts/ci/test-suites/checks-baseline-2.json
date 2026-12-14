@@ -475,7 +475,12 @@
       "path": "tests/integration/migration-source-refusal.test.ts"
     },
     {
-      "path": "tests/integration/ci-prepare.test.ts"
+      "path": "tests/integration/ci-prepare.test.ts",
+      "ownership": {
+        "cases": {
+          "CI requires registered scenarios and reuse of existing test fixtures": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-prepare-lane-action.test.ts",
@@ -818,7 +823,8 @@
       "path": "tests/conformance/module-policy.test.ts",
       "expectedTests": [
         "repository source obeys its dependency policy with exact current exceptions",
-        "repository policy allows a public root and rejects a new HTTP Driver import"
+        "repository policy allows a public root and rejects a new HTTP Driver import",
+        "repository policy keeps Gateway client imports in the controller gateway directory"
       ]
     },
     {
@@ -906,6 +912,12 @@
     },
     {
       "path": "tests/integration/port-forward-cleanup.test.ts",
+      "ownership": {
+        "cases": {
+          "forwarder readiness uses only a complete loopback announcement on stdout": "installation/initialize",
+          "OpenShell port-forward rejects incomplete output even when another listener accepts": "installation/initialize"
+        }
+      },
       "expectedTests": [
         "operator forwarder shutdown waits for normal closure and can repeat",
         "operator forwarder shutdown escalates a stubborn child before returning",

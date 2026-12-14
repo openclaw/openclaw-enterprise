@@ -80,8 +80,7 @@ export function buildSandboxInstallation() {
 
 // Use the installed Sandbox and Proxy pair for model admission. These HTTP cases
 // stop at admission and leave Namespace provisioning to their existing fixtures.
-export async function modelAdmission(t: TestContext) {
-  const installation = buildSandboxInstallation();
+export async function modelAdmission(t: TestContext, installation = buildSandboxInstallation()) {
   Object.assign(installation.drivers, {
     token_service: { id: "occ", configuration: {} },
     credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
