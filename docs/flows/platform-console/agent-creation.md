@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-14
-last_updated_session: authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee
+last_updated_session: authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5
 ---
 
 # Console Agent creation
@@ -151,8 +151,7 @@ Saving a stopped draft omits the choice. A Preset cannot set it.
 **Retry provisioning request** calls `/retry` for a known job or resends the request.
 Recovery reuses the request ID and the original development choice. Retrying a failed job after `409` uses a new ID.
 
-The sidebar and Create Agent share `agents/named-provider-choices.mts:usableProviders`.
-OCC checks Namespace `agent:create` and filters providers by Template approval.
+`agents/named-provider-choices.mts:namedProviderChoices` loads usable providers.
 Preflight and save send `modelProviderId`. [Deployment](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings)
 resolves the model metadata and endpoint.
 
@@ -258,7 +257,6 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
-- 2026-12-14 19:42: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - 520f7a13836b90ab9bfe4dde746f90900f89c075)
 - 2026-12-14 19:00: Trace saved provider selection and Source matching. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 
 - 2026-12-10 16:38: Trace separate Source creation and selection before the Agent save. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
