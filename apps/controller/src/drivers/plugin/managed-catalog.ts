@@ -13,7 +13,7 @@ import {
   pathCovered,
   isManagedPluginId,
   publishedPluginId,
-  type PluginSkill,
+  type PluginCatalogRelease,
   type PluginMcpServer,
   type PluginRelease,
   type PluginReleaseMap,
@@ -351,23 +351,32 @@ function verifyImageComponents(install: ReturnType<typeof readImageManifest>) {
   return loadExecutable(skill);
 }
 
-export const bundledReleases = Object.freeze(
+export const bundledImages = Object.freeze(
   marketplace.plugins.map(({ name, source }) => {
     if (source !== "./" + name) {
       throw new Error(`Invalid source for bundled package: ${name}.`);
     }
-    const image = verifyImageComponents(readImageManifest(name));
-    return {
-      ...image,
-      sourceLabel: "Bundled",
-      // Image skills don't contribute to the per-turn upload limit.
-      skills: "skill" in image ? [{ name: image.skill, bytes: 0 }] : [],
-      mcpServers: "server" in image ? [{ name: image.slotId, url: image.url }] : [],
-    } satisfies PluginRelease & typeof image & { sourceLabel: string };
+    return verifyImageComponents(readImageManifest(name));
   }),
 );
+
+export function bundledImage(id: string) {
+  return bundledImages.find((image) => image.id === id);
+}
+
+export const bundledReleases: readonly PluginCatalogRelease[] = bundledImages.map((image) => ({
+  id: image.id,
+  name: image.name,
+  version: image.version,
+  digest: image.digest,
+  description: image.description,
+  sourceLabel: "Bundled",
+  skills:
+    "skill" in image ? [{ name: image.skill, bytes: Buffer.byteLength(image.skillDocument) }] : [],
+  mcpServers: "server" in image ? [{ name: image.slotId, url: image.url }] : [],
+}));
 export const bundledById = new Map(bundledReleases.map((release) => [release.id, release]));
-export const managedMcpInstalls = bundledReleases.filter((install) => "server" in install);
+export const managedMcpInstalls = bundledImages.filter((install) => "server" in install);
 
 type PluginConsumer = Extract<DeploymentCredentialBinding["consumer"], { kind: "plugin" }>;
 
@@ -377,7 +386,7 @@ export function managedPluginRequestAllowed(
   environment: string,
   request: DeploymentRequestMatch,
 ): boolean {
-  const install = bundledById.get(consumer.pluginId);
+  const install = bundledImage(consumer.pluginId);
   if (isManagedPluginId(consumer.pluginId) && (!install || "server" in install)) {
     return consumer.connection === "default" && request.requestPolicy?.type === "mcp";
   }
@@ -397,7 +406,7 @@ export function managedPluginRequestAllowed(
 
 /** The release supplies only the endpoint. OCE owns the alias and placeholder. */
 export function managedMcpSettings(id: string, server: PluginMcpServer) {
-  const image = bundledById.get(id);
+  const image = bundledImage(id);
   if (image && "server" in image) {
     return image;
   }
@@ -461,7 +470,7 @@ export function managedRelease(id: string, published?: PluginRelease): PluginRel
 
 export function credentialConsumers(releases: readonly PluginRelease[]) {
   return [
-    ...bundledReleases,
+    ...bundledImages,
     ...releases.flatMap((release) =>
       release.mcpServers.map((server) => mcpInstall(release, server)),
     ),
@@ -552,7 +561,7 @@ export function planPlugin(release: PluginRelease, selection: PluginDesiredSelec
     );
   }
   const { credentials, servers: slots = {} } = componentBindings(selection);
-  const image = bundledById.get(release.id);
+  const image = bundledImage(release.id);
   const skillAccounts = Object.entries(credentials ?? {}).map(([slot, sourceId]) => {
     if (!image || !("skill" in image) || !Object.hasOwn(image.credentials, slot)) {
       throw new ConfigurationHarnessError(
@@ -592,7 +601,8 @@ export function planPluginDeployment(
   releases: PluginReleaseMap = {},
   phase?: "draft" | "deployment",
 ) {
-  const skills = new Map<string, PluginSkill>();
+  const skills = new Set<string>();
+  let importedSkillBytes = 0;
   const skillAccounts = [];
   const servers = [];
   const images = [];
@@ -639,7 +649,10 @@ export function planPluginDeployment(
           `Two enabled plugins provide the skill "${skill.name}". Select one of them.`,
         );
       }
-      skills.set(skill.name, skill);
+      skills.add(skill.name);
+      if (!resolved.image) {
+        importedSkillBytes += skill.bytes;
+      }
     }
     plugins.push({ id, digest: release.digest, servers: resolved.servers });
     skillAccounts.push(...resolved.skillAccounts);
@@ -650,11 +663,11 @@ export function planPluginDeployment(
   }
   checkMcpConflicts(servers, disconnected);
   plugins.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { skills: [...skills.values()], skillAccounts, servers, images, plugins };
+  return { importedSkillBytes, skillAccounts, servers, images, plugins };
 }
 
 export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {
-  const image = bundledById.get(typeof plugin === "string" ? plugin : plugin.id);
+  const image = bundledImage(typeof plugin === "string" ? plugin : plugin.id);
   if (image) {
     // Bundled skills also require a CLI or a direct HTTP credential binding.
     return "server" in image;
@@ -716,7 +729,7 @@ export function deployableManagedMcpToolNames(
 }
 
 if (
-  new Set(bundledReleases.map(({ runtimeName }) => runtimeName)).size !== bundledReleases.length ||
+  new Set(bundledImages.map(({ runtimeName }) => runtimeName)).size !== bundledImages.length ||
   new Set(managedMcpInstalls.map(({ endpoint }) => `${endpoint.host}:${endpoint.port}`)).size !==
     managedMcpInstalls.length
 ) {
@@ -899,7 +912,7 @@ function slotRecipient(install: ManagedSkillInstall | ManagedMcpInstall, id: str
 export function managedPluginCredentials(): NonNullable<PluginDriver["credentials"]> {
   return {
     credentialRequests(pluginId, slotId) {
-      const install = bundledById.get(pluginId);
+      const install = bundledImage(pluginId);
       return install && "skill" in install ? manualSlotRequests(install, slotId) : undefined;
     },
     selectedBindings,

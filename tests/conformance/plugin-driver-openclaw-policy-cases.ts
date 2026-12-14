@@ -187,6 +187,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     googleInstall?.digest,
     "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
   );
+  assert.ok(googleInstall?.skills[0]?.bytes);
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);
   driver.validatePolicies({ [slack.id]: { enabled: false } });
