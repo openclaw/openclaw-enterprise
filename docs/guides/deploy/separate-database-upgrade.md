@@ -22,58 +22,24 @@ If guarded preflight reports `MIGRATION_HISTORY_UNSUPPORTED`, preserve the
 database and choose an image verified against its current history. A previous
 release may no longer support the database after a migration.
 
-## Check for unfinished writes
-
-After a forced or uncertain shutdown, or if any write has an unknown outcome,
-keep writers stopped. Ask the database owner to confirm that old transactions
-have ended, even if nobody received a response. A timeout or HTTP 503 can
-precede a commit. A backup taken too early can restore with the expected
-Installation ID and complete migration history but omit that write.
-
-An authorized operator can use the installed release’s read-only
-[`auth:maintain status`](auth-maintenance.md#run-the-command) on the original
-database to identify connected clients. Keep the output private. Check
-`installationId` and inspect `otherBackends` even on exit zero. An empty
-list describes only that moment. The command cannot verify a write.
-
-### Reconcile guided Agent creation
-
-After settlement, have an authorized database operator check the retained
-database while the API and Worker stay stopped. For this schema, use `psql`
-with `ON_ERROR_STOP` enabled. Set `namespace_id` to the original Namespace ID,
-`principal_id` to the initiating Principal ID and `request_id` to the client’s
-provisioning `requestId`, which can differ from the HTTP request ID.
-Keep the inputs and results private.
-
-```sql
-BEGIN READ ONLY;
-SELECT p.work_id, p.created_at, p.status, p.agent_id, p.configuration_id,
-       p.revision_id, w.state AS queue_state
-FROM occ.agent_provisioning_work AS p
-LEFT JOIN occ.controller_work AS w
-  ON w.idempotency_key = p.work_id AND w.work_kind = 'provisioning'
- AND w.namespace_id = p.namespace_id AND w.actor_id = p.actor_id
-WHERE p.namespace_id = :'namespace_id'
-  AND p.actor_id = :'principal_id'
-  AND p.request_id = :'request_id';
-COMMIT;
-```
-
-A queued request can exist before the Agent does. Match the work ID, creation
-time, state and available resource IDs to the original operation and
-[reconcile the audit evidence](upgrade-checklist.md#stop-and-recover-safely).
-Do not infer rollback from a missing Agent, request, queue link or audit record.
-If the outcome is unknown, keep writers stopped and do not retry.
-
-Before relying on a backup, check for the same committed work on the isolated
-restore. If you cannot confirm inclusion, take a
-[fresh backup](upgrade-baseline.md#record-the-database) from the reconciled
-database with writers stopped and verify the restore.
-
 ## Apply and verify the prepared migration
 
-After exit **3**, keep the maintenance window active. Use the same profile,
-checkout, evidence directory, and candidate options as the original upgrade.
+After exit **3**, keep writers stopped. If shutdown was forced or uncertain,
+or a write has an unknown outcome, have the database owner confirm old
+transactions ended, even if no client received a response. Check `otherBackends`
+in [`auth:maintain status`](auth-maintenance.md#run-the-command) even on exit
+zero. An empty list cannot prove a commit or rollback.
+
+Guided creation can queue work before an Agent exists. Ask an authorized reader
+to check `occ.agent_provisioning_work` on the retained database by `namespace_id`,
+initiating `actor_id` and provisioning `request_id`. Match `work_id` to
+`occ.controller_work.idempotency_key` for that actor's provisioning work in
+the same Namespace. Compare creation time, status and resource IDs.
+[Keep writers stopped and do not retry](upgrade-checklist.md#stop-and-recover-safely)
+if uncertain. Verify the same work on the isolated restore or take and
+verify a [fresh backup](upgrade-baseline.md#record-the-database).
+
+Use the original profile, checkout, evidence directory and candidate options.
 
 ```sh
 occ installation upgrade migration apply /secure/occ/upgrade-1 \
