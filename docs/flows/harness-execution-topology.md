@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
 updated: 2026-12-14
-last_updated_session: authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5
+last_updated_session: authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c
 ---
 
 # Harness Execution Topology Flow
@@ -67,10 +67,11 @@ their TokenService instance. In [Embedded testing](../reference/drivers/kubernet
 Gateway tools can read the key. Custom images declare native-worker support.
 
 For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md),
-`prepareHarnessDeployment` checks the Source’s Template ID.
-`apps/controller/src/drivers/compute/model-provider.ts:resolveKubernetesModelProvider`
-projects catalog rows and route. OCC checks the current Template and snapshots
-the provider ID, settings and credential policies.
+OCC checks the Source’s Template ID.
+`packages/occ/src/configured-harness.ts:resolveModelProvider` selects the primary, fallbacks and alternatives from the catalog.
+`apps/controller/src/drivers/compute/model-provider.ts:renderKubernetesModelProvider`
+renders those models, URL and protocol. OCC checks Template approval and saves
+the provider ID, settings and credential policies for retries.
 
 For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the revision’s WebSocket address, token and peer certificate references together. The Gateway uses the listener for that revision even when a custom Configuration omits the URL or names another server.
 
@@ -350,6 +351,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-14 21:39: Trace provider resolution in OCC. (authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c - b0e5fc427e2161661f17d79571eb6b5c3c1c70bb)
 - 2026-12-14 19:00: Trace admission of a saved Model Provider. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 
 - 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)

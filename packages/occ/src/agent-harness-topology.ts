@@ -21,7 +21,9 @@ import { asRecord } from "@openclaw-enterprise/utils";
 import {
   codexRunsPrimaryModel,
   requireFallbackProviders,
-  resolveConfiguredHarnessId,
+  resolveConfiguredHarness,
+  resolveModelProvider,
+  type ConfiguredHarness,
   type ModelPolicyAgent,
 } from "./configured-harness.ts";
 import {
@@ -373,11 +375,11 @@ export async function selectedModelProvider(
   return provider;
 }
 
-export function resolveNamedModelProvider(
+export function renderNamedModelProvider(
   compute: ComputeDriver,
   provider: Readonly<ModelProvider> | undefined,
   harness: RevisionHarnessDescriptor,
-  values: OpenClawConfigurationDocument,
+  { modelIds, values }: ConfiguredHarness,
 ) {
   if (!provider) {
     return undefined;
@@ -387,12 +389,12 @@ export function resolveNamedModelProvider(
       "A named Model Provider cannot be combined with a Harness override.",
     );
   }
-  if (!compute.resolveModelProvider) {
+  if (!compute.renderModelProvider) {
     throw new ResourceStateConflictError(
-      "The selected Compute Driver cannot resolve named Model Providers.",
+      "The selected Compute Driver does not support named Model Providers.",
     );
   }
-  return compute.resolveModelProvider(provider, harness, values);
+  return compute.renderModelProvider(resolveModelProvider(provider, modelIds), harness, values);
 }
 
 export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopologyDependencies) {
@@ -448,9 +450,9 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     if (agent.modelProvider && auth?.method === "planned" && !selectsModel(configuration.values)) {
       return;
     }
-    let configuredHarnessId: string;
+    let configured: ConfiguredHarness;
     try {
-      configuredHarnessId = resolveConfiguredHarnessId(configuration.values);
+      configured = resolveConfiguredHarness(configuration.values);
     } catch (error) {
       // Deployment reports an unsupported Harness. Save still rejects fallbacks
       // on another provider by name.
@@ -460,8 +462,8 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
       }
       throw error;
     }
-    const approved = resolveAgentHarness(resolveHarness, configuredHarnessId, agent.executionMode);
-    if (approved?.id !== configuredHarnessId) {
+    const approved = resolveAgentHarness(resolveHarness, configured.harnessId, agent.executionMode);
+    if (approved?.id !== configured.harnessId) {
       return;
     }
     const harness = Object.freeze({ ...approved, mode: agent.executionMode });
@@ -473,12 +475,7 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
         agent.stagedPluginIds,
       );
     }
-    const resolved = resolveNamedModelProvider(
-      compute,
-      agent.modelProvider,
-      harness,
-      configuration.values,
-    );
+    const resolved = renderNamedModelProvider(compute, agent.modelProvider, harness, configured);
     const values = agentRuntimeConfiguration(
       resolved?.values ?? configuration.values,
       harness,

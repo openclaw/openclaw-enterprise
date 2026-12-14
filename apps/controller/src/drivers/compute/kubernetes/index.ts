@@ -287,7 +287,7 @@ import { nodeProgramArguments } from "../node-program.ts";
 import { codexGatewayModelConfiguration } from "../codex-model-configuration.ts";
 import {
   modelProviderBaseUrl,
-  resolveKubernetesModelProvider,
+  renderKubernetesModelProvider,
   normalizeHarnessSettings,
   savedModelProvider,
   DEFAULT_MODEL_BASE_URL,
@@ -16721,7 +16721,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return normalizeHarnessSettings(overrides);
   }
 
-  readonly resolveModelProvider = resolveKubernetesModelProvider;
+  readonly renderModelProvider = renderKubernetesModelProvider;
 
   resolveHarnessConfiguration(
     harness: RevisionHarnessDescriptor,

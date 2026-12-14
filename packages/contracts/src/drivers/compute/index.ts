@@ -22,7 +22,7 @@ import type {
   InspectedPluginPackage,
   HarnessExecutionMode,
   Namespace,
-  ModelProvider,
+  ModelProviderSettings,
   OpenClawConfigurationDocument,
   ResolvedHarnessAuth,
   RevisionHarnessDescriptor,
@@ -253,6 +253,9 @@ export interface CredentialAttachmentStatus {
   readonly reason?: string;
 }
 
+/** OCC supplies the endpoint and only the catalog entries this Agent selected. */
+export type ResolvedModelProvider = Pick<ModelProviderSettings, "baseUrl" | "protocol" | "models">;
+
 export interface ComputeDriver extends Driver {
   /** Read existing owner evidence without adopting, refreshing, or verifying a live execution. */
   repositoryWorkerRestartDisposition?(
@@ -368,9 +371,9 @@ export interface ComputeDriver extends Driver {
   normalizeHarnessOverrides?(
     overrides: Readonly<Record<string, unknown>>,
   ): Readonly<Record<string, unknown>>;
-  /** Translate a saved provider and its selected catalog rows into immutable deployment values. */
-  resolveModelProvider?(
-    provider: Readonly<ModelProvider>,
+  /** Check Harness compatibility and render the resolved provider into native configuration. */
+  renderModelProvider?(
+    provider: ResolvedModelProvider,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
   ): {

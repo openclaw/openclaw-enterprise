@@ -87,7 +87,7 @@ import {
   requireDedicatedNativeSupport,
   requireSandboxExecutionMode,
   resolveAgentHarness,
-  resolveNamedModelProvider,
+  renderNamedModelProvider,
   selectedModelProvider,
   validateAgentHarnessAuth,
   validateWorkspaceSetupTopology,
@@ -102,7 +102,12 @@ import {
   freezeConfigurationValues,
   refuseUndeployableConfigurationValues,
 } from "./configuration-settings.ts";
-import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-harness.ts";
+import {
+  resolveConfiguredHarness,
+  resolveConfiguredHarnessId,
+  type ConfiguredHarness,
+  type ModelPolicyAgent,
+} from "./configured-harness.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
@@ -521,15 +526,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
     auth: HarnessAuthSnapshot,
-    configuration: OpenClawConfigurationDocument,
+    configured: ConfiguredHarness,
     sandbox: SandboxDriver | undefined,
     modelSource: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
     agent: ModelGrantSubject,
   ) {
     const provider = await selectedModelProvider(state, agent.modelProviderId, modelSource);
-    const resolved = resolveNamedModelProvider(compute, provider, harness, configuration);
-    const values = resolved?.values ?? configuration;
+    const resolved = renderNamedModelProvider(compute, provider, harness, configured);
+    const values = resolved?.values ?? configured.values;
     const presetId = authority?.kind === "preset" ? authority.presetId : undefined;
     const revisionHarness = immutableCopy({
       ...harness,
@@ -540,7 +545,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute.resolveHarnessConfiguration?.(
           harness,
           auth,
-          configuration,
+          configured.values,
           presetId === "builtin_codex" ? undefined : presetId,
         ) ??
         {},
@@ -584,7 +589,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
-    values: OpenClawConfigurationDocument,
+    configured: ConfiguredHarness,
     secretBindings: SecretBindings | undefined,
   ): Promise<void> {
     const startupModel = startupModelSourceAuth(harness, auth);
@@ -600,7 +605,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       compute,
       harness,
       auth,
-      values,
+      configured,
       sandbox,
       source,
       source && (await resolveModelCredentialAuthority(state, source)),
@@ -1550,10 +1555,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           true,
         );
       }
-      const configuredHarnessId = resolveConfiguredHarnessId(
+      const configured = resolveConfiguredHarness(
         configuration.values,
         dependencies.modelPolicyAgent(lockedAgent.executionMode, resolveHarness),
       );
+      const { harnessId: configuredHarnessId } = configured;
       const approvedHarness = resolveAgentHarness(
         resolveHarness,
         configuredHarnessId,
@@ -1661,7 +1667,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute,
         requestedHarness,
         harnessAuth,
-        configuration.values,
+        configured,
         sandbox,
         stagedSource,
         modelAuthority,

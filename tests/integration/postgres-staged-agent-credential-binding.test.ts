@@ -6867,6 +6867,21 @@ test(
             },
           ]);
 
+          // An Agent saved before a catalog edit cannot deploy a model the admin has removed.
+          const changed = await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...settings,
+              models: [{ id: "replacement" }],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          const refused = remember(await inject("POST", `${path}/deploy`, {}, nativeApp));
+          assert.equal(refused.statusCode, 400, refused.body);
+          assert.match(refused.json().error.message, /must be offered by the named Model Provider/);
+
           // A later deployment gets the new route. Recovery of the old one keeps the original.
           const replacement = {
             ...settings,
@@ -6878,7 +6893,7 @@ test(
             `/model-providers/${provider.id}`,
             {
               ...replacement,
-              expectedSettingsFingerprint: provider.settingsFingerprint,
+              expectedSettingsFingerprint: changed.settingsFingerprint,
             },
             200,
           );
