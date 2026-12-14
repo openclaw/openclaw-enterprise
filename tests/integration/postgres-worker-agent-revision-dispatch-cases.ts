@@ -10,49 +10,25 @@ import {
   type RepositoryNetworkGrant,
   type SandboxPolicySnapshot,
 } from "../../packages/contracts/src/index.ts";
-import { PostgresWorkQueue, type OpenClawController } from "../../packages/occ/src/index.ts";
+import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import type {
   RevisionFixture,
   WorkIdentity,
 } from "../helpers/postgres-worker-refused-candidate.ts";
+import { deferWork } from "../helpers/postgres-worker-revision-queue.ts";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 
-interface DispatchFixture {
-  admitInitialRevision: RevisionFixture["admitInitialRevision"];
-  advanceMaintenance: RevisionFixture["advanceMaintenance"];
-  agent: RevisionFixture["agent"];
-  revision: RevisionFixture["revision"];
-  actor: RevisionFixture["actor"];
-  compute: RevisionFixture["compute"];
-  currentAgent: RevisionFixture["currentAgent"];
-  expireClaim: RevisionFixture["expireClaim"];
-  installation: RevisionFixture["installation"];
-  namespace: RevisionFixture["namespace"];
-  observerPool: RevisionFixture["observerPool"];
-  waitForAudit: RevisionFixture["waitForAudit"];
-  productionHarness: RevisionFixture["productionHarness"];
-  requestStop: RevisionFixture["requestStop"];
-  start: RevisionFixture["start"];
-  state: RevisionFixture["state"];
-  stop: RevisionFixture["stop"];
-  deploymentStatus(
-    owner: Pick<Agent, "id">,
-    candidate: Pick<AgentRevision, "id">,
-  ): ReturnType<OpenClawController["getDeploymentStatus"]>;
-  work: RevisionFixture["work"];
-}
-
 interface DispatchFixtures {
-  revisionTest(name: string, run: (fixture: DispatchFixture) => Promise<void>): void;
+  revisionTest(name: string, run: (fixture: RevisionFixture) => Promise<void>): void;
   setup(
     context: Pick<TestContext, "after">,
     options: {
       leaseDurationMs?: number;
       repoDriver?: ReturnType<typeof repositoryBoundary>["driver"];
     },
-  ): Promise<DispatchFixture>;
+  ): Promise<RevisionFixture>;
 }
 
 type ComputeEffect = "bind" | "prepare";
@@ -71,7 +47,7 @@ function observeComputeEffects(compute: ComputeDriver, effects: ComputeEffect[])
 }
 
 async function saveRepositoryPolicy(
-  fixture: DispatchFixture,
+  fixture: Pick<RevisionFixture, "state" | "namespace">,
   owner: Pick<Agent, "id">,
   grants: readonly RepositoryNetworkGrant[],
 ) {
@@ -100,7 +76,10 @@ async function saveRepositoryPolicy(
   return { id: desired.id, options: { sandboxDriverId: sandboxPolicy.driverId, sandboxPolicy } };
 }
 
-async function settledRevision(fixture: DispatchFixture, revision: WorkIdentity) {
+async function settledRevision(
+  fixture: Pick<RevisionFixture, "observerPool">,
+  revision: WorkIdentity,
+) {
   const queue = new PostgresWorkQueue(fixture.observerPool);
   return waitFor("repository policy candidate settles", async () => {
     const work = await queue.findWork(revision.idempotencyKey);
@@ -154,7 +133,9 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           "The selected execution placement cannot enforce this version's repository network policy. Ask an Installation administrator for a placement that supports the policy, then deploy again.",
       });
       assert.deepEqual(prepared, [ordinary.id]);
-      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, undefined);
+      const current = await fixture.currentAgent(owner);
+      assert.ok(current, "the denied Agent is still stored");
+      assert.equal(current.activeRevisionId, undefined);
       assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
     },
   );
@@ -271,6 +252,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       });
       const result = await settledRevision(fixture, candidate);
       assert.deepEqual(calls, []);
+      assert.equal(result.state, "failed_permanent");
       assert.equal(result.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
       assert.deepEqual((await fixture.deploymentStatus(owner, candidate)).error, {
         code: "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE",
@@ -316,8 +298,12 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         }
         await fixture.start(compute);
         const refused = await settledRevision(fixture, candidate);
+        assert.equal(refused.state, "failed_permanent");
+        assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
         const evidence = await queue.findWorkAttempt(candidate.idempotencyKey);
-        assert.equal(evidence?.candidateNotStarted, deferred ? undefined : true);
+        assert.ok(evidence);
+        assert.equal(evidence.code, refused.reasonCode);
+        assert.equal(evidence.candidateNotStarted, deferred ? undefined : true);
         assert.deepEqual(prepared, [previous.id]);
         const key = (await fixture.advanceMaintenance(previous)).rows[0]?.idempotency_key;
         assert.ok(key);
@@ -326,12 +312,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         );
         assert.ok(attempt);
         if (deferred) {
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
           assert.equal(attempt.code, "SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE");
           assert.deepEqual(prepared, [previous.id]);
         } else {
           assert.deepEqual(prepared, [previous.id, previous.id]);
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
         }
         assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
       },
@@ -358,10 +342,11 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
 
       const candidate = await fixture.revision(owner, 2);
       const later = await fixture.revision(owner, 3);
-      await fixture.observerPool.query(
-        "UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour' WHERE idempotency_key = ANY($1::text[])",
-        [[candidate.idempotencyKey, later.idempotencyKey]],
-      );
+      const parked = await deferWork(fixture.observerPool, {
+        keys: [candidate.idempotencyKey, later.idempotencyKey],
+        state: "queued",
+      });
+      assert.equal(parked.rowCount, 2);
       const key = (await fixture.advanceMaintenance(previous)).rows[0]?.idempotency_key;
       assert.ok(key);
       await fixture.start(compute);
@@ -467,10 +452,11 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
             });
           });
         }
-        await fixture.observerPool.query(
-          "UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour' WHERE idempotency_key = $1",
-          [candidate.idempotencyKey],
-        );
+        const parked = await deferWork(fixture.observerPool, {
+          key: candidate.idempotencyKey,
+          state: "queued",
+        });
+        assert.equal(parked.rowCount, state === "missing work" ? 0 : 1);
         const closedBeforeMaintenance = repository.calls.filter(
           ({ operation }) => operation === "close",
         ).length;
@@ -542,10 +528,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           await queue.fail(claim, { code: "RUNTIME_MODEL_PROBE_FAILED" });
         } else {
           await queue.defer(claim, { code: "REVISION_INCOMPLETE" });
-          const parked = await fixture.observerPool.query(
-            "UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour' WHERE idempotency_key = $1 AND state = 'queued'",
-            [candidate.idempotencyKey],
-          );
+          const parked = await deferWork(fixture.observerPool, {
+            key: candidate.idempotencyKey,
+            state: "queued",
+          });
           assert.equal(parked.rowCount, 1);
         }
 
@@ -566,7 +552,9 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
 
         const stop = await fixture.requestStop(owner);
         await fixture.work(stop, "succeeded");
-        assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, undefined);
+        const stopped = await fixture.currentAgent(owner);
+        assert.ok(stopped, "Stop keeps the Agent");
+        assert.equal(stopped.activeRevisionId, undefined);
         assert.ok(effects.includes(`stop:${previous.id}`));
       },
     );
@@ -629,21 +617,11 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         });
         await fixture.work(ordinary, "succeeded");
         const terminal = await settledRevision(fixture, candidate);
-        assert.deepEqual(
-          {
-            state: terminal.state,
-            reason: terminal.reasonCode,
-            candidateWasPrepared: prepared.includes(candidate.id),
-            candidateWasPublished:
-              (await fixture.currentAgent(owner))?.activeRevisionId === candidate.id,
-          },
-          {
-            state: "failed_permanent",
-            reason: "AUTHORIZATION_DENIED",
-            candidateWasPrepared: false,
-            candidateWasPublished: false,
-          },
-        );
+        assert.equal(terminal.state, "failed_permanent");
+        assert.equal(terminal.reasonCode, "AUTHORIZATION_DENIED");
+        const current = await fixture.currentAgent(owner);
+        assert.ok(current, "the denied Agent is still stored");
+        assert.equal(current.activeRevisionId, undefined);
         assert.deepEqual(prepared, [ordinary.id]);
         assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
 
