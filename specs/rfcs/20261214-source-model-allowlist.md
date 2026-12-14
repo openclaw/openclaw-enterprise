@@ -9,7 +9,7 @@ author: EmilienM
 - **ID:** RFC-20261214-source-model-allowlist
 - **Created:** 2026-12-14
 - **Last updated:** 2026-12-14
-- **RFC PR:** Not opened yet
+- **RFC PR:** [PR 8773](https://github.com/openclaw/openclaw-enterprise/pull/8773)
 - **Related:** [issue 8772, the feature request](https://github.com/openclaw/openclaw-enterprise/issues/8772), [RFC-0034: Reusable model providers](0034-reusable-model-providers/index.md), [managed static Sources](../../docs/reference/credential-sources/managed-static.md), [Credential Proxy contract](../../docs/reference/drivers/credential-proxy.md)
 
 <a id="problem-and-decision"></a>
