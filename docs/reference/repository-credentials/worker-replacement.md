@@ -31,7 +31,7 @@ the inventory changes.
 ## What current Drivers report
 
 The bundled Drivers yield only `not-applicable` or `unknown`. Kubernetes
-Compute assesses the saved revision directly. Protected execution or any saved
+Compute assesses the saved revision directly. A historical `protected` revision or any saved
 `egressPlan` gives `unknown`. Otherwise, Kubernetes must confirm Namespace
 ownership and one of the following conditions to report `not-applicable`.
 

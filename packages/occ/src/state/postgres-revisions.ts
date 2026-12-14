@@ -10,6 +10,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   assertExecutionAdmission,
+  repositoryGitDeliveryProfile,
   isCanonicalRepositoryNetworkPolicy,
   validPluginApprovers,
   validPluginRevisionState,
@@ -127,6 +128,94 @@ type StoredExecutionAdmission = AgentRevision["executionAdmission"] & {
   readonly repositoryNetworkPolicyVersion?: unknown;
 };
 
+// Migration 0117 retained immutable snapshots. Validate their original plan here,
+// without making any of these versions available to current deployment callers.
+function assertHistoricalAdmission(
+  admission: Extract<AgentRevision["executionAdmission"], { mode: "protected" }>,
+  revision: Pick<
+    AgentRevision,
+    "egressPlan" | "credentialDeployment" | "harnessAuth" | "credentialSources"
+  >,
+): void {
+  const plan = revision.egressPlan;
+  if (
+    ![3, 4, 5, 6, 7, 9].includes(admission.version) ||
+    Object.keys(admission).some((key) => key !== "version" && key !== "mode") ||
+    !plan ||
+    !Array.isArray(plan.routes) ||
+    revision.credentialDeployment !== undefined ||
+    (revision.harnessAuth?.method === "credential_source" &&
+      revision.harnessAuth.tokenServiceInstanceId !== undefined) ||
+    revision.credentialSources?.some((source) => source.tokenServiceInstanceId !== undefined)
+  ) {
+    throw new Error("Invalid historical execution admission.");
+  }
+  const repositoryAdmission = admission.version !== 3;
+
+  if (
+    (plan.policyReductionVersion !== undefined &&
+      !(
+        (plan.policyReductionVersion === 1 && admission.version === 3) ||
+        (plan.policyReductionVersion === 2 && admission.version === 7)
+      )) ||
+    (new Set(plan.routes.map((route) => route.binding.source.source.id)).size > 1 &&
+      plan.policyReductionVersion === undefined)
+  ) {
+    throw new Error("Protected execution requires its admitted policy reduction capability.");
+  }
+  if (admission.version === 7 && plan.policyReductionVersion !== 2) {
+    throw new Error("Reducible repository Git requires reduction version 2.");
+  }
+  const repository = plan.repositoryGit;
+  const profile = repositoryGitDeliveryProfile(repository);
+  const authorization = {
+    3: undefined,
+    4: undefined,
+    5: "online-request",
+    6: "request-hook-observed",
+    7: undefined,
+    9: "network-policy",
+  } as const;
+  if (
+    (repositoryAdmission ? profile === undefined : repository !== undefined) ||
+    authorization[admission.version] !== plan.repositoryGitAuthorization ||
+    (admission.version === 6 && profile !== "github_installation") ||
+    (admission.version === 9 &&
+      (profile !== "github_repository" ||
+        repository?.standingApprovalId !== undefined ||
+        !Number.isSafeInteger(repository?.deadlineWallMs) ||
+        repository!.deadlineWallMs <= 0))
+  ) {
+    throw new Error("Repository Credential Proxy requires its own protected execution admission.");
+  }
+  const source = plan.harnessCredentialSource;
+  if (
+    source !== undefined &&
+    (!repositoryAdmission ||
+      source.method !== "credential_source" ||
+      !source.sourceId ||
+      !source.credentialGatewayId ||
+      !source.sourceType ||
+      (admission.version !== 7 && plan.routes.length !== 0))
+  ) {
+    throw new Error(
+      "Invalid independent Harness credential source in repository execution admission.",
+    );
+  }
+  const owner = plan.driver;
+  if (
+    !owner ||
+    typeof owner.id !== "string" ||
+    !owner.id.trim() ||
+    typeof owner.implementation !== "string" ||
+    !owner.implementation.trim() ||
+    !/^[0-9a-f]{64}$/u.test(owner.configurationId) ||
+    Object.keys(owner).length !== 3
+  ) {
+    throw new Error("Invalid protected Driver registration in execution admission.");
+  }
+}
+
 function executionAdmissionFromRow(
   stored: StoredExecutionAdmission,
   policy: RepositoryNetworkPolicy | undefined,
@@ -149,7 +238,11 @@ function executionAdmissionFromRow(
       throw new Error("Invalid persisted repository network policy reader version.");
     }
     const executionAdmission = hasReaderVersion ? admission : stored;
-    assertExecutionAdmission({ executionAdmission, ...revision });
+    if (executionAdmission.mode === "protected") {
+      assertHistoricalAdmission(executionAdmission, revision);
+    } else {
+      assertExecutionAdmission({ executionAdmission, ...revision });
+    }
     return executionAdmission;
   } catch {
     throw new SavedConfigurationReadError(
@@ -722,13 +815,7 @@ export function postgresRevisions(
             ...(revision.repositoryCredentials === undefined
               ? {}
               : { repository_credentials: revision.repositoryCredentials }),
-            harness_auth:
-              revision.executionAdmission.mode === "protected"
-                ? {
-                    ...revision.harnessAuth,
-                    protectedExecutionVersion: revision.executionAdmission.version,
-                  }
-                : revision.harnessAuth,
+            harness_auth: revision.harnessAuth,
             execution_admission:
               repositoryPolicy === undefined
                 ? revision.executionAdmission
@@ -736,7 +823,6 @@ export function postgresRevisions(
                     ...revision.executionAdmission,
                     repositoryNetworkPolicyVersion: 1,
                   },
-            ...(revision.egressPlan === undefined ? {} : { egress_plan: revision.egressPlan }),
             ...(revision.credentialDeployment === undefined
               ? {}
               : { credential_deployment: revision.credentialDeployment }),

@@ -783,20 +783,14 @@ export class SandboxNetworkPolicyConflictError extends ResourceStateConflictErro
 }
 
 const PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES = {
-  save: "Protected execution applies to this Agent: the Credential Proxy routes alone govern its egress, so network policy additions are refused; only an empty policy can be saved.",
+  save: "The active version has a fixed network policy. Clear the saved additions before deploying again.",
   saveRepository:
-    "Protected execution applies to this Agent. The Credential Proxy governs its egress. To withdraw an existing repository list, send empty arrays for additions and repositoryNetworkPolicy.",
+    "The active version has a fixed network policy. To withdraw an existing repository list, send empty arrays for additions and repositoryNetworkPolicy.",
   apply:
-    "This Agent's active revision runs under protected execution: the Credential Proxy routes alone govern its egress, so live network policy application is refused.",
-  deploy:
-    "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
+    "The active version uses a retired execution plan. Deploy a new version to change its network policy.",
 } as const;
 
-/**
- * Finding 2053: a protected execution runs under its exact Credential Proxy egress policy, so
- * an Agent's network policy additions are refused when saved, applied live or deployed, never
- * dropped from the protected profile. HTTP returns 409 SANDBOX_POLICY_PROTECTED_EXECUTION.
- */
+/** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */
 export class ProtectedExecutionNetworkPolicyError extends ResourceStateConflictError {
   constructor(operation: keyof typeof PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES) {
     super(PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES[operation]);

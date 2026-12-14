@@ -1,10 +1,10 @@
-import type { CredentialPolicyReductionState } from "../ports/credential-policy-reduction.ts";
 import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   InitialWorkspaceFiles,
   InspectedPluginPackage,
   ProtectedEgressSource,
   EgressInstallation,
+  CredentialPolicyReduction,
   AgentDesiredRuntimeState,
   AgentStatus,
   CredentialSourceState,
@@ -2939,7 +2939,7 @@ export const credentialDeliveryReductions = occSchema.table(
     requestId: uuid("request_id"),
     expectedVersion: text("expected_version"),
     observedGeneration: text("observed_generation"),
-    policyRequest: jsonb("policy_request").$type<CredentialPolicyReductionState["request"]>(),
+    policyRequest: jsonb("policy_request").$type<CredentialPolicyReduction>(),
     policyObserved: jsonb("policy_observed").$type<EgressInstallation>(),
     deliveryBindingId: text("delivery_binding_id").generatedAlwaysAs(
       sql`CASE WHEN policy_request IS NULL THEN binding_id END`,

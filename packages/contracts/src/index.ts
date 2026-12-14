@@ -20,7 +20,7 @@ import type {
 } from "./drivers/compute/index.ts";
 import type { DriverCapability, DriverRegistrationRef } from "./drivers/index.ts";
 import type {
-  ExecutionAdmission,
+  RevisionExecutionAdmission,
   ProtectedEgressSource,
   ProxyPlan,
 } from "./drivers/credential-proxy/index.ts";
@@ -129,9 +129,6 @@ export type {
 export {
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
-  repositoryGitRecipientFields,
-  validRepositoryGitRecipient,
-  protectedRepositoryGitAdmission,
 } from "./drivers/credential-proxy/index.ts";
 
 export type {
@@ -1424,7 +1421,7 @@ export interface AgentRevision extends Scope {
   readonly networkProxy?: AgentNetworkProxy;
   /** Private selected owner for this revision's upstream proxy Source. */
   readonly networkProxyTokenServiceInstanceId?: string;
-  readonly executionAdmission: ExecutionAdmission;
+  readonly executionAdmission: RevisionExecutionAdmission;
   readonly egressPlan?: ProxyPlan;
   /** Immutable staged credential and network authority for this revision's selected Proxy. */
   readonly credentialDeployment?: DeploymentPolicy & {

@@ -174,37 +174,43 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         implementation: "openshell",
         configurationId: "a".repeat(64),
       };
-      // A selected legacy Proxy could admit a v3 plan with no credential routes.
-      // Persist that historical shape with the normal store and the exact Agent and actor.
-      const protectedRevision = await fixture.state.transactWithQueue(async (unit, queue) => {
+      // Replay a v3 snapshot from before retirement. Current writers refuse this shape.
+      const plan = {
+        id: randomUUID(),
+        generation: 1,
+        driver,
+        execution: {
+          installationId: fixture.installation.id,
+          namespaceId,
+          agentId: owner.id,
+          revisionId: id,
+          servicePrincipalId: owner.servicePrincipalId,
+          executionId: randomUUID(),
+        },
+        sandboxDriverId: driver.id,
+        egressDriverId: driver.id,
+        routes: [],
+      };
+      await fixture.observerPool.query(
+        `INSERT INTO occ.agent_revisions
+          (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec,
+           gateway_managed_mode, development, admitted_at)
+         SELECT $1, namespace_id, agent_id, revision_number + 1, backend_id,
+           admitted_spec || jsonb_build_object(
+             'execution_admission', '{"version":3,"mode":"protected"}'::jsonb,
+             'harness_auth', (admitted_spec->'harness_auth') || '{"protectedExecutionVersion":3}'::jsonb,
+             'sandbox_driver_id', $2::text, 'egress_plan', $3::jsonb),
+           gateway_managed_mode, development, now()
+         FROM occ.agent_revisions WHERE id = $4`,
+        [id, driver.id, JSON.stringify(plan), ordinary.id],
+      );
+      await fixture.state.transactWithQueue(async (unit, queue) => {
         await unit.namespaces.lockNamespace(namespaceId);
         await unit.agents.lockAgent(namespaceId, owner.id);
-        const previous = await unit.revisions.findRevision(namespaceId, owner.id, ordinary.id);
-        assert.ok(previous);
-        const admission: AgentRevision = {
-          ...previous,
-          id,
-          revision: 2,
-          sandboxDriverId: driver.id,
-          executionAdmission: { version: 3, mode: "protected" },
-          egressPlan: {
-            id: randomUUID(),
-            generation: 1,
-            driver,
-            execution: {
-              installationId: fixture.installation.id,
-              namespaceId,
-              agentId: owner.id,
-              revisionId: id,
-              servicePrincipalId: owner.servicePrincipalId,
-              executionId: randomUUID(),
-            },
-            sandboxDriverId: driver.id,
-            egressDriverId: driver.id,
-            routes: [],
-          },
-        };
-        const revision = await unit.revisions.createRevision(admission);
+        const revision = await unit.revisions.findRevision(namespaceId, owner.id, id);
+        assert.ok(revision);
+        assert.deepEqual(revision.egressPlan, plan);
+        assert.throws(() => assertExecutionAdmission(revision), /unsupported durable execution/);
         await queue.enqueue({
           idempotencyKey,
           namespaceId,
@@ -213,10 +219,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           actorId: fixture.actor.id,
           availableAt: new Date(0),
         });
-        return revision;
       });
-      assertExecutionAdmission(protectedRevision);
-      assert.equal(protectedRevision.executionAdmission.mode, "protected");
 
       const validated: string[] = [];
       const prepared: string[] = [];

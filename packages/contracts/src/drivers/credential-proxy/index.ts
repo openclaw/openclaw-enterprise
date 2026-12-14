@@ -17,7 +17,6 @@ import type {
   DeploymentCredentialBinding,
   NetworkAccessPolicy,
 } from "../../credential-deployment.ts";
-import { repositoryGitDeliveryProfile } from "../repo/index.ts";
 import type { ResolvedCredential } from "../token-service/index.ts";
 
 export { repositoryGitDeliveryProfile } from "../repo/index.ts";
@@ -58,7 +57,7 @@ export interface EgressSourceKey {
   readonly provider: EgressRef;
 }
 
-/** Only live static inputs are admitted by the first protected implementation. */
+/** Static source snapshot retained for historical execution plans. */
 export interface StaticEgressSource {
   readonly key: EgressSourceKey;
   readonly schemaVersion: 1;
@@ -145,12 +144,6 @@ export interface ProxyPlan {
  * Stable recipient observed by the installed Driver, in the same enforcement evidence as its
  * execution instance and sender guarantee. Provider and supervisor connection versions may rotate.
  */
-export const repositoryGitRecipientFields = Object.freeze([
-  "providerId",
-  "attachmentEpoch",
-  "processInstanceId",
-  "networkInstanceId",
-] as const);
 export type RepositoryGitRecipient = Readonly<
   Record<"providerId" | "attachmentEpoch", string> & {
     /** Exact-dispatch and observed-hook recipients pin a process. Online authorization may
@@ -173,45 +166,6 @@ export type RepositoryGitRecipient = Readonly<
 
 export type RepositoryGitDeliveryProfile =
   "repository_git" | "github_installation" | "github_repository";
-
-export function validRepositoryGitRecipient(
-  value: RepositoryGitRecipient | undefined,
-  profile: RepositoryGitDeliveryProfile | undefined,
-  authorization?: ProxyPlan["repositoryGitAuthorization"],
-): boolean {
-  return (
-    !!value &&
-    profile !== undefined &&
-    (authorization === "network-policy"
-      ? /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-          value.nativeStartupId ?? "",
-        )
-      : !Object.hasOwn(value, "nativeStartupId")) &&
-    (authorization === undefined ||
-      authorization === "online-request" ||
-      (authorization === "network-policy" && profile === "github_repository") ||
-      (authorization === "request-hook-observed" &&
-        profile === "github_installation" &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-          value.observedHook?.startupId ?? "",
-        ) &&
-        /^[0-9a-f]{64}$/.test(value.observedHook?.observationId ?? ""))) &&
-    value.authorization === authorization &&
-    (authorization === "request-hook-observed" || value.observedHook === undefined) &&
-    value.deliveryProfile ===
-      (profile === "github_installation" || profile === "github_repository"
-        ? profile
-        : undefined) &&
-    repositoryGitRecipientFields.every(
-      (key) =>
-        (authorization === "online-request" &&
-          (key === "processInstanceId" || key === "networkInstanceId") &&
-          value.processInstanceId === undefined &&
-          value.networkInstanceId === undefined) ||
-        (typeof value[key] === "string" && value[key]!.trim().length > 0),
-    )
-  );
-}
 
 /** Recorded only from authenticated adapter observation of the exact installed policy. */
 export interface EgressInstallation {
@@ -645,25 +599,13 @@ function validCredentialDeployment(
   return bindings.size === 0;
 }
 
-/** Durable admission semantics. v8 is standalone custody and v9 is native Git. */
 export type ExecutionAdmission =
   | { readonly version: 2; readonly mode: "unprotected" }
-  | { readonly version: 3 | 4 | 5 | 6 | 7; readonly mode: "protected" }
-  | { readonly version: 8; readonly mode: "standalone" }
-  | { readonly version: 9; readonly mode: "protected" };
+  | { readonly version: 8; readonly mode: "standalone" };
 
-export function protectedRepositoryGitAdmission(
-  admission: ExecutionAdmission | undefined,
-): boolean {
-  return (
-    admission?.mode === "protected" &&
-    (admission.version === 4 ||
-      admission.version === 5 ||
-      admission.version === 6 ||
-      admission.version === 7 ||
-      admission.version === 9)
-  );
-}
+/** Historical snapshots are read-only. They never authorize execution. */
+export type RevisionExecutionAdmission =
+  ExecutionAdmission | { readonly version: 3 | 4 | 5 | 6 | 7 | 9; readonly mode: "protected" };
 
 type ExecutionAdmissionRevision = Pick<
   AgentRevision,
@@ -671,27 +613,20 @@ type ExecutionAdmissionRevision = Pick<
 > &
   Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>;
 
-/** Recognition only. A valid protected schema is not proof of deployability. */
+/** Check current admission before writing a revision or handing it to Compute. */
 export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): void {
   const admission = revision.executionAdmission;
   if (
     !admission ||
     (!(admission.version === 2 && admission.mode === "unprotected") &&
-      !(admission.version === 8 && admission.mode === "standalone") &&
-      !(
-        (admission.version === 3 || protectedRepositoryGitAdmission(admission)) &&
-        admission.mode === "protected"
-      )) ||
-    (admission.mode !== "protected" &&
-      admission.mode !== "unprotected" &&
-      admission.mode !== "standalone") ||
+      !(admission.version === 8 && admission.mode === "standalone")) ||
+    revision.egressPlan !== undefined ||
     Object.keys(admission).some((key) => key !== "version" && key !== "mode")
   ) {
     throw new Error("Missing or unsupported durable execution admission.");
   }
   if (admission.mode === "standalone") {
     if (
-      revision.egressPlan !== undefined ||
       revision.credentialDeployment === undefined ||
       !validCredentialDeployment(revision.credentialDeployment)
     ) {
@@ -712,7 +647,6 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
   const auth = revision.harnessAuth;
   const startupModel = startupModelSourceAuth(revision.harness, auth);
   const directModel =
-    admission.mode === "unprotected" &&
     startupModel?.sourceType === "static" &&
     !Object.hasOwn(startupModel, "credentialGatewayId") &&
     !Object.hasOwn(startupModel, "loginMode")
@@ -737,89 +671,12 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
   ) {
     throw new Error("Staged credential deployment requires its own execution admission.");
   }
-  if ((admission.mode === "protected") !== (revision.egressPlan !== undefined)) {
-    throw new Error("Inconsistent durable execution admission and egress plan.");
-  }
-  if (admission.mode === "protected" && !Array.isArray(revision.egressPlan?.routes)) {
-    throw new Error("Invalid protected execution plan.");
-  }
-  const plan = revision.egressPlan;
-  if (
-    (plan?.policyReductionVersion !== undefined &&
-      !(
-        (plan.policyReductionVersion === 1 && admission.version === 3) ||
-        (plan.policyReductionVersion === 2 && admission.version === 7)
-      )) ||
-    (plan &&
-      new Set(plan.routes.map((route) => route.binding.source.source.id)).size > 1 &&
-      plan.policyReductionVersion === undefined)
-  ) {
-    throw new Error("Protected execution requires its admitted policy reduction capability.");
-  }
-  if (admission.version === 7 && plan?.policyReductionVersion !== 2) {
-    throw new Error("Reducible repository Git requires reduction version 2.");
-  }
-  const repository = revision.egressPlan?.repositoryGit;
-  const profile = repositoryGitDeliveryProfile(repository);
-  const authorization = {
-    2: undefined,
-    3: undefined,
-    4: undefined,
-    5: "online-request",
-    6: "request-hook-observed",
-    7: undefined,
-    9: "network-policy",
-  } as const;
-  if (
-    (protectedRepositoryGitAdmission(admission)
-      ? profile === undefined
-      : repository !== undefined) ||
-    authorization[admission.version] !== plan?.repositoryGitAuthorization ||
-    (admission.version === 6 && profile !== "github_installation") ||
-    (admission.version === 9 &&
-      (profile !== "github_repository" ||
-        repository?.standingApprovalId !== undefined ||
-        !Number.isSafeInteger(repository?.deadlineWallMs) ||
-        repository!.deadlineWallMs <= 0))
-  ) {
-    throw new Error("Repository Credential Proxy requires its own protected execution admission.");
-  }
-  const source = revision.egressPlan?.harnessCredentialSource;
-  if (
-    source !== undefined &&
-    (!protectedRepositoryGitAdmission(admission) ||
-      source.method !== "credential_source" ||
-      !source.sourceId ||
-      !source.credentialGatewayId ||
-      !source.sourceType ||
-      (admission.version !== 7 && revision.egressPlan!.routes.length !== 0))
-  ) {
-    throw new Error(
-      "Invalid independent Harness credential source in repository execution admission.",
-    );
-  }
-  const owner = revision.egressPlan?.driver;
-  if (
-    admission.version === 3 || protectedRepositoryGitAdmission(admission)
-      ? !owner ||
-        typeof owner.id !== "string" ||
-        !owner.id.trim() ||
-        typeof owner.implementation !== "string" ||
-        !owner.implementation.trim() ||
-        !/^[0-9a-f]{64}$/u.test(owner.configurationId) ||
-        Object.keys(owner).length !== 3
-      : owner !== undefined
-  ) {
-    throw new Error("Invalid protected Driver registration in execution admission.");
-  }
 }
 
-/** Default cutoff for Compute implementations without protected installation and release. */
+/** Compute implementations without staged credential delivery admit only direct execution. */
 export function assertExecutionReleaseAllowed(revision: ExecutionAdmissionRevision): void {
   assertExecutionAdmission(revision);
   if (revision.executionAdmission.mode !== "unprotected") {
-    throw new Error(
-      "Protected execution is unavailable on a Compute without exact installation and release.",
-    );
+    throw new Error("Standalone execution requires a Compute with staged credential delivery.");
   }
 }

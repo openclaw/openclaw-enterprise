@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { EgressInstallation } from "../../packages/contracts/src/index.ts";
 import type { FixtureSetup } from "../fixtures/codex-local-plugins/launch.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -40,7 +39,7 @@ async function packages(t: TestContext) {
       `---\nname: greeting\ndescription: Harmless ${name} greeting.\n---\nSay hello. Do not use tools.\n`,
     );
   }
-  for (const file of ["launch.ts", "client.ts", "session.ts", "probe.ts", "enrollment.ts"]) {
+  for (const file of ["launch.ts", "client.ts", "session.ts", "probe.ts"]) {
     await copyFile(
       new URL("../fixtures/codex-local-plugins/" + file, import.meta.url),
       root + "/" + file,
@@ -78,113 +77,46 @@ async function dockerCase(t: TestContext) {
     "--entrypoint",
     "node",
   ];
-  const provision = async (setup: FixtureSetup, launcher?: string) => {
+  const provision = async (setup: FixtureSetup) => {
     await writeFile(root + "/setup.json", JSON.stringify(setup), { mode: 0o644 });
-    if (launcher) {
-      await writeFile(root + "/generated-launcher.cjs", launcher, { mode: 0o644 });
-    }
   };
   return { runDocker, image: image!, container, args, provision };
 }
 
-test(
-  "protected Codex empty selection exposes no locally known fixture skills",
-  options,
-  async (t) => {
-    const { PROTECTED_CODEX_RUNTIME_ENTRYPOINT } =
-      await import("../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts");
-    const { pluginRuntimeConfigMapData } =
-      await import("../../apps/controller/src/drivers/compute/plugin-runtime.ts");
-    const { harnessEgressEnrollment, computeReleasePublicKey, signComputeExecutionRelease } =
-      await import("../../apps/controller/src/drivers/compute/egress-enrollment.ts");
-    const { runDocker, image, container, args, provision } = await dockerCase(t);
-    const { privateKey } = generateKeyPairSync("ed25519");
-    const bearer = randomBytes(32).toString("hex");
-    const installation: EgressInstallation = {
-      plan: {
-        id: "fixture-plan",
-        generation: 1,
-        sandboxDriverId: "fixture",
-        egressDriverId: "fixture",
-        routes: [],
-        execution: {
-          installationId: "fixture",
-          namespaceId: "fixture",
-          agentId: "fixture",
-          servicePrincipalId: "fixture",
-          revisionId: "fixture",
-          executionId: "fixture",
-        },
-      },
-      sandboxId: "fixture",
-      sender: { id: "fixture", generation: 1 },
-      installedAt: new Date().toISOString(),
-      enforcement: {
-        instanceId: "fixture",
-        configurationId: "fixture",
-        policyHash: "fixture",
-        authorityScope: "execution",
-        peerKeyId: "fixture",
-      },
-    };
-    const files = pluginRuntimeConfigMapData({
-      kind: "codex",
-      selections: {},
-      providerTools: "none",
-      approvalPolicy: "on-request",
-      egressEnrollment: harnessEgressEnrollment(installation.plan),
-    });
-    // Register only discovery locations; keep OCE's off-by-default configuration intact.
-    const config = files["config.toml"]! + "\n" + marketplace;
-    const environment = {
-      CODEX_LOGIN_MODE: "protected-no-inference",
-      OPENCLAW_HARNESS_MODEL: "codex/fixture",
-      OPENCLAW_WORKSPACE_DIR: "/tmp/workspace",
-      APP_SERVER_PORT: "4500",
-      APP_TOKEN_SHA: createHash("sha256").update(bearer).digest("hex"),
-      OPENCLAW_EGRESS_ENROLLMENT_REVISION_ID: "fixture",
-      OPENCLAW_EGRESS_COMPUTE_RELEASE_PUBLIC_KEY: computeReleasePublicKey(privateKey),
-      OPENCLAW_PLUGIN_READY_MARKER: "/tmp/ready",
-      OPENCLAW_PLUGIN_RUNTIME_JSON: JSON.stringify({
-        manifest: JSON.parse(files["runtime.json"]!),
-        codexConfigurationToml: config,
-      }),
-    };
-    assert.ok(!JSON.stringify(environment).includes(bearer), "Harness receives only the verifier");
-    await provision(
-      { configuration: config, environment, mode: "protected" },
-      PROTECTED_CODEX_RUNTIME_ENTRYPOINT,
-    );
-    await runDocker([...args, "-d", image, "/fixture/launch.ts"]);
-    // Host-side production signer; no private signing key or bearer enters Harness provisioning.
-    const call = (input: unknown) =>
-      runDocker(
-        ["exec", "-i", container, "node", "/fixture/enrollment.ts"],
-        { redact: [bearer], timeout: 30_000 },
-        JSON.stringify(input),
-      );
-    const challenge = JSON.parse((await call({ bearer })).stdout);
-    const release = signComputeExecutionRelease(privateKey, challenge.startupId, installation);
-    assert.deepEqual(release.challenge, challenge);
-    assert.equal(JSON.parse((await call({ bearer, release })).stdout).enrolled, true);
-    const result = await runDocker(
-      [
-        "exec",
-        "-i",
-        "-e",
-        "HOME=/tmp/home",
-        "-e",
-        "CODEX_HOME=/tmp/home/.codex",
-        container,
-        "node",
-        "/fixture/probe.ts",
-      ],
-      { redact: [bearer], timeout: 40_000 },
-      bearer,
-    );
-    assert.match(result.stdout, /NATIVE_PROTECTED_PASSED/);
-  },
-);
+test("stock Codex empty selection exposes no locally known fixture skills", options, async (t) => {
+  const { pluginRuntimeConfigMapData } =
+    await import("../../apps/controller/src/drivers/compute/plugin-runtime.ts");
+  const { runDocker, image, container, args, provision } = await dockerCase(t);
+  const bearer = randomBytes(32).toString("hex");
+  const files = pluginRuntimeConfigMapData({
+    kind: "codex",
+    selections: {},
+    approvalPolicy: "on-request",
+  });
+  // Register only discovery locations; keep OCE's off-by-default configuration intact.
+  const config = files["config.toml"]! + "\n" + marketplace;
+  await provision({
+    configuration: config,
+    tokenDigest: createHash("sha256").update(bearer).digest("hex"),
+  });
+  await runDocker([...args, "-d", image, "/fixture/launch.ts"]);
+  const result = await runDocker(
+    [
+      "exec",
+      "-i",
+      "-e",
+      "HOME=/tmp/home",
+      "-e",
+      "CODEX_HOME=/tmp/home/.codex",
+      container,
+      "node",
+      "/fixture/probe.ts",
+    ],
+    { redact: [bearer], timeout: 40_000 },
+    bearer,
+  );
+  assert.match(result.stdout, /NATIVE_EMPTY_PASSED/);
+});
 
 test(
   "stock Codex preparation loads only the selected read-only local package",
@@ -196,17 +128,15 @@ test(
     const baseline = pluginRuntimeConfigMapData({
       kind: "codex",
       selections: {},
-      providerTools: "none",
       approvalPolicy: "on-request",
     })["config.toml"]!;
     // A separate stock-native preparation session: trust is selected before it starts.
-    // This is not an admitted protected OCE Agent or a serving-client feature toggle.
     const config =
       baseline.replace("plugins = false", "plugins = true") +
       "\n" +
       marketplace +
       '\n[plugins."selected@oce-fixture"]\nenabled = true\n[plugins."excluded@oce-fixture"]\nenabled = false\n';
-    await provision({ configuration: config, environment: {}, mode: "stock" });
+    await provision({ configuration: config });
     const result = await runDocker(
       [...args, "-i", image, "/fixture/launch.ts"],
       { timeout: 40_000 },

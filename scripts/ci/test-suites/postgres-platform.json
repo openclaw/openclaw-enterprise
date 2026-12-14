@@ -148,12 +148,18 @@
     },
     {
       "path": "tests/integration/postgres-platform-state.test.ts",
+      "ownership": {
+        "cases": {
+          "memory State enforces repository policy scope and current execution admission": "agent/deploy",
+          "PostgreSQL binds repository policy markers on current and historical revisions": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "PostgreSQL rejects platform writes until the singleton Installation is bootstrapped",
         "real OCC Namespace lifecycle persists provisioning, readiness, deletion, and its tombstone",
         "PostgreSQL platform state satisfies memory adapter ownership, immutability, and atomicity",
-        "memory State admits both execution modes with repository network policy",
-        "PostgreSQL saves repository network policy and binds reader markers for both execution modes",
+        "memory State enforces repository policy scope and current execution admission",
+        "PostgreSQL binds repository policy markers on current and historical revisions",
         "the PostgreSQL worker reloads exact Namespace restrictions and never dispatches revoked provisioning",
         "API SIGTERM finishes an in-flight keep-alive request and exits within the Pod grace",
         "PostgreSQL guarded first deployment persists one private receipt and one reconcile work"
@@ -567,9 +573,7 @@
         "prepared standing Git retirement preserves the response lost boundary",
         "prepared standing Git retirement preserves the other issuer boundary",
         "prepared standing Git retirement preserves the finite boundary",
-        "a lost standing Git issuance remains unresolved without a verified expiry",
-        "a protected successor binds the released Git recipient and preserves draft custody, limit one per grant",
-        "a protected successor binds the released Git recipient and preserves draft custody, limit none"
+        "a lost standing Git issuance remains unresolved without a verified expiry"
       ]
     },
     {
@@ -584,7 +588,6 @@
       "path": "tests/integration/postgres-prepared-github-git-use.test.mjs",
       "expectedTests": [
         "prepared Git use binds durable admission, exact ref, session and one exchange before retirement",
-        "a new protected version gets Git material once its predecessor's unconfirmed revocation has settled",
         "a native revision's token state stays pending until GitHub issues it and quarantined after a refusal"
       ]
     },

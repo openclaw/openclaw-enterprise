@@ -444,7 +444,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "INVALID_SECRET_BINDINGS":
       return "The Secret bindings stored with this version are not valid, so the controller did not start it. Deploy again to admit a version with the Agent's current Secret bindings; if the deploy is refused, bind the Agent's Secrets again first.";
     case "EXECUTION_ADMISSION_UNAVAILABLE":
-      return "This version was admitted for protected execution that the Installation can no longer provide, for example after its Credential Proxy changed. Deploy again; if the deploy is refused, ask an Installation administrator to check the Credential Proxy.";
+      return "The Installation cannot run this version with its saved execution settings. Deploy a new version. If deployment fails again, ask an Installation administrator to check the Compute and credential delivery Drivers.";
     case "INVALID_TARGET":
     case "INVALID_REVISION_OWNER":
     case "INVALID_ADMITTED_REVISION":

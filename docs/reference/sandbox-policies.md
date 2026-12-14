@@ -51,6 +51,11 @@ disabling it stays allowed. When the Installation selects no Sandbox Driver,
 validate, save and apply return the same 409 right after authorization. Policy GET
 then returns `capability: null` and the cause in `unavailableReason`.
 
+Only a valid `unprotected` v2 revision permits live application. For an active
+`standalone` v8 revision or a historical `protected` revision, GET reports
+`protectedExecution: true`. OCC refuses new network additions and live
+application. An authorized editor can clear saved additions.
+
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,
 `capability` and `defaults` set to `null`. See `unavailableReason`. An
@@ -148,7 +153,7 @@ each pass; failure after sending can leave rules enforced. It does not resend.
 | `AUTHORIZATION_DENIED`                 | The requester lost Agent `manage_policy` or SandboxPolicy `update`. Ask an Installation administrator. |
 | `SANDBOX_POLICY_CEILING_CHANGED`       | The delegation ceiling no longer covers every rule. Remove those rules and save.                       |
 | `SANDBOX_POLICY_UNSUPPORTED`           | The version's Sandbox Driver cannot apply or refused the rules. Deploy instead.                        |
-| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The version runs under protected execution. Remove the saved rules.                                    |
+| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The revision cannot accept live rules. Clear the saved additions.                                      |
 | `SANDBOX_POLICY_VALIDATION_FAILED`     | The Driver settings refused the rules. Review, correct and save them.                                  |
 | `SANDBOX_POLICY_PLACEMENT_UNAVAILABLE` | The Compute Driver changed since the version deployed. Deploy a new version.                           |
 | `SANDBOX_POLICY_PROVIDER_FAILED`       | The provider reported failure or changed version. Refresh and apply again.                             |

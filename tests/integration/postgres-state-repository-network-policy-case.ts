@@ -182,10 +182,8 @@ export async function verifyMemoryRepositoryPolicyPersistence(): Promise<void> {
   assert.deepEqual(created.sandboxPolicy?.repositoryNetworkPolicy, denyAll);
 
   const protectedRevision = protectedSuccessor(scoped, installation.id);
-  const createdProtected = await createRevision(protectedRevision);
-  assert.deepEqual(await readRevision(protectedRevision.id), createdProtected);
-  assert.deepEqual(createdProtected.sandboxPolicy?.repositoryNetworkPolicy, denyAll);
-  assert.deepEqual(createdProtected.egressPlan, protectedRevision.egressPlan);
+  await assert.rejects(createRevision(protectedRevision), ScopeViolationError);
+  assert.equal(await readRevision(protectedRevision.id), undefined);
 }
 
 export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<void> {
@@ -226,18 +224,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   };
   const stored = await readStoredSpec(revision.id);
   assert.deepEqual(stored.execution_admission, revision.executionAdmission);
-  const insertStoredRevision = (
-    candidate: Pick<AgentRevision, "id" | "revision">,
-    spec: Record<string, unknown>,
-  ) =>
-    pool.query(
-      `INSERT INTO occ.agent_revisions
-        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,gateway_managed_mode,admitted_at)
-       SELECT $1,namespace_id,agent_id,$2,backend_id,
-         admitted_spec || $3::jsonb,gateway_managed_mode,now()
-       FROM occ.agent_revisions WHERE id=$4`,
-      [candidate.id, candidate.revision, JSON.stringify(spec), revision.id],
-    );
+  const insertStoredRevision = storedRevisionWriter(pool, revision.id);
   const readerVersionConstraint = "agent_revisions_repository_policy_reader_version";
   await assert.rejects(
     insertStoredRevision(
@@ -444,18 +431,13 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     }),
     { code: "23514", constraint: "agent_revisions_execution_admission" },
   );
-  // Protected admission preserves the egress plan and both storage reader markers.
-  await createRevision(protectedRevision);
-  const storedProtected = await readStoredSpec(protectedRevision.id);
-  assert.deepEqual(storedProtected.execution_admission, {
-    ...protectedRevision.executionAdmission,
-    ...marker,
+  // Only an older controller could write these rows. The current store must still
+  // verify both reader markers and return the original plan without admitting it.
+  await assert.rejects(createRevision(protectedRevision), ScopeViolationError);
+  await insertStoredRevision(protectedRevision, {
+    ...protectedSpec,
+    execution_admission: { ...protectedRevision.executionAdmission, ...marker },
   });
-  assert.equal(
-    storedProtected.harness_auth.protectedExecutionVersion,
-    protectedRevision.executionAdmission.version,
-  );
-  assert.deepEqual(storedProtected.egress_plan, protectedRevision.egressPlan);
   const protectedRead = await readRevision(protectedRevision.id);
   assert.deepEqual(protectedRead?.executionAdmission, protectedRevision.executionAdmission);
   assert.deepEqual(protectedRead?.egressPlan, protectedRevision.egressPlan);
@@ -486,7 +468,14 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
       repositoryGitAuthorization: "network-policy" as const,
     },
   };
-  await createRevision(native);
+  await assert.rejects(createRevision(native), ScopeViolationError);
+  await insertStoredRevision(native, {
+    ...scope,
+    execution_admission: { ...native.executionAdmission, ...marker },
+    harness_auth: { ...stored.harness_auth, protectedExecutionVersion: 9 },
+    egress_plan: native.egressPlan,
+    repository_credentials: credentials,
+  });
   const network = await readStoredSpec(native.id);
   assert.deepEqual(network.execution_admission, { ...native.executionAdmission, ...marker });
   assert.equal(network.harness_auth.protectedExecutionVersion, 9);
