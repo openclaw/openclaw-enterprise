@@ -82,8 +82,8 @@ graph TD
 ### Publish a plugin release
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins`.
-[GitHub imports](../../apps/controller/src/drivers/plugin/github-marketplace.ts) use selected public repositories. The [snapshot](../../apps/controller/src/drivers/plugin/github-snapshot.ts) includes referenced packages and both commits, skipping nested indexes.
-The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and atomically records publication and audit. Overlapping publications share one digest per ID. Within each scope, declared versions remain immutable after unpublishing.
+[GitHub imports](../../apps/controller/src/drivers/plugin/github-marketplace.ts) use public repositories. The [snapshot](../../apps/controller/src/drivers/plugin/github-snapshot.ts) includes linked packages and both commits but skips nested indexes.
+The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and atomically saves the [release summary and files](../../packages/occ/src/ports/plugin-releases.ts) with the audit record. Overlapping publications share one digest per ID. Declared versions stay immutable per scope after unpublishing.
 The [endpoint check](../../apps/controller/src/drivers/plugin/import-mcp-url.ts) preserves public query options. [Credential routes](../../apps/controller/src/drivers/plugin/managed-catalog.ts) cover every query on the approved path.
 The [directory](../../apps/controller/src/console/plugin-directory.mts) lists publications. [Details](../../apps/controller/src/console/plugin-details.mts) skip discovery. Agents see each ID once after [Harness filtering](../../apps/controller/src/drivers/plugin/index.ts). Unpublishing preserves [deployed pins](../../apps/controller/src/worker/revision-inputs.ts).
 

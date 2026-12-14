@@ -15,7 +15,11 @@ import {
   type AuditOtlpPreparedSelection,
 } from "./postgres-audit-otlp.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
-import { type PluginRelease, type PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import type {
+  InspectedPluginPackage,
+  PluginRelease,
+  PreparedTokenCurrentProof,
+} from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
@@ -1806,7 +1810,12 @@ export class PostgresPlatformState implements PlatformStateStore {
           [namespaceId, digest],
         );
         const row = decodeQueryRows(result)[0];
-        return row && readPluginPackage(row.document as StoredPluginPackage);
+        if (!row) {
+          return undefined;
+        }
+        // Pins from before catalog summaries already contain the complete package.
+        const document = row.document as StoredPluginPackage | InspectedPluginPackage;
+        return "summary" in document ? readPluginPackage(document) : document;
       },
       list: async (namespaceId, ids, includeSource = false) => {
         const rows = decodeQueryRows(
