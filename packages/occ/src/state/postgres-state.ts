@@ -229,6 +229,7 @@ interface TransactionContext {
   installationLoaded: boolean;
   /** A READ ONLY REPEATABLE READ unit: every statement sees one snapshot and nothing writes. */
   readonly readOnly: boolean;
+  readonly joinNestedReads: boolean;
   /** Statements issued on this unit so far, counted when each is issued. */
   statements: number;
   /** The policy this unit last read, with the statement count of the read that produced it. */
@@ -243,6 +244,7 @@ type TransactionWork<T> =
   | { readonly mode: "read-context"; readonly work: (context: TransactionContext) => Promise<T> }
   | {
       readonly mode: "write" | "read-committed";
+      readonly joinNestedReads?: boolean;
       readonly work: (state: PlatformUnitOfWork, context: TransactionContext) => Promise<T>;
     };
 
@@ -666,6 +668,12 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
+    const current = this.currentTransaction.getStore();
+    if (current?.joinNestedReads) {
+      return current.lifetime.run(() =>
+        work(createPlatformReadView(this.repositories(current), current.lifetime)),
+      );
+    }
     return this.execute({ mode: "read", work });
   }
 
@@ -679,8 +687,15 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   /** Observe changes committed while acquiring locks, regardless of the connection default. */
-  async transactReadCommitted<T>(work: (state: PlatformUnitOfWork) => Promise<T>): Promise<T> {
-    return this.execute({ mode: "read-committed", work: async (state) => work(state) });
+  async transactReadCommitted<T>(
+    work: (state: PlatformUnitOfWork) => Promise<T>,
+    options?: { readonly joinNestedReads: boolean },
+  ): Promise<T> {
+    return this.execute({
+      mode: "read-committed",
+      joinNestedReads: options?.joinNestedReads === true,
+      work: async (state) => work(state),
+    });
   }
 
   /**
@@ -1261,6 +1276,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         installation: undefined,
         installationLoaded: false,
         readOnly: transaction.mode === "read" || transaction.mode === "read-context",
+        joinNestedReads:
+          transaction.mode === "read-committed" && transaction.joinNestedReads === true,
         statements: 0,
         nativeIAM: undefined,
         auditEvents: [],
@@ -1692,7 +1709,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
-               FOR UPDATE`,
+               FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];
@@ -1777,7 +1794,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         const existing = decodeQueryRows(
           await client.query(
             `SELECT id, name, existing_namespace, status, created_at, deleted_at
-               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR UPDATE`,
+               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];

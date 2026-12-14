@@ -17,19 +17,20 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 
 ## Trigger
 
-| Trigger                                            | Jobs selected                                                   |
-| -------------------------------------------------- | --------------------------------------------------------------- |
-| Schedule on `main`, every 6 hours at minute 17 UTC | All jobs, including both native Podman jobs                     |
-| Manual on `main` with blank `test_file` or `all`   | All jobs, including both native Podman jobs                     |
-| Manual on `main` with an exact `test_file`         | Matching non-Podman jobs                                        |
-| Eligible PR with `full-qa`                         | All jobs, including both native Podman jobs                     |
-| Eligible PR with only `qa-openshell-compose`       | Compose OpenShell first-Agent job only                          |
-| Eligible PR with only `qa-openshell-k3d`           | Kubernetes OpenShell first-Agent job only                       |
-| Eligible PR with `qa-keycloak-installation`        | Keycloak installation shard only                                |
-| Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                         |
-| Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | All except local installation. Includes both native Podman jobs |
+| Trigger                                                                 | Jobs selected                                                   |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Schedule on `main`, every 6 hours at minute 17 UTC                      | All jobs, including both native Podman jobs                     |
+| Manual on `main` with blank inputs or `all`                             | All jobs, including both native Podman jobs                     |
+| Manual on `main` with [`paths`](../ci.md#select-qa-advisory-by-feature) | Matching jobs, including applicable Podman jobs                 |
+| Manual on `main` with an exact `test_file`                              | Matching non-Podman jobs                                        |
+| Eligible PR with `full-qa`                                              | All jobs, including both native Podman jobs                     |
+| Eligible PR with only `qa-openshell-compose`                            | Compose OpenShell first-Agent job only                          |
+| Eligible PR with only `qa-openshell-k3d`                                | Kubernetes OpenShell first-Agent job only                       |
+| Eligible PR with `qa-keycloak-installation`                             | Keycloak installation shard only                                |
+| Eligible PR with `qa-openclaw-model-ui`                                 | Kubernetes / OpenClaw / `model-ui` only                         |
+| Push to `main`, when `QA_ADVISORY_ON_PUSH=true`                         | All except local installation. Includes both native Podman jobs |
 
-Both native rootful Podman jobs need full selection. `dev-up-podman` checks
+`dev-up-podman` checks
 rollback, cancellation, cleanup and private Envoy TLS without model credentials.
 Only Podman `qa-matrix` loads an OpenAI key for Compose/OpenShell `model-ui`.
 Fork PRs are ineligible.
@@ -146,9 +147,9 @@ Advisory excludes separately prepared
 
 ## Execution
 
-Configure [hosted credentials](configuration.md#environments). Set `test_file` to
-one exact catalog path. Omit it or use `all` for the full advisory. Invalid or
-ambiguous paths stop selection.
+Configure [hosted credentials](configuration.md#environments). Choose
+[topics or scenarios](../ci.md#select-qa-advisory-by-feature) or one exact `test_file`.
+Invalid selections stop before setup.
 
 ```sh
 gh workflow run qa-advisory.yml --repo openclaw/openclaw-enterprise --ref main \
@@ -351,11 +352,9 @@ Selected tests and cleanup must pass for the tested commit. Selection records ru
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
 
-If the parents differ, the selector stops before it creates the test matrix.
-The error shows the checkout SHA, the event’s base and head, and the parent count
-and the first two parent IDs. `invalid` means an ID was missing or malformed.
-Check both refs. A rerun keeps the original SHA and ref. If the source changed,
-use a fresh pull request event for the intended commits.
+Parent mismatches stop selection. Check the reported checkout, event refs,
+parent count and first two parent IDs. `invalid` means an ID was missing or
+malformed. A rerun keeps its SHA and ref. If either ref changed, start a new PR event.
 
 Focused Keycloak requires both manifest cases and cleanup to pass. Focused OpenClaw
 requires one `kubernetes/OpenClaw` `matrix.json` cell with only `model-ui`, passing

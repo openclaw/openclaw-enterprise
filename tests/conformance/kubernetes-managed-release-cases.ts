@@ -10,7 +10,7 @@ import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/g
 import {
   mcpInstall,
   managedMcpInstalls,
-  bundledReleases,
+  bundledImages,
   type ManagedMcpInstall,
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -25,7 +25,7 @@ import {
   type DeploymentCredentialBinding,
   type DeploymentRequestMatch,
   type HarnessWorkloadRequirements,
-  type ImportedPluginSkill,
+  type PluginSkillFiles,
   type PluginDesiredSelection,
   type PluginDesiredState,
   type RevisionHarnessDescriptor,
@@ -54,7 +54,7 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
-type ManagedInstall = (typeof bundledReleases)[number];
+type ManagedInstall = (typeof bundledImages)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -91,7 +91,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     "both",
   );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
-  for (const install of bundledReleases) {
+  for (const install of bundledImages) {
     await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
       await checkSelection(createFixture, install, { enabled: true });
@@ -348,7 +348,7 @@ export function managedSandbox(
   };
 }
 
-function inventorySkill(name: string, example: string): ImportedPluginSkill {
+function inventorySkill(name: string, example: string): PluginSkillFiles {
   const file = (path: string, text: string) => ({
     path,
     contentBase64: Buffer.from(text).toString("base64"),
@@ -369,7 +369,7 @@ const inventory = {
 };
 const docs = { name: "docs", url: "https://docs.example.test/mcp" };
 
-function inventoryRelease(skills: readonly ImportedPluginSkill[]) {
+function inventoryRelease(skills: readonly PluginSkillFiles[]) {
   const content = {
     format: "claude" as const,
     name: "Inventory",
@@ -599,7 +599,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
 
 async function checkImportedSelection(
   createFixture: CreateFixture,
-  skills: readonly ImportedPluginSkill[],
+  skills: readonly PluginSkillFiles[],
   access: "managed" | "public" | "both" = "managed",
 ) {
   const { install, digest, plugins, loadImportedPluginReleases } = inventoryRelease(skills);
@@ -737,7 +737,7 @@ async function prepareImportedRelease(
   fixture: DedicatedDeployFixture,
   pod: Record<string, unknown>,
   container: Record<string, unknown>,
-  skills: readonly ImportedPluginSkill[],
+  skills: readonly PluginSkillFiles[],
 ): Promise<[string, string]> {
   const init = renderedRecords(pod.initContainers, "init container").find(
     ({ name }) => name === "prepare-imported-plugins",
