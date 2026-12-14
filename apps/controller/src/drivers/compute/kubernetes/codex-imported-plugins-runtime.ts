@@ -93,8 +93,11 @@ async function prepareImportedCodexPlugins(manifest, command, args, options) {
       codexImportCheck(statuses.length === expected.length);
       for (const { id, name, tools, origin, credentialEnvironment } of expected) {
         const status = statuses.find((item) => item.pluginId === id && item.name === name);
-        const auth = credentialEnvironment === undefined ? "unsupported" : "bearerToken";
-        codexImportCheck(status?.httpOrigin === origin && status.authStatus === auth &&
+        // OAuth discovery can report notLoggedIn even when the anonymous tool list succeeds.
+        const authMatches = credentialEnvironment === undefined
+          ? status?.authStatus === "unsupported" || status?.authStatus === "notLoggedIn"
+          : status?.authStatus === "bearerToken";
+        codexImportCheck(status?.httpOrigin === origin && authMatches &&
           status.toolsError == null && pluginDeepEqual(Object.keys(status.tools).sort(), [...tools].sort()));
       }
     });

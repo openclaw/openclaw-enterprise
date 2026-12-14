@@ -63,7 +63,7 @@ simulated data.
    disappears. Choose **Load tools**. After the simulated delay, check that
    **search_docs** and **read_page** are both off. Enable only **search_docs**.
    Choose **Done** and verify that **Plugin selections JSON** contains
-   `"public": true` and only `search_docs`, with no Credential Source. On Agent
+   `"sourceId": null` and only `search_docs`, with no Credential Source. On Agent
    detail, choose **Save plugin selections** and reopen the picker to confirm
    that only **search_docs** is enabled.
    In **Public MCP requires an account**, repeat the public lookup. Check that
@@ -109,8 +109,9 @@ should still show **Write actions** and **Automatic review**.
 Under **Pages / Agent detail**, try these simulated MCP accounts.
 
 - In **Load tools with the Agent's existing account grant**, choose **Load
-  tools**, then **Enable all**. Filter by `send` and choose **Disable matching**.
-  Clear the filter. Only `slack_search_public` should be on.
+  tools**. Turn on `slack_search_public`, then `Slack_search_public`. Choose
+  **Enable all**, filter by `send` and choose **Disable matching**. Clear
+  the filter. Both search tools should be on.
 - In **Revoke a saved MCP tool when discovery fails**, open **Slack** and
   choose **Load tools**. After the error, choose **Disable all**. Both saved
   tools should disappear. Choose **Done** and verify that **Plugin selections
@@ -145,8 +146,8 @@ the picker, and reopen it before the check finishes. The configured filter or
 details should remain visible. Reset again to check that an untouched picker
 switches to **Available** and that choosing **Available** explicitly still works.
 Reset, choose **Configured**, and open `occ-plugin:google@1.1.2` before the check
-finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
-the focus ring should stay on the checkbox. Press Space to check it.
+finishes. **Enable plugin** stays disabled until the heading changes to **Google Workspace**.
+Check it and verify that **Plugin selections JSON** contains `releaseSha256`.
 Do not save plugin selections.
 
 In **Pages / Agent detail / Plugins Available While Loading**, select **Plugins**

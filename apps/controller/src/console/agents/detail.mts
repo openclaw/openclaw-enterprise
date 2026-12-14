@@ -93,11 +93,7 @@ import {
   VERSION_UNAVAILABLE,
 } from "./access-reasons.mjs";
 import { renderAgentPlugins } from "./plugins.mjs";
-import {
-  readableRepositoryGrants,
-  renderAgentSandboxPolicy,
-  repositoryRestrictionText,
-} from "./sandbox-policy.mjs";
+import { readableRepositoryGrants, repositoryRestrictionText } from "./sandbox-policy.mjs";
 import {
   githubAccessLabel,
   repositoryProfile,
@@ -659,7 +655,6 @@ type VersionDetailTarget = { deploy?: boolean; edit?: boolean };
 let linkedVersionView: {
   key: string;
   load: number;
-  repositoryReview?: RepositoryReview;
   open?: VersionDetailTarget | undefined;
   resumeConfiguration?: boolean;
 } | null = null;
@@ -681,7 +676,7 @@ function repositoryPolicyFrom(value: unknown, namespaceId: string, agentId: stri
   }
 }
 
-export function repositoryReviewFrom(
+function repositoryReviewFrom(
   value: unknown,
   namespaceId: string,
   agentId: string,
@@ -690,21 +685,6 @@ export function repositoryReviewFrom(
   if (policy && readableRepositoryGrants(policy.grants)) {
     return { version: policy.version, grants: policy.grants };
   }
-}
-
-export function reviewRepositoryDraft(
-  namespaceId: string,
-  agentId: string,
-  repositoryReview: RepositoryReview,
-) {
-  const target = `agents/${encodeURIComponent(agentId)}?revision=draft&tab=configuration&reviewRepositories=1`;
-  linkedVersionView = {
-    repositoryReview,
-    key: JSON.stringify([namespaceId, target]),
-    load: consoleLoads + 1,
-    open: { deploy: true },
-  };
-  return target;
 }
 
 /** The console starts a page load (navigation, Back, refocus): earlier link requests lapse. */
@@ -1062,16 +1042,8 @@ export async function renderAgentDetail(
   let visibleRevisionsLoaded = false;
   const selected = url.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
   const tab = url.searchParams.get("tab");
-  let configureRepositories =
-    tab === "repositories" && url.searchParams.get("repositoryAccess") === "1";
   const isDedicatedCodex = (values: OpenClawConfigurationDocument) =>
     agent.executionMode === "dedicated" && configuredHarnessId(values) === "codex";
-  const hasRepositoryPermissions = (values: OpenClawConfigurationDocument) =>
-    isDedicatedCodex(values) &&
-    !agent.repositoryAccess?.githubInstallationId &&
-    repositorySelections(agent.repositoryAccess).some(
-      ({ profile }) => profile === "github-repository",
-    );
   // Sharing policy reads need Installation administration and a denial is audited, so the
   // Access tab is left out (not disabled) when the session probe already showed that access is
   // missing (spec 3.8). It is about the whole Agent, so every version's strip has it, last.
@@ -1177,12 +1149,7 @@ export async function renderAgentDetail(
     JSON.stringify([namespaceId, target(revision, tab)]);
   // The entry point decides where to focus. Returning from a saved version to edit the
   // draft has the same insertion point whether the reader uses a button, picker, or link.
-  function navigateVersion(
-    revision: string,
-    tab: string,
-    open?: VersionDetailTarget,
-    destination = target(revision, tab),
-  ) {
+  function navigateVersion(revision: string, tab: string, open?: VersionDetailTarget) {
     const resumeConfiguration =
       selected !== "draft" && revision === "draft" && tab === "configuration" && !open?.deploy;
     if (open || resumeConfiguration) {
@@ -1193,18 +1160,12 @@ export async function renderAgentDetail(
         resumeConfiguration,
       };
     }
-    context.navigate(destination);
+    context.navigate(target(revision, tab));
   }
   // A link to one of this Agent's version tabs that brings the tab into view once it opens.
   // With `deploy`, a draft link brings that draft's Deploy new version into view instead.
-  function versionLink(
-    label: string,
-    revision: string,
-    tab: string,
-    { deploy = false, permissions = false } = {},
-  ) {
-    const destination = target(revision, tab) + (permissions ? "&repositoryAccess=1" : "");
-    const node = element("a", { href: context.pageUrl(destination) }, label);
+  function versionLink(label: string, revision: string, tab: string, { deploy = false } = {}) {
+    const node = element("a", { href: context.pageUrl(target(revision, tab)) }, label);
     node.addEventListener("click", (event) => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
@@ -1226,7 +1187,7 @@ export async function renderAgentDetail(
         openVersionDetail({ animate: true });
         return;
       }
-      navigateVersion(revision, tab, { deploy }, destination);
+      navigateVersion(revision, tab, { deploy });
     });
     return node;
   }
@@ -2306,7 +2267,7 @@ export async function renderAgentDetail(
   // Opened by a recovery link: show its tab once this page shows. Logs waits for its output
   // first and scrolls itself.
   const linkedOnLoad = takeLinkedVersionView(linkedKey());
-  let repositoryReview = linkedOnLoad?.repositoryReview;
+  let repositoryReview: RepositoryReview | undefined;
   let repositoryReviewGeneration = 0;
   if (linkedOnLoad?.open && selectedTab !== "logs") {
     scrollOnReveal = () => {
@@ -4252,8 +4213,7 @@ export async function renderAgentDetail(
       { className: "hint", hidden: true },
       FIRST_REPOSITORY_DEPLOYMENT_WARNING,
     );
-    // A normal Agent link has no creation receipt. The same GitHub credential
-    // profile supports legacy access and saved grants, including deny-all.
+    // A profile binding can also have a separately saved policy, including an empty list.
     const automaticGit = Boolean(
       agent.repositoryAccess?.githubAppClientId && agent.repositoryAccess.repositories.length,
     );
@@ -5026,9 +4986,7 @@ export async function renderAgentDetail(
       ...checklistSteps.map((step) => step.item),
     );
     const confirmation = element("p", { className: "hint", role: "status" });
-    const adjustRepositories = hasRepositoryPermissions(values)
-      ? versionLink("Edit repository permissions", "draft", "repositories", { permissions: true })
-      : versionLink("Open draft repositories", "draft", "repositories");
+    const adjustRepositories = versionLink("Open draft repositories", "draft", "repositories");
     const reviewAccess = button("Review saved GitHub access", async () => {
       const generation = repositoryReviewGeneration;
       const current = () =>
@@ -5090,10 +5048,6 @@ export async function renderAgentDetail(
       confirmation.hidden = !canReview || !repositoryReview;
       reviewAccess.hidden = !canReview || Boolean(repositoryReview);
       if (canReview && repositoryReview) {
-        const label =
-          repositoryReview === linkedOnLoad?.repositoryReview
-            ? "GitHub access saved at creation"
-            : "Saved GitHub access";
         const grants = repositoryReview.grants
           .map((grant) => {
             const { repository, access } = grant;
@@ -5102,7 +5056,7 @@ export async function renderAgentDetail(
             return `${repository} (${level}${restrictions ? ` · ${restrictions}` : ""})`;
           })
           .join(", ");
-        setText(confirmation, `${label}: ${grants || "No repository grants"}`);
+        setText(confirmation, `Saved GitHub access: ${grants || "No repository grants"}`);
       } else {
         setText(confirmation, "");
       }
@@ -5528,16 +5482,6 @@ export async function renderAgentDetail(
       "section",
       { className: "card agent-draft-actions" },
       draftActionsHeading,
-      !reviewRepositories && !automaticGit && hasRepositoryPermissions(values)
-        ? element(
-            "p",
-            { className: "hint" },
-            versionLink("Set repository permissions", "draft", "repositories"),
-            currentRevisionId || visibleRevisions.length
-              ? " for the next deployment."
-              : " before the first deployment to control this Agent’s access.",
-          )
-        : null,
       checklist,
       reviewRepositories ? confirmation : null,
       reviewRepositories ? reviewAccess : null,
@@ -6175,10 +6119,6 @@ export async function renderAgentDetail(
       // The deployment may have settled while this tab was parked.
       renderVersionNotice();
       retained.resumeDrafts?.();
-      if (configureRepositories && tab === "repositories") {
-        configureRepositories = false;
-        content.querySelector<HTMLButtonElement>("#manage-repository-permissions")?.click();
-      }
       // So may a permission answer that changes Configuration access (finding 2421).
       redrawConfigurationAccessViews();
       return;
@@ -6550,26 +6490,6 @@ export async function renderAgentDetail(
       statusBlock("info", null, versionNotice(), [], { className: "version-selection-notice" }),
     );
     if (selectedTab === "repositories" && draft) {
-      if (hasRepositoryPermissions(values)) {
-        content.append(
-          renderAgentSandboxPolicy(context, {
-            agent,
-            revisionId: selected,
-            repositoryEditor: {
-              openOnLoad: configureRepositories ? revealed : undefined,
-              policyReadable: () => rereadPermissions().then((fresh) => fresh?.sandboxPolicyRead),
-              canOpen: () => {
-                if (draftEditorBlocksNavigation()) {
-                  showLeaveBlock();
-                  return false;
-                }
-                return true;
-              },
-            },
-          }),
-        );
-      }
-      configureRepositories = false;
       content.append(renderRepositoryTab(context, data));
     } else if (selectedTab === "plugins") {
       const plugins = renderAgentPlugins(context, {
@@ -7730,11 +7650,7 @@ export async function renderAgentDetail(
       let snapshotHeading: HTMLElement | null = null;
       if (!draft) {
         const credentialsLink = versionLink("Draft credentials", "draft", "credentials");
-        const repositoriesLink = hasRepositoryPermissions(values)
-          ? versionLink("Edit repository permissions", "draft", "repositories", {
-              permissions: true,
-            })
-          : versionLink("Draft repositories", "draft", "repositories");
+        const repositoriesLink = versionLink("Draft repositories", "draft", "repositories");
         const draftLinks = element(
           "div",
           { className: "agent-toolbar-actions" },
@@ -9003,8 +8919,6 @@ export async function renderAgentDetail(
       repositoryReviewGeneration += 1;
       repositoryReview = undefined;
     }
-    configureRepositories =
-      nextTab === "repositories" && next.searchParams.get("repositoryAccess") === "1";
     selectedTab = nextTab;
     showTabNotice(unavailableTabNotice(requestedTab));
     void renderTab({ activated: true });
