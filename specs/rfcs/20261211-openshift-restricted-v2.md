@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Not implemented
 author: sjenning
 ---
 
@@ -183,11 +183,13 @@ the documented Helm workflow and ordinary install permissions.
   root initializer, or change the admission policy to pass the checks.
 - **AC-4 — Kubernetes admission and bootstrap:** Use plain Kubernetes without
   SCCs or an identity mutator. Enforce PSA `restricted` in the control-plane and
-  Agent namespaces, without exemptions for OCE. Confirm enforcement by checking
-  that server-side dry run rejects a Pod that uses `hostPath`. Leave the Pod
-  identity settings unset. Verify migration and bootstrap complete, API and
-  worker become Ready, and the scoped Pods retain their existing explicit
-  numeric identities.
+  Agent namespaces, without exemptions for OCE. In each namespace, use a
+  server-side dry run to verify that a Linux Pod meeting Restricted requirements
+  is admitted. Repeat the dry run with only `allowPrivilegeEscalation` changed
+  to `true`. Verify that PSA rejects the Pod and that the denial names both
+  `restricted` and `allowPrivilegeEscalation`. Leave the Pod identity settings
+  unset. Verify migration and bootstrap complete, API and worker become Ready,
+  and the scoped Pods retain their existing explicit numeric identities.
 
 ## Delivery and verification
 
