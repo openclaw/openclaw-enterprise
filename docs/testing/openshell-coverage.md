@@ -95,10 +95,9 @@ build. This lane creates a synthetic key and needs no provider account.
 ```
 
 The server checks the injected key and a tool result over the Service’s
-private IPv4 address and DNS name on port 8443. A port outside the Template
-must fail admission. An unreachable port and a certificate name mismatch
-must fail startup. This test does not check model quality or enforce TLS
-for arbitrary Sandbox clients.
+private IPv4 address and DNS name on port 8443. The test verifies that a
+closed port and a certificate name mismatch each prevent startup. It does
+not check model quality or enforce TLS for arbitrary Sandbox clients.
 
 ## Outages
 

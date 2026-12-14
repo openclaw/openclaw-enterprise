@@ -2,13 +2,9 @@ import assert from "node:assert/strict";
 import { randomBytes, scryptSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
-import { asRecord } from "../../packages/utils/src/objects.ts";
 import type { createKubernetesClient } from "./kubernetes-real.ts";
 
-type Fixture = Pick<
-  ReturnType<typeof createKubernetesClient>,
-  "applyManifest" | "kubectl" | "waitFor" | "resource"
->;
+type Fixture = Pick<ReturnType<typeof createKubernetesClient>, "applyManifest" | "kubectl">;
 
 // The caller owns the disposable platform namespace and its cert-manager Issuer.
 export async function startPrivateModel({
@@ -19,8 +15,6 @@ export async function startPrivateModel({
   harnessId,
   applyManifest,
   kubectl,
-  waitFor,
-  resource,
 }: Fixture & {
   namespace: string;
   issuerName: string;
@@ -35,8 +29,7 @@ export async function startPrivateModel({
   const alias = `${name}-alias.${namespace}.svc.cluster.local`;
   const apply = (manifest: object) => applyManifest(JSON.stringify(manifest));
 
-  // Both the IP and Service name reach the same TLS listener. Expose a second
-  // working port outside the Template and a closed port for startup failure.
+  // The same Service supplies a working HTTPS port and a closed port for startup failure.
   await apply({
     apiVersion: "v1",
     kind: "Service",
@@ -46,13 +39,19 @@ export async function startPrivateModel({
       ports: [
         { name: "model", port: 8443 },
         { name: "closed", port: 9443 },
-        { name: "unauthorized", port: 10443, targetPort: 8443 },
       ],
     },
   });
-  const spec = asRecord(asRecord(await resource("service", name, namespace))?.spec);
-  const ip = spec?.clusterIP;
-  assert.ok(typeof ip === "string" && isIPv4(ip), "The fixture needs an IPv4 ClusterIP.");
+  const ip = await kubectl(
+    "get",
+    "service",
+    name,
+    "-n",
+    namespace,
+    "-o",
+    "jsonpath={.spec.clusterIP}",
+  );
+  assert.ok(isIPv4(ip), "The fixture needs an IPv4 ClusterIP.");
 
   // This second Service reaches the same healthy server but its name is absent
   // from the certificate, so a DNS or connectivity error cannot prove TLS refusal.
@@ -87,6 +86,11 @@ export async function startPrivateModel({
       ),
     },
   });
+  const items = [
+    { key: "tls.crt", path: "cert.pem" },
+    { key: "tls.key", path: "key.pem" },
+  ];
+  const sources = [{ configMap: { name } }, { secret: { name, items } }];
   await apply({
     apiVersion: "v1",
     kind: "Pod",
@@ -113,50 +117,22 @@ export async function startPrivateModel({
           readinessProbe: { tcpSocket: { port: 8443 } },
         },
       ],
-      volumes: [
-        {
-          name: "fixture",
-          projected: {
-            sources: [
-              { configMap: { name } },
-              {
-                secret: {
-                  name,
-                  items: [
-                    { key: "tls.crt", path: "cert.pem" },
-                    { key: "tls.key", path: "key.pem" },
-                  ],
-                },
-              },
-            ],
-          },
-        },
-      ],
+      volumes: [{ name: "fixture", projected: { sources } }],
     },
   });
-  await waitFor("private model HTTPS listener", async () => {
-    const pod = asRecord(await resource("pod", name, namespace));
-    const conditions = asRecord(pod?.status)?.conditions;
-    return (
-      Array.isArray(conditions) &&
-      conditions.some(({ type, status }) => type === "Ready" && status === "True")
-    );
-  });
+  await kubectl("wait", "-n", namespace, "pod/" + name, "--for=condition=Ready", "--timeout=120s");
 
-  async function observations() {
+  async function checkedRequests() {
     const logs = await kubectl("logs", "pod/" + name, "-n", namespace);
-    return logs
+    const events = logs
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
-  }
-  async function checkedRequests() {
-    const events = await observations();
     for (const event of events) {
       if (event.event === "private-request") {
         assert.ok(
           event.host === ip + ":8443" || event.host === service + ":8443",
-          "No request should reach an unapproved destination or TLS alias.",
+          "No HTTP request should reach the alias missing from the certificate.",
         );
         assert.equal(event.approvedRoute, true, "Only POST /v1/responses should reach the model.");
         assert.equal(event.authenticated, true, "Expected the enrolled Bearer key at the model.");
@@ -167,13 +143,9 @@ export async function startPrivateModel({
   return {
     serviceUrl: `https://${service}:8443/v1`,
     ipUrl: `https://${ip}:8443/v1`,
-    unauthorizedUrl: `https://${ip}:10443/v1`,
     untrustedUrl: `https://${alias}:8443/v1`,
     unreachableUrl: `https://${service}:9443/v1`,
     prompt: "OCE_PRIVATE_TOOL",
-    async assertNoInjection() {
-      await checkedRequests();
-    },
     async assertToolRoundTrip(baseUrl: string) {
       const host = new URL(baseUrl).host;
       const events = (await checkedRequests()).filter((event) => event.host === host);

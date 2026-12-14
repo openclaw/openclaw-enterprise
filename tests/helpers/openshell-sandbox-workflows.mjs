@@ -4706,14 +4706,16 @@ export async function preparePrivateModelInstallation(testContext) {
       }
     },
     stop: () => stopOpenShellTestAgent(topology, { agent, path: agentPath }),
-    deploy: (baseUrl) => request("POST", `${agentPath}/deploy`, privateModelDeployment(baseUrl)),
-    waitForDeployment: (revisionId) =>
-      waitForOpenShellRevisionActivation(waitFor, {
+    async deploy(baseUrl) {
+      const pending = await request("POST", `${agentPath}/deploy`, privateModelDeployment(baseUrl));
+      assert.equal(pending.status, 202, JSON.stringify(pending.error));
+      await waitForOpenShellRevisionActivation(waitFor, {
         request,
         agentPath,
-        revisionId,
+        revisionId: pending.data.id,
         requireDeploymentSuccess: true,
-      }),
+      });
+    },
   };
 }
 

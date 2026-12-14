@@ -265,9 +265,7 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
     // A credentialed route may name every executable; any other glob stays refused.
     (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
-    !(publicHost
-      ? isLabelGlob(request.host)
-      : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host)) ||
+    !(publicHost ? isLabelGlob(request.host) : isApprovedDestinationHost(request.host)) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
     !port ||
@@ -476,13 +474,6 @@ export function compileOpenShellCredentialPolicy(
     }
     for (const request of requests) {
       requireExecutable(request);
-      // Only model Templates can approve a private IPv4 literal for credential delivery.
-      if (
-        !/[a-z]/i.test(request.host) &&
-        (binding.consumer.kind !== "model" || !isApprovedDestinationHost(request.host))
-      ) {
-        credentialPolicyFailure();
-      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
