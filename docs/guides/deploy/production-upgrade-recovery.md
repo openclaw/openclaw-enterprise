@@ -120,14 +120,11 @@ If uncertain, do not switch.
 If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
 Before reopening traffic, confirm all accepted writes survived.
 
-After an interrupted Agent deploy, let the batch settle. Compare the dispatch
-journal with [revision history](../topics/agent-revisions.md), deployment status
-and audit records. Permissions can hide a revision. Even one new revision with
-the expected Configuration can belong to another request using the same service
-key.
-
-If the journal is incomplete or you cannot identify your revision, preserve
-the evidence and contact the release owner. Do not redeploy or resume.
+Let interrupted Agent deployments settle. Compare the journal,
+[revision history](../topics/agent-revisions.md), deployment status and audit records.
+Permissions can hide revisions. Another request can use the same service key
+and Configuration. If the journal is incomplete or any revision is uncertain,
+preserve evidence and contact the release owner. Do not resume or redeploy.
 
 For a confirmed match, keep intent, errors and partial responses. Set
 `OCC_NAMESPACE`, `OCC_AGENT` and `REVISION_ID`. Set `DISPATCH_PREFIX` to
@@ -147,15 +144,21 @@ else
 fi
 ```
 
-For a failed revision, inspect the failure and correct the drafts before an
-authorized manual deploy. Keep the earlier receipt and new response separately.
-Verify in revision history that the replacement follows the failed revision
-selected in the journal. Write
+If you already submitted a replacement before recording the original revision
+in the journal, stop. Preserve evidence and contact the release owner.
+Do not deploy again.
+
+[Correct refusals and resume](#correct-a-refused-agent-deployment) with the original receipts.
+Resume records confirmed IDs in the journal even for failed deployments.
+
+Before an authorized manual replacement, verify the journal names the failed
+revision. Inspect the failure and correct the drafts.
+Save the original receipt and replacement response separately.
+Verify the replacement follows that revision in history. Write
 `{"id":"<replacement ID>","replacesDeploymentId":"<current journaled ID>"}`
 to a private temporary file beside the receipt, then rename it to
-`$DISPATCH_PREFIX.json`. Resume checks both deployments before recording the
-replacement. A restored receipt for a superseded revision stays in place for
-inspection. Resume uses the journal's current revision.
+`$DISPATCH_PREFIX.json`. Resume checks both deployments. It leaves restored
+superseded receipts intact and uses the journal's current revision.
 
 If the candidate API and worker refuse to start because of
 [split-layout Gateway storage](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations),
@@ -172,9 +175,8 @@ For stalled ReplicaSet creation, check [namespace object capacity](upgrade-check
 First reconcile **all unknown deployments**, including
 HTTP 408 and 5xx responses. If you cannot identify a revision, do not resume.
 
-Startup preflight catches some errors before writers stop. During deployment,
-the command records definite refusals in `dispatch/*.rejected`. These requests
-saved no revision. Correct each cause.
+Startup preflight catches some errors before writers stop.
+Correct each refusal in `dispatch/*.rejected`. These requests saved no revision.
 
 - For an OCC refusal such as `HTTP 400 ... must use reviewed task actions`,
   correct the draft with `occ configuration update`.
@@ -182,8 +184,8 @@ saved no revision. Correct each cause.
   no deployment request. Resolve the reported error.
 - If OCC rejected the service key, point `OCC_SERVICE_KEY_FILE` at a new key.
 
-Use the [profile resume command](production-upgrade-command.md#recover-an-interrupted-run)
-or add `--resume` to the original command if you did not use a profile.
+Use [profile resume](production-upgrade-command.md#recover-an-interrupted-run).
+Without a profile, add `--resume` to the original command.
 Resume retries each refusal once. Do not deploy these Agents yourself.
 
 ## Correct a Doctor failure

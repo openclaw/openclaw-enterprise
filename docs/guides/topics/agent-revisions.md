@@ -13,10 +13,9 @@ share a Configuration, but you must deploy each Agent that should use the change
 
 Use the [OCC CLI](../cli.md#connect-to-your-installation) with an identity that
 can read the Agent, read and update its Configuration, and deploy the exact
-Agent. Deploying also needs `operate` on each bound Secret or credential source,
-including an API-key or token model Secret; other
-[model credentials](../../reference/agents.md#harness-authentication) have their
-own requirements. Deployment status and version history need `agent_revision`
+Agent. Deployment requires `operate` on each bound Credential Source,
+including the [model Source](../../reference/agents.md#harness-authentication).
+Deployment status and version history need `agent_revision`
 `read` on each Agent revision by ID. Without a broader Role, an administrator
 must bind it after each deployment. OCC refuses a Namespace-scoped binding of a
 Role that grants access only to Agent revisions. The Namespace must be `ready`.
@@ -158,11 +157,17 @@ occ agent deploy "$AGENT_ID" --retain-harness-overrides '<revision-id>' --output
 ```
 
 The flags are mutually exclusive. With neither flag, the CLI sends no override.
-If OCC cannot read the revision's saved settings, the CLI retains the overrides
-that the revision list records for it. For a revision that predates saved
-overrides, the CLI prints a notice and deploys without an override. See
+If OCC cannot read the revision's saved settings, the CLI uses the overrides
+in the revision list. If the revision predates saved overrides, the CLI uses
+current Installation defaults. In both cases, keep stderr writable. The CLI
+must print a notice before it submits the deployment. See
 [provider overrides](../../reference/drivers/kubernetes-compute/model-provider.md#deployment-overrides)
 for authentication and network limits.
+
+To opt in to [development mode](../../reference/agents/deployment.md#development-mode),
+pass `--development` for each new deployment. Retaining Harness overrides
+does not retain this choice. If the first deployment used `--development`,
+include it on receipt recovery.
 
 For `deploy-first`, use the same `--harness-overrides` file on
 `recover-first-deployment`. Normalized overrides are part of the intent identity;
@@ -248,8 +253,10 @@ message above the tabs. **Logs** retains the viewed version's runtime output.
 The [HTTP API](../../reference/api.md#agent-revisions) also lists and reads
 Agent revisions; `occ agent revisions "$AGENT_ID"` lists them. Lists hold
 summaries, newest first, 50 to a page (`limit` up to 100). Pass `meta.nextCursor`
-as `cursor` (or `occ agent revisions --cursor`) for older ones. The console's
-**Load older versions** appends the next page to the picker. Read the Agent
+as `cursor` for older versions. In the CLI, omit `--cursor` for the first page.
+For older versions, pass the nonempty cursor from the previous page to `--cursor`.
+In the console, **Load older versions** appends the next page to the picker.
+Read the Agent
 revision by ID to get its saved settings. OCC never prunes Agent revisions.
 
 The **Plugins** tab shows saved Agent selections in the draft and the selections

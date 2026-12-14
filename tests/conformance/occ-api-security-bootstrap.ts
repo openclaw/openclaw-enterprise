@@ -1,6 +1,7 @@
 /// <reference lib="es2024.promise" />
 import assert from "node:assert/strict";
 import test from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { tenantRequest as request } from "../helpers/tenant-reader-app.ts";
 import { InstallationSchema, NamespaceSchema } from "../../packages/contracts/src/api/resources.ts";
 import type { Restriction } from "../../packages/contracts/src/index.ts";
@@ -220,31 +221,31 @@ export function registerBootstrapCases() {
 
   test("a bootstrap that arrives while another is still in progress is refused", async () => {
     const fixture = await createFixture();
-    const append = fixture.auditSink.append;
+    const authorize = fixture.iamDriver.authorize;
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const { promise: inProgress, resolve: started } = Promise.withResolvers<void>();
-    // Hold the first bootstrap at its audit write, after it has passed the guard but before
-    // it publishes the controller. A second bootstrap that gets this far releases it.
-    let bootstraps = 0;
-    fixture.auditSink.append = async (event) => {
-      if (event.kind === "bootstrap") {
-        bootstraps += 1;
-        if (bootstraps === 1) {
+    // Hold real IAM admission after the bootstrap guard. External audit delivery
+    // follows commit and cannot hold an in-progress bootstrap.
+    let admissions = 0;
+    fixture.iamDriver.authorize = async (input) => {
+      if (input.action === "administer" && input.resource.kind === "installation") {
+        admissions += 1;
+        if (admissions === 1) {
           started();
           await held;
         } else {
           release();
         }
       }
-      return append.call(fixture.auditSink, event);
+      return authorize.call(fixture.iamDriver, input);
     };
     const first = request(fixture.app, "/installation/bootstrap", { body: { name: "First" } });
     try {
-      // Report an early response if the first bootstrap never reaches the held audit write.
+      // Report an early response if the first bootstrap never reaches held IAM admission.
       await Promise.race([
         inProgress,
         first.then((result) => {
-          throw new Error(`bootstrap ended before its audit write: ${result.response.status}`);
+          throw new Error(`bootstrap ended before IAM admission: ${result.response.status}`);
         }),
       ]);
       const second = await request(fixture.app, "/installation/bootstrap", {
@@ -257,8 +258,11 @@ export function registerBootstrapCases() {
     } finally {
       release();
       await Promise.allSettled([first]);
-      fixture.auditSink.append = append;
+      fixture.iamDriver.authorize = authorize;
     }
+    await waitUntil("winning bootstrap audit delivery", async () =>
+      fixture.auditSink.events.some((event) => event.kind === "bootstrap"),
+    );
     assert.equal(fixture.auditSink.events.filter((event) => event.kind === "bootstrap").length, 1);
   });
 

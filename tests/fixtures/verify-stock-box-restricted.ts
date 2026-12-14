@@ -17,7 +17,7 @@ import {
   validateStockTenantAndPins,
   vapDenialMessage,
   verifyPrivateSocket,
-} from "../../deploy/runtime/strands-box/admission/common.mjs";
+} from "../../deploy/runtime/strands-box/admission/common.ts";
 import { sha256ImageReferenceProblem } from "../../packages/occ/src/image-reference.ts";
 
 type Obj = Record<string, unknown>;
@@ -119,20 +119,18 @@ async function run() {
   const set = env.OCE_STOCK_ADMISSION_SET;
   check(set === undefined || set === "reserve" || set === "both");
   const both = set === "both";
-  const tenant = parseJsonObject(str(env.OCE_STOCK_TENANT_ADMISSION), "invalid tenant") as Record<
-    string,
-    string
-  >;
-  const pins = parseJsonObject(str(env.OCE_STOCK_ADMISSION_PINS), "invalid pins") as Record<
-    string,
-    string
-  >;
+  const rawTenant = parseJsonObject(str(env.OCE_STOCK_TENANT_ADMISSION), "invalid tenant");
+  const rawPins = parseJsonObject(str(env.OCE_STOCK_ADMISSION_PINS), "invalid pins");
   check(SERVICE_ACCOUNT_RE.test(values.creator));
-  validateStockTenantAndPins({ tenant, pins, creator: values.creator });
-  const name = str(tenant.namespaceName);
+  const { tenant, pins } = validateStockTenantAndPins({
+    tenant: rawTenant,
+    pins: rawPins,
+    creator: values.creator,
+  });
+  const name = tenant.namespaceName;
   const proxyUser = str(env.OCE_STOCK_CHECK_CALLER);
-  const creator = { name: values.creator, uid: str(pins.creatorUid) };
-  const operator = { name: str(pins.operator), uid: str(pins.operatorUid) };
+  const creator = { name: values.creator, uid: pins.creatorUid };
+  const operator = { name: pins.operator, uid: pins.operatorUid };
   check(
     !["system:anonymous", "system:kube-scheduler", creator.name, operator.name].includes(proxyUser),
   );
@@ -295,7 +293,13 @@ async function run() {
     spec: ordinaryRestrictedPodSpec(image),
   };
   const pods = nsPath + "/pods";
-  function guardDenial(reply: Reply, resource: string, target: string, role: string, rule: string) {
+  function guardDenial(
+    reply: Reply,
+    resource: string,
+    target: string,
+    role: "" | "-tenant" | "-scheduling",
+    rule: string,
+  ) {
     const sources = (both ? [false, true] : [set === "reserve"]).map((reserve) =>
       vapDenialMessage(guardObjectName(role, reserve), rule),
     );

@@ -169,16 +169,14 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 	}
 }
 
-func TestComposeKubernetesPreflightGatesNodeOnCodexVerificationMode(t *testing.T) {
+func TestComposeKubernetesPreflightDoesNotRequireNode(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		mode           string
-		want           string
-		wantDockerCall bool
+		name string
+		mode string
 	}{
-		{name: "default requires node", mode: "", want: "node is required on PATH"},
-		{name: "workspace-write requires node", mode: "workspace-write", want: "node is required on PATH"},
-		{name: "danger-full-access skips node", mode: "danger-full-access", want: "a running docker container engine with its Compose provider is required", wantDockerCall: true},
+		{name: "default skips node", mode: ""},
+		{name: "workspace-write skips node", mode: "workspace-write"},
+		{name: "danger-full-access skips node", mode: "danger-full-access"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -213,17 +211,14 @@ func TestComposeKubernetesPreflightGatesNodeOnCodexVerificationMode(t *testing.T
 				"kubectl": "",
 				"docker":  `"version --format {{json .Server}}") exit 1 ;;`,
 			})
+			const want = "a running docker container engine with its Compose provider is required"
 			err := Up(context.Background(), Options{Repository: root})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("got %v, want substring %q", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("got %v, want substring %q", err, want)
 			}
 			calls := commands()
-			if tc.wantDockerCall {
-				if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
-					t.Fatalf("expected preflight to advance to engine check without node, got %v", calls)
-				}
-			} else if len(calls) != 0 {
-				t.Fatalf("ran unexpected tool before preflight finished: %v", calls)
+			if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
+				t.Fatalf("expected preflight to advance to engine check without node, got %v", calls)
 			}
 			if _, statErr := os.Stat(state); !os.IsNotExist(statErr) {
 				t.Fatalf("preflight created state directory: %v", statErr)

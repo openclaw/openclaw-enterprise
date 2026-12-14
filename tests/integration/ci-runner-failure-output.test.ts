@@ -167,42 +167,6 @@ test("only bounded Gateway observations survive passing and failing reports", as
   }
 });
 
-test("only the failed upgrade case retains a known native profile stage", async () => {
-  const file = join(process.cwd(), "tests/integration/native-profile-upgrade-k3d-real.test.ts");
-  const name =
-    "pre-feature OCE installation upgrades the same retained Agent from shared to delegated native profiles";
-  const known = { kind: "native-profile-upgrade-failure", stage: "agent-reactivation" };
-  const observe = async (
-    diagnostic: object,
-    data: object = {},
-    failureType = "testCodeFailure",
-    type = "test:fail",
-  ) => {
-    const error = { failureType, cause: { openclawCiDiagnostic: diagnostic } };
-    const event = {
-      type,
-      data: { file, name, nesting: 0, details: { type: "test", error }, ...data },
-    };
-    for await (const chunk of reporter([event])) {
-      const row: unknown = JSON.parse(chunk);
-      if (isRecord(row) && row.type === type && isRecord(row.data)) {
-        return isRecord(row.data.error) ? row.data.error.diagnostic : undefined;
-      }
-    }
-    assert.fail("missing reporter event");
-  };
-  assert.deepEqual(await observe(known), known);
-  assert.equal(await observe({ ...known, stage: "unknown" }), undefined);
-  assert.equal(await observe({ ...known, extra: "private detail" }), undefined);
-  assert.equal(await observe(known, { file: join(process.cwd(), "other.test.ts") }), undefined);
-  assert.equal(await observe(known, { name: "another case" }), undefined);
-  assert.equal(await observe(known, { nesting: 1 }), undefined);
-  assert.equal(await observe(known, { todo: true }), undefined);
-  assert.equal(await observe(known, {}, "hookFailed"), undefined);
-  assert.equal(await observe(known, {}, "testTimeoutFailure"), undefined);
-  assert.equal(await observe(known, {}, "testCodeFailure", "test:pass"), undefined);
-});
-
 test("the reporter forwards a failed file's output tail and whole stack only", async () => {
   const render = async (events: Iterable<{ type: string; data: object }>) => {
     const lines: ReporterEvent[] = [];

@@ -19,7 +19,6 @@ import { defaultAgentModel } from "../../apps/controller/src/console/agents/star
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 import {
   assertConnectedResponse,
-  assertSecretReference,
   serializeConnectedRequest,
   sendConnectedRequest,
   validateConnectedDatabaseUrl,
@@ -159,17 +158,17 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef, lifecyc
   const root = "/namespaces/" + namespaceId;
   const create = (p, b) => api("POST", root + "/" + p, b, 201);
   const id = randomUUID();
-  await checkpoint("create-synthetic-model-secret", {
+  await checkpoint("create-synthetic-model-source", {
     source: input.sourceCommit,
     clusterUID,
     topology: input.topology,
   });
-  const secret = await create("secrets", {
+  const source = await create("credential-sources", {
     name: "skipper-compute-model-" + id,
-    value: "sk-synthetic-qualification-" + id,
+    type: "static",
+    secret: "sk-synthetic-qualification-" + id,
   });
-  assertSecretReference(secret);
-  assert.ok(hasResourceId(secret), "expected the model Secret ID");
+  assert.ok(hasResourceId(source), "expected the model Source ID");
   const values = createHarnessConfiguration("codex", defaultAgentModel);
   const workspaceRoot = "/home/node/workspace";
   values.agents.defaults.workspace = workspaceRoot;
@@ -185,7 +184,8 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef, lifecyc
       name: "skipper-compute-" + id,
       configurationId: config.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+      credentialSources: [{ sourceId: source.id }],
       repositoryAccess: {
         defaultProfile: "git-write",
         repositories: [{ repositoryRef, profile: "git-write" }],
@@ -223,21 +223,9 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef, lifecyc
   });
   // node:test runs after hooks in registration order: the session read above needs this pool.
   t.after(() => pool.end());
-  const role = await create("iam/roles", {
-    name: "skipper-compute-model-" + id,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  assert.ok(hasResourceId(role), "expected the role resource identity");
-  await create("iam/access-bindings", {
-    subjectKind: "identity",
-    subjectId: agent.servicePrincipalId,
-    roleId: role.id,
-    resourceKind: "secret",
-    resourceId: secret.id,
-  });
   await configureSkipperTransport(api, agentPath);
   await checkpoint("deploy-request-started", { agentId: agent.id });
-  const revision = identified(await api("POST", agentPath + "/deploy", undefined, 202));
+  const revision = identified(await api("POST", agentPath + "/deploy", { development: true }, 202));
   const harnessSelection = record(revision.harness);
   assert.equal(harnessSelection.mode, "dedicated");
   assert.equal(harnessSelection.id, "codex");

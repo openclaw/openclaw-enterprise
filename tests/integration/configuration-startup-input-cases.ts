@@ -222,6 +222,12 @@ export function registerStartupYamlInputCases({
     });
     assert.ok(loaded);
     assert.equal(loaded.installation.occ.cluster, "production-west");
+    // An Installation cannot opt every deployment into development mode.
+    await writeFile(path, yaml.replace("production-west", "production-west\n  development: true"));
+    await assert.rejects(
+      loadInstallationConfiguration({ mode: "production", environment: { OCC_CONFIG_PATH: path } }),
+      /occ contains unsupported option development/,
+    );
   });
 
   test("production requires one YAML while development may start without a ConfigurationDriver", async (t) => {
@@ -426,6 +432,32 @@ export function registerStartupInstallationInputCases({
       }),
       /must not contain an Installation ID/,
     );
+  });
+
+  test("startup rejects the retired ceiling overwrite option", async (t) => {
+    for (const overwrite of [false, true]) {
+      const configuration = {
+        ...installation(),
+        sandboxNetworkPolicyCeiling: [],
+        sandboxNetworkPolicyCeilingOverwriteOnStartup: overwrite,
+      };
+      await assert.rejects(
+        loadInstallationConfiguration({
+          mode: "production",
+          environment: { OCC_CONFIG_PATH: await fixture(t, configuration) },
+        }),
+        /unsupported option sandboxNetworkPolicyCeilingOverwriteOnStartup/,
+      );
+      // Programmatic snapshots must reject the retired key too, before development defaults.
+      await assert.rejects(
+        loadInstallationConfiguration({
+          mode: "development",
+          environment: {},
+          startupConfiguration: { configuration, logging: { level: "info" } },
+        }),
+        /sandboxNetworkPolicyCeilingOverwriteOnStartup is retired/,
+      );
+    }
   });
 
   test("startup rejects plaintext secrets, caller-authored identities, and unsupported schema options", async (t) => {

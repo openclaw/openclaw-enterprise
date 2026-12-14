@@ -145,28 +145,32 @@ test(
       async () => (await api("GET", base)).status === "ready",
     );
 
-    const secret = await api("POST", `${base}/secrets`, {
+    const source = await api("POST", `${base}/credential-sources`, {
       name: "Model",
-      value: modelCredential,
+      type: "static",
+      config: { provider_preset: authMethod === "codex_pat" ? "codex-pat" : "openai" },
+      secret: modelCredential,
     });
+    const sourcePath = `${base}/credential-sources/${source.id}`;
     const native = await api("POST", `${base}/configurations`, configuration.agentConfiguration);
     const agent = await api("POST", `${base}/agents`, {
       name: "two-cluster-lifecycle",
       configurationId: native.id,
       executionMode: "dedicated",
-      harnessAuth: { method: authMethod, source: secret.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+      credentialSources: [{ sourceId: source.id }],
     });
     const agentPath = `${base}/agents/${agent.id}`;
     const role = await api("POST", `${base}/iam/roles`, {
-      name: "Exact model Secret",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: "Exact model Source",
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
     await api("POST", `${base}/iam/access-bindings`, {
       subjectKind: "identity",
       subjectId: agent.servicePrincipalId,
       roleId: role.id,
-      resourceKind: "secret",
-      resourceId: secret.id,
+      resourceKind: "credential_source",
+      resourceId: source.id,
     });
     await api("POST", `${agentPath}/runtime-credentials`, {});
 
@@ -179,7 +183,7 @@ test(
       return revision;
     }
     async function deploy() {
-      return waitForDeployment(await api("POST", `${agentPath}/deploy`));
+      return waitForDeployment(await api("POST", `${agentPath}/deploy`, { development: true }));
     }
     const authenticationPolicies = async () =>
       (await dp.resources("networkpolicies", namespaces.execution)).filter((policy) =>
@@ -193,7 +197,14 @@ test(
         "-l",
         `openclaw.dev/agent=${agent.id},openclaw.dev/workload-role=${role}`,
       );
-    assert.equal((await pods("control", "gateway")).length, 1);
+    const gateways = await pods("control", "gateway");
+    assert.equal(gateways.length, 1);
+    assert.ok(
+      gateways[0].spec.containers.every(
+        (container) => !container.env?.some(({ name }) => name === modelEnvironment),
+      ),
+      "Only the execution Harness receives the model variable.",
+    );
     assert.equal((await pods("execution", "gateway")).length, 0);
     assert.equal((await pods("control", "agent")).length, 0);
 
@@ -342,9 +353,9 @@ test(
     // and fails native authentication before deployment can succeed. PAT login
     // rejects an invalid token before the API-key path's model probe runs.
     const invalidKey = `${authMethod === "codex_pat" ? "at-" : ""}test-only-invalid-${randomUUID()}`;
-    await api("PATCH", `${base}/secrets/${secret.id}`, { value: invalidKey });
+    await api("PATCH", sourcePath, { secret: invalidKey });
     assert.equal(await modelDigest(liveHarness), digest(modelCredential));
-    const rejected = await api("POST", `${agentPath}/deploy`);
+    const rejected = await api("POST", `${agentPath}/deploy`, { development: true });
     const expectedFailure =
       authMethod === "codex_pat"
         ? { check: "login", code: "LOGIN_FAILED" }
@@ -387,8 +398,8 @@ test(
     assert.equal(await modelDigest(rejectedHarness), digest(invalidKey));
     // Exclusive RWO replacement stops the predecessor. Workspace access can be
     // unavailable until valid credentials start its successor; verify retention below.
-    await api("PATCH", `${base}/secrets/${secret.id}`, { value: modelCredential });
-    const successor = await api("POST", `${agentPath}/deploy`);
+    await api("PATCH", sourcePath, { secret: modelCredential });
+    const successor = await api("POST", `${agentPath}/deploy`, { development: true });
     // Exclusive RWO replacement must stop the rejected workload before the
     // Agent-owned policy selects the corrected successor.
     await dp.waitFor("exclusive successor authentication policy", async () => {
@@ -554,7 +565,7 @@ test(
       (await api("GET", `${base}/agents`)).every((item) => item.id !== agent.id),
     );
     await api("DELETE", `${base}/configurations/${native.id}`);
-    await api("DELETE", `${base}/secrets/${secret.id}`);
+    await api("DELETE", sourcePath);
     // Installations may seed default Presets into this test-owned Namespace.
     // Remove those ordinary children before requesting Namespace deletion.
     for (const preset of await api("GET", `${base}/presets`)) {

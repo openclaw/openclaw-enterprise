@@ -48,9 +48,6 @@ const (
 	developmentKeycloakRealmFile       = "tests/fixtures/keycloak/realm-oce.json"
 	developmentKeycloakImageFile       = "tests/fixtures/keycloak/image.json"
 	developmentKeycloakRealmHashKey    = "openclaw.dev/realm-sha256"
-	// The chart's Gateway name for release openclaw-enterprise; the routing CA
-	// Issuer and root Secret derive from it.
-	developmentChartGatewayName = "openclaw-enterprise-agent-gateways"
 )
 
 // The realm file reads these placeholders; the launcher sets every one.
@@ -58,7 +55,7 @@ var developmentKeycloakPlaceholder = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`)
 
 // developmentSignIn validates OCC_DEVELOPMENT_SIGN_IN. Keycloak is accepted only
 // in the routing-enabled Kubernetes-only profile: the only one with Envoy
-// Gateway, cert-manager and the HTTPS auth.baseUrl that OIDC sign-in requires.
+// Gateway and the HTTPS auth.baseUrl that OIDC sign-in requires.
 func developmentSignIn(env map[string]string) (string, error) {
 	value := env["OCC_DEVELOPMENT_SIGN_IN"]
 	switch value {
@@ -87,15 +84,6 @@ func developmentKeycloakIssuer(cluster string) string {
 // a running cluster.
 func developmentKeycloakPortArgs() []string {
 	return []string{"--port", fmt.Sprintf("127.0.0.1:%d:%d@loadbalancer", developmentKeycloakHostPort, developmentKeycloakNodePort)}
-}
-
-// developmentRoutingCA names the chart's private gateway-routing CA: the
-// namespaced Issuer and the root Secret, both derived from the release
-// namespace and Gateway name exactly as _helpers.tpl does.
-func developmentRoutingCA(namespace string) (issuer, rootSecret string) {
-	sum := sha256.Sum256([]byte(namespace + "/" + developmentChartGatewayName))
-	service := "occ-gateway-" + hex.EncodeToString(sum[:])[:12]
-	return service + "-ca", service + "-root"
 }
 
 // checkDevelopmentKeycloakHostPort fails fast when something already accepts
@@ -231,24 +219,21 @@ func developmentRealmHashWarning(previous, current string) string {
 }
 
 type developmentKeycloakInput struct {
-	Cluster           string
-	PlatformNamespace string
-	Image             string
-	Realm             []byte
-	RedirectURI       string
-	Environment       map[string]string
+	Cluster     string
+	Image       string
+	Realm       []byte
+	RedirectURI string
+	Environment map[string]string
 }
 
 // developmentKeycloakManifests renders everything the profile applies before
-// the TLS Secret mirror: the Keycloak workload and Gateway in their own
-// Namespace, the listener Certificate and API egress in the release
-// Namespace, and the CoreDNS rewrite.
+// the pre-minted TLS Secret: the Keycloak workload and Gateway in their own
+// Namespace and the CoreDNS rewrite.
 func developmentKeycloakManifests(in developmentKeycloakInput) []any {
 	host := developmentKeycloakHost(in.Cluster)
 	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
 	appLabels := map[string]string{"app": "keycloak", "app.kubernetes.io/managed-by": "openclaw-development"}
 	namespace := developmentKeycloakNamespace
-	issuer, _ := developmentRoutingCA(in.PlatformNamespace)
 	secretRef := func(name, key string) map[string]any {
 		return map[string]any{"name": name, "valueFrom": map[string]any{"secretKeyRef": map[string]string{"name": "keycloak", "key": key}}}
 	}
@@ -351,17 +336,6 @@ func developmentKeycloakManifests(in developmentKeycloakInput) []any {
 				"rules":      []any{map[string]any{"backendRefs": []any{map[string]any{"name": "keycloak", "port": 8080}}}},
 			},
 		},
-		// Issued in the release Namespace from the chart's private routing CA,
-		// which the API already trusts through NODE_EXTRA_CA_CERTS; the Secret
-		// is mirrored to the Keycloak Namespace for the listener.
-		map[string]any{
-			"apiVersion": "cert-manager.io/v1", "kind": "Certificate", "metadata": kubernetesMetadata(developmentKeycloakTLSSecret, in.PlatformNamespace, labels),
-			"spec": map[string]any{
-				"secretName": developmentKeycloakTLSSecret, "dnsNames": []string{host}, "duration": "8760h",
-				"privateKey": map[string]any{"algorithm": "ECDSA", "size": 256},
-				"issuerRef":  map[string]string{"group": "cert-manager.io", "kind": "Issuer", "name": issuer},
-			},
-		},
 		developmentKeycloakDNS(in.Cluster),
 	}
 }
@@ -378,29 +352,36 @@ func developmentKeycloakDNS(cluster string) map[string]any {
 	}
 }
 
-// developmentKeycloakTLSMirror copies the issued listener Secret into the
-// Keycloak Namespace and returns its CA certificate for export.
-func developmentKeycloakTLSMirror(source []byte) (map[string]any, []byte, error) {
-	var secret struct {
-		Data map[string][]byte `json:"data"`
+// developmentKeycloakTLSSecretManifest validates the pre-minted Keycloak leaf
+// certificate and key against the shared gateway CA and returns the listener
+// TLS Secret for the Keycloak Namespace.
+func developmentKeycloakTLSSecretManifest(cert, key, ca []byte, host string) (map[string]any, error) {
+	if len(cert) == 0 || len(key) == 0 || len(ca) == 0 {
+		return nil, fmt.Errorf("Keycloak TLS files are incomplete")
 	}
-	if err := json.Unmarshal(source, &secret); err != nil {
-		return nil, nil, fmt.Errorf("invalid Keycloak TLS Secret")
+	if bytes.Contains(ca, []byte("PRIVATE KEY")) {
+		return nil, fmt.Errorf("gateway CA certificate must not contain private key material")
 	}
-	for _, key := range []string{"tls.crt", "tls.key", "ca.crt"} {
-		if len(secret.Data[key]) == 0 {
-			return nil, nil, fmt.Errorf("Keycloak TLS Secret has no %s", key)
-		}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return nil, fmt.Errorf("gateway CA certificate is invalid")
 	}
-	if !x509.NewCertPool().AppendCertsFromPEM(secret.Data["ca.crt"]) {
-		return nil, nil, fmt.Errorf("Keycloak TLS Secret has an invalid ca.crt")
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Keycloak TLS key pair")
 	}
-	mirror := map[string]any{
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("invalid Keycloak TLS certificate")
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: host}); err != nil {
+		return nil, fmt.Errorf("Keycloak TLS certificate does not verify against gateway CA for %s: %w", host, err)
+	}
+	return map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/tls",
 		"metadata": kubernetesMetadata(developmentKeycloakTLSSecret, developmentKeycloakNamespace, map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}),
-		"data":     map[string][]byte{"tls.crt": secret.Data["tls.crt"], "tls.key": secret.Data["tls.key"]},
-	}
-	return mirror, secret.Data["ca.crt"], nil
+		"data":     map[string][]byte{"tls.crt": cert, "tls.key": key},
+	}, nil
 }
 
 func developmentKeycloakRedirectURI(cluster string, browserPort int) string {
@@ -408,11 +389,27 @@ func developmentKeycloakRedirectURI(cluster string, browserPort int) string {
 	return developmentBrowserOrigin(console, browserPort) + "/api/auth/providers/oidc/callback"
 }
 
-// installDevelopmentKeycloak runs after the chart, whose routing CA Issuer
-// signs the listener certificate. It returns the generated secrets and the
-// realm, which the sign-in pass needs.
+// installDevelopmentKeycloak runs after the chart, applying the Keycloak leaf
+// certificate signed by the same gateway CA already trusted by the API. It
+// returns the generated secrets and the realm, which the sign-in pass needs.
 func (r *runner) installDevelopmentKeycloak(ctx context.Context, state *developmentState, timeout time.Duration) (secrets developmentKeycloakSecrets, realm []byte, err error) {
 	if err := r.requireDevelopmentKeycloakPublication(ctx, state); err != nil {
+		return secrets, nil, err
+	}
+	ca, err := os.ReadFile(filepath.Join(state.directory, "gateway-ca.crt"))
+	if err != nil {
+		return secrets, nil, err
+	}
+	cert, err := os.ReadFile(filepath.Join(state.directory, "keycloak-tls.crt"))
+	if err != nil {
+		return secrets, nil, err
+	}
+	key, err := os.ReadFile(filepath.Join(state.directory, "keycloak-tls.key"))
+	if err != nil {
+		return secrets, nil, err
+	}
+	tlsSecret, err := developmentKeycloakTLSSecretManifest(cert, key, ca, developmentKeycloakHost(state.Cluster))
+	if err != nil {
 		return secrets, nil, err
 	}
 	image, realm, err := readDevelopmentKeycloakFixtures(state.Repository)
@@ -437,32 +434,17 @@ func (r *runner) installDevelopmentKeycloak(ctx context.Context, state *developm
 	}
 	fmt.Fprintf(r.opts.Out, "Installing Keycloak in Namespace %s...\n", developmentKeycloakNamespace)
 	manifests := map[string]any{"apiVersion": "v1", "kind": "List", "items": developmentKeycloakManifests(developmentKeycloakInput{
-		Cluster: state.Cluster, PlatformNamespace: state.PlatformNamespace, Image: image, Realm: realm, RedirectURI: redirectURI, Environment: environment,
+		Cluster: state.Cluster, Image: image, Realm: realm, RedirectURI: redirectURI, Environment: environment,
 	})}
 	if err := r.writeAndApply(ctx, state, "keycloak", manifests); err != nil {
+		return secrets, nil, err
+	}
+	if err := r.writeAndApply(ctx, state, "keycloak-tls", tlsSecret); err != nil {
 		return secrets, nil, err
 	}
 	// CoreDNS reads the imported file at start; restart it so Pods resolve
 	// the Keycloak host now rather than on the next reload.
 	if err := r.run(ctx, "kubectl", "-n", "kube-system", "rollout", "restart", "deployment/coredns"); err != nil {
-		return secrets, nil, err
-	}
-	if err := r.run(ctx, "kubectl", "-n", state.PlatformNamespace, "wait", "--for=condition=Ready", "certificate/"+developmentKeycloakTLSSecret, "--timeout", timeout.String()); err != nil {
-		return secrets, nil, err
-	}
-	source, err := r.output(ctx, "kubectl", "-n", state.PlatformNamespace, "get", "secret", developmentKeycloakTLSSecret, "-o", "json")
-	if err != nil {
-		return secrets, nil, err
-	}
-	mirror, ca, err := developmentKeycloakTLSMirror(source)
-	if err != nil {
-		return secrets, nil, err
-	}
-	if err := r.writeAndApply(ctx, state, "keycloak-tls", mirror); err != nil {
-		return secrets, nil, err
-	}
-	caPath := filepath.Join(state.directory, "gateway-ca.crt")
-	if err := exclusiveWrite(caPath, ca, 0600); err != nil {
 		return secrets, nil, err
 	}
 	for _, args := range [][]string{

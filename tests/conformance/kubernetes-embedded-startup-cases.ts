@@ -81,6 +81,7 @@ export async function checkEmbeddedStartupProbe(t: TestContext) {
       const { driver, revision, context, objects } = workspaceSetupFixture(true);
       await driver.prepareRevision(revision, {
         harnessAuth: context.harnessAuth,
+        gatewayStartupCredentials: context.gatewayStartupCredentials!,
       });
       const deployment = [...objects.values()].find(
         ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("gateway-"),
@@ -363,6 +364,8 @@ export async function checkEmbeddedStartupProbe(t: TestContext) {
                 entry.name,
                 entry.value ?? "fixture-model-key",
               ]),
+              // Compute supplies the Embedded model through the Gateway revision Secret.
+              [credentialName, "fixture-model-key"],
               ["TMPDIR", "/approved-temporary"],
               ["NODE_EXTRA_CA_CERTS", "/run/openshell/ca.crt"],
               ["SSL_CERT_FILE", "/run/openshell/ca-bundle.crt"],
