@@ -156,10 +156,14 @@ If the Console cannot confirm a ChatGPT OAuth sign-in started, it blocks another
 start in that form. Without the session reference it cannot poll or cancel the
 attempt. Follow [interrupted sign-in recovery](../../guides/deploy/credential-lifecycle.md#recover-an-interrupted-codex-sign-in).
 
-Before retrying guided provisioning, check whether someone deleted the Agent.
-If you are unsure, ask the Namespace administrator. Once deletion finishes,
-OCE removes the request. If you resubmit the same request ID in that Namespace,
-OCE can start a new job with the same status URL.
+Only the account that started provisioning can check or retry the job.
+It still needs the required permissions. If the outcome is uncertain,
+check with the Namespace administrator before resubmitting.
+
+After Agent deletion finishes, retrying the job returns 404. Resubmitting
+the create request in the same Namespace with the same request ID can start
+a new job. The original account gets the old status URL. Another account
+gets a different URL.
 
 **Retry provisioning request** targets the accepted job, or resends the same
 request ID and Source references if admission was unconfirmed. An invalid Agent
