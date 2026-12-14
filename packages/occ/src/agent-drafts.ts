@@ -604,6 +604,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await dependencies.validateSavedAgentTopology(
         resolveHarness,
         {
+          namespace,
           executionMode,
           harnessAuth,
           repositoryAccess,
@@ -775,6 +776,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await dependencies.validateSavedAgentTopology(
         resolveHarness,
         {
+          namespace,
           executionMode,
           harnessAuth,
           development: input.development,
@@ -1092,6 +1094,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await dependencies.validateSavedAgentTopology(
         resolveHarness,
         {
+          namespace,
           executionMode: input.executionMode ?? agent.executionMode,
           harnessAuth: requestedAuth === undefined ? previousAuth : requestedAuth,
           repositoryAccess: repositoryAccess ?? agent.repositoryAccess,
