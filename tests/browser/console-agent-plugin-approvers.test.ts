@@ -4351,13 +4351,21 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
     undefined,
   );
   await approval.selectOption("all_actions");
-  // A case-only rename conflicts with the saved grant. Bulk enable can add only the other tool.
+  // The new spelling is a separate grant. It must not inherit the saved tool's approval.
   await page.evaluate(() => globalThis.setManagedMcpCatalog("renamed"));
   const renamed = dialog.getByLabel("Slack_search_public enabled override", { exact: true });
-  assert.equal(await renamed.isDisabled(), true);
+  assert.equal(await renamed.isEnabled(), true);
+  assert.equal(await renamed.isChecked(), false);
+  await renamed.check();
+  assert.equal(await checkbox.isChecked(), true);
+  await renamed.uncheck();
   await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
   const updated = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
-  assert.deepEqual(updated.toolNames, ["slack_search_public", "slack_read_channel"]);
+  assert.deepEqual(updated.toolNames, [
+    "slack_search_public",
+    "Slack_search_public",
+    "slack_read_channel",
+  ]);
   assert.deepEqual(updated.tools, { slack_search_public: { approval: "all_actions" } });
 
   await dialog.getByRole("button", { name: "Disable all", exact: true }).click();

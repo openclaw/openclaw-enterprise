@@ -649,20 +649,7 @@ export function createPluginFields({
     }
     const toolNames = selectedToolNames(selected, slot);
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
-    // MCP aliases are case-insensitive. A renamed tool needs a fresh selection
-    // after the user removes the old name and its approval.
-    const savedNames = new Map(toolNames.map((name) => [name.toLowerCase(), name]));
-    const listed = discovered.map((tool) => {
-      const saved = savedNames.get(tool.id.toLowerCase());
-      return saved && saved !== tool.id
-        ? {
-            ...tool,
-            available: false,
-            unavailableReason: `Disable ${saved} before enabling ${tool.id}.`,
-          }
-        : tool;
-    });
-    const discoveredIds = new Set(listed.map((tool) => tool.id));
+    const discoveredIds = new Set(discovered.map((tool) => tool.id));
     const savedIds = new Set([...toolNames, ...Object.keys(serverPolicies(selected, slot))]);
     const unavailable: Tool[] = [...savedIds]
       .filter((id) => !discoveredIds.has(id))
@@ -675,7 +662,7 @@ export function createPluginFields({
       }));
     return {
       picker,
-      managed: { slot, sourceId, canDiscover, tools: [...listed, ...unavailable], toolNames },
+      managed: { slot, sourceId, canDiscover, tools: [...discovered, ...unavailable], toolNames },
     };
   }
 

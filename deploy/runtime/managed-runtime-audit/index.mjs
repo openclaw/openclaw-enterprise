@@ -226,7 +226,8 @@ function managedMcpToolNames(config) {
       .filter(([, mode]) => mode === "allow" || mode === "ask")
       .map(([tool]) => tool),
   }));
-  return new Set(openClawMcpToolNames(servers));
+  // Gateway hooks can lowercase aliases. The node policy audits the original server:tool.
+  return new Set(openClawMcpToolNames(servers).map((alias) => alias.toLowerCase()));
 }
 
 function resolveSession(activeRuns, runId) {
@@ -300,7 +301,7 @@ function createService(runtime, config) {
           const input = inputs.get(JSON.stringify([sessionId, runId]));
           return input?.status === "linked" ? input.messageId : undefined;
         },
-        (tool) => mcpTools.has(tool),
+        (tool) => mcpTools.has(tool.toLowerCase()),
         sessionFor,
         workerRunsTools,
       );
