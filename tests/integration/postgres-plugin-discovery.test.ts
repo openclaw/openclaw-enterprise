@@ -621,6 +621,14 @@ test(
     native.selectDriver("compute", runtime.computeDriver.id);
     assert.equal(await native.activateTokenServiceInstance(owner.id, storeIdentity), instanceId);
     installSelectedSandboxDrivers(native, runtime);
+    // Bootstrap saved an empty ceiling. Only an authorized owner update can
+    // delegate these routes; a later controller's startup seed preserves saved state.
+    const ceiling = await native.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await native.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
     const realPluginDriver = new OCCPluginDriver();
     native.installPluginDrivers([realPluginDriver]);
     const app = createApp(native);
@@ -1923,18 +1931,21 @@ test(
           `${path}/agents/${id}`,
           {
             configurationId: configuration.json().data.id,
-            plugins: { [mixed.id]: off },
+            plugins: { ...plugins, [mixed.id]: off },
           },
           app,
         );
         assert.equal(edited.statusCode, 200, edited.body);
         assert.deepEqual(edited.json().data.plugins[mixed.id], off);
         const withoutTools = await deployImport(id);
-        assert.deepEqual(withoutTools.plugins?.plugins, { [mixed.id]: { enabled: true } });
+        assert.deepEqual(withoutTools.plugins?.plugins, {
+          ...plugins,
+          [mixed.id]: { enabled: true },
+        });
         assert.equal(withoutTools.plugins?.importedReleases?.[mixed.id]?.digest, mixed.digest);
         assert.ok(
-          !withoutTools.credentialDeployment?.bindings.some(
-            ({ consumer }) => consumer.kind === "plugin",
+          withoutTools.credentialDeployment?.bindings.some(
+            ({ consumer, sourceRef }) => consumer.kind === "plugin" && sourceRef.id === sourceId,
           ),
         );
         assert.ok(!JSON.stringify(withoutTools).includes(importedSourceId));

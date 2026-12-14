@@ -148,6 +148,7 @@ export {
   requireConfiguration,
   serializeStartupConfiguration,
 } from "./configuration-definition.ts";
+export type { InstallationSandboxNetworkPolicyCeiling } from "./sandbox-policy.ts";
 export type { SandboxPolicyDecision } from "./sandbox-policy.ts";
 export type { SandboxPolicyViewWire } from "./api/sandbox-policy.ts";
 export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandbox-policy.ts";
@@ -1888,12 +1889,12 @@ export {
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
-  ImportedPluginSkill,
-  ImportedMcpServer,
+  PluginSkillFiles,
+  PluginMcpServer,
   PluginRelease,
   PluginReleaseMap,
   PluginPresentation,
-  ReleaseSkill,
+  PluginSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
@@ -2003,6 +2004,8 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
+export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
 export {
   ScimConfigurationStatusSchema,
   ScimConfigurationMutationSchema,

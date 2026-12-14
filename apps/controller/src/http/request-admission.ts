@@ -156,6 +156,13 @@ export function validAuthorizationEvidence(value: unknown): value is Authorizati
   ].every((entries) => Array.isArray(entries) && entries.every(isNonEmptyString));
 }
 
+export function writesInstallationCeiling(operation: OccApiRoute): boolean {
+  return (
+    operation.operationId === "validateInstallationSandboxNetworkPolicyCeiling" ||
+    operation.operationId === "updateInstallationSandboxNetworkPolicyCeiling"
+  );
+}
+
 export function writesSandboxPolicy(operation: OccApiRoute): boolean {
   return [
     "validateAgentSandboxPolicy",
@@ -171,7 +178,8 @@ export function authorizesBeforeBody(operation: OccApiRoute): boolean {
     operation.operationId === "updatePreset" ||
     operation.operationId === "createConfiguration" ||
     operation.operationId === "updateConfiguration" ||
-    writesSandboxPolicy(operation)
+    writesSandboxPolicy(operation) ||
+    writesInstallationCeiling(operation)
   );
 }
 
@@ -705,6 +713,10 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
     }
     const params = request.params as Record<string, string>;
+    if (writesInstallationCeiling(operation)) {
+      await requireInstallationAdmin(request, operation, context);
+      return;
+    }
     if (writesSandboxPolicy(operation)) {
       if (!isSandboxFacet(params.facet)) {
         throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");

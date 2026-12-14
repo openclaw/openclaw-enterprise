@@ -104,7 +104,9 @@ export const pluginsScenarios = {
     description:
       "Calendar requires approval for write actions and uses automatic review, with explicit overrides for creating and deleting events. Tool reviewers inherit because this Driver advertises reviewer selection only at the default scope.",
     steps: [
-      "Type create into Filter tools one character at a time; only Create event remains. Clear the search to restore the other tools.",
+      "Choose Disable all. Check that all three tools have explicit overrides. Calendar still requires approval for write actions and uses automatic review.",
+      "Type create into Filter tools one character at a time. Choose Enable matching and clear the filter. Only Create event should be on. Its approval should still be Every action.",
+      "Choose Enable all. Filter by delete, choose Disable matching and clear the filter. List events and Create event should stay on.",
       "Compare Create event's ID beneath its title with its key in Plugin selections JSON after Done.",
       "Inspect Require approval for: Write actions is selected. Choose Every action, Provider default, or No additional approval to compare the available scopes.",
       "Tab to Tool policy for Create event and press Enter. Click Tool policy to close it, then click again to reopen it. Its reviewer should show Automatic review. Use Set reviewer for all tools, change Calendar's default reviewer to Human, and check that Create event now shows Human.",
@@ -391,7 +393,7 @@ export function pluginApproverScenarios(draft: string) {
         "Reset story or reload the standalone preview. Select Calendar and press and hold the same tool ID again. When the names appear, move to the Delete event summary with the button still held, then release. Both policies should remain closed.",
         "Reset the story, click Calendar and hold the app_calendar/create_event checkbox while Loading tools… is visible. Follow that checkbox if it moves, then release on the renamed Create event checkbox. Only Create event should turn on. Close without saving.",
         "Reset the story, click Calendar and hold the same checkbox while the tool ID is visible. After the names appear, release outside both checkboxes. Neither override should change. Close without saving.",
-        "Reset the story and click Calendar. While app_calendar/create_event is shown, Tab from Filter tools to its summary and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
+        "Reset the story and click Calendar. While app_calendar/create_event is shown, press Tab until its summary has focus and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
         "Reset the story and select Calendar. Open the policy for app_calendar/create_event and Tab to Set reviewer for all tools while the tools load. When Create event appears, the button should keep visible focus. Press Enter to reach Calendar's default reviewer without changing the draft.",
         "Reset the story and select Calendar. While Loading tools… is visible, choose Selected Slack users in Calendar plugin approvers and type Ale in the people picker. When Create event and Delete event appear, check that the picker stays focused with Ale visible, then type x to continue to Alex. Do not select a result. Plugin selections JSON should remain unchanged.",
         "With an input method active, compose a search that matches people. Use the arrow keys and Enter to choose text. No person should be highlighted or added to the draft. Once composition ends, search for Alex and use Down Arrow and Enter to choose the first person.",
@@ -484,7 +486,14 @@ export function pluginImportScenarios(draft: string) {
     group: "Pages/Plugins",
     path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
     pluginImport: "admin",
-    gap: "This preview uses simulated releases, permissions and marketplace responses.",
+    agentPlugins: {
+      "occ-plugin:release-notes@1.2.0": { enabled: true },
+      "occ-plugin:slack@1.0.1": { enabled: true },
+    },
+    additionalAgents: [
+      { name: "Release manager", plugins: { "occ-plugin:release-notes@1.2.0": { enabled: true } } },
+    ],
+    gap: "This preview uses simulated Agents, releases, permissions and marketplace responses.",
     actions: [],
   } as const;
   const namespacePublisher = {
@@ -512,10 +521,30 @@ export function pluginImportScenarios(draft: string) {
       name: "Plugin directory",
       description: "Browse Installation and Engineering plugins together.",
       steps: [
+        "Open 3 Agents for Release notes. Follow an Agent link to its saved Plugins tab.",
+        "Return and switch to Research. Slack stays visible with no Agents in that Namespace. Switch back to Engineering.",
         "Compare the Release notes logo with the Slack initial. Filter by scope and open Release notes to check its logo, skills and server.",
         "Import https://reports.example.com/mcp into the Installation. Preview and publish, then close the dialog and check its scope.",
         "Unpublish the imported release. Confirm the bundled Slack entry is still available.",
       ],
+    },
+    pluginDirectoryUsage: {
+      ...directory,
+      name: "Agents using a plugin",
+      actions: [click("3 Agents")],
+      description: "Choose an Agent to review its saved plugin settings in Engineering.",
+    },
+    pluginDirectoryUsageLoading: {
+      ...directory,
+      name: "Loading Agent usage",
+      rules: [{ suffix: "/agents", hold: true }],
+      description: "Open a plugin while the Agent list loads.",
+    },
+    pluginDirectoryUsageUnavailable: {
+      ...directory,
+      name: "Agent list unavailable",
+      rules: [{ suffix: "/agents", status: 503, code: "UNAVAILABLE" }],
+      description: "Browse releases while Agent usage is unavailable.",
     },
     pluginDirectoryDetails: {
       ...directory,
@@ -571,6 +600,7 @@ export function pluginImportScenarios(draft: string) {
     },
     pluginDirectoryReader: {
       ...directory,
+      emptyAgents: true,
       name: "Read only",
       pluginImport: "denied",
       observabilityDenied: true,
@@ -633,7 +663,9 @@ export function pluginImportScenarios(draft: string) {
       actions: [],
       steps: [
         "Open Import plugin, preview an archive, and publish the simulated release.",
-        "Choose Configure plugins and add weekly-reports by name. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
+        "Choose Configure plugins and add weekly-reports by name. Choose Reports account, then Load tools.",
+        "Choose Enable all and set approval for publish_report to Every action. Filter by read_report and choose Disable matching.",
+        "Clear the filter. Check that publish_report remains enabled with Every action selected. Choose Done, then Save plugin selections.",
       ],
     },
   } as const;

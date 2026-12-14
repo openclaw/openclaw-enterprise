@@ -12,6 +12,7 @@ import {
   InMemoryPlatformState,
   OpenClawController,
   ScopeViolationError,
+  SecretBackendMissingError,
 } from "../../packages/occ/src/index.ts";
 import { createBootstrapAdministratorSeed, NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
@@ -27,6 +28,7 @@ import {
 import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
+import { startupDependencyFailure } from "../../apps/controller/src/startup-failure.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
   createCredentialProxyInstallationConfiguration,
@@ -142,7 +144,7 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
       ...base,
       drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
     };
-    const drivers = await loadInstallationFile(t, configuration);
+    const drivers = await loadInstallationFile(t, configuration, { processRole: role });
     assert.ok(drivers);
     assert.ok(drivers.secretDriver instanceof KubernetesSecretDriver);
     // Substitute only the Core API transport; ownership checks remain in the real Driver.
@@ -161,7 +163,21 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
   }
 
   // Worker startup must never initialize private custody using its read/delete role.
-  await assert.rejects(start("secret-a", "worker"), SecretBackendUnavailableError);
+  await assert.rejects(start("secret-a", "worker"), (error) => {
+    assert.ok(error instanceof SecretBackendMissingError);
+    assert.deepEqual(startupDependencyFailure(error), {
+      code: "TOKEN_SERVICE_STORE_MARKER_MISSING",
+      reason: "Check API startup and confirm the Worker reads the same Secret store.",
+    });
+    return true;
+  });
+  core.readSecretFailureCodes.push(403);
+  await assert.rejects(start("secret-a", "worker"), (error) => {
+    assert.ok(error instanceof SecretBackendUnavailableError);
+    assert.equal(startupDependencyFailure(error), undefined);
+    return true;
+  });
+  assert.equal(startupDependencyFailure(new SecretBackendMissingError()), undefined);
   assert.equal(core.secrets.size, 0);
   const initial = await start("secret-a");
   const initialInstance = initial.currentTokenServiceInstanceId();
@@ -170,10 +186,8 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
   const restartedApi = new OpenClawController(installation, { state });
   await installTokenServiceDriver(restartedApi, initialDrivers, state);
   assert.equal(restartedApi.currentTokenServiceInstanceId(), initialInstance);
-  assert.equal(
-    (await start("secret-a", "worker")).currentTokenServiceInstanceId(),
-    initialInstance,
-  );
+  const worker = await start("secret-a", "worker");
+  assert.equal(worker.currentTokenServiceInstanceId(), initialInstance);
   assert.equal(core.secrets.size, 1);
 
   const namespaceId = `ns_${randomUUID()}`;
@@ -250,7 +264,15 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
     await owner.resolveClientSecret(client, AbortSignal.timeout(5_000)),
     nextClientSecret,
   );
-  await owner.removeClientSecret(client, AbortSignal.timeout(5_000));
+  // The chart gives the Worker get and delete, but no update on Installation Secrets.
+  const updates = core.calls.replaceNamespacedSecret;
+  const cleanup = worker.selectedDriver("token_service");
+  await cleanup.removeClientSecret(client, AbortSignal.timeout(5_000));
+  assert.equal(core.calls.replaceNamespacedSecret, updates);
+  await assert.rejects(
+    owner.resolveClientSecret(client, AbortSignal.timeout(5_000)),
+    SecretBackendUnavailableError,
+  );
   const source = await owner.createSource(
     {
       type: "static",

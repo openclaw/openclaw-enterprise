@@ -32,7 +32,9 @@ as the reason Dedicated OpenClaw is disabled.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
    Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). For a new Source, review the preset, enter a name and value, then select **Create Source**. The Console selects the saved Source. **Cancel** keeps your previous selection. Listing Sources requires `read`. Binding requires exact `operate`. Changing provider or method clears incompatible selections.
 
-   The managed Credential Proxy accepts matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
+   For [managed Strands Box](../drivers/strands-box.md#use-a-managed-openai-source), use Dedicated Codex with a ready static OpenAI preset Source and no Connection Template. Leave **Gateway channel proxy** unset. In **Configure plugins**, use **More actions → Remove** for each Agent plugin, even if disabled. You can reuse the saved Source after correcting the form.
+
+   Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 
 4. Check Installation, credential, and runtime model support. Primary and

@@ -70,10 +70,15 @@ deployment on the Agent page. If Console saves a draft, follow the
 Compute supplies the transport credentials. The separate Gateway does not
 receive the model key.
 
-The native model catalog contains only your selected `codex/<model>`, with
-an explicit Codex runtime and an unreachable direct HTTP base URL. This keeps
-model execution on authenticated app-server transport. There are no selected
+The Preset lists only your selected `codex/<model>` in the Gateway configuration.
+It selects the Codex runtime and sets an unreachable URL for direct HTTP requests.
+Model requests go through the authenticated app-server. The Preset selects no
 optional plugins, channels, browser, web fetch, or elevated execution.
+
+Codex uses its own catalog when a parent requests a specific model for a child
+agent. If Codex reports an unknown child model, check the installed app-server’s
+`model/list` response with hidden models included. Read every page. A working
+parent does not guarantee that Codex can select the requested child model.
 
 ## Build network allowlist
 
