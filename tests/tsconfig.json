@@ -99,6 +99,7 @@
     "conformance/plugin-driver-openclaw-policy-cases.ts",
     "conformance/plugin-driver-openclaw-tool-denial-cases.ts",
     "fixtures/codex-catalog-peer.mts",
+    "fixtures/gateway-routing/cron-native-probe.ts",
     "fixtures/egress-custody-postgres-observer.ts",
     "conformance/standing-approval-history-cases.ts",
     "conformance/oauth-connection-fixtures.ts",

@@ -48,7 +48,7 @@ import {
   OwnershipFailure,
   RevisionSnapshotConflict,
 } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
-import { bundledReleases } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { bundledImage } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import {
@@ -2101,8 +2101,8 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
 test("staged Compute prepares mixed model and HTTP Plugin credential projections", async () => {
   // This exercises Compute with an admitted policy and controlled Drivers. It does not prove
   // that the Agent API can admit a Plugin Source or that OpenShell enforces the request.
-  const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
-  assert.ok(graph);
+  const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph && "skill" in graph);
   const slot = Object.keys(graph.credentials)[0];
   const pluginSource = {
     id: "cs_staged_graph",
@@ -2259,10 +2259,8 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
         plugins: {
           [graph.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: graph.digest,
-              credentials: { [slot]: pluginSource.id },
-            },
+            releaseSha256: graph.digest,
+            driverPolicy: { credentials: { [slot]: pluginSource.id } },
           },
         },
       },
@@ -5799,7 +5797,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     })),
   };
   const context = { credentialSources: accounts };
-  const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+  const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
   assert.ok(graph);
   const { id, digest: releaseSha256 } = graph;
   const bound = {
@@ -5809,7 +5807,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
       plugins: {
         [id]: {
           enabled: true,
-          driverPolicy: { releaseSha256, credentials: { account: second.id } },
+          releaseSha256,
+          driverPolicy: { credentials: { account: second.id } },
         },
       },
     },

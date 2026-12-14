@@ -59,7 +59,7 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
-  bundledReleases,
+  bundledImage,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
@@ -1354,10 +1354,8 @@ async function verifyMcpDelivery(
   const toolName = imported ? "list_reports" : "slack_search_messages";
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: imported ? release.digest : slack.digest,
-      servers: { [slot]: { sourceId: sourceRef.id, toolNames: [toolName] } },
-    },
+    releaseSha256: imported ? release.digest : slack.digest,
+    driverPolicy: { servers: { [slot]: { sourceId: sourceRef.id, tools: { [toolName]: {} } } } },
   };
   const description = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId },
@@ -1581,17 +1579,15 @@ async function verifyMcpDelivery(
 
 async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string) {
   const f = await fixture(t);
-  const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
-  assert.ok(graph);
+  const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph && "skill" in graph);
   const slot = Object.keys(graph.credentials)[0]!;
   const pluginSourceRef = { ...binding.sourceRef, id: "cs_graph" };
   f.sourceVersions.set(pluginSourceRef.id, "graph-v1");
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: graph.digest,
-      credentials: { [slot]: pluginSourceRef.id },
-    },
+    releaseSha256: graph.digest,
+    driverPolicy: { credentials: { [slot]: pluginSourceRef.id } },
   };
   const described = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId: graph.id },

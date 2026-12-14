@@ -1672,6 +1672,8 @@ const GATEWAY_PRIVATE_STATE_CATEGORIES = Object.freeze([
   ["client", "/home/node/.openclaw/client"],
   ["agent", "/home/node/.openclaw/agents/main/agent"],
   ["media", "/home/node/.openclaw/media"],
+  // Pending SQLite deliveries reference these copies independently of the media cache.
+  ["delivery-queue-media", "/home/node/.openclaw/delivery-queue-media"],
   // Session records retain linked worktree paths and their shared Git metadata.
   ["worktrees", "/home/node/.openclaw/worktrees"],
   ["worktree-sources", "/home/node/.openclaw/worktree-sources"],
@@ -17481,8 +17483,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       undefined,
       pluginRuntimeEarlierConfigMapData(snapshot.runtime),
     );
-    const { delivery } = snapshot;
-    if (!delivery || delivery.target !== recipient || delivery.configMaps.length === 0) {
+    const delivery = recipient === "sandbox" ? undefined : snapshot.delivery?.[recipient];
+    if (!delivery || delivery.configMaps.length === 0) {
       return;
     }
     // Deleting the revision snapshot after cutover or rollback also collects its inputs.
@@ -19567,8 +19569,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
     }
-    if (pluginRuntime?.delivery?.target === role) {
-      const delivery = pluginRuntime.delivery.pod(image);
+    const delivery = pluginRuntime?.delivery?.[role]?.pod(image);
+    if (delivery) {
       volumes.push(...delivery.volumes);
       volumeMounts.push(...delivery.volumeMounts);
       for (const container of delivery.initContainers) {

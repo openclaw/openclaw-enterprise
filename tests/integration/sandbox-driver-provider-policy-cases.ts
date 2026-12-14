@@ -168,10 +168,8 @@ export function registerManagedPluginPolicyCases(): void {
         plugins: {
           [graph.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: graph.digest,
-              credentials: { account: sourceId },
-            },
+            releaseSha256: graph.digest,
+            driverPolicy: { credentials: { account: sourceId } },
           },
         },
       },
@@ -251,10 +249,10 @@ export function registerManagedPluginPolicyCases(): void {
     };
     const selection = {
       enabled: true,
+      releaseSha256: managedSlackInstall.digest,
       driverPolicy: {
-        releaseSha256: managedSlackInstall.digest,
         servers: {
-          account: { sourceId, toolNames: ["slack_search_public", "slack_search_emojis"] },
+          account: { sourceId, tools: { slack_search_public: {}, slack_search_emojis: {} } },
         },
       },
     };

@@ -1014,10 +1014,8 @@ test(
       plugins: {
         [graph.id]: {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: graph.digest,
-            credentials: { account: defaultsId },
-          },
+          releaseSha256: graph.digest,
+          driverPolicy: { credentials: { account: defaultsId } },
         },
       },
     });

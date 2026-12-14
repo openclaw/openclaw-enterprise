@@ -16,6 +16,7 @@ export const openClawManagedMcp = { approval: ["all_actions", "none"] } as const
 
 export const googleWorkspaceEntry = {
   id: "occ-plugin:google@2.0.0",
+  releaseSha256: "b".repeat(64),
   name: "Google Workspace",
   sourceLabel: "Bundled",
   description: "Choose accounts and tools for Gmail, Google Drive and Google Calendar.",
@@ -30,7 +31,7 @@ export const googleWorkspaceSlots = Object.entries({
   const serverUrl = `https://${id}mcp.googleapis.com/mcp/v1`;
   return {
     pluginId: googleWorkspaceEntry.id,
-    releaseSha256: "a".repeat(64),
+    releaseSha256: googleWorkspaceEntry.releaseSha256,
     id,
     label,
     toolDiscovery: true as const,

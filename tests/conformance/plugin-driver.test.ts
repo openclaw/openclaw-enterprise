@@ -139,7 +139,7 @@ test("credentialless Diffs keeps its pinned Gateway installation when its tool i
 });
 
 function slackSelection(releaseSha256: string, sourceId: string) {
-  return mcpSelection(releaseSha256, { account: { sourceId, toolNames: ["slack_search_public"] } });
+  return mcpSelection(releaseSha256, { account: { sourceId, tools: { slack_search_public: {} } } });
 }
 
 test("Google grants only the selected Gmail tool on the reviewed MCP server", async () => {
@@ -154,11 +154,8 @@ test("Google grants only the selected Gmail tool on the reviewed MCP server", as
     id: "cs_selected",
   } as const;
   const plugin = { catalog: "driver", pluginId: slot.pluginId } as const;
-  const gmail = { sourceId: source.id, toolNames: ["get_message"] };
-  const selection = {
-    enabled: true,
-    driverPolicy: { releaseSha256: slot.releaseSha256, servers: { gmail } },
-  };
+  const gmail = { sourceId: source.id, tools: { get_message: {} } };
+  const selection = mcpSelection(slot.releaseSha256, { gmail });
   const deployment = await driver.describeDeployment({
     plugin,
     selection,
@@ -274,7 +271,8 @@ test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for e
     );
     const selection = {
       enabled: true,
-      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: source.id } },
+      releaseSha256: slot.releaseSha256,
+      driverPolicy: { credentials: { account: source.id } },
     };
     const validation = driver.credentials.validate(
       { [graphId]: selection },
@@ -459,7 +457,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     undefined,
   );
   const importedSelection = mcpSelection(release.digest, {
-    reports: { sourceId: slack.id, toolNames: ["read"] },
+    reports: { sourceId: slack.id, tools: { read: {} } },
   });
   await driver.credentials.validate(
     { [importedId]: importedSelection },
@@ -469,13 +467,9 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     { [importedId]: release },
   );
   const selections = {
-    [googleId]: {
-      enabled: true,
-      driverPolicy: {
-        releaseSha256: googleSlot.releaseSha256,
-        servers: { gmail: { sourceId: google.id, toolNames: ["get_message"] } },
-      },
-    },
+    [googleId]: mcpSelection(googleSlot.releaseSha256, {
+      gmail: { sourceId: google.id, tools: { get_message: {} } },
+    }),
     [slackId]: slackSelection(slackSlot.releaseSha256, slack.id),
   };
   driver.validatePolicies(selections);
@@ -579,13 +573,9 @@ test("managed Plugin placement requires staged credential delivery for every bou
   )!;
   const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1")!;
   const plugins = {
-    [google.pluginId]: {
-      enabled: true,
-      driverPolicy: {
-        releaseSha256: google.releaseSha256,
-        servers: { gmail: { sourceId: "cs_gmail", toolNames: ["get_message"] } },
-      },
-    },
+    [google.pluginId]: mcpSelection(google.releaseSha256, {
+      gmail: { sourceId: "cs_gmail", tools: { get_message: {} } },
+    }),
     [slack.pluginId]: slackSelection(slack.releaseSha256, "cs_slack"),
   };
   const harness = { id: "openclaw", mode: "dedicated" } as const;
@@ -646,10 +636,9 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
   const servers = {
     local: {
       sourceId: "cs_first",
-      toolNames: ["read"],
       tools: { read: { approval: "all_actions" } },
     },
-    remote: { sourceId: "cs_second", toolNames: ["read", "update"] },
+    remote: { sourceId: "cs_second", tools: { read: {}, update: {} } },
   };
   const selection = mcpSelection(release.digest, servers);
   const releases = { [id]: release };
@@ -692,7 +681,7 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
   // Switching one sibling to public access must preserve the other's credential routes.
   const mixed = mcpSelection(release.digest, {
     local: servers.local,
-    remote: { public: true, toolNames: ["read"], tools: servers.local.tools },
+    remote: { sourceId: null, tools: servers.local.tools },
   });
   driver.validatePolicies({ [id]: mixed }, undefined, releases);
   assert.deepEqual(driver.credentials.selectedBindings({ pluginId: id, selection: mixed }), {
@@ -727,19 +716,22 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
     }),
     /credential slot/,
   );
+  const sharedHost = {
+    [id]: {
+      ...release,
+      mcpServers: [release.mcpServers[0]!, { name: "remote", url: "https://tools.example/portal" }],
+    },
+  };
   assert.throws(
-    () =>
-      driver.validatePolicies({ [id]: selection }, undefined, {
-        [id]: {
-          ...release,
-          mcpServers: [
-            release.mcpServers[0]!,
-            { name: "remote", url: "https://tools.example/portal" },
-          ],
-        },
-      }),
+    () => driver.validatePolicies({ [id]: selection }, undefined, sharedHost),
     /same credentialed host and port/,
   );
+  // An account kept for discovery does not reserve the active server's route.
+  const idle = mcpSelection(release.digest, {
+    local: { ...servers.local, tools: {} },
+    remote: servers.remote,
+  });
+  driver.validatePolicies({ [id]: idle }, undefined, sharedHost);
   await assert.rejects(
     driver.describeDeployment({
       plugin,

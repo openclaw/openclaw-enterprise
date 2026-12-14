@@ -9,7 +9,7 @@ checks policy before saving and [at startup](#failures-and-boundaries).
 
 On Kubernetes, dedicated OpenClaw and Codex Agents can combine [Google Workspace](drivers/openclaw-plugin.md#google-workspace-requests), Slack and [imported releases](namespace-plugin-releases.md) through `occ-plugin`. Choose an account and tools for each managed MCP server.
 Dedicated OpenClaw also supports the [Microsoft Graph skill](drivers/openclaw-plugin.md#microsoft-graph-requests).
-The OpenClaw worker advertises up to 128 MCP tools. Gateway approval names the server and tool, without arguments. Direct scripts bypass approval.
+Gateway approval names the server and tool, without arguments. Direct scripts bypass approval.
 [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 

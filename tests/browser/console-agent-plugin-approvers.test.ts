@@ -1,3 +1,4 @@
+import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   enterManualModel,
   openAdvancedSettings,
@@ -55,7 +56,7 @@ import {
   newPage,
   nextFrames,
   pathRequests,
-  publishNamespacePlugin,
+  publishPluginRelease,
   settlePageRequests,
   settledView,
   statusTone,
@@ -776,12 +777,14 @@ test("Google Workspace signs in once and saves independent Gmail and Drive tools
     assert.equal((await saved).status(), 200);
     await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
     const plugins = record(responseData(await fixture.request("GET", path)).plugins);
-    return record(record(plugins[googlePluginId]).driverPolicy).servers;
+    const workspace = record(plugins[googlePluginId]);
+    assert.equal(workspace.releaseSha256, managedRelease(googlePluginId)?.digest);
+    return record(workspace.driverPolicy).servers;
   }
-  const gmailSelection = { sourceId, toolNames: ["get_message"] };
+  const gmailSelection = { sourceId, tools: { get_message: {} } };
   assert.deepEqual(await saveWorkspace(), {
     gmail: gmailSelection,
-    drive: { sourceId, toolNames: ["search_files"] },
+    drive: { sourceId, tools: { search_files: {} } },
   });
 
   // Reopen the saved selection. Turning off Drive must leave Gmail's shared
@@ -888,7 +891,7 @@ test("A dedicated OpenClaw Agent can enable and disable Microsoft Graph without 
     await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
     assert.equal((await saved).status(), 200);
     assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
-      [id]: { enabled },
+      [id]: { enabled, ...(enabled && { releaseSha256: managedRelease(id)?.digest }) },
     });
     await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
   }
@@ -917,7 +920,7 @@ test("A dedicated OpenClaw Agent can enable and disable Microsoft Graph without 
     const reader = await fixture.createAgent(namespaceId, name, {}, options);
     await fixture.updateAgent(namespaceId, reader.id, {
       configurationId: reader.configurationId,
-      plugins: { [id]: { enabled: true } },
+      plugins: { [id]: { enabled: true, releaseSha256: managedRelease(id)?.digest } },
     });
     return reader;
   }
@@ -1253,7 +1256,7 @@ test("A superseded Google package selection is removed before the current packag
   assert.equal((await saveAndWait()).status(), 200);
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
   assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
-    [id]: { enabled: true },
+    [id]: { enabled: true, releaseSha256: managedRelease(id)?.digest },
   });
 });
 
@@ -1491,20 +1494,17 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     await dialog.getByRole("checkbox", { name: "Enable " + title, exact: true }).isChecked(),
     true,
   );
+  await dialog.getByRole("button", { name: "Configure secondary", exact: true }).click();
+  await secondAccount.selectOption(sourceId);
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  const probeBinding = { sourceId, tools: { publish_report: { approval: "all_actions" } } };
   assert.deepEqual(record(responseData(await fixture.request("GET", path)).plugins)[pluginId], {
     enabled: true,
+    releaseSha256: digest,
     driverPolicy: {
-      releaseSha256: digest,
-      servers: {
-        probe: {
-          sourceId,
-          toolNames: ["publish_report"],
-          tools: { publish_report: { approval: "all_actions" } },
-        },
-      },
+      servers: { probe: probeBinding, secondary: { sourceId, tools: {} } },
     },
   });
 
@@ -1527,7 +1527,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     skillName: null,
     mcpUrl: "https://reports.example.com/mcp",
   });
-  const mcpDigest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  const mcpDigest = await publishPluginRelease(fixture, namespace.id, archiveBase64);
   await dialog.getByRole("button", { name: "Load plugins", exact: true }).click();
 
   const imports = [
@@ -1575,14 +1575,43 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
         id,
         {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: digest,
-            servers: { [slot]: { sourceId, toolNames: ["publish_report"] } },
-          },
+          releaseSha256: digest,
+          driverPolicy: { servers: { [slot]: { sourceId, tools: { publish_report: {} } } } },
         },
       ]),
     ),
   );
+
+  // An Installation release can replace an unpublished Namespace ID. Removing one
+  // stale server must not clear its sibling or grant access to the replacement.
+  const removed = await fixture.request(
+    "DELETE",
+    `/namespaces/${namespace.id}/plugin-releases/${digest}`,
+  );
+  assert.equal(removed.status, 204);
+  const replacement = await publishPluginRelease(fixture, null, archive);
+  assert.notEqual(replacement, digest);
+  await page.goto(url.href);
+  await configure.click();
+  await dialog.locator(`[data-plugin-id="${pluginId}"] button`).click();
+  await dialog.getByText("Release changed", { exact: true }).first().waitFor();
+  assert.ok(await secondary.isChecked());
+  await secondary.uncheck();
+  assert.ok(await probe.isChecked());
+  assert.equal(await account.inputValue(), "stale");
+  const input = page.getByLabel("Plugin selections JSON", { exact: true });
+  const draft = async () => record(JSON.parse(await input.inputValue()))[pluginId];
+  assert.deepEqual(await draft(), {
+    enabled: true,
+    releaseSha256: digest,
+    driverPolicy: { servers: { probe: probeBinding } },
+  });
+  await account.selectOption(sourceId);
+  assert.deepEqual(await draft(), {
+    enabled: true,
+    releaseSha256: replacement,
+    driverPolicy: { servers: { probe: { sourceId, tools: {} } } },
+  });
 });
 
 async function catalogAgent(t: TestContext) {
@@ -2077,12 +2106,15 @@ async function savedOpenClawImportFixture(t: TestContext) {
 async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex") {
   const { fixture, namespace, agent, path, page } =
     harness === "openclaw" ? await savedOpenClawImportFixture(t) : await savedCodexImportFixture(t);
-  const archive = await importedPluginPackage(t, "readable marker", {
+  const servers = {
     executable: false,
     mcpUrl: "https://docs.example.com/mcp",
-    publicMcp: true,
     secondMcpUrl: "https://secondary.example.com/mcp",
     secondMcpName: "Team reports",
+  };
+  const archive = await importedPluginPackage(t, "readable marker", {
+    ...servers,
+    publicMcp: true,
   });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
@@ -2091,7 +2123,7 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
   await configure.click();
   await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
   // The initial capabilities predate this server. Refresh must supply its slots without a page reload.
-  const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
+  const digest = await publishPluginRelease(fixture, namespace.id, archive);
   const title = "import-probe";
   const id = "occ-plugin:import-probe@1.0.0";
   const plugin = dialog.getByRole("button", { name: title, exact: true });
@@ -2156,13 +2188,15 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
   assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
     [id]: {
       enabled: true,
+      releaseSha256: digest,
       driverPolicy: {
-        releaseSha256: digest,
         servers: {
           probe: {
-            public: true,
-            toolNames: ["search_docs", "read_page"],
-            ...(harness === "openclaw" && { tools: { search_docs: { approval: "all_actions" } } }),
+            sourceId: null,
+            tools: {
+              search_docs: harness === "openclaw" ? { approval: "all_actions" } : {},
+              read_page: {},
+            },
           },
         },
       },
@@ -2178,6 +2212,20 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
   assert.equal(await search.isChecked(), true);
   assert.equal(await read.isChecked(), true);
   assert.deepEqual(bodies(), [expected]);
+
+  // The replacement requires a bearer credential. The saved public binding
+  // still belongs to the old release until the owner chooses access again.
+  const removed = await fixture.request(
+    "DELETE",
+    `/namespaces/${namespace.id}/plugin-releases/${digest}`,
+  );
+  assert.equal(removed.status, 204);
+  const secured = await importedPluginPackage(t, "readable marker", servers);
+  await publishPluginRelease(fixture, null, secured);
+  await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "plugins").href);
+  await configure.click();
+  await plugin.click();
+  assert.equal(await mode.inputValue(), "stale");
 }
 
 test("A saved Codex Agent discovers public MCP tools without credentials and grants only selected tools", (t) =>
@@ -2197,7 +2245,7 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
 
   const archiveBase64 = await importedPluginPackage(t, "readable marker", { executable: false });
-  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  const digest = await publishPluginRelease(fixture, namespace.id, archiveBase64);
   await discoveryResponse(page, catalogUrl, () => load.click());
   const title = "import-probe";
   await dialog.getByRole("button", { name: title, exact: true }).click();
@@ -2208,7 +2256,7 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
   const id = "occ-plugin:import-probe@1.0.0";
   assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
-    [id]: { enabled: true },
+    [id]: { enabled: true, releaseSha256: digest },
   });
   assert.deepEqual(
     pathRequests(requests, "POST", `${path}/plugins`).map(({ body }) => body),
@@ -2596,6 +2644,8 @@ for (const moveToBack of [false, true]) {
     await row.click();
     await page.keyboard.press("Tab");
     assert.ok(await enable(id).evaluate(hasVisibleFocus), "Tab reaches the saved plugin checkbox");
+    await page.keyboard.press("Space");
+    assert.equal(await enable(id).isChecked(), false, "the saved ID has no release pin yet");
 
     await releaseCapabilities();
     assert.equal((await catalog.requested)?.status(), 200);
@@ -2617,7 +2667,10 @@ for (const moveToBack of [false, true]) {
     await page.keyboard.press("Space");
     assert.ok(moveToBack ? await filter.evaluate(hasVisibleFocus) : await renamed.isChecked());
     assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-      [id]: { enabled: !moveToBack },
+      [id]: {
+        enabled: !moveToBack,
+        ...(!moveToBack && { releaseSha256: managedRelease(id)?.digest }),
+      },
     });
   });
 }
@@ -3578,7 +3631,7 @@ async function managedAccessBrowser(t: TestContext) {
   await account.selectOption(sourceId);
   const draft = await input.inputValue();
   const selection = record(record(JSON.parse(draft))[slackPluginId]);
-  assert.deepEqual(slackServer(selection), { sourceId, toolNames: [] });
+  assert.deepEqual(slackServer(selection), { sourceId, tools: {} });
 
   const isDiscovery = ({ method, path: target }: (typeof requests)[number]) =>
     method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target);
@@ -3741,16 +3794,16 @@ test("Loading managed MCP tools leaves access empty until a tool is explicitly s
   assert.equal(await enabled.isChecked(), false);
   await enabled.check();
   const selected = record(record(JSON.parse(await ui.input.inputValue()))[slackPluginId]);
-  assert.deepEqual(slackServer(selected).toolNames, ["slack_search_public"]);
+  assert.deepEqual(slackServer(selected).tools, { slack_search_public: {} });
 
   await ui.button("Done").click();
   const saved = responseTo(ui.page, "PATCH", new URL(ui.path, ui.fixture.origin).href);
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   assert.equal((await saved).status(), 200);
   const persisted = responseData(await ui.fixture.request("GET", ui.path));
-  assert.deepEqual(slackServer(record(persisted.plugins)[slackPluginId]).toolNames, [
-    "slack_search_public",
-  ]);
+  assert.deepEqual(slackServer(record(persisted.plugins)[slackPluginId]).tools, {
+    slack_search_public: {},
+  });
 });
 
 async function refuseManaged(ui: ManagedAccessBrowser) {
@@ -4477,10 +4530,8 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
       input.value = JSON.stringify({
         [pluginId]: {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: digest,
-            servers: { account: { sourceId, toolNames: [] } },
-          },
+          releaseSha256: digest,
+          driverPolicy: { servers: { account: { sourceId, tools: {} } } },
         },
       });
       function catalogFor(
@@ -4602,24 +4653,29 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await checkbox.isChecked(), true);
   assert.equal(await approval.inputValue(), "all_actions");
   await approval.selectOption("none");
-  assert.equal(
-    slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]).tools,
-    undefined,
-  );
+  assert.deepEqual(slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]).tools, {
+    slack_search_public: {},
+  });
   await approval.selectOption("all_actions");
-  // A case-only rename conflicts with the saved grant. Bulk enable can add only the other tool.
+  // The new spelling is a separate grant. It must not inherit the saved tool's approval.
   await page.evaluate(() => globalThis.setManagedMcpCatalog("renamed"));
   const renamed = dialog.getByLabel("Slack_search_public enabled override", { exact: true });
-  assert.equal(await renamed.isDisabled(), true);
+  assert.equal(await renamed.isEnabled(), true);
+  assert.equal(await renamed.isChecked(), false);
+  await renamed.check();
+  assert.equal(await checkbox.isChecked(), true);
+  await renamed.uncheck();
   await dialog.getByRole("button", { name: "Enable all", exact: true }).click();
   const updated = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
-  assert.deepEqual(updated.toolNames, ["slack_search_public", "slack_read_channel"]);
-  assert.deepEqual(updated.tools, { slack_search_public: { approval: "all_actions" } });
+  assert.deepEqual(updated.tools, {
+    slack_read_channel: {},
+    Slack_search_public: {},
+    slack_search_public: { approval: "all_actions" },
+  });
 
   await dialog.getByRole("button", { name: "Disable all", exact: true }).click();
   const disabled = slackServer(record(JSON.parse(await input.inputValue()))[slackPluginId]);
-  assert.deepEqual(disabled.toolNames, []);
-  assert.equal(disabled.tools, undefined);
+  assert.deepEqual(disabled.tools, {});
   assert.equal(await toolRow.count(), 0);
   assert.equal(await renamed.isEnabled(), true);
   await page.evaluate(() => globalThis.setManagedMcpCatalog("available"));
@@ -4630,7 +4686,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
     .getByRole("combobox", { name: "Slack account" })
     .selectOption({ label: "Another account" });
   const rebound = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
-  assert.equal(slackServer(rebound).tools, undefined);
+  assert.deepEqual(slackServer(rebound).tools, {});
   assert.equal(slackServer(rebound).sourceId, "cs_00000000-0000-4000-8000-000000000002");
   await dialog
     .getByRole("combobox", { name: "Slack account" })
@@ -4663,8 +4719,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   const revokedPlugin = record(revoked["occ-plugin:slack@1.0.1"]);
   assert.equal(revokedPlugin.enabled, true);
   assert.equal(slackServer(revokedPlugin).sourceId, sourceId);
-  assert.deepEqual(slackServer(revokedPlugin).toolNames, []);
-  assert.equal(slackServer(revokedPlugin).tools, undefined);
+  assert.deepEqual(slackServer(revokedPlugin).tools, {});
 
   async function save(expected: Record<string, unknown>) {
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
@@ -4682,7 +4737,6 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   // Save rebuilds the tab. Stage Ask again in its real JSON editor, then disable the plugin.
   const restored = structuredClone(revoked);
   const restoredPlugin = record(restored["occ-plugin:slack@1.0.1"]);
-  slackServer(restoredPlugin).toolNames = ["slack_search_public"];
   slackServer(restoredPlugin).tools = { slack_search_public: { approval: "all_actions" } };
   await page.locator(".plugin-json > summary").click();
   await page.locator("#agent-plugins").fill(JSON.stringify(restored));
@@ -4715,19 +4769,18 @@ async function savedReconnectBrowser(
   const bound = {
     [slackPluginId]: {
       enabled: true,
+      releaseSha256,
       driverPolicy: {
-        releaseSha256,
         servers: {
           account: {
             sourceId: oldSource,
-            toolNames: ["slack_search_public"],
             tools: { slack_search_public: { approval: "all_actions" } },
           },
         },
       },
     },
   };
-  const initial = firstBinding ? { [slackPluginId]: { enabled: true } } : bound;
+  const initial = firstBinding ? { [slackPluginId]: { enabled: true, releaseSha256 } } : bound;
   const saved = await fixture.request("PATCH", path, {
     body: { configurationId: agent.configurationId, plugins: initial },
   });
@@ -4820,7 +4873,8 @@ async function savedReconnectBrowser(
   const read = async () => record((await readAgent()).plugins);
   const attachedSelection = (source: string) => ({
     enabled: true,
-    driverPolicy: { releaseSha256, servers: { account: { sourceId: source, toolNames: [] } } },
+    releaseSha256,
+    driverPolicy: { servers: { account: { sourceId: source, tools: {} } } },
   });
   async function expectAttached(source: string) {
     await dialog.getByText("Account attached.", { exact: true }).waitFor();
@@ -4907,9 +4961,12 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
       const body: unknown = await response.json();
       const plugins = record(responseData(body).plugins);
       assert.deepEqual(plugins, expected);
-      const slack = record(plugins[slackPluginId]);
-      const policy = record(slack.driverPolicy);
-      slack.driverPolicy = { servers: policy.servers, releaseSha256: policy.releaseSha256 };
+      const slack = plugins[slackPluginId];
+      plugins[slackPluginId] = {
+        enabled: true,
+        driverPolicy: slack.driverPolicy,
+        releaseSha256: slack.releaseSha256,
+      };
       await route.fulfill({ response, json: body });
     },
     { times: 1 },
@@ -4919,8 +4976,11 @@ async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle:
   const received = await confirmed;
   assert.equal(received.status(), 200);
   const plugins = record(responseData(await received.json()).plugins);
-  const policy = record(record(plugins[slackPluginId]).driverPolicy);
-  assert.deepEqual(Object.keys(policy), ["servers", "releaseSha256"]);
+  assert.deepEqual(Object.keys(record(plugins[slackPluginId])), [
+    "enabled",
+    "driverPolicy",
+    "releaseSha256",
+  ]);
   await ui.expectAttached(newSource);
   await button("Done").click();
   assert.equal(ui.patches().length, 1);
@@ -4938,7 +4998,10 @@ test("Attaching the first saved Plugin account leaves a clean editor", async (t)
 
 test("Attaching the first saved Plugin account keeps a sibling edit on a phone", async (t) => {
   const { ui, page, save, discard, expected } = await attachFirstSavedAccount(t, 390, true);
-  const draft = { ...expected, [googlePluginId]: { enabled: true } };
+  const draft = {
+    ...expected,
+    [googlePluginId]: { enabled: true, releaseSha256: managedRelease(googlePluginId)?.digest },
+  };
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), draft);
   await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
   assert.equal(await save.isEnabled(), true);
@@ -5143,7 +5206,9 @@ test("Saving no account during attachment keeps the explicit save", async (t) =>
   });
   await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   assert.equal((await saving.requested)?.status(), 200);
-  const expected = { [slackPluginId]: { enabled: true } };
+  const expected = {
+    [slackPluginId]: { enabled: true, releaseSha256: managedRelease(slackPluginId)?.digest },
+  };
   assert.deepEqual(await ui.read(), expected);
 
   // Let the editor handle the older GET while the accepted Save still awaits its reply.

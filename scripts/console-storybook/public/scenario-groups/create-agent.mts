@@ -11,6 +11,8 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
   namespacePluginPicker,
   slackPlugin,
   importedSkillCapabilities,
@@ -965,10 +967,8 @@ export const createAgentFormScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [
-            { id: "occ-plugin:google@2.0.0", name: "Google Workspace", tools: [] },
-            slackPlugin.entry,
-          ],
+          plugins: [googleWorkspaceEntry, slackPlugin.entry],
+          credentialSlots: [...googleWorkspaceSlots, slackPlugin.slot],
           nextCursor: null,
         },
       },

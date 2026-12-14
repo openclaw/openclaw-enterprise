@@ -135,6 +135,8 @@ async function controlledRetirementTransport(
   >();
   const receipts = new Map<string, Wire>();
   const actions: string[] = [];
+  const attachmentRequests: string[] = [];
+  const executions: string[] = [];
   const methods: Record<string, (request: Wire) => Wire | undefined> = {
     GetWorkspace: (request) => {
       reads++;
@@ -260,6 +262,7 @@ async function controlledRetirementTransport(
       return { provider };
     },
     AttachSandboxProvider: (request) => {
+      attachmentRequests.push(String(request.provider));
       const entry = sandboxes.get(String(request.sandbox));
       assert.ok(entry);
       const sandbox = entry.sandbox;
@@ -422,6 +425,16 @@ async function controlledRetirementTransport(
       ]),
     ),
   );
+  server.addService(
+    { ExecSandbox: service.ExecSandbox! },
+    {
+      ExecSandbox(call: Grpc.ServerWritableStream<Wire, Wire>) {
+        executions.push(String(call.request.sandbox));
+        call.write({ exit: { exit_code: 0 } });
+        call.end();
+      },
+    },
+  );
   const port = await bindWireServer(server);
   const endpoint = `127.0.0.1:${port}`;
   const client = new GrpcOpenShellGatewayClient({ endpoint });
@@ -501,6 +514,8 @@ async function controlledRetirementTransport(
       return sandboxes.get(name)?.sandbox;
     },
     actions,
+    attachmentRequests,
+    executions,
     get reads() {
       return reads;
     },
@@ -551,6 +566,16 @@ test(
         "staged Agent audit delivery",
         () => state.auditDelivery.health().queuedEvents === 0,
       );
+    // The HTTP queue forwards each denial to State before its request result.
+    // State alone can be idle while the HTTP queue still holds those events.
+    const waitForRequestResult = (requestId: string) =>
+      waitUntil("staged Agent request result audit", async () => {
+        const result = await pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE action='openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId'=$1",
+          [requestId],
+        );
+        return result.rows.length > 0;
+      });
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -1045,7 +1070,7 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedEnrollment.json().meta.requestId);
     const enrollmentDenial = await pool.query(
       `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
@@ -1563,10 +1588,13 @@ test(
       assert.ok(mutations.rows.some((row) => row.action === action && row.actor_id === actorId));
     }
     assert.ok(logs.length > 0, "the actual API logger must have emitted records");
-    const requestAudit = await pool.query(
-      "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
-      [namespaceId],
-    );
+    const requestAudit = await waitFor("durable HTTP request audit record", async () => {
+      const result = await pool.query(
+        "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
+        [namespaceId],
+      );
+      return result.rows[0].count > 0 ? result : undefined;
+    });
     assert.ok(requestAudit.rows[0].count > 0, "durable HTTP request audit must be enabled");
     // Production composition must admit the actual selected Sandbox and native delivery Proxy,
     // rather than relying on a test-supplied qualification callback.
@@ -1917,10 +1945,8 @@ test(
     const pluginSelection = (sourceId: string) => ({
       [graph.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: graph.digest,
-          credentials: { account: sourceId },
-        },
+        releaseSha256: graph.digest,
+        driverPolicy: { credentials: { account: sourceId } },
       },
     });
     const graphSelection = pluginSelection(graphSource.id);
@@ -1946,7 +1972,7 @@ test(
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedSelection.json().meta.requestId);
     const selectionDenial = await pool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
@@ -2529,10 +2555,10 @@ test(
       plugins: {
         [slack.id]: {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: {
-              [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+              [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
             },
           },
         },
@@ -3238,8 +3264,16 @@ test(
         "OpenShell rechecks Source operate before activation after revocation during Provider authentication",
       ],
       [
+        "during-attach",
+        "OpenShell refuses attachment after Source revocation during Gateway authentication",
+      ],
+      [
+        "during-exec",
+        "OpenShell refuses activation after Source revocation during Gateway authentication",
+      ],
+      [
         "unchanged",
-        "OpenShell activates with unchanged Source operate after Provider authentication",
+        "OpenShell attaches and activates with unchanged Source operate after Provider authentication",
       ],
     ] as const) {
       await t.test(title, async (sub) => {
@@ -3352,7 +3386,20 @@ test(
         sub.mock.method(k8sCompute, "observeRevision", async () => ({
           state: "running" as const,
         }));
-        const activate = sub.mock.method(k8sCompute, "activateRevision", async () => {});
+        // The fixture supplies placement. Keep the selected Sandbox and the Worker's
+        // dispatch callback in the path through ExecSandbox on the loopback peer.
+        const activate = sub.mock.method(
+          k8sCompute,
+          "activateRevision",
+          (revision: AgentRevision, context?: ComputeRevisionContext) =>
+            iamRuntime.sandboxDriver!.activateStagedHarness!({
+              kubernetes: retirementClients,
+              namespace: placedNamespace,
+              revision,
+              signal: sub.signal,
+              dispatchStagedWrite: context?.dispatchStagedWrite,
+            }),
+        );
 
         const resolvedSources: string[] = [];
         const baseResolveCredential = OCCTokenServiceDriver.prototype.resolveCredential;
@@ -3397,8 +3444,8 @@ test(
             },
           );
         } else {
-          // Only this Provider uses the bearer file. All calls still use the production client
-          // and the same gRPC peer. The Worker has handed off preparation before this read.
+          // Only the selected write waits for the bearer file. All calls still use the production client
+          // and the same gRPC peer. The initial Worker checks have already passed.
           const path = join(await temporaryDirectory(sub, "openshell-iam-"), "bearer");
           execFileSync("mkfifo", ["-m", "600", path]);
           const gated = new GrpcOpenShellGatewayClient({
@@ -3406,25 +3453,41 @@ test(
             auth: { mode: "bearerTokenFile", path },
           });
           sub.after(() => gated.close());
-          const create = nativeTransport.client.createProvider.bind(nativeTransport.client);
-          let pauseNext = true;
-          sub.mock.method(
-            nativeTransport.client,
-            "createProvider",
-            (...args: Parameters<typeof create>) => {
-              if (!pauseNext || args[0].name !== directProvider) {
-                return create(...args);
-              }
-              pauseNext = false;
-              return gated.createProvider(...args);
-            },
-          );
+          if (timing === "during-attach") {
+            const attach = nativeTransport.client.attachSandboxProviderWithReceipt.bind(
+              nativeTransport.client,
+            );
+            sub.mock.method(
+              nativeTransport.client,
+              "attachSandboxProviderWithReceipt",
+              (...args: Parameters<typeof attach>) =>
+                args[2] === directProvider
+                  ? gated.attachSandboxProviderWithReceipt(...args)
+                  : attach(...args),
+            );
+          } else if (timing === "during-exec") {
+            sub.mock.method(nativeTransport.client, "execSandbox", gated.execSandbox.bind(gated));
+          } else {
+            const create = nativeTransport.client.createProvider.bind(nativeTransport.client);
+            let pauseNext = true;
+            sub.mock.method(
+              nativeTransport.client,
+              "createProvider",
+              (...args: Parameters<typeof create>) => {
+                if (!pauseNext || args[0].name !== directProvider) {
+                  return create(...args);
+                }
+                pauseNext = false;
+                return gated.createProvider(...args);
+              },
+            );
+          }
           releaseBearer = async () => {
             let writer: number | undefined;
             try {
               // The nonblocking open proves a reader is present. Keep the writer off the
               // thread pool, whose only available thread may be waiting in the SDK read.
-              writer = await waitFor("OpenShell Provider bearer read", () => {
+              writer = await waitFor("OpenShell Gateway bearer read", () => {
                 try {
                   return openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
                 } catch (error) {
@@ -3435,14 +3498,14 @@ test(
                 }
               });
               assert.equal(
-                await nativeTransport.client.getProvider(
+                (await nativeTransport.client.getProvider(
                   kubernetesNamespace,
                   directProvider,
                   sub.signal,
-                ),
-                undefined,
+                )) !== undefined,
+                timing === "during-attach" || timing === "during-exec",
               );
-              if (timing === "during-auth") {
+              if (timing !== "unchanged") {
                 await revoke();
               }
               writeFileSync(writer, "fixture-bearer");
@@ -3504,6 +3567,10 @@ test(
                 "OpenShell activation with the original grant",
               );
               assert.equal(activate.mock.callCount(), 1);
+              assert.deepEqual(
+                nativeTransport.executions.filter((name) => name === iamSandboxName),
+                [iamSandboxName],
+              );
               assert.ok(
                 (
                   (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
@@ -3511,16 +3578,18 @@ test(
               );
               return;
             }
-            const settled = await waitFor(
-              "OpenShell static Provider resolution IAM denial",
-              async () => {
-                const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
-                  "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
-                  [namespaceId, iamAgentId, reconcileKey],
-                );
-                return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
-              },
-            );
+            const settled = await waitFor("OpenShell Source operate denial", async () => {
+              const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
+                "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
+                [namespaceId, iamAgentId, reconcileKey],
+              );
+              assert.equal(
+                nativeTransport.executions.includes(iamSandboxName),
+                false,
+                "Gateway received activation after Source operate was revoked",
+              );
+              return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
+            });
             assert.ok(revokedOperate);
             assert.equal(settled.state, "failed_permanent");
             assert.equal(
@@ -3537,8 +3606,8 @@ test(
             assert.equal(completed.code, "AUTHORIZATION_DENIED");
             assert.equal(
               resolvedSources.includes(directSourceId),
-              timing === "during-auth",
-              "only the late revocation happens after direct Source resolution",
+              timing !== "before-resolution",
+              "late revocations happen after direct Source resolution",
             );
             // A handoff already in progress may have reached the peer. Only the earlier
             // refusal, before reading the Source, proves that no copy could have been made.
@@ -3560,7 +3629,12 @@ test(
                 "refused direct Provider must not be attached to the Sandbox",
               );
             }
-            assert.equal(activate.mock.callCount(), 0);
+            assert.equal(activate.mock.callCount(), timing === "during-exec" ? 1 : 0);
+            // Count requests at the peer. Cleanup cannot hide an unauthorized attachment.
+            assert.equal(
+              nativeTransport.attachmentRequests.includes(directProvider),
+              timing === "during-exec",
+            );
 
             await waitUntil(
               `persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
@@ -3653,7 +3727,14 @@ test(
         await request("POST", `${mixedWithdrawal}/withdraw`, undefined, 202);
         nativeTransport.effectivePolicyPermissive = true;
         try {
-          await withWorker(runtime, async () => {
+          const readConfirmation = async () => {
+            const { rows } = await pool.query(
+              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
+              [namespaceId, mixedAgent.id],
+            );
+            return rows;
+          };
+          const checkWithdrawal = async () => {
             await waitFor("the mixed Proxy withdrawal to remain unconfirmed", async () => {
               const status = await request("GET", `${mixedWithdrawal}/withdrawal`, undefined, 200);
               return status.state === "pending" && status.reason === "DEPENDENCY_UNAVAILABLE"
@@ -3720,15 +3801,26 @@ test(
               ),
               "per-Agent revocation does not claim Source-owned Provider custody was erased",
             );
-            await waitForAudit();
-            const { rows: confirmation } = await pool.query(
-              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
-              [namespaceId, mixedAgent.id],
+            await waitUntil(
+              "credential withdrawal confirmation audit",
+              async () => (await readConfirmation()).length > 0,
             );
-            assert.deepEqual(confirmation, [
-              { actor_id: principal.id, revision_id: mixedRevision.id },
-            ]);
+          };
+          // The Worker owns a separate audit queue. Its shutdown must finish delivery
+          // before the final read can rule out a second confirmation.
+          let auditShutdownTimedOut = false;
+          await withWorker(runtime, checkWithdrawal, undefined, (event) => {
+            if (
+              event.event === "audit.delivery_health" &&
+              event.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT"
+            ) {
+              auditShutdownTimedOut = true;
+            }
           });
+          assert.equal(auditShutdownTimedOut, false, "Worker audit delivery timed out at shutdown");
+          assert.deepEqual(await readConfirmation(), [
+            { actor_id: principal.id, revision_id: mixedRevision.id },
+          ]);
         } finally {
           nativeTransport.effectivePolicyPermissive = false;
           nativeTransport.sandboxCleanupRefused = false;
@@ -5229,10 +5321,10 @@ test(
         const slackPlugins = {
           [slack.id]: {
             enabled: true,
+            releaseSha256: slack.digest,
             driverPolicy: {
-              releaseSha256: slack.digest,
               servers: {
-                [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+                [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
               },
             },
           },
@@ -5342,6 +5434,7 @@ test(
                 deploymentEffects(id, target, directNamespaceId),
               ),
             );
+          await waitForAudit();
           const before = await effects();
           const blocker = await pool.connect();
           let deploying: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
@@ -5758,7 +5851,7 @@ test(
           403,
           manualGrantApp,
         );
-        await waitForAudit();
+        await waitForRequestResult(spDeniedDeploy.meta.requestId);
         const spDenialAudit = await pool.query(
           `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
                   details->>'action' AS action,
@@ -6575,6 +6668,7 @@ test(
               [{ ...head, path: "/v1/contacts" }, contacts],
             ]) {
               await editCrm(destinations);
+              await waitForAudit();
               const before = await deploymentEffects(crmSource.id, codexAgent, directNamespaceId);
               const shadowed = await directRequest(
                 "POST",

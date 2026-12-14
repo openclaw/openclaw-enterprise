@@ -187,36 +187,42 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     googleInstall?.digest,
     "3853b506bf1f86fdc2149bd975048424a6a33f5774e411869ff4d23ef1f8e989",
   );
+  assert.ok(
+    bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")?.skills[0]?.bytes,
+  );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);
   driver.validatePolicies({ [slack.id]: { enabled: false } });
   const slackInstall = managedMcpInstalls.find(({ id }) => id === slack.id);
   assert.ok(slackInstall);
-  const select = (toolNames: string[], tools?: Record<string, unknown>) =>
+  const select = (tools: Record<string, unknown>) =>
     mcpSelection(slackInstall.digest, {
-      account: { sourceId: "cs_slack", toolNames, ...(tools && { tools }) },
+      account: { sourceId: "cs_slack", tools },
     });
-  const selections = { [google.id]: { enabled: true }, [slack.id]: select([]) };
+  const googleSelection = { enabled: true, releaseSha256: googleInstall.digest };
+  const selections = {
+    [google.id]: googleSelection,
+    [slack.id]: select({}),
+  };
   driver.validatePolicies(selections);
   assert.throws(
-    () => driver.validatePolicies({ [google.id]: { enabled: true } }, undefined, {}, "deployment"),
+    () => driver.validatePolicies({ [google.id]: googleSelection }, undefined, {}, "deployment"),
     /Select at least one tool for Google Workspace/,
   );
   assert.throws(
-    () => driver.validatePolicies({ [slack.id]: select([]) }, undefined, {}, "deployment"),
+    () => driver.validatePolicies({ [slack.id]: select({}) }, undefined, {}, "deployment"),
     /Select at least one tool for Slack/,
   );
   const approval = { slack_send_message: { approval: "all_actions" } };
   driver.validatePolicies({
-    [slack.id]: select(["slack_search_public", "slack_send_message"], approval),
+    [slack.id]: select({ slack_search_public: {}, ...approval }),
   });
-  assert.throws(
-    () => driver.validatePolicies({ [slack.id]: select(["slack_search_public"], approval) }),
-    /Select an enabled Slack tool/,
-  );
-  for (const names of [["slack_*"], ["Search", "search"], ["x".repeat(64)]]) {
+  for (const name of ["slack_*", "x".repeat(129)]) {
     assert.throws(
-      () => driver.validatePolicies({ [slack.id]: select(names) }),
+      () =>
+        driver.validatePolicies({
+          [slack.id]: select({ [name]: {} }),
+        }),
       /Select distinct literal Slack tool names/,
     );
   }
@@ -304,13 +310,13 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
   assert.ok(slack);
   const digest = "a".repeat(64);
   const id = "occ-plugin:team@1.0.0";
-  const resolve = (name: string, tool: string) =>
-    planPluginDeployment(
+  const resolve = (name: string, tool: string) => {
+    const plugins = planPluginDeployment(
       {
         [slack.id]: mcpSelection(slack.digest, {
-          [slack.slotId]: { sourceId: "cs_first", toolNames: ["team_read"] },
+          [slack.slotId]: { sourceId: "cs_first", tools: { team_read: {} } },
         }),
-        [id]: mcpSelection(digest, { [name]: { sourceId: "cs_second", toolNames: [tool] } }),
+        [id]: mcpSelection(digest, { [name]: { sourceId: "cs_second", tools: { [tool]: {} } } }),
       },
       {
         [id]: {
@@ -323,6 +329,8 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
         },
       },
     );
+    return { servers: plugins.flatMap(({ servers }) => servers) };
+  };
   const second = slack.server + "_team";
   assert.deepEqual(
     resolve(second, "write").servers.map(({ install, sourceId, toolNames }) => [
@@ -335,8 +343,47 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
       [id, "cs_second", ["write"]],
     ],
   );
-  assert.throws(() => resolve(second, "READ"), /same Gateway name/);
+  // The node host disambiguates these aliases. The two routes remain distinct.
+  assert.equal(resolve(second, "READ").servers.length, 2);
   assert.throws(() => resolve(slack.server, "write"), /same worker server name/);
+});
+
+test("only active MCP servers reserve worker names when an Agent combines Google and an import", () => {
+  const driver = new OCCPluginDriver();
+  const google = bundledReleases.find(({ id }) => id === "occ-plugin:google@2.0.0");
+  assert.ok(google);
+  const imported = {
+    id: "occ-plugin:team@1.0.0",
+    name: "team",
+    version: "1.0.0",
+    skills: [],
+    digest: "a".repeat(64),
+    mcpServers: [{ name: "drive", url: "https://team.example.test/mcp" }],
+  };
+  const releases = { [imported.id]: imported };
+  const team = mcpSelection(imported.digest, { drive: { sourceId: null, tools: { read: {} } } });
+  const enabled = { enabled: true, releaseSha256: google.digest };
+  const disconnected = { [google.id]: enabled, [imported.id]: team };
+  driver.validatePolicies(disconnected, undefined, releases, "draft");
+  assert.throws(
+    () => driver.validatePolicies(disconnected, undefined, releases, "deployment"),
+    /Select at least one tool/,
+  );
+
+  // Clearing the last Drive tool leaves an account for discovery. Only Gmail
+  // and the imported server need worker names in this deployment.
+  const select = (tools: Record<string, unknown>) => ({
+    ...disconnected,
+    [google.id]: mcpSelection(google.digest, {
+      gmail: { sourceId: "cs_google", tools: { list_messages: {} } },
+      drive: { sourceId: "cs_google", tools },
+    }),
+  });
+  driver.validatePolicies(select({}), undefined, releases, "deployment");
+  assert.throws(
+    () => driver.validatePolicies(select({ list_files: {} }), undefined, releases, "deployment"),
+    /same worker server name: drive/,
+  );
 });
 
 test("OpenClaw plugin startup translation renders native install and enablement", () => {

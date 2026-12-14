@@ -31,7 +31,7 @@ import {
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
   mcpInstall,
-  bundledReleases,
+  bundledImages,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -94,7 +94,7 @@ async function withMailRead(model: AgentRevision, target: "gmail" | { graphPath:
       ? managedMcpInstalls.find(
           ({ id, slotId }) => id === "occ-plugin:google@2.0.0" && slotId === "gmail",
         )
-      : bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+      : bundledImages.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
   assert.ok(install);
   const deployment = model.credentialDeployment!;
   const source = {
@@ -104,10 +104,10 @@ async function withMailRead(model: AgentRevision, target: "gmail" | { graphPath:
   const slot = target === "gmail" ? "gmail" : "account";
   const selection = {
     enabled: true,
+    releaseSha256: install.digest,
     driverPolicy: {
-      releaseSha256: install.digest,
       ...(target === "gmail"
-        ? { servers: { gmail: { sourceId: source.id, toolNames: ["get_message"] } } }
+        ? { servers: { gmail: { sourceId: source.id, tools: { get_message: {} } } } }
         : { credentials: { account: source.id } }),
     },
   };
@@ -1456,10 +1456,8 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: install.digest,
-      servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } },
-    },
+    releaseSha256: install.digest,
+    driverPolicy: { servers: { [slot]: { sourceId: pluginSource.id, tools: { [tool]: {} } } } },
   };
   const description = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId },

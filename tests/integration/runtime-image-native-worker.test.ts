@@ -22,7 +22,7 @@ import {
   AGENT_WITH_NODE_ENTRYPOINT,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
-  bundledReleases,
+  bundledImages,
   planPluginDeployment,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -45,7 +45,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 
 function graphInstall() {
-  const install = bundledReleases.find(({ packageName }) => packageName === "oce-microsoft-graph");
+  const install = bundledImages.find(({ packageName }) => packageName === "oce-microsoft-graph");
   assert.ok(install && "skill" in install);
   return install;
 }
@@ -402,6 +402,12 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           toolFilter: { include: ["search_files"] },
         },
       });
+      const rawNames = ["2.Update", "ListItems", "listitems", "x".repeat(128)];
+      const updated = await run(rawNames);
+      assert.deepEqual(
+        asRecord(mcpServers(decodedRecord(updated.stdout).nodeHost)?.oce_mcp_gmail)?.toolFilter,
+        { include: rawNames },
+      );
       // A placeholder issued for Drive cannot enable Gmail.
       const mismatch = await run(["get_message"], drive);
       const isolated = mcpServers(decodedRecord(mismatch.stdout).nodeHost);
@@ -445,13 +451,15 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
         const ask = phase === "ask";
         const selection = {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: {
               account: {
                 sourceId: "cs_slack",
-                toolNames: tools,
-                tools: { slack_send_message: { approval: ask ? "all_actions" : "none" } },
+                tools: {
+                  slack_read_channel: {},
+                  slack_send_message: { approval: ask ? "all_actions" : "none" },
+                },
               },
             },
           },
@@ -460,7 +468,7 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           kind: "openclaw",
           selections: selected ? { [slack.id]: selection } : {},
         };
-        const [binding] = planPluginDeployment(manifest.selections).servers;
+        const [binding] = planPluginDeployment(manifest.selections).flatMap((p) => p.servers);
         // Reach native /readyz on every revision. An Ask-only extension left in
         // the registry with no servers map can otherwise stop the next launch.
         const { containerName } = await runGatewaySmoke(t, "openclaw", {
@@ -684,7 +692,7 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts",
         "apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts",
         "apps/controller/plugins/marketplace.json",
-        ...bundledReleases.map(
+        ...bundledImages.map(
           ({ packageName }) =>
             `apps/controller/plugins/${packageName}/ai.openclaw.oce/release.json`,
         ),
@@ -693,7 +701,9 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "apps/controller/src/drivers/compute/harness-egress-enrollment.ts",
         "apps/controller/src/drivers/compute/node-program.ts",
         "apps/controller/src/drivers/compute/openclaw-config-issues.ts",
+        "apps/controller/src/drivers/compute/openclaw-mcp-tools.ts",
         "apps/controller/src/drivers/compute/runtime-startup.ts",
+        "apps/controller/src/drivers/plugin/mcp-tool-name.ts",
         "apps/controller/src/drivers/plugin/runtime-translator.ts",
         "apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts",
         "packages/contracts/src/runtime-failure.ts",

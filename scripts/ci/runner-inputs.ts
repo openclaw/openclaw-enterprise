@@ -549,6 +549,7 @@ function shouldRemoveInheritedEnv(name: string) {
     name === "NODE_TEST_CONTEXT" ||
     name === "NODE_TEST_WORKER_ID" ||
     name === "OPENCLAW_CI_COMPLETE_PHASE" ||
+    name === "OCC_CI_ADVISORY_OWNER" ||
     name === "OCC_MIGRATION_HISTORY_DATABASE_URL" ||
     name === "OCC_MIGRATION_HISTORY_CONTAINER" ||
     name === "OCC_MIGRATION_HISTORY_DATABASE_PREFIX" ||

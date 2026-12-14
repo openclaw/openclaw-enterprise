@@ -9,7 +9,7 @@ import { join, posix } from "node:path";
 import {
   mcpInstall,
   managedMcpInstalls,
-  bundledInstalls,
+  bundledImages,
   type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -24,7 +24,7 @@ import {
   type DeploymentPolicy,
   type DeploymentRequestMatch,
   type HarnessWorkloadRequirements,
-  type ImportedPluginSkill,
+  type PluginSkillFiles,
   type PluginRelease,
   type PluginDeploymentDescription,
   type PluginDesiredSelection,
@@ -56,6 +56,10 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
+const bundledInstalls = [
+  ...managedMcpInstalls,
+  ...bundledImages.filter((image) => "skill" in image),
+];
 type ManagedInstall = (typeof bundledInstalls)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
@@ -110,9 +114,9 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
         install,
         {
           enabled: true,
+          releaseSha256: install.digest,
           driverPolicy: {
-            releaseSha256: install.digest,
-            servers: { [install.slotId]: { sourceId: pluginSourceId, toolNames } },
+            servers: { [install.slotId]: { sourceId: pluginSourceId, tools: { [tool]: {} } } },
           },
         },
         toolNames,
@@ -121,24 +125,24 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     }
     await checkSelection(createFixture, install, { enabled: false });
     if (!("server" in install)) {
-      await checkSelection(createFixture, install, { enabled: true });
+      await checkSelection(createFixture, install, {
+        enabled: true,
+        releaseSha256: install.digest,
+      });
       continue;
     }
 
-    for (const binding of [
-      { toolNames: [search, send] },
-      { toolNames: [search, send], tools: { [send]: { approval: "all_actions" } } },
-    ]) {
+    for (const ask of [false, true]) {
+      const tools = { [search]: {}, [send]: ask ? { approval: "all_actions" } : {} };
       const driverPolicy = {
-        releaseSha256: install.digest,
-        servers: { [install.slotId]: { sourceId: pluginSourceId, ...binding } },
+        servers: { [install.slotId]: { sourceId: pluginSourceId, tools } },
       };
       await checkSelection(
         createFixture,
         install,
-        { enabled: true, driverPolicy },
-        binding.toolNames,
-        Boolean(binding.tools),
+        { enabled: true, releaseSha256: install.digest, driverPolicy },
+        [search, send],
+        ask,
       );
     }
   }
@@ -350,16 +354,15 @@ export async function stagedWorkspaceRelease(sandbox: SandboxDriver) {
   assert.ok(workspace);
   const selection = {
     enabled: true,
+    releaseSha256: workspace.digest,
     driverPolicy: {
-      releaseSha256: workspace.digest,
       servers: {
         gmail: {
           sourceId: pluginSourceId,
-          toolNames: ["get_message", "send_message"],
-          tools: { send_message: { approval: "all_actions" } },
+          tools: { get_message: {}, send_message: { approval: "all_actions" } },
         },
-        drive: { sourceId: pluginSourceId, toolNames: ["search_files"] },
-        calendar: { sourceId: pluginSourceId, toolNames: ["list_events"] },
+        drive: { sourceId: pluginSourceId, tools: { search_files: {} } },
+        calendar: { sourceId: pluginSourceId, tools: { list_events: {} } },
       },
     },
   };
@@ -418,7 +421,7 @@ export function managedSandbox(
   };
 }
 
-function inventorySkill(name: string, example: string): ImportedPluginSkill {
+function inventorySkill(name: string, example: string): PluginSkillFiles {
   const file = (path: string, text: string) => ({
     path,
     contentBase64: Buffer.from(text).toString("base64"),
@@ -439,7 +442,7 @@ const inventory = {
 };
 const docs = { name: "docs", url: "https://docs.example.test/mcp" };
 
-function inventoryRelease(skills: readonly ImportedPluginSkill[], server = inventory) {
+function inventoryRelease(skills: readonly PluginSkillFiles[], server = inventory) {
   const content = {
     format: "claude" as const,
     name: "Inventory",
@@ -456,7 +459,12 @@ function inventoryRelease(skills: readonly ImportedPluginSkill[], server = inven
     digest,
     install,
     loadImportedPluginReleases: async () => ({ [id]: release }),
-    plugins: (selection: PluginDesiredSelection = { enabled: true }) => ({
+    plugins: (
+      selection: PluginDesiredSelection = {
+        enabled: true,
+        releaseSha256: digest,
+      },
+    ) => ({
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
       plugins: { [id]: selection },
       importedReleases: { [id]: pin },
@@ -493,7 +501,7 @@ export async function checkCodexImportedSkills(
     renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
   );
   assert.doesNotMatch(JSON.stringify(gateway.container.volumeMounts), /codex-plugin-source/);
-  assert.doesNotMatch(JSON.stringify(gateway.pod.initContainers ?? []), /prepare-imported-plugins/);
+  assert.match(JSON.stringify(gateway.pod.initContainers ?? []), /prepare-imported-plugins/);
   const { pod, container } = templateContainer(
     renderedRecord(fixture.read("Deployment", fixture.agentName).spec, "Harness spec").template,
   );
@@ -548,20 +556,24 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
   assert.ok(slack);
   const slackSelection = {
     enabled: true,
+    releaseSha256: slack.digest,
     driverPolicy: {
-      releaseSha256: slack.digest,
-      servers: { [slack.slotId]: { sourceId: pluginSourceId, toolNames: [search] } },
+      servers: { [slack.slotId]: { sourceId: pluginSourceId, tools: { [search]: {} } } },
     },
   };
   const mixed = inventoryRelease([inventorySkill("inventory-count", "available")]);
   const imported = inventoryRelease([]);
-  const publicDocs = { public: true, toolNames: ["search"] };
+  const publicDocs = { sourceId: null, tools: { search: {} } };
+  const inventoryTools = ["2_read", "Read", "read", "read.note", "x".repeat(128)];
   const importedSelection = {
     enabled: true,
+    releaseSha256: imported.digest,
     driverPolicy: {
-      releaseSha256: imported.digest,
       servers: {
-        inventory: { sourceId: pluginSourceId, toolNames: ["inventory_read"] },
+        inventory: {
+          sourceId: pluginSourceId,
+          tools: Object.fromEntries(inventoryTools.map((name) => [name, {}])),
+        },
         docs: publicDocs,
       },
     },
@@ -582,7 +594,8 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
         ? selection
         : {
             enabled: true,
-            driverPolicy: { releaseSha256: release.digest, servers: { docs: publicDocs } },
+            releaseSha256: release.digest,
+            driverPolicy: { servers: { docs: publicDocs } },
           },
     );
     let harness: HarnessWorkloadRequirements | undefined;
@@ -639,6 +652,15 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
     const runtime = renderedRecord(JSON.parse(manifest), "sandbox manifest");
     assert.ok(typeof runtime.nativePluginArchive === "string");
     assert.equal(runtime.nativePluginChunks, undefined);
+    const gateway = templateContainer(
+      renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
+    );
+    assert.equal(
+      renderedRecords(gateway.pod.initContainers, "Gateway init containers").some(
+        ({ name }) => name === "prepare-imported-plugins",
+      ),
+      release === mixed,
+    );
     const installed = renderedRecords(runtime.nativePlugins, "native plugins");
     const plugin = installed.find(({ digest }) => digest === install.digest);
     assert.ok(plugin);
@@ -658,7 +680,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
   );
   for (const [install, selection, release, toolNames] of [
     [slack, slackSelection, undefined, [search]],
-    [imported.install, importedSelection, imported, ["inventory_read"]],
+    [imported.install, importedSelection, imported, inventoryTools],
   ] as const) {
     const { config, plugin, mcpServers } = await deploy(install, selection, release);
     assert.ok(config.includes("enabled_tools = " + JSON.stringify(toolNames)));
@@ -682,11 +704,11 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
   assert.ok(gmail);
   const workspace = await deploy(gmail, {
     enabled: true,
+    releaseSha256: gmail.digest,
     driverPolicy: {
-      releaseSha256: gmail.digest,
       servers: {
-        gmail: { sourceId: pluginSourceId, toolNames: ["get_message"] },
-        calendar: { sourceId: pluginSourceId, toolNames: ["list_events"] },
+        gmail: { sourceId: pluginSourceId, tools: { get_message: {} } },
+        calendar: { sourceId: pluginSourceId, tools: { list_events: {} } },
       },
     },
   });
@@ -714,7 +736,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
 
 async function checkImportedSelection(
   createFixture: CreateFixture,
-  skills: readonly ImportedPluginSkill[],
+  skills: readonly PluginSkillFiles[],
   access: "managed" | "public" | "both" = "managed",
 ) {
   // Disabling Workspace frees its Gmail alias for a separately imported server.
@@ -725,21 +747,24 @@ async function checkImportedSelection(
     name: workspace.server,
   });
   const publicOnly = access === "public";
-  const tools = ["inventory_read", "inventory_update"];
+  const tools = ["inventory_read", "inventory.read", "2_update", "x".repeat(128)];
   const selection = {
     enabled: true,
+    releaseSha256: digest,
     driverPolicy: {
-      releaseSha256: digest,
       servers: {
         [install.slotId]: {
-          ...(publicOnly ? { public: true } : { sourceId: pluginSourceId }),
-          toolNames: tools,
-          ...(!publicOnly && { tools: { inventory_update: { approval: "all_actions" } } }),
+          sourceId: publicOnly ? null : pluginSourceId,
+          tools: {
+            inventory_read: {},
+            "inventory.read": publicOnly ? {} : { approval: "all_actions" },
+            "2_update": {},
+            ["x".repeat(128)]: {},
+          },
         },
         ...(access === "both" && {
           docs: {
-            public: true,
-            toolNames: ["search"],
+            sourceId: null,
             tools: { search: { approval: "all_actions" } },
           },
         }),
@@ -836,6 +861,7 @@ async function checkImportedSelection(
     }),
     files,
     env: {
+      OPENCLAW_NATIVE_WORKER_PROFILE: "dedicated-native",
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
       OPENCLAW_PLUGIN_RUNTIME_MANIFEST: mountedPath,
     },
@@ -846,11 +872,18 @@ async function checkImportedSelection(
     servers: {
       oce_mcp_gmail: {
         inventory_read: "allow",
-        inventory_update: publicOnly ? "allow" : "ask",
+        "inventory.read": publicOnly ? "allow" : "ask",
+        "2_update": "allow",
+        ["x".repeat(128)]: "allow",
       },
       ...(access === "both" && { oce_mcp_docs: { search: "ask" } }),
     },
   });
+  const grants = asRecord(asRecord(config.tools)?.gatewayPolicy)?.allow;
+  assert.ok(Array.isArray(grants));
+  for (const alias of ["inventory_read", "inventory_read_2", "tool_2_update", "x".repeat(50)]) {
+    assert.ok(grants.includes("oce_mcp_gmail_" + alias), alias);
+  }
   if (publicOnly) {
     assert.partialDeepStrictEqual(config, {
       plugins: {
@@ -870,7 +903,7 @@ async function prepareImportedRelease(
   fixture: DedicatedDeployFixture,
   pod: Record<string, unknown>,
   container: Record<string, unknown>,
-  skills: readonly ImportedPluginSkill[],
+  skills: readonly PluginSkillFiles[],
 ): Promise<[string, string]> {
   const init = renderedRecords(pod.initContainers, "init container").find(
     ({ name }) => name === "prepare-imported-plugins",
@@ -1000,7 +1033,7 @@ async function checkSelection(
   assert.ok(graph);
   const includesGraph = "server" in install;
   const selections: PluginDesiredState = {
-    ...(includesGraph && { [graph.id]: { enabled: true } }),
+    ...(includesGraph && { [graph.id]: { enabled: true, releaseSha256: graph.digest } }),
     [install.id]: selection,
   };
   let worker: HarnessWorkloadRequirements | undefined;
