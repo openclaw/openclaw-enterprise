@@ -12,11 +12,9 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import {
-  managedCliInstalls,
-  managedMcpInstalls,
-} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { VaultHTTP } from "../../apps/controller/src/drivers/secret/vault-http.ts";
@@ -162,19 +160,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   // external service should ever receive this package's fabricated account or calls.
   const peer = await startImportedMcpEndpoint(t, fixture.kubectl, gatewayImage);
   const peerUrl = new URL(peer.url);
-  const { controller, createApp, inject, state, principal, pool } = await createPostgresAgentApp(
-    t,
-    {
-      label: "native-optional-plugin",
-      authSecret: "native-optional-plugin-postgres-session-secret",
-      appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
-    },
-  );
-  const google = managedCliInstalls.find(
-    ({ packageName }) => packageName === "oce-google-workspace",
-  );
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
-  assert.ok(google && slack);
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
+  assert.ok(slack);
   const ports = [{ from: 443, to: 443 }];
   const modelGrant = {
     id: "model",
@@ -188,6 +175,23 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     host: "storage.googleapis.com",
     ports,
   };
+  // The first controller seeds the saved ceiling. Later startup cannot replace it.
+  const sandboxNetworkPolicyCeiling = [
+    modelGrant,
+    independent,
+    { id: "google", binary: google.binaryPath, host: "*.googleapis.com", ports },
+    { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
+    { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
+  ];
+  const { controller, createApp, inject, state, principal, pool } = await createPostgresAgentApp(
+    t,
+    {
+      label: "native-optional-plugin",
+      authSecret: "native-optional-plugin-postgres-session-secret",
+      controllerOptions: { sandboxNetworkPolicyCeiling },
+      appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
+    },
+  );
   const configuration = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
     platformNamespace,
@@ -230,13 +234,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   configuration.drivers.configuration.id = controller.selectedDriver("configuration").id;
   Object.assign(startup, {
     runtime: { nativeWorkerSupport: "custom-image" },
-    sandboxNetworkPolicyCeiling: [
-      modelGrant,
-      independent,
-      { id: "google", binary: google.binaryPath, host: "*.googleapis.com", ports },
-      { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
-      { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
-    ],
+    sandboxNetworkPolicyCeiling,
   });
   Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");
   Object.assign(configuration.drivers.compute.configuration, { gatewayRouting: gateway.routing });
@@ -365,7 +363,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     digest: preview.digest,
     archiveSha256: preview.archiveSha256,
   });
-  const customPluginId = `occ-import:${release.digest}`;
+  const customPluginId = "occ-plugin:import-probe@1.0.0";
   const customTemplate = await request(
     "POST",
     "/connection-templates",
@@ -417,16 +415,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
     201,
   );
-  const googleSlot = google.credentials.account;
-  assert.ok(googleSlot);
   const scopes = ["https://www.googleapis.com/auth/gmail.modify"];
   const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
   const templateSettings = {
     displayName: "Google account",
     mode: "manual",
-    issuer: googleSlot.issuer,
-    authorizationUrl: `${googleSlot.issuer}/o/oauth2/v2/auth`,
-    tokenUrl: googleSlot.tokenEndpoint,
+    issuer: "https://accounts.google.com",
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
     scopes,
     destinations: [gmail],
   };
@@ -445,10 +441,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     {
       kind: "oauth2",
       namespaceId: namespace.id,
-      issuer: googleSlot.issuer,
+      issuer: templateSettings.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
-      allowedTokenUrls: [googleSlot.tokenEndpoint],
+      allowedTokenUrls: [templateSettings.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
     201,
@@ -513,16 +509,20 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       [google.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: google.releaseSha256,
+          releaseSha256: google.digest,
           credentials: { account: googleSource.id },
         },
       },
       [slack.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: slack.releaseSha256,
-          credentials: { [slack.slotId]: slackSource.id },
-          toolNames: [slackToken ? "slack_read_channel" : "slack_search_public"],
+          releaseSha256: slack.digest,
+          servers: {
+            [slack.slotId]: {
+              sourceId: slackSource.id,
+              toolNames: [slackToken ? "slack_read_channel" : "slack_search_public"],
+            },
+          },
         },
       },
     },

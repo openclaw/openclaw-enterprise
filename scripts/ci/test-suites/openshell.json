@@ -32,6 +32,14 @@
   "files": [
     {
       "path": "tests/integration/openshell-withdrawal-real.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell credential withdrawal revokes live model access": {
+            "native-policy": "drivers/sandbox/openshell/enforce-policy",
+            "provider-withdrawal": "drivers/sandbox/openshell/rotate-credential"
+          }
+        }
+      },
       "needsBrowser": false,
       "expectedTests": ["OpenShell credential withdrawal revokes live model access"],
       "requiredEnv": [
@@ -49,6 +57,30 @@
     },
     {
       "path": "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell optional Slack withdrawal preserves model, Google, independent policy, and Source custody": "drivers/sandbox/openshell/withdraw-plugin"
+        },
+        "supportingChecks": {
+          "Native MCP call reaches the imported server with its selected credential": "drivers/plugin/use-tool",
+          "MCP policy forwards the selected tool and blocks the excluded tool": "drivers/plugin/use-tool",
+          "The mixed package mounts and runs the imported skill": "agent/install-skill"
+        },
+        "conditionalChecks": {
+          "Vault-backed Slack MCP read succeeds in a native OpenClaw turn": {
+            "scenario": "drivers/plugin/use-tool",
+            "requires": [
+              "OCC_TEST_VAULT_CONFIGURATION_FILE",
+              "OCC_TEST_SLACK_MCP_TOKEN_FILE",
+              "OCC_TEST_SLACK_CHANNEL_ID"
+            ]
+          },
+          "Vault replacement survives failed Proxy delivery and reaches the controlled origin on retry": {
+            "scenario": "drivers/sandbox/openshell/rotate-credential",
+            "requires": ["OCC_TEST_VAULT_CONFIGURATION_FILE"]
+          }
+        }
+      },
       "needsBrowser": false,
       "env": { "OCC_TEST_OPENSHELL_HARNESS": "openclaw" },
       "expectedTests": [
@@ -75,6 +107,15 @@
     },
     {
       "path": "tests/integration/openshell-upstream-real.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell model and tool upstream outages fail closed": {
+            "upstream-refusal": "drivers/sandbox/openshell/enforce-policy",
+            "git-relay": "drivers/sandbox/openshell/git-access",
+            "provisioning-retry": "drivers/sandbox/openshell/provision"
+          }
+        }
+      },
       "needsBrowser": false,
       "expectedTests": ["OpenShell model and tool upstream outages fail closed"],
       "requiredEnv": [
@@ -92,6 +133,36 @@
     },
     {
       "path": "tests/integration/local-first-agent-openshell-real.test.mjs",
+      "ownership": {
+        "configuration": "compose/Codex/OpenShell",
+        "controlUI": true,
+        "caseSource": "tests/integration/local-first-agent-real.test.mjs",
+        "cases": {
+          "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes": {
+            "first-agent-reuse": "agent/first-start",
+            "python-web-policy": "drivers/sandbox/openshell/enforce-policy"
+          },
+          "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution": {
+            "worker-replacement": "agent/recover",
+            "sandbox-removal": "drivers/sandbox/openshell/provision"
+          }
+        },
+        "supportingChecks": {
+          "the first-Agent command advertises its default and preserves explicit or recorded model selections": "agent/first-start",
+          "the first-Agent model check discovers the gateway in the tenant namespace": "agent/first-start",
+          "native terminal failures report only fixed failure codes": "agent/diagnose",
+          "name the held failure and its provider response": "agent/diagnose",
+          "print other for values outside the fixed vocabularies": "agent/diagnose",
+          "read no provider response without a held model-check failure": "agent/diagnose",
+          "bind every read to the exact revision": "agent/diagnose",
+          "pass work that has not failed": "agent/diagnose",
+          "name a failed redeploy's code and model check without peer text": "agent/diagnose",
+          "the missed native handoff deadline reports only Pod readiness and fixed runtime output for its exact revision": "agent/diagnose",
+          "count known events without publishing values retained by the log API": "agent/diagnose",
+          "request no log pages without exactly one ready Pod per role": "agent/diagnose",
+          "keep workspace-node pending and exclude a log page with the wrong source": "agent/diagnose"
+        }
+      },
       "needsBrowser": false,
       "optionalEnv": ["OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE"],
       "expectedTests": [
@@ -101,6 +172,23 @@
     },
     {
       "path": "tests/integration/dev-up-openshell-k3d-real.test.mjs",
+      "ownership": {
+        "cases": {
+          "dev-up installs the pinned OpenShell profile in its owned k3d cluster": {
+            "kubernetes-installation": "installation/initialize",
+            "setup-reuse": "agent/first-start",
+            "conversation-recall": "agent/chat",
+            "source-lifecycle": "credentials/manage-source",
+            "owner-session": "identity/sign-in",
+            "collaborator-revocation": "drivers/iam/grant-access",
+            "namespace-egress": "network/enforce-egress"
+          },
+          "dev-up runs OCC in Compose with OpenShell and Kubernetes Compute in k3d": {
+            "compose-installation": "installation/initialize",
+            "second-workspace": "drivers/sandbox/openshell/provision"
+          }
+        }
+      },
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"],
       "expectedTests": [
         "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
@@ -109,6 +197,14 @@
     },
     {
       "path": "tests/integration/openshell-gateway-tool-policy-real.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell dedicated Agents enforce Gateway tool policy during normal work": {
+            "schedule-lifecycle": "automation/manage-schedule",
+            "gateway-tool-restrictions": "drivers/sandbox/openshell/enforce-policy"
+          }
+        }
+      },
       "needsBrowser": false,
       "expectedTests": [
         "OpenShell dedicated Agents enforce Gateway tool policy during normal work"
@@ -128,6 +224,11 @@
     },
     {
       "path": "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
+      "ownership": {
+        "cases": {
+          "Managed OpenShell refuses operator scratch PVCs before Agent deployment": "drivers/sandbox/openshell/provision"
+        }
+      },
       "needsBrowser": false,
       "expectedTests": ["Managed OpenShell refuses operator scratch PVCs before Agent deployment"],
       "requiredEnv": [
@@ -145,6 +246,30 @@
     },
     {
       "path": "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
+      "ownership": {
+        "configuration": "kubernetes/Codex/OpenShell",
+        "sharesCasesAndChecksWith": "tests/integration/local-first-agent-openshell-real.test.mjs",
+        "conditionalChecks": {
+          "dedicated OpenClaw links the saved message to the turn on the ${stage} revision": {
+            "scenario": "observability/trace-audit",
+            "requires": ["fresh-kubernetes-installation", "audit-reader"],
+            "stages": ["first", "replacement"]
+          },
+          "dedicated OpenClaw answers chat and records its model response on the ${stage} revision": {
+            "scenario": "observability/trace-audit",
+            "requires": ["fresh-kubernetes-installation", "audit-reader", "turn-proof"],
+            "stages": ["first", "replacement"]
+          },
+          "the first native worker reads its workspace and runs exec": {
+            "scenario": "agent/recover",
+            "requires": ["fresh-kubernetes-installation", "audit-reader"]
+          },
+          "dedicated OpenClaw links HTTP turns in the same session to their saved messages": {
+            "scenario": "observability/trace-audit",
+            "requires": ["fresh-kubernetes-installation", "audit-reader"]
+          }
+        }
+      },
       "needsBrowser": false,
       "expectedTests": [
         "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
@@ -153,6 +278,17 @@
     },
     {
       "path": "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
+      "ownership": {
+        "cases": {
+          "bootstrap reconciles managed OpenShell Workspaces before any Agent, then runs Agents in both Namespaces": {
+            "workspace-provisioning": "drivers/sandbox/openshell/provision",
+            "workspace-identity": "drivers/sandbox/openshell/isolate-workspace",
+            "agent-deployments": "agent/deploy",
+            "access-revocation": "drivers/iam/grant-access",
+            "namespace-deletion": "installation/remove-namespace"
+          }
+        }
+      },
       "needsBrowser": false,
       "expectedTests": [
         "bootstrap reconciles managed OpenShell Workspaces before any Agent, then runs Agents in both Namespaces"

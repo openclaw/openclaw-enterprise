@@ -3,6 +3,9 @@ import type {
   ConnectionTemplate,
   OAuthClient,
 } from "@openclaw-enterprise/contracts";
+import { openConnectionTemplateEditor } from "../connection-templates.mjs";
+import { pluginTemplateExamples, templateServers } from "../mcp-template-editor.mjs";
+import type { TemplateDraft } from "../connection-template-draft.mjs";
 import { requestFailure } from "../api-client.mjs";
 import {
   authorizeInNewTab,
@@ -24,24 +27,28 @@ function compatibleTemplate(
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
   const version = template.current;
-  if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
+  if (slot.recipient?.mode === "manual") {
+    // OCC matches the current Template against the slot’s credentialed requests.
+    return version.mode === "manual";
+  }
+  if (slot.serverUrl) {
     return (
       version.mode === "mcp_discovery" &&
-      version.mcp?.serverUrl === slot.serverUrl &&
+      templateServers(version).some((server) => server.serverUrl === slot.serverUrl) &&
       (!slot.issuers?.length || slot.issuers.includes(version.issuer))
     );
   }
   if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
     return false;
   }
-  if (slot.recipient?.mode === "manual") {
-    return version.mode === "manual" && version.tokenUrl === slot.recipient.tokenUrl;
-  }
-  if (slot.recipient?.mode === "mcp_discovery") {
+  const recipient = slot.recipient;
+  if (recipient?.mode === "mcp_discovery") {
     return (
       version.mode === "mcp_discovery" &&
-      version.mcp?.serverUrl === slot.recipient.serverUrl &&
-      version.mcp.resource === slot.recipient.resource
+      templateServers(version).some(
+        (server) =>
+          server.serverUrl === recipient.serverUrl && server.resource === recipient.resource,
+      )
     );
   }
   return true;
@@ -94,7 +101,7 @@ export function pluginConnectionControl(
   stage: (sourceId: string) => boolean,
   canStage: () => boolean = () => true,
 ) {
-  if (!slot.issuers?.length && !(slot.pluginId.startsWith("occ-import:") && slot.serverUrl)) {
+  if (slot.recipient?.mode !== "manual" && !slot.issuers?.length && !slot.serverUrl) {
     return null;
   }
   const feedback = connections.feedback?.(slot);
@@ -105,7 +112,43 @@ export function pluginConnectionControl(
   const open = button(feedback?.retry ? "Try again" : connectLabel, () => choose(), {
     size: "sm",
   });
-  root.prepend(open);
+  const createAllowed = context.installationAdmin === true;
+  const server =
+    slot.recipient?.mode === "mcp_discovery" ? slot.recipient.serverUrl : slot.serverUrl;
+  const pluginExamples = pluginTemplateExamples(slot.pluginId);
+  function createTemplate(example?: TemplateDraft, pickerDialog?: HTMLDialogElement) {
+    if (context.installationAdmin !== true) {
+      return;
+    }
+    const refresh = (id?: string) => {
+      if (root.isConnected && context.isCurrent()) {
+        pickerDialog?.close();
+        choose(id);
+      }
+    };
+    openConnectionTemplateEditor(context, {
+      parent: pickerDialog ?? root,
+      namespaces: [context.namespace ?? { id: context.namespaceId, name: context.namespaceId }],
+      currentNamespace: context.namespaceId,
+      examples: pluginExamples,
+      example,
+      ...(server && { prefill: { mcpServerUrl: server } }),
+      onSaved: (saved) => refresh(saved.id),
+      onUnconfirmed: () => refresh(),
+    });
+  }
+  const actions = element("div", { className: "plugin-connection-actions" }, open);
+  if (createAllowed) {
+    actions.append(
+      button(
+        "Create connection template",
+        () => createTemplate(pluginExamples.length === 1 ? pluginExamples[0] : undefined),
+        { size: "sm" },
+      ),
+    );
+  }
+  root.prepend(actions);
+
   const pending = pendingConsents.get(connections);
   if (pending && feedback?.retry && connections.clearPendingFeedback) {
     // Each redraw replaces this control. Reset the current one without detaching the dialog opener.
@@ -114,7 +157,7 @@ export function pluginConnectionControl(
       open.textContent = connectLabel;
     };
   }
-  function choose() {
+  function choose(createdId?: string) {
     pendingConsents.get(connections)?.controller.abort();
     retirePluginConsent(connections);
     attempt?.abort();
@@ -134,6 +177,15 @@ export function pluginConnectionControl(
       { className: "hint", role: "status" },
       "Loading compatible templates…",
     );
+    const refresh = () =>
+      button(
+        "Refresh templates",
+        () => {
+          dialog.close();
+          choose();
+        },
+        { size: "sm" },
+      );
     const cancel = button("Cancel", () => dialog.close());
     const connect = button(
       connections.grantOnCreate ? "Connect account" : "Connect and attach",
@@ -172,8 +224,14 @@ export function pluginConnectionControl(
     let selected: OAuthTemplate | undefined;
     let selectedClient: OAuthClient | undefined;
     let selectedScopes: string[] | null | undefined;
+    const filter =
+      slot.recipient?.mode === "manual"
+        ? "?" + new URLSearchParams({ pluginId: slot.pluginId, slotId: slot.id })
+        : "";
     void context
-      .request(`${namespacePath(context.namespaceId)}/connection-templates`, { readOnly: true })
+      .request(`${namespacePath(context.namespaceId)}/connection-templates${filter}`, {
+        readOnly: true,
+      })
       .then(
         (answer) => {
           if (!dialog.open || !dialog.isConnected || !Array.isArray(answer)) {
@@ -182,41 +240,10 @@ export function pluginConnectionControl(
           const templates = (answer as ConnectionTemplate[]).filter(
             (template): template is OAuthTemplate => compatibleTemplate(slot, template),
           );
-          const refresh = () =>
-            button(
-              "Refresh templates",
-              () => {
-                dialog.close();
-                choose();
-              },
-              { size: "sm" },
-            );
           content.replaceChildren();
-          if (!templates.length) {
+          if (!templates.length && !createAllowed) {
             status.textContent =
-              "No compatible OAuth template is available for this slot in this Namespace. Ask an Installation administrator to configure this server.";
-            if (context.installationAdmin === true) {
-              const settings = new URL(`/console/${connectionTemplatesPage}`, location.origin);
-              settings.searchParams.set("namespace", context.namespaceId);
-              settings.searchParams.set("create", "1");
-              if (slot.issuers?.length === 1) {
-                settings.searchParams.set("issuer", slot.issuers[0]!);
-              }
-              if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
-                settings.searchParams.set("mcpServerUrl", slot.serverUrl);
-              } else if (slot.recipient?.mode === "mcp_discovery") {
-                settings.searchParams.set("mcpServerUrl", slot.recipient.serverUrl);
-              } else if (slot.recipient?.mode === "manual") {
-                settings.searchParams.set("tokenUrl", slot.recipient.tokenUrl);
-              }
-              content.append(
-                element(
-                  "a",
-                  { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
-                  "Create connection template",
-                ),
-              );
-            }
+              "No compatible OAuth template is available. Ask an Installation administrator to create one.";
             content.append(refresh());
             return;
           }
@@ -224,14 +251,38 @@ export function pluginConnectionControl(
             "select",
             { "aria-label": `Connection template for ${slot.label}` },
             element("option", { value: "" }, "Choose a template"),
-            ...templates.map((template) =>
-              element(
-                "option",
-                { value: template.id },
-                template.displayName + (consentSetupProblem(template) ? " (setup needed)" : ""),
-              ),
-            ),
           );
+          if (templates.length) {
+            picker.append(
+              element(
+                "optgroup",
+                { label: "Existing templates" },
+                ...templates.map((template) =>
+                  element(
+                    "option",
+                    { value: template.id },
+                    template.displayName + (consentSetupProblem(template) ? " (setup needed)" : ""),
+                  ),
+                ),
+              ),
+            );
+          }
+          if (createAllowed) {
+            picker.append(
+              element(
+                "optgroup",
+                { label: "Create from plugin" },
+                ...pluginExamples.map((draft, i) =>
+                  element("option", { value: "example:" + i }, draft.displayName),
+                ),
+                element(
+                  "option",
+                  { value: "create" },
+                  server ? "Discover from MCP" : "Create manually",
+                ),
+              ),
+            );
+          }
           const clientArea = element("div");
           const scopeArea = element("div");
           content.append(
@@ -284,10 +335,14 @@ export function pluginConnectionControl(
               return;
             }
             scopeArea.append(
-              scopeChoices(template, (scopes) => {
-                selectedScopes = scopes;
-                updateConnect();
-              }),
+              scopeChoices(
+                template,
+                (scopes) => {
+                  selectedScopes = scopes;
+                  updateConnect();
+                },
+                server,
+              ),
             );
             status.textContent = "Loading eligible OAuth clients…";
             try {
@@ -324,12 +379,36 @@ export function pluginConnectionControl(
               }
             }
           }
-          picker.addEventListener("change", () => void select());
-          if (templates.length === 1) {
-            picker.value = templates[0]!.id;
+          picker.addEventListener("change", () => {
+            const value = picker.value;
+            if (value === "create" || value.startsWith("example:")) {
+              picker.value = selected?.id ?? "";
+              const draft =
+                value === "create"
+                  ? undefined
+                  : pluginExamples[Number(value.slice("example:".length))];
+              createTemplate(draft, dialog);
+              return;
+            }
+            void select();
+          });
+          const initial = createdId
+            ? templates.find((template) => template.id === createdId)
+            : templates.length === 1
+              ? templates[0]
+              : undefined;
+          if (initial) {
+            picker.value = initial.id;
             void select();
           } else {
-            status.textContent = "";
+            status.textContent = createdId
+              ? "Template saved, but it does not match this plugin. Review the template settings."
+              : templates.length
+                ? ""
+                : "No compatible templates yet. Choose a creation option above.";
+            if (!templates.length) {
+              content.append(refresh());
+            }
           }
           picker.focus();
         },
@@ -369,6 +448,7 @@ export function pluginConnectionControl(
               signal: active.signal,
               body: {
                 connectionTemplateId: selected!.id,
+                expectedTemplateVersion: selected!.current.version,
                 oauthClientId: selectedClient!.id,
                 ...(selectedScopes === undefined ? {} : { selectedScopes }),
               },
@@ -425,7 +505,12 @@ export function pluginConnectionControl(
             );
           } else if (dialog.open) {
             status.textContent = connectionError(cause);
-            connect.textContent = "Try again";
+            if (requestFailure(cause).status === 409) {
+              content.replaceChildren(refresh());
+              connect.remove();
+            } else {
+              connect.textContent = "Try again";
+            }
           } else {
             connections.report(slot, connectionError(cause), true);
           }
@@ -451,6 +536,9 @@ function connectionError(cause: unknown) {
   }
   if (failure.status === 403) {
     return "You need permission to create credentials in this Namespace to connect an account.";
+  }
+  if (failure.status === 409 && failure.code === "RESOURCE_CONFLICT") {
+    return "Check the connection settings. Refresh the templates and try again.";
   }
   if (cause instanceof Error && !failure.status) {
     return cause.message;

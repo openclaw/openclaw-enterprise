@@ -363,7 +363,7 @@ test("Create Agent refuses what the API would refuse before any write", async (t
   const fixture = await createModelConsoleAppFixture(t);
   await fixture.bootstrap();
   const NAME_RULE = "Remove tabs, line breaks and other control characters from the name.";
-  // Complete the model credential fields before checking another field.
+  // Complete model enrollment before checking an unrelated field.
   const createForm = async (t: TestContext, label: string, credentialName?: string) => {
     const namespace = await fixture.createNamespace(label, { ready: true });
     const { page } = await newPage(t, fixture, { browser });
@@ -375,6 +375,8 @@ test("Create Agent refuses what the API would refuse before any write", async (t
     await waitForCreateFormReads(page);
     if (credentialName) {
       await enterManualModel(page, `${credentialName} value`);
+      // The dialog saves the Source independently. Only count subsequent Agent form writes.
+      requests.length = 0;
     }
     return { page, invalidEvents, requests };
   };
@@ -493,7 +495,11 @@ test("Create Agent refuses what the API would refuse before any write", async (t
       const harness = page.getByLabel("Harness", { exact: true });
       assert.equal(await harness.inputValue(), "codex");
       await openCreateTab(page, "basics");
+      const picker = page.getByLabel("Model credential", { exact: true });
+      const sourceId = await picker.inputValue();
       await harness.selectOption("openclaw");
+      // Changing Harness clears a selected Source. Confirm its use for Embedded too.
+      await picker.selectOption(sourceId);
       assert.equal(await plugins.inputValue(), "{}");
       assert.equal(await shownError(plugins), null);
       assert.equal(await plugins.getAttribute("aria-invalid"), null);
@@ -594,10 +600,10 @@ test("Create Agent refuses what the API would refuse before any write", async (t
     const { page, invalidEvents, requests } = await createForm(t, "Model credential rule");
     await page.getByLabel("Agent name", { exact: true }).fill("Model credential rule");
     await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-    const value = page.getByLabel("API key", { exact: true });
-    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    const value = page.locator("#credential-source-value");
+    await page.getByRole("button", { name: "Create Source", exact: true }).click();
     assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-    await assertShownError(value, "API key is required.");
+    await assertShownError(value, "Credential value is required.");
     assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
   });
 });

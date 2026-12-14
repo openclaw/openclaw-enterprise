@@ -4,9 +4,9 @@ import {
   type SandboxDeploymentNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
+  isGitHubApiReadRequest,
   isGitHubIssueCreationRequest,
-  isGitHubActionsReadRequest,
-  isGitHubRepositoryReadRequest,
+  isGitHubRepositoryWriteRequest,
 } from "../../repo/github/access/registry.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
@@ -42,6 +42,7 @@ import {
   parseStrandsBoxExcludedCidr,
   responsesRoute,
   STOCK_HTTP_METHODS,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
   workspacePolicy,
   type StockStagedSourceDescriptor,
 } from "./config.ts";
@@ -52,10 +53,61 @@ export {
   compileStockRoutes,
   GITHUB_GIT_ENV,
   OPENAI_RESPONSES,
+  PUBLIC_GIT_READ_CEDAR_PREDICATES,
   responsesRoute,
   receiverEndpointPermits,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
   type StockStagedSourceDescriptor,
 } from "./config.ts";
+
+export function hasGitHubGitEndpoint(
+  endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
+): boolean {
+  return endpoints.some(({ host, ports }) => host === "github.com" && ports.includes(443));
+}
+
+/** Frozen revision default snapshot for unauthenticated public GitHub smart-HTTP reads. */
+export function strandsBoxPublicGitReadRule() {
+  return {
+    name: STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
+    subject: "agent",
+    endpoints: [
+      {
+        host: "github.com",
+        ports: [443],
+        protocol: "https",
+        rules: [
+          { method: "GET", path: "/*/*/info/refs" },
+          { method: "POST", path: "/*/*/git-upload-pack" },
+        ],
+      },
+    ],
+  };
+}
+
+export function hasStrandsBoxPublicGitReads(
+  defaults: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  return (
+    defaults !== undefined &&
+    isDeepStrictEqual(defaults, {
+      [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
+    })
+  );
+}
+
+export function isValidStrandsBoxDefaults(
+  defaults: Readonly<Record<string, unknown>> | undefined,
+  endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
+): boolean {
+  if (defaults === undefined) {
+    return false;
+  }
+  if (isDeepStrictEqual(defaults, {})) {
+    return true;
+  }
+  return hasStrandsBoxPublicGitReads(defaults) && hasGitHubGitEndpoint(endpoints);
+}
 
 const MODEL_WORKLOAD_ENVIRONMENT = new Set([
   "CODEX_LOGIN_MODE",
@@ -193,6 +245,7 @@ export interface StockPolicyCapabilities {
   /** Receives the reason for the refusals an Agent's owner can act on. */
   readonly explain?: (reason: string) => void;
   readonly allowActionsDownloads?: boolean;
+  readonly publicGitReads?: boolean;
   readonly egressMode?: StrandsBoxOptions["policy"]["network"]["egressMode"];
 }
 
@@ -244,8 +297,8 @@ function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
       (method === "POST" &&
         /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
       isGitHubIssueCreationRequest(match) ||
-      isGitHubActionsReadRequest(match) ||
-      isGitHubRepositoryReadRequest(match)
+      isGitHubRepositoryWriteRequest(match) ||
+      isGitHubApiReadRequest(match)
     );
   }
   return false;
@@ -296,6 +349,9 @@ export function supportsStockPolicy(
   const endpoints = capabilities.endpoints ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
+  if (capabilities.publicGitReads && !hasGitHubGitEndpoint(endpoints)) {
+    return false;
+  }
   const models = policy.bindings.filter(
     (
       binding,
@@ -409,6 +465,15 @@ export function supportsStockPolicy(
           validRequestPath(m.requestPolicy.path, true),
       )
     ) {
+      return false;
+    }
+    if (
+      capabilities.publicGitReads &&
+      directRequests.some((m) => m.host === "github.com" && m.ports[0]?.from === 443)
+    ) {
+      capabilities.explain?.(
+        "On Strands Box, a Source Template destination on github.com:443 conflicts with public Git reads. Remove that destination, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
+      );
       return false;
     }
     usedEnvironments.add(direct.projection.environment);
@@ -579,6 +644,7 @@ export function validateStockRevision(
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
   const hasRepository = revision.repositoryCredentials !== undefined;
+  const publicGitReads = hasStrandsBoxPublicGitReads(sandboxPolicy?.defaults);
   if (
     !isDeepStrictEqual(revision.executionAdmission, { version: 8, mode: "standalone" }) ||
     !revision.configurationId ||
@@ -597,11 +663,12 @@ export function validateStockRevision(
     !sandboxPolicy ||
     !Number.isSafeInteger(sandboxPolicy.version) ||
     sandboxPolicy.version < 1 ||
+    !isValidStrandsBoxDefaults(sandboxPolicy.defaults, endpoints) ||
     !isDeepStrictEqual(sandboxPolicy, {
       driverId: sandboxDriverId,
       implementation: "strands-box",
       version: sandboxPolicy.version,
-      defaults: {},
+      defaults: sandboxPolicy.defaults,
       additions: [],
       ...(sandboxPolicy.deploymentGrants?.length && {
         deploymentGrants: sandboxPolicy.deploymentGrants,
@@ -616,6 +683,7 @@ export function validateStockRevision(
     !supportsStockPolicy(policy, {
       deploymentGrants: sandboxPolicy.deploymentGrants,
       endpoints,
+      publicGitReads,
       ...(egressMode !== undefined && { egressMode }),
       ...(allowActionsDownloads !== undefined && { allowActionsDownloads }),
     })
@@ -671,7 +739,7 @@ export function validateStockRevision(
     refuse();
   }
   requireResponsesProvider(revision);
-  const { descriptors } = compileStockRoutes(policy, revision.credentialSources);
+  const { descriptors } = compileStockRoutes(policy, revision.credentialSources, publicGitReads);
   if (policy.bindings.length === 1 && !hasRepository) {
     return { sourceId: auth.sourceId, configurationId: revision.configurationId };
   }

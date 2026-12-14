@@ -13,6 +13,7 @@ import {
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
+import { workspaceSetupVerifier } from "../../apps/controller/src/drivers/compute/workspace-setup-runtime.ts";
 import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
@@ -104,6 +105,48 @@ test("staged Codex account launch fits the native command limit with a workspace
     undefined,
   );
   assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
+});
+
+test("staged local Codex plugins fit the OpenShell command limit with workspace setup and Node", () => {
+  const setup = {
+    id: "wks_45af12694dee471d92712910cfc50d74",
+    namespaceId: "ns_b9ec26bf69674b39a9bc941c62294ec9",
+    agentId: "ag_353002cbd1694c5193bc661b6db4ec76",
+    defaultsId: "wd_be08fb6c185e4a93b65f38f92627e5e7",
+  };
+  // Account auth produces the largest supported native plugin launch command.
+  const child =
+    workspaceSetupVerifier(setup, { environment: "OPENCLAW_WORKSPACE_DIR" }) +
+    codexLaunchEntrypoint({
+      nativePlugins: true,
+      providerOwned: true,
+      protected: false,
+      openShellProgram: "account",
+      withNode: true,
+      workspaceSetup: true,
+      directCredentialShellEnv: true,
+    });
+  const wrap = (source) => [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(source)];
+  const launch = sandboxCommand(wrap(child), [], false, "chatgptAuthTokens", setup);
+  assert.ok(Buffer.byteLength(JSON.stringify(launch)) <= 65_536);
+  const staged = sandboxCommand(
+    wrap(stagedHarnessSupervisor(launch, undefined, "codex")),
+    [],
+    false,
+    "api_key",
+    undefined,
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
+});
+
+test("staged supervisor keeps its direct and Codex placeholder scripts byte for byte", () => {
+  // A stored Sandbox command embeds this script, so a refactor must not change its bytes.
+  const digest = (mode) =>
+    createHash("sha256")
+      .update(stagedHarnessSupervisor(["/bin/true"], ["acme/repo"], mode, true))
+      .digest("hex");
+  assert.equal(digest(true), "76e06ea9b5799640ed83faa0fe80281ca8df0fa00fb7b161879dbc873cf591b4");
+  assert.equal(digest("codex"), "46bc82366bfbae307cb0ae0069fe48e19f71a697b99442906bc4aea84336a4b9");
 });
 import { pluginRuntimeEnvironment } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import {
@@ -863,6 +906,7 @@ test("Codex app-server gives sandboxed commands the Pod's CA path, never the hoo
       native: [login(), readyTurn],
       environment: {
         NODE_EXTRA_CA_CERTS: hookCa,
+        GIT_SSL_CAINFO: "/run/openshell-supervisor-ca/material/ca-bundle.crt",
         ...(shellCa === undefined ? {} : { OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS: shellCa }),
       },
     });
@@ -876,6 +920,7 @@ test("Codex app-server gives sandboxed commands the Pod's CA path, never the hoo
     assert.deepEqual(caArguments, expected, name);
     // Hook commands inherit the app-server's own environment.
     assert.equal(env.NODE_EXTRA_CA_CERTS, hookCa, name);
+    assert.equal(env.GIT_SSL_CAINFO, "/run/openshell-supervisor-ca/material/ca-bundle.crt", name);
     assert.equal(Object.hasOwn(env, "OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS"), false, name);
   }
 });
@@ -1594,7 +1639,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
 
   async function runScenario(
     subtest,
-    { workerRepositories, forwardDirectPlaceholders, projections, activateEnv },
+    { workerRepositories, forwardDirectPlaceholders, publicWorkerGit, projections, activateEnv },
   ) {
     const home = await temporaryDirectory(subtest, "staged-direct-placeholder-");
     const marker = join(home, "launch.json");
@@ -1614,6 +1659,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       ],
       workerRepositories,
       forwardDirectPlaceholders,
+      publicWorkerGit,
     );
     const supervisor = spawn(process.execPath, ["-e", launcher], {
       env: {
@@ -1649,11 +1695,12 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
   }
 
   await t.test(
-    "Dedicated OpenClaw forwards deterministic directCredentialPlaceholders without repository",
+    "Dedicated OpenClaw keeps public Git trust with direct placeholders and no repository binding",
     async (sub) => {
       const outcome = await runScenario(sub, {
         workerRepositories: undefined,
         forwardDirectPlaceholders: true,
+        publicWorkerGit: true,
         projections: [
           { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
           crmProjection,
@@ -1675,6 +1722,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       assert.equal(outcome.crm, crmPlaceholder);
       assert.equal(outcome.billing, billingPlaceholder);
       assert.deepEqual(JSON.parse(outcome.workerExecution), {
+        gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
         toolData: {
           directCredentialPlaceholders: JSON.stringify({
             BILLING_API_TOKEN: billingPlaceholder,
@@ -1702,6 +1750,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       const outcome = await runScenario(sub, {
         workerRepositories: ["acme/demo"],
         forwardDirectPlaceholders: true,
+        publicWorkerGit: true,
         projections: [
           {
             bindingRef: "repository",

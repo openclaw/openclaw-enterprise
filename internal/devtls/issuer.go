@@ -9,10 +9,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Leaf describes one server certificate signed by a shared development CA.
@@ -38,6 +40,20 @@ func developmentTLSPermittedDomains(hostnames []string) []string {
 		}
 	}
 	return domains
+}
+
+// serial returns a random RFC 5280 positive certificate serial number in [1, 2^128-1].
+func serial() (*big.Int, error) {
+	return serialFrom(rand.Reader)
+}
+
+func serialFrom(r io.Reader) (*big.Int, error) {
+	limit := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
+	n, err := rand.Int(r, limit)
+	if err != nil {
+		return nil, err
+	}
+	return n.Add(n, big.NewInt(1)), nil
 }
 
 // Generate returns the PEM files to write and, for tests only, the
@@ -81,6 +97,12 @@ func generateWithCAKey(caPrefix, subject string, leaves []Leaf) (map[string][]by
 			if host == "" {
 				return nil, nil, fmt.Errorf("development TLS leaf %q contains an empty hostname", leaf.Prefix)
 			}
+			if strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+				return nil, nil, fmt.Errorf("development TLS leaf %q contains a hostname with whitespace or control characters %q", leaf.Prefix, host)
+			}
+			if host == "*." {
+				return nil, nil, fmt.Errorf("development TLS leaf %q contains an invalid wildcard hostname %q", leaf.Prefix, host)
+			}
 		}
 		allHostnames = append(allHostnames, leaf.Hostnames...)
 	}
@@ -88,7 +110,6 @@ func generateWithCAKey(caPrefix, subject string, leaves []Leaf) (map[string][]by
 	if err != nil {
 		return nil, nil, err
 	}
-	serial := func() (*big.Int, error) { return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128)) }
 	caSerial, err := serial()
 	if err != nil {
 		return nil, nil, err

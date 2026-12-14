@@ -1064,7 +1064,13 @@ export function checkDiagnosticsIngressWithoutPlugins() {
     );
     const revision = routedRevision(driver, {
       harness: { id: mode === "embedded" ? "openclaw" : "codex", version: "1.0.0", mode },
-      plugins: { plugins: {} },
+      plugins: {
+        driver:
+          mode === "embedded"
+            ? { id: "occ-plugin", implementation: "occ/openclaw-plugin" }
+            : { id: "codex-plugin", implementation: "occ/codex-plugin" },
+        plugins: {},
+      },
     });
     const policies = driver["pluginStatusNetworkPolicies"](revision, {
       name: tenantNamespace,
