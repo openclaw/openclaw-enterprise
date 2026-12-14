@@ -24,7 +24,7 @@ import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-s
 import {
   editStoredRepositoryGrants,
   rejectStaleRepositoryPolicySave,
-  verifyScopedDeploymentTransition,
+  verifyEmptyRepositoryPolicyPlacement,
   verifyChannelPolicyHandoff,
   verifyDeploymentAuthorityAfterWait,
 } from "./postgres-state-repository-network-policy-case.ts";
@@ -1714,10 +1714,10 @@ test(
 );
 
 test(
-  "scoped deployment refuses an Agent with unscoped history after confirmed retirement",
+  "a saved empty repository policy cannot deploy without a native Repository Source",
   requiresPostgres,
   async (t) => {
-    await verifyScopedDeploymentTransition(await createPolicyApp(t, true));
+    await verifyEmptyRepositoryPolicyPlacement(await createPolicyApp(t, true));
   },
 );
 

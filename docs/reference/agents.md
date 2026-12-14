@@ -49,10 +49,10 @@ without defaults, keep readable metadata and siblings, and add
 affected `field`. Authorization and validation for changes and execution still
 apply. Query failures still fail requests.
 
-A revision that used the retired `protected` mode keeps its ID, version number
-and audit history. OCC cannot run it. Deploy a new version from the current
-draft. [Native Git](sandbox-policies.md#source-backed-native-git) requires
-a new Agent in this case.
+The upgrade removes settings from retired `protected` revisions. It preserves
+revision IDs, version numbers, admission timestamps, Harness identity,
+audit records and IAM bindings. OCC cannot run a retired revision. Deploy a
+new version from the same Agent's draft.
 
 Revision summaries have no error field. They retain the recorded Harness
 identity, version and mode. They omit Harness overrides and resolved settings

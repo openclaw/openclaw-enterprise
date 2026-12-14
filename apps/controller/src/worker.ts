@@ -19,7 +19,6 @@ import {
   namespaceCleanupPlan,
   RetiredRevisionError,
   participantCleanupSkippedDetail,
-  supportsScopedRepositoryHistory,
 } from "@openclaw-enterprise/occ";
 import {
   pluginRuntimeHarnessRequirement,
@@ -331,8 +330,6 @@ function requireClaimRenewal(renewed: ClaimedWork | undefined): void {
     throw new WorkClaimLostError();
   }
 }
-
-const INCOMPATIBLE_REPOSITORY_HISTORY = "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE";
 
 // A candidate revision's own deployment work: the only work that observes its OAuth bootstrap.
 // An active revision's source is already consumed.
@@ -5615,21 +5612,6 @@ export class ControllerWorker {
     );
   }
 
-  private async canReleaseScopedRevision(revision: Readonly<AgentRevision>): Promise<boolean> {
-    if (revision.sandboxPolicy?.repositoryNetworkPolicy === undefined || revision.revision === 1) {
-      return true;
-    }
-    const rows = await this.state.read((view) =>
-      view.revisions.listRevisionsForBrowsing(revision.namespaceId, revision.agentId),
-    );
-    // History is immutable. A later unreadable revision has no bearing on this prefix.
-    const prefix = rows.slice(0, revision.revision);
-    return (
-      prefix[revision.revision - 1]?.id === revision.id &&
-      supportsScopedRepositoryHistory(prefix, isNativeStagedRepositoryRevision(revision))
-    );
-  }
-
   private async processRevision(claim: ClaimedWork): Promise<void> {
     // Maintenance, cleanup and stop work are not deployments.
     if (claim.idempotencyKey === `agent_revision:${claim.revisionId}:reconcile`) {
@@ -5699,18 +5681,13 @@ export class ControllerWorker {
       // Only explicit admission decisions before runtime handoff may certify an untouched candidate.
       const refuseAdmission = async (result: RevisionDispatchResult) => {
         // A shared candidate refused on its first claim also leaves no runtime to stop.
-        // Keep the exclusive predecessor sweep and incompatible-history refusal unchanged.
         if (
           result.outcome === "permanent" &&
           this.untouchedCandidate === claim &&
           (isScopedDeployment(claim, revision) ||
-            (result.code !== INCOMPATIBLE_REPOSITORY_HISTORY &&
-              this.compute.requiresStoppedPredecessors?.(revision) !== true))
+            this.compute.requiresStoppedPredecessors?.(revision) !== true)
         ) {
           await this.finalizeRevision(claim, { ...result, candidateNotStarted: true });
-        } else if (result.code === INCOMPATIBLE_REPOSITORY_HISTORY) {
-          // This Worker cannot safely settle any effects of a prior incompatible claim.
-          await this.finalize(claim, undefined, result);
         } else {
           await this.finalizeRevision(claim, result);
         }
@@ -5796,19 +5773,6 @@ export class ControllerWorker {
         (maintenance ||
           (isCandidateDeployment(claim) &&
             (repositoryWithdrawal === "removal" || repositoryWithdrawal === "retiring")));
-      const historySupported =
-        withdrawnExecutionWork ||
-        agent.desiredRuntimeState === "stopped" ||
-        (await this.canReleaseScopedRevision(revision));
-      if (!historySupported && agent.activeRevisionId !== revision.id) {
-        // A recovered candidate can predate the API history check. Fail its work
-        // before finalization can stop a predecessor. Stop and withdrawal keep their own paths.
-        await refuseAdmission({
-          outcome: "permanent",
-          code: INCOMPATIBLE_REPOSITORY_HISTORY,
-        });
-        return;
-      }
       // A removal can commit after the original deployment published its active pointer.
       // Like maintenance, unfinished activation withdraws instead of readmitting Git; cleanup
       // cannot complete setup, publish activation success or retire its predecessors.
@@ -5906,9 +5870,7 @@ export class ControllerWorker {
           revision.repositoryCredentials.authorization !== "credential_source",
       });
       let refusal: string | undefined;
-      if (!historySupported) {
-        refusal = INCOMPATIBLE_REPOSITORY_HISTORY;
-      } else if (exposure) {
+      if (exposure) {
         refusal = "DEVELOPMENT_MODE_REQUIRED";
       } else if (
         placement &&

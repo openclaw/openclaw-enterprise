@@ -127,12 +127,9 @@ type StoredExecutionAdmission = AgentRevision["executionAdmission"] & {
   readonly repositoryNetworkPolicyVersion?: unknown;
 };
 
-// Migration 0117 required these revisions to have no active or pending work.
-// Keep their identity in history without loading their policy into the controller.
-const retiredRevision = `r.admitted_spec #>> '{execution_admission,mode}' = 'protected'`;
-const runtimeFilter = `AND (${retiredRevision}) IS NOT TRUE`;
-const revisionPayload = `${retiredRevision} AS retired,
-  CASE WHEN ${retiredRevision} THEN NULL ELSE r.admitted_spec END AS admitted_spec`;
+// A retired revision has only summary metadata and cannot be decoded as runtime input.
+const retiredRevision = `r.admitted_spec ? 'retired'`;
+const runtimeFilter = `AND NOT (${retiredRevision})`;
 
 export class RetiredRevisionError extends SavedConfigurationReadError {
   constructor() {
@@ -382,7 +379,7 @@ export function postgresRevisions(
     const found = decodeQueryRows(
       await client.query(
         `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      ${revisionPayload}, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.admitted_spec, ${retiredRevision} AS retired, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -399,7 +396,7 @@ export function postgresRevisions(
     const found = decodeQueryRows(
       await client.query(
         `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      ${revisionPayload}, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.admitted_spec, ${retiredRevision} AS retired, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -538,13 +535,11 @@ export function postgresRevisions(
       const found = decodeQueryRows(
         await client.query(
           `SELECT p.id, p.namespace_id, p.agent_id, p.revision_number, p.backend_id, p.development,
-                      p.admitted_at, CASE WHEN NOT p.retired THEN p.network_proxy_url END AS network_proxy_url,
-                      CASE WHEN NOT p.retired THEN p.network_proxy_credential_source_id END AS network_proxy_credential_source_id,
-                      s.configuration_id, s.configuration_generation,
-                      CASE WHEN p.retired THEN s.harness - 'overrides' - 'configuration' ELSE s.harness END AS harness
+                      p.admitted_at, p.network_proxy_url, p.network_proxy_credential_source_id,
+                      s.configuration_id, s.configuration_generation, s.harness
                FROM (
                  SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id, r.development,
-                        r.admitted_at, ${retiredRevision} AS retired, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
+                        r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
                  JOIN occ.namespaces AS n ON n.id = r.namespace_id AND n.deleted_at IS NULL

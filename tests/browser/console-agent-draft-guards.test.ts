@@ -1250,7 +1250,7 @@ async function openRepositoryCreate(
 }
 
 const firstRepositoryDeploymentWarning =
-  /Deploying without a repository policy can require a new Agent to add per-repository access later\./;
+  /To use per-repository access for this deployment, select repositories in the Agent draft before deploying\./;
 
 test("Create Agent keeps the Runtime details focus ring above the deployment warning", async (t) => {
   // Service Accounts use a stored Source in this installation. With no repository selected,
@@ -2770,7 +2770,9 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   await repositoryCheckbox(page, "example/limited").uncheck();
   assert.equal(await repositoryCheckbox(page, "example/outside").isDisabled(), true);
   await mode.selectOption("profiles");
-  await page.getByText(/After deploying with access profiles, you need a new Agent/).waitFor();
+  await page
+    .getByText(/Access profiles set default permissions for the repositories you select/)
+    .waitFor();
   await mode.selectOption("scoped");
   assert.equal(await access.inputValue(), "read");
 

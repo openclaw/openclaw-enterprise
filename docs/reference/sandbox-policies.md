@@ -212,16 +212,16 @@ policy update retains the saved list. To remove it, follow the
 Native Git requires a supported TokenService model Source, a dedicated Harness,
 and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not
 need build-time approval.
-A dedicated Agent with only standalone TokenService model revisions can add
-native Git after Stop. Use a new Agent for native Git if an earlier version
-had unscoped Git access or used the retired `protected` mode. OCC cannot
-verify Git access from [unreadable settings](agents.md#unreadable-saved-settings).
+You can add native Git to an existing Agent regardless of earlier Git access
+or execution mode. Complete Stop before replacing an active managed
+revision. OCC checks the new scope and current approvals at deployment.
 Clear the Agent's repository selections to request withdrawal on its running
 revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ### Separately saved repository grants
 
-The Sandbox policy API retains grant lists saved by earlier versions. A policy
+The [upgrade](../guides/deploy/production-upgrade-credentials.md) resets legacy
+lists on Agents with retired `protected` revisions. For remaining lists,
 GET requires Agent and SandboxPolicy `read`. If
 `repositoryNetworkPolicySaveSupported` is true, an authorized editor can
 request withdrawal or reset. PUT requires editing enabled, Agent

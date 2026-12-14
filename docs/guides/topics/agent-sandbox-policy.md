@@ -9,8 +9,9 @@ revision before deploying. OCC derives the Git rules from those choices.
 Clear the selections to withdraw managed Git access. Network policy may
 still allow public Git reads.
 
-If the Agent has a separately saved repository policy, open **Manage rules**
-under **Policy denials**.
+The [upgrade from protected execution](../deploy/production-upgrade-credentials.md)
+resets separately saved repository policies on affected Agents. If a separate
+policy remains, open **Manage rules** under **Policy denials**.
 
 1. If the saved grant list is empty, skip to step 2. Otherwise, withdrawing
    the grants also clears ordinary network rules. Review those rules and
@@ -23,10 +24,9 @@ under **Policy denials**.
    Choose **Reset legacy repository policy** and confirm with **Reset policy**.
    Reset preserves the ordinary rules saved at that point.
 
-Before adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
-Use a new Agent if an earlier revision had unscoped Git access or used the
-retired `protected` mode.
-[GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+After the reset, select and save
+[native Git access](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+on the same Agent, then deploy it.
 
 ## Network denials
 

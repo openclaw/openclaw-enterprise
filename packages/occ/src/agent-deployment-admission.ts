@@ -4,10 +4,7 @@ import {
 } from "./agent-credential-delivery.ts";
 import { pluginCredentialRequests, selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import { assertAgentConfiguration } from "./deployment-policy.ts";
-import {
-  assertScopedRepositoryHistory,
-  admitDeploymentRepositoryPolicy,
-} from "./repository-network-policy.ts";
+import { admitDeploymentRepositoryPolicy } from "./repository-network-policy.ts";
 import { validateRepositoryBrokerNetworkProxy } from "./repository-policy.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./sandbox-policy.ts";
@@ -1746,7 +1743,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       // Stop and retirement require readable runtime revisions. Retired snapshots
       // still occupy their original revision numbers and count as prior deployments.
-      const runtimeRevisions = await state.revisions.listRevisions(namespace.id, lockedAgent.id);
+      await state.revisions.listRevisions(namespace.id, lockedAgent.id);
       const previous = await state.revisions.listRevisionMetadata(namespace.id, lockedAgent.id);
       const createdAt = dependencies.timestamp();
       const stagedCredential =
@@ -1939,7 +1936,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       if (stagedRepository === undefined && repositoryGrants !== undefined) {
         // A saved empty list withdraws every grant. Treating it as absent would restore access.
-        throw new RepositoryPolicyDeploymentConflict("incompatible_compute");
+        throw new RepositoryPolicyDeploymentConflict();
       }
       const executionAdmission: ExecutionAdmission =
         credentialDeployment === undefined
@@ -2088,13 +2085,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           }
         }
       };
-      if (stagedRepository) {
-        // An opaque revision cannot prove that earlier Git access was scoped.
-        if (runtimeRevisions.length !== previous.length) {
-          throw new RepositoryPolicyDeploymentConflict("unscoped_history");
-        }
-        assertScopedRepositoryHistory(runtimeRevisions, true);
-      }
       if (preview) {
         // The Channel caller starts validation under these locks and rolls back its unit.
         return assertRepositoryPolicyCurrent;

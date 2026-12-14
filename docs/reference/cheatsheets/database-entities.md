@@ -96,7 +96,7 @@ Retains an immutable [imported plugin release](../agent-plugins.md#current-suppo
 
 ### `agent_revisions`
 
-Stores numbered, immutable snapshots of Agent settings accepted for deployment.
+Stores numbered, immutable Agent revisions. [Retired protected revisions](../agents.md#unreadable-saved-settings) retain metadata only.
 For new revisions, `admitted_spec` records the v2 or v8
 [execution admission decision](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
@@ -114,7 +114,7 @@ For new revisions, `admitted_spec` records the v2 or v8
   binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
   Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
   metadata, separate from `admitted_spec` and public revision responses.
-- `admitted_spec` (includes requested `harness.overrides` and resolved `harness.configuration`)
+- `admitted_spec` (current revisions include requested `harness.overrides` and resolved `harness.configuration`)
 - `admitted_at`
 
 ### `workspace_setups`

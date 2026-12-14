@@ -757,17 +757,11 @@ export class InstallationRepositoryAccessRetiredError extends ResourceStateConfl
 
 /** The Channel preview can relay these fixed deployment recovery instructions. */
 export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictError {
-  constructor(reason: "unscoped_history" | "incompatible_compute") {
-    if (reason === "unscoped_history") {
-      super(
-        "The controller cannot verify repository access for every earlier deployment of this Agent. Create a new Agent and save its repository policy before its first deployment.",
-      );
-    } else {
-      super(
-        "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
-        [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
-      );
-    }
+  constructor() {
+    super(
+      "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
+      [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
+    );
   }
 }
 

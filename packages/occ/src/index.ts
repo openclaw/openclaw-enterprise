@@ -501,7 +501,4 @@ export type { RotateCredentialSourceInput } from "./credential-source-operations
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";
 
-export {
-  repositoryNetworkLimitForSelection,
-  supportsScopedRepositoryHistory,
-} from "./repository-network-policy.ts";
+export { repositoryNetworkLimitForSelection } from "./repository-network-policy.ts";

@@ -1,7 +1,7 @@
 ---
 created: "2026-10-14"
 updated: 2026-12-14
-last_updated_session: authoring-run/8962eef1-7419-4574-a323-f1084dcda107
+last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
 ---
 
 # Protected credential request flow
@@ -16,12 +16,16 @@ For public metadata, an admitted Sandbox rule permits a GET that returns the ups
 
 `packages/occ/src/agent-deployment-admission.ts:admitPreparedDeployment` selects
 `standalone` v8 for staged credential delivery and `unprotected` v2 otherwise.
-For a retired `protected` revision,
-`packages/occ/src/state/postgres-revisions.ts:revisionForBrowsingFromRow`
+Once [legacy delivery is settled](../guides/deploy/production-upgrade-credentials.md),
+the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
+clears the network proxy fields of each retired `protected` revision.
+It replaces `admitted_spec` with `retired: true`, the Configuration ID and
+generation, and the Harness ID, version and mode.
+For each such revision, `packages/occ/src/state/postgres-revisions.ts:revisionForBrowsingFromRow`
 returns [metadata and a settings error](../reference/agents.md#unreadable-saved-settings).
-OCC counts it when numbering new versions. If queued work targets that
+OCC counts it when numbering new versions. If work targets a retired
 revision, the Worker reports `EXECUTION_ADMISSION_UNAVAILABLE` before Compute
-prepares a workload. OCC does not decode the old plan.
+prepares a workload.
 
 For a standalone revision, `apps/controller/src/worker/revision-inputs.ts:validateExecutionAdmission`
 checks that the selected credential delivery Driver matches the saved Driver.
@@ -342,6 +346,8 @@ Caller refusals stay generic.
 None.
 
 ## Changelog
+
+- 2026-12-14 13:23: Retain version identity after automatic settings cleanup. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 - 2026-12-14 12:50: Keep revision history without decoding protected plans. (authoring-run/8962eef1-7419-4574-a323-f1084dcda107 - 5a0251b9a9)
 - 2026-12-14 12:22: Separate current execution admission from the retired protected exchange. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)

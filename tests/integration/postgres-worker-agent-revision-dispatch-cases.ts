@@ -11,6 +11,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { PostgresWorkQueue, type OpenClawController } from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { insertRetiredRevision } from "../helpers/postgres-retired-revision.ts";
 import type {
   RevisionFixture,
   WorkIdentity,
@@ -28,7 +29,6 @@ interface DispatchFixture {
   compute: RevisionFixture["compute"];
   currentAgent: RevisionFixture["currentAgent"];
   expireClaim: RevisionFixture["expireClaim"];
-  installation: RevisionFixture["installation"];
   namespace: RevisionFixture["namespace"];
   observerPool: RevisionFixture["observerPool"];
   waitForAudit: RevisionFixture["waitForAudit"];
@@ -166,43 +166,8 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         { agent: { executionMode: "dedicated" } },
       );
       const { id: namespaceId } = fixture.namespace;
-      const id = `rev_${randomUUID()}`;
+      const id = await insertRetiredRevision(fixture.observerPool, ordinary.id);
       const idempotencyKey = `agent_revision:${id}:reconcile`;
-      const driver = {
-        id: "openshell",
-        implementation: "openshell",
-        configurationId: "a".repeat(64),
-      };
-      // Replay a v3 snapshot from before retirement. Current writers refuse this shape.
-      const plan = {
-        id: randomUUID(),
-        generation: 1,
-        driver,
-        execution: {
-          installationId: fixture.installation.id,
-          namespaceId,
-          agentId: owner.id,
-          revisionId: id,
-          servicePrincipalId: owner.servicePrincipalId,
-          executionId: randomUUID(),
-        },
-        sandboxDriverId: driver.id,
-        egressDriverId: driver.id,
-        routes: [],
-      };
-      await fixture.observerPool.query(
-        `INSERT INTO occ.agent_revisions
-          (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec,
-           gateway_managed_mode, development, admitted_at)
-         SELECT $1, namespace_id, agent_id, revision_number + 1, backend_id,
-           admitted_spec || jsonb_build_object(
-             'execution_admission', '{"version":3,"mode":"protected"}'::jsonb,
-             'harness_auth', (admitted_spec->'harness_auth') || '{"protectedExecutionVersion":3}'::jsonb,
-             'sandbox_driver_id', $2::text, 'egress_plan', $3::jsonb),
-           gateway_managed_mode, development, now()
-         FROM occ.agent_revisions WHERE id = $4`,
-        [id, driver.id, JSON.stringify(plan), ordinary.id],
-      );
       await fixture.state.transactWithQueue(async (unit, queue) => {
         await unit.namespaces.lockNamespace(namespaceId);
         await unit.agents.lockAgent(namespaceId, owner.id);
@@ -251,47 +216,6 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, successor.id);
     },
   );
-  test(
-    "a queued scoped deployment cannot replace an unscoped revision",
-    requiresPostgres,
-    async (context) => {
-      const fixture = await setup(context, {});
-      const owner = await fixture.agent("legacy-history");
-      const previous = await fixture.revision(owner, 1);
-      await fixture.start(fixture.compute);
-      await fixture.work(previous, "succeeded");
-      await fixture.stop();
-      const { options } = await saveRepositoryPolicy(fixture, owner, []);
-      const candidate = await fixture.revision(owner, 2, options);
-      const calls: string[] = [];
-      await fixture.start({
-        ...fixture.compute,
-        requiresStoppedPredecessors: () => true,
-        async bindAgent() {
-          calls.push("bind");
-        },
-        async prepareRevision(revision, ctx) {
-          calls.push("prepare");
-          return fixture.compute.prepareRevision(revision, ctx);
-        },
-        async stopRevision() {
-          calls.push("stop");
-        },
-        async retireRevision() {
-          calls.push("retire");
-        },
-      });
-      const result = await settledRevision(fixture, candidate);
-      assert.deepEqual(calls, []);
-      assert.equal(result.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
-      assert.deepEqual((await fixture.deploymentStatus(owner, candidate)).error, {
-        code: "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE",
-        message:
-          "This Agent has deployment history without a repository network policy. Save the policy for a new Agent before its first deployment.",
-      });
-      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
-    },
-  );
   for (const deferred of [false, true]) {
     test(
       deferred
@@ -328,6 +252,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         }
         await fixture.start(compute);
         const refused = await settledRevision(fixture, candidate);
+        assert.equal(refused.reasonCode, "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED");
         const evidence = await queue.findWorkAttempt(candidate.idempotencyKey);
         assert.equal(evidence?.candidateNotStarted, deferred ? undefined : true);
         assert.deepEqual(prepared, [previous.id]);
@@ -338,12 +263,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         );
         assert.ok(attempt);
         if (deferred) {
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
           assert.equal(attempt.code, "SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE");
           assert.deepEqual(prepared, [previous.id]);
         } else {
           assert.deepEqual(prepared, [previous.id, previous.id]);
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
         }
         assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
       },
