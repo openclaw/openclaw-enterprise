@@ -199,10 +199,13 @@ node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
 ```
 
 `CI Required` includes both checks. The first checks file registration.
-The second checks the catalog, selectors, baseline owners, installed tests
-and First Agent Smoke. For the remaining lanes it checks changed registrations,
-new Node.js test declarations and imported helpers. Review new generator rows
-and verify the caller's result and cleanup during execution.
+The second checks owners, [run tags](scenario-taxonomy.md#read-the-selection-tags), matrix
+configurations, new registrations and fixture sharing. For a new lane, set
+`runTags` to match its groups, including an explicit `[]` if neither applies.
+For a [direct call](../../scripts/ci/direct-test-callers.json), record the
+source, command (`entry`), configuration and tags. Identify the scenario,
+owner file or selected files. Check generated rows and cleanup in the run.
+These checks cannot discover every command embedded in a script.
 
 ### When baseline tests run
 

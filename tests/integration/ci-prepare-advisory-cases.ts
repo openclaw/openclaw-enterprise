@@ -147,6 +147,18 @@ async function advisorySource(repo: string, root: string) {
   ]) {
     await copyFile(join(repo, planner), join(source, planner));
   }
+  await writeFile(
+    join(source, "scripts/ci/direct-test-callers.json"),
+    JSON.stringify({
+      focused: {
+        source: "scripts/ci/qa-advisory.mjs",
+        entry: "planAdvisory",
+        selection: "agent/chat",
+        tags: [],
+        scenario: "agent/chat",
+      },
+    }),
+  );
   return { source, git, full, openshellFiles };
 }
 
@@ -246,7 +258,11 @@ export function registerAdvisoryCases(repo: string) {
       const files = [{ path, expectedTests: ["create"], ownership }];
       await writeFile(
         manifest,
-        JSON.stringify({ groups: { ci: ["postgres"] }, lanes: { postgres: { files } } }),
+        JSON.stringify({
+          groups: { ci: ["postgres"], full: ["postgres"] },
+          runTags: { postgres: ["require-on-every-merge", "full-integ"] },
+          lanes: { postgres: { files } },
+        }),
       );
     };
     // A pre-existing file with no owner must fail even without a source edit.
@@ -297,7 +313,14 @@ export function registerAdvisoryCases(repo: string) {
     );
     const register = async (ownership: object) => {
       const files = [{ path, ownership }];
-      await writeFile(manifest, JSON.stringify({ lanes: { "checks-browser": { files } } }));
+      await writeFile(
+        manifest,
+        JSON.stringify({
+          groups: { ci: ["checks-browser"], full: ["checks-browser"] },
+          runTags: { "checks-browser": ["require-on-every-merge", "full-integ"] },
+          lanes: { "checks-browser": { files } },
+        }),
+      );
     };
     const generated = `generated: ${imported} :: row.name`;
     const owners = { resume: "agent/chat", [generated]: "agent/diagnose" };
@@ -339,7 +362,10 @@ export function registerAdvisoryCases(repo: string) {
     const direct = join(source, "scripts/ci/baseline-direct.json");
     const preview = "tooling/publish-docs";
     await mkdir(join(root, "helpers"), { recursive: true });
-    await writeFile(join(source, "scripts/ci/test-suites.json"), '{"lanes":{}}');
+    await writeFile(
+      join(source, "scripts/ci/test-suites.json"),
+      JSON.stringify({ lanes: {}, groups: { ci: [], full: [] }, runTags: {} }),
+    );
     await writeFile(
       join(source, entry),
       'import "./helpers/register.mts"; import {test} from "node:test"; test("preview", () => {});',
@@ -368,22 +394,41 @@ export function registerAdvisoryCases(repo: string) {
     const manifest = join(source, "scripts/ci/test-suites.json");
     const original = "tests/integration/chat.test.ts";
     const extra = "tests/integration/follow-up.test.ts";
+    // Keep the matrix's delegated tests registered with their real owners.
+    const delegates = [
+      "channel-egress-upgrade",
+      "openshell-token-service-agent",
+      "sandbox-github-actions",
+    ];
+    for (const lane of delegates) {
+      const path = join(manifestDirectory, lane + ".json");
+      await copyFile(join(repo, path), join(source, path));
+    }
     const register = async (files: object[], prepare = {}) => {
       await writeFile(
         manifest,
         JSON.stringify({
+          groups: { ci: [], full: ["qa-matrix", "openshell", "gateway-routing"] },
+          runTags: {
+            "qa-matrix": ["full-integ"],
+            openshell: ["full-integ"],
+            "gateway-routing": ["full-integ"],
+            ordinary: [],
+            ...Object.fromEntries(delegates.map((lane) => [lane, []])),
+          },
           lanes: {
             "qa-matrix": "./test-suites/qa-matrix.json",
             openshell: "./test-suites/openshell.json",
             "gateway-routing": "./test-suites/gateway-routing.json",
             ordinary: { files, prepare },
+            ...Object.fromEntries(delegates.map((lane) => [lane, `./test-suites/${lane}.json`])),
           },
         }),
       );
     };
     const check = (failure?: RegExp) => checkOwnership(repo, source, failure);
 
-    // A legacy file has no scenario yet. A PR extends its existing fixture.
+    // An existing file still needs an owner, even without a source edit.
     await mkdir(join(source, "tests/integration"), { recursive: true });
     const first = 'import {test as check} from "node:test";\ncheck("existing", () => {});\n';
     const useHelper = 'import { register } from "./history.ts";\nregister();\n';
@@ -401,7 +446,7 @@ export function registerAdvisoryCases(repo: string) {
     await register([{ path: original }]);
     git(source, "add", ".");
     git(source, "commit", "-m", "base");
-    check();
+    check(/missing scenario ownership/);
     // Importing an unchanged helper adds its cases to the caller. A local
     // constant names the same case as a literal in the manifest.
     await writeFile(join(source, original), first + useHelper);
@@ -475,12 +520,47 @@ export function registerAdvisoryCases(repo: string) {
     await register([shared, followup]);
     check(/missing owner for show the previous message/);
     await writeFile(join(source, original), first);
-    await register([{ path: original }, followup]);
+    await register([{ path: original, ownership: { scenario: "agent/chat" } }, followup]);
     check();
 
-    // A valid path alone cannot earn credit without an observable result.
+    // An opt-in caller cannot acquire a merge tag by changing metadata.
+    const current = JSON.parse(await readFile(manifest, "utf8"));
+    current.runTags.ordinary = ["require-on-every-merge"];
+    await writeFile(manifest, JSON.stringify(current));
+    check(/ordinary: run tags must match/);
+    delete current.runTags.ordinary;
+    await writeFile(manifest, JSON.stringify(current));
+    check(/Label every lane/);
+    current.runTags.ordinary = [];
+    await writeFile(manifest, JSON.stringify(current));
+
+    // Removing the record does not retire a separate caller of these tests.
+    const direct = join(source, "scripts/ci/direct-test-callers.json");
+    const registration = await readFile(direct, "utf8");
+    const planner = join(source, "scripts/ci/qa-advisory.mjs");
+    await writeFile(planner, (await readFile(planner, "utf8")) + "\n// unrelated edit\n");
+    await writeFile(direct, "{}");
+    check(/focused: caller still exists/);
+    await writeFile(direct, registration);
+
     const qa = join(source, manifestDirectory, "qa-matrix.json");
     const suite = JSON.parse(await readFile(qa, "utf8"));
+    // Vault has a separate Advisory configuration. It must not inherit
+    // Full Integration from the standard credential case in the same file.
+    const vault = suite.files[0].ownership.selectors["vault-gateway-startup-credentials"];
+    vault.fullIntegration = ["kubernetes/Codex/Vault"];
+    await writeFile(qa, JSON.stringify(suite));
+    check(/vault-gateway-startup-credentials: wrong Full Integration configurations/);
+    vault.fullIntegration = [];
+    // A direct call to a protected journey cannot acquire a QA owner.
+    const delegated = suite.files[0].ownership.selectors["sandbox-github-actions"];
+    const originalOwner = { ...delegated };
+    delegated.scenario = "agent/chat";
+    delete delegated.targetWorkflow;
+    await writeFile(qa, JSON.stringify(suite));
+    check(/sandbox-github-actions: owner differs/);
+    Object.assign(delegated, originalOwner);
+    // A valid path alone cannot earn credit without an observable result.
     suite.files[0].ownership.selectors["console-secrets"].outcomes.unverified = "agent/diagnose";
     await writeFile(qa, JSON.stringify(suite));
     check(/must have a verification stage/);

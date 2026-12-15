@@ -34,6 +34,7 @@ function hasFiles(lane: unknown): lane is { files: { path: string }[] } {
 export function projectFullIntegrationOpenShell(manifest: {
   lanes: Record<string, unknown>;
   groups?: unknown;
+  runTags?: unknown;
 }) {
   const { openshell: original, ...otherLanes } = manifest.lanes;
   const groups = manifest.groups;
@@ -60,8 +61,15 @@ export function projectFullIntegrationOpenShell(manifest: {
   ) {
     throw new Error("Full Integration requires two disjoint, nonempty OpenShell lanes.");
   }
+  // The two jobs partition the original request. They retain its tags.
+  let runTags = manifest.runTags;
+  if (runTags && typeof runTags === "object" && "openshell" in runTags) {
+    const { openshell, ...others } = runTags;
+    runTags = { ...others, [policyLane]: openshell, [installerLane]: openshell };
+  }
   return {
     ...manifest,
+    ...(runTags !== undefined && { runTags }),
     lanes: {
       ...otherLanes,
       [policyLane]: { ...original, files: shared },
