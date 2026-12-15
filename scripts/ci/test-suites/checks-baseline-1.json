@@ -217,7 +217,10 @@
       "path": "tests/conformance/update-contributors.test.ts"
     },
     {
-      "path": "tests/docs/docs-length.test.ts"
+      "path": "tests/docs/docs-length.test.ts",
+      "ownership": {
+        "scenario": "tooling/check-docs-length"
+      }
     },
     {
       "path": "tests/docs/docs-server.test.ts"

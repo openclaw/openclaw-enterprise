@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import Type from "typebox";
 import { Check } from "typebox/value";
+import { createDocsParser } from "../../scripts/docs-site/parser-boundary.ts";
+import { checkMarkdownWordCounts, countMarkdownWords } from "../../scripts/docs-site/word-count.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -315,4 +317,127 @@ test("word-count CLI rejects --root without a path", () => {
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
   assert.equal(result.stderr.trim(), "--root requires a path");
+});
+
+test("word counter preserves custom parsers and rejects malformed parsers at the boundary", () => {
+  const source = "```\nalpha beta\n```\n";
+  const parser = createDocsParser().disable("fence");
+  const counts = countMarkdownWords(source, { markdown: parser });
+  assert.deepEqual([counts.proseWords, counts.codeWords], [2, 0]);
+
+  const rendered: string[] = [];
+  let link: string | undefined;
+  const renderer = createDocsParser().renderer;
+  const renderText = renderer.rules.text;
+  assert.ok(renderText);
+  let parsedEnv: unknown;
+  const forwardingParser = {
+    renderer: parser.renderer,
+    options: parser.options,
+    utils: parser.utils,
+    parse(text: string, env: Parameters<typeof parser.parse>[1]) {
+      assert.equal(this, forwardingParser);
+      parsedEnv = env;
+      // Rendering must use the facilities supplied during parsing.
+      this.renderer = renderer;
+      this.options = { ...parser.options };
+      this.utils = {
+        ...parser.utils,
+        unescapeAll(href: string) {
+          link = href;
+          return parser.utils.unescapeAll(href);
+        },
+      };
+      return parser.parse(text, env);
+    },
+  };
+  renderer.rules.text = (tokens, index, options, env, self) => {
+    assert.equal(env, parsedEnv);
+    assert.equal(options, forwardingParser.options);
+    assert.equal(self, renderer);
+    const token = tokens[index];
+    assert.ok(token);
+    rendered.push(token.content);
+    return renderText(tokens, index, options, env, self);
+  };
+  countMarkdownWords('three more words\n\n<Card href="/guide" />', { markdown: forwardingParser });
+  assert.equal(link, "/guide");
+  assert.ok(rendered.includes("three more words"), "the live supplied renderer must process text");
+
+  for (const markdown of [undefined, null]) {
+    assert.equal(countMarkdownWords(source, { markdown }).codeWords, 2);
+  }
+  for (const markdown of [{}, { parse: true }, false, 1, "text"]) {
+    assert.throws(() => countMarkdownWords(source, { markdown }), {
+      name: "TypeError",
+      message: "Unsupported docs parser contract: expected object with callable parse",
+    });
+  }
+});
+
+test("word counter excludes parsed comments and preserves visible text and code", () => {
+  const cases = [
+    ["a<!-- hidden -->b", 1, 0],
+    ["one<!-- hidden --><!-- also hidden -->two three", 2, 0],
+    ["```html\n<!<!-- cut -->-- hidden -->visible\n```\n", 0, 3],
+    ["<!<!-- cut -->-- hidden -->visible", 2, 0],
+    ["<!<!-- a -->-<!-- b -->- hidden words", 2, 0],
+    ["<!<!-- cut -->-- hidden words", 2, 0],
+    ["before <sp<!-- gap -->an> after", 3, 0],
+    ["<div>before <sp<!-- gap -->an> after</div>", 3, 0],
+    ["# before<!-- private -->after", 1, 0],
+    ["    <!-- indented example -->", 0, 2],
+    ["![before<!-- private -->after](image.png)", 1, 0],
+    ["one <!-- hidden -->two three", 3, 0],
+    ["before <!-- still visible", 3, 0],
+    ["`<!-- inline example -->`\n\n~~~txt\n<!-- fenced example -->\n~~~", 2, 2],
+    ["<div>one&amp;nbsp;two</div>", 1, 0],
+    ["`one&#32;two`", 1, 0],
+    ["~~~html\none&nbsp;two\n~~~", 0, 1],
+    ['![a**b**<!-- cut -->[c](dest "hidden title")![d](nested)](image.png)', 1, 0],
+    ["![one\ntwo](image.png)", 2, 0],
+    ["![a`<!-- shown literal -->`b](image.png)", 4, 0],
+  ] as const;
+  for (const [source, prose, code] of cases) {
+    const counts = countMarkdownWords(source);
+    assert.deepEqual([counts.proseWords, counts.codeWords], [prose, code], source);
+  }
+  const headings = countMarkdownWords(
+    "# before<!-- private -->after\n\n## `<!-- literal -->` title",
+  );
+  assert.equal(headings.sections[1]?.heading, "beforeafter");
+  assert.equal(headings.sections[2]?.heading, "`<!-- literal -->` title");
+});
+
+test("word counter resolves only intact snippet directives", async (t) => {
+  const directory = await temporaryDirectory(t, "enterprise-docs-snippet-counts-");
+  const page = join(directory, "README.md");
+  const attributes = 'file="absent.txt" lang="txt"';
+  const count = () => checkMarkdownWordCounts({ root: directory, files: ["README.md"] });
+  await writeFile(page, `before <Sni<!-- gap -->ppet ${attributes} /> after\n`);
+  assert.equal(count().rows[0]?.proseWords, 5);
+
+  await writeFile(page, `before <Snippet ${attributes} /> after\n`);
+  assert.throws(count, /Missing or out-of-scope code snippet .*absent\.txt/);
+});
+
+test("word counter enforces the limit on visible HTML and image descriptions", async (t) => {
+  const directory = await temporaryDirectory(t, "enterprise-docs-decoded-counts-");
+  for (const [tail, total] of [
+    ["<div>one&#32;two</div>", 2501],
+    ["![one&nbsp;two](image.png)", 2501],
+    ["![alpha <abc>](x)", 2501],
+    ["![one<span>two](img)", 2500],
+    ["![a![b&#32;c](nested)d](image.png)", 2500],
+  ] as const) {
+    await writeFile(join(directory, "README.md"), `${words(2499)}\n\n${tail}`);
+    const result = checkMarkdownWordCounts({ root: directory, files: ["README.md"] });
+    assert.equal(result.rows[0]?.totalWords, total, tail);
+    assert.equal(result.ok, total === 2500, tail);
+    assert.deepEqual(
+      result.violations.map((row) => row.path),
+      total === 2500 ? [] : ["README.md"],
+      tail,
+    );
+  }
 });

@@ -1,17 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
-import {
-  createDocsMarkdown,
-  parseDocsDocument,
-  parseFrontmatter,
-  resolveDocsFragment,
-} from "./docs-site/vendor/docs-markdown.mjs";
+import { parseDocsDocument, resolveDocsFragment } from "./docs-site/vendor/docs-markdown.mjs";
 import { createGithubAnchorReader } from "./docs-site/github-anchors.ts";
+import {
+  array,
+  createDocsParser,
+  frontmatter,
+  isRecord,
+  record,
+  string,
+} from "./docs-site/parser-boundary.ts";
 
 const root = process.cwd();
 const specs = path.join(root, "specs");
 const rfcs = path.join(specs, "rfcs");
-const md = createDocsMarkdown();
+const md = createDocsParser();
 const githubAnchors = createGithubAnchorReader(md);
 const statuses = new Set(["Proposed", "Accepted", "Rejected", "Superseded", "Unspecified"]);
 const implementationStatuses = new Set(["Not implemented", "Partially implemented", "Implemented"]);
@@ -121,10 +124,6 @@ for (const file of rfcEntries) {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function localTarget(file: string, href: string) {
   const pathname = decodeURIComponent(href.split(/[?#]/, 1)[0] ?? "");
   const target = pathname
@@ -148,7 +147,7 @@ for (const file of files) {
   const source = path.relative(root, file);
   try {
     const text = fs.readFileSync(file, "utf8");
-    const { data, content }: { data: unknown; content: string } = parseFrontmatter(text);
+    const { data, content } = frontmatter(text);
     if (/^---\s*\n/.test(text) && content === text) {
       throw new Error("unclosed YAML frontmatter");
     }
@@ -194,11 +193,9 @@ for (const file of files) {
         throw new Error(`rfc does not target an RFC entry point: ${data.rfc}`);
       }
     }
-    const parsed: { links: string[] } = parseDocsDocument(text, md, {
-      sourceFile: file,
-      root: specs,
-    });
-    for (const href of parsed.links) {
+    const parsed: unknown = parseDocsDocument(text, md, { sourceFile: file, root: specs });
+    for (const link of array(record(parsed).links)) {
+      const href = string(link);
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) {
         continue;
       }
@@ -211,14 +208,22 @@ for (const file of files) {
       }
       const target = localTarget(file, href);
       const hash = href.match(/#.*/)?.[0];
-      if (hash && target.endsWith(".md") && !resolveDocsFragment(hash, githubAnchors(target))) {
-        throw new Error(`missing heading in ${href}`);
+      if (hash && target.endsWith(".md")) {
+        const resolved: unknown = resolveDocsFragment(hash, githubAnchors(target));
+        if (resolved !== undefined && typeof resolved !== "string") {
+          throw new TypeError("Unsupported docs parser contract: expected fragment");
+        }
+        if (!resolved) {
+          throw new Error(`missing heading in ${href}`);
+        }
       }
       links++;
     }
   } catch (error) {
     const message =
-      error !== null && typeof error === "object" && "message" in error ? error.message : undefined;
+      error !== null && typeof error === "object" && "message" in error
+        ? error.message
+        : String(error);
     errors.push(`${source}: ${message}`);
   }
 }

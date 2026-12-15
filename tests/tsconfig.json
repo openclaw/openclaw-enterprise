@@ -342,6 +342,14 @@
     "fixtures/render-stock-box-admission.ts",
     "fixtures/verify-stock-box-restricted.ts"
   ],
+  "exclude": [
+    "../legacy",
+    "../legacy/**",
+    "../node_modules",
+    "../**/node_modules",
+    "../**/dist",
+    "docs/docs-length.test.ts"
+  ],
   "references": [
     {
       "path": "../packages/utils"

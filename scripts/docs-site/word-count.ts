@@ -2,11 +2,17 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Parser } from "htmlparser2";
+import { parseDocsDocument } from "./vendor/docs-markdown.mjs";
 import {
-  createDocsMarkdown,
-  parseDocsDocument,
-  parseFrontmatter,
-} from "./vendor/docs-markdown.mjs";
+  array,
+  createDocsParser,
+  docsParser,
+  frontmatter,
+  isRecord,
+  record,
+  string,
+} from "./parser-boundary.ts";
 
 export const DEFAULT_REVIEW_WORDS = 1500;
 export const DEFAULT_MAX_WORDS = 2500;
@@ -23,16 +29,8 @@ type MarkdownFile = {
   aliases: string[];
 };
 
-type MarkdownToken = {
-  type: string;
-  tag: string;
-  content: string;
-  map: readonly number[] | null;
-  children: readonly MarkdownToken[] | null;
-};
-
 type MarkdownOptions = {
-  markdown?: ReturnType<typeof createDocsMarkdown>;
+  markdown?: unknown;
   sourceFile?: string;
   root?: string;
 };
@@ -51,10 +49,63 @@ function countWords(text: string) {
     .filter((word) => markdownWord.test(word)).length;
 }
 
-function stripHtml(value: string) {
-  return String(value)
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<[^>]*>/g, " ");
+function htmlText(html: string) {
+  const parts: string[] = [];
+  const separate = () => parts.push(" ");
+  const parser = new Parser(
+    {
+      ontext: (text) => parts.push(text),
+      onopentagname: separate,
+      onclosetag: separate,
+    },
+    { decodeEntities: true },
+  );
+  parser.end(html);
+  return parts.join("");
+}
+
+function inlineText(
+  token: Record<string, unknown>,
+  imageLabel = false,
+): { text: string; hasComment: boolean } {
+  const children = token.children == null ? [] : array(token.children);
+  const parts: string[] = [];
+  let hasComment = false;
+  let previousText = false;
+  let interrupted = false;
+  for (const value of children) {
+    const child = record(value);
+    const type = string(child.type);
+    if (type === "html_inline" && string(child.content).startsWith("<!--")) {
+      hasComment = true;
+      interrupted = previousText;
+      continue;
+    }
+    if (type === "text" || type === "image" || type === "code_inline" || type === "html_inline") {
+      const content = string(child.content);
+      // A comment may interrupt a word. Join its text only after Markdown parsing.
+      if (!imageLabel && (!interrupted || type !== "text")) {
+        parts.push(" ");
+      }
+      // Markdown-it renders inline HTML literally inside image descriptions.
+      if (type === "html_inline" && !imageLabel) {
+        parts.push(htmlText(content));
+      } else if (type === "image" && child.children != null) {
+        // Image descriptions contain parsed text, not link destinations or titles.
+        // Adjacent formatted parts form one label, even inside a nested image.
+        const label = inlineText(child, true);
+        hasComment ||= label.hasComment;
+        parts.push(label.text);
+      } else {
+        parts.push(content);
+      }
+    } else if (imageLabel && (type === "softbreak" || type === "hardbreak")) {
+      parts.push(" ");
+    }
+    previousText = type === "text";
+    interrupted = false;
+  }
+  return { text: parts.join(""), hasComment };
 }
 
 function gitMarkdownFiles(root: string) {
@@ -103,9 +154,17 @@ export function collectMarkdownFiles({ root = process.cwd(), files }: FileSelect
 }
 
 export function countMarkdownWords(markdown: string, options: MarkdownOptions = {}) {
-  const md = options.markdown ?? createDocsMarkdown();
-  const content = parseFrontmatter(markdown).content.replace(/<!--[\s\S]*?-->/g, "");
-  const tokens: readonly MarkdownToken[] = parseDocsDocument(content, md, options).tokens;
+  const md = docsParser(options.markdown);
+  return countContentWords(frontmatter(markdown).content, md, options);
+}
+
+function countContentWords(
+  body: string,
+  md: ReturnType<typeof createDocsParser>,
+  options: MarkdownOptions,
+) {
+  const parsed: unknown = parseDocsDocument(body, md, options);
+  const tokens = array(record(parsed).tokens);
   const sections: WordCountSection[] = [];
   let proseWords = 0;
   let codeWords = 0;
@@ -122,29 +181,37 @@ export function countMarkdownWords(markdown: string, options: MarkdownOptions = 
     current.codeWords += words;
   };
 
-  for (const [index, token] of tokens.entries()) {
-    if (token.type === "heading_open" && ["h1", "h2", "h3"].includes(token.tag)) {
-      sections.push(current);
-      current = {
-        heading: tokens[index + 1]?.content ?? token.tag,
-        level: token.tag,
-        line: (token.map?.[0] ?? 0) + 1,
-        proseWords: 0,
-        codeWords: 0,
-      };
-      continue;
+  for (let index = 0; index < tokens.length; index++) {
+    const token = record(tokens[index]);
+    const type = string(token.type);
+    if (type === "heading_open") {
+      const tag = string(token.tag);
+      if (["h1", "h2", "h3"].includes(tag)) {
+        const next = tokens[index + 1];
+        const heading = string(next == null ? tag : (record(next).content ?? tag));
+        const map = token.map == null ? undefined : array(token.map);
+        const line = map?.[0] ?? 0;
+        if (typeof line !== "number") {
+          throw new TypeError("Unsupported docs parser contract: expected line number");
+        }
+        const label = heading.includes("<!--") ? inlineText(record(next)) : undefined;
+        sections.push(current);
+        current = {
+          heading: label?.hasComment ? label.text.trim() : heading,
+          level: tag,
+          line: line + 1,
+          proseWords: 0,
+          codeWords: 0,
+        };
+        continue;
+      }
     }
-    if (token.type === "inline") {
-      addProse(
-        (token.children ?? [])
-          .filter((child) => ["text", "code_inline", "html_inline", "image"].includes(child.type))
-          .map((child) => (child.type === "html_inline" ? stripHtml(child.content) : child.content))
-          .join(" "),
-      );
-    } else if (token.type === "fence" || token.type === "code_block") {
-      addCode(token.content);
-    } else if (token.type === "html_block") {
-      addProse(stripHtml(token.content));
+    if (type === "inline") {
+      addProse(inlineText(token).text);
+    } else if (type === "fence" || type === "code_block") {
+      addCode(string(token.content));
+    } else if (type === "html_block") {
+      addProse(htmlText(string(token.content)));
     }
   }
   sections.push(current);
@@ -162,20 +229,20 @@ export function checkMarkdownWordCounts({
   reviewWords = DEFAULT_REVIEW_WORDS,
   files,
 }: FileSelection & { maxWords?: number; reviewWords?: number } = {}) {
-  const md = createDocsMarkdown();
+  const md = createDocsParser();
   const markdownFiles = collectMarkdownFiles(files === undefined ? { root } : { root, files });
   const absoluteRoot = fs.realpathSync.native(path.resolve(root));
   const rows = markdownFiles.map((file) => {
     const markdown = fs.readFileSync(file.absolutePath, "utf8");
-    const { tags }: { tags?: unknown } = parseFrontmatter(markdown).data;
+    const { data, content } = frontmatter(markdown);
+    const tags = isRecord(data) ? data.tags : undefined;
     if (
       tags !== undefined &&
       (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string" || !tag.trim()))
     ) {
       throw new Error(`${file.path}: tags frontmatter must be a list of nonempty strings`);
     }
-    const counts = countMarkdownWords(markdown, {
-      markdown: md,
+    const counts = countContentWords(content, md, {
       sourceFile: file.absolutePath,
       root: file.path.startsWith("docs/")
         ? path.join(absoluteRoot, "docs")

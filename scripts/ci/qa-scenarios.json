@@ -51,6 +51,7 @@
     "observability/dashboard",
     "observability/trace-audit",
     "observability/trace-turn",
+    "tooling/check-docs-length",
     "tooling/select-tests"
   ],
   "end2end": [
