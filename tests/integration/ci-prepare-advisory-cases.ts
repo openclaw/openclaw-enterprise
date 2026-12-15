@@ -312,7 +312,9 @@ export function registerAdvisoryCases(repo: string) {
     check(/missing owner for generated: tests\/browser\/history.mts :: row.name/);
     await register({ cases: { ...owners, orphan: "agent/chat" } });
     check(/no registration for orphan/);
-    // A file-wide assignment cannot erase a second flow while both still run.
+    // Both flows must stay distinct, even if the map still lists both titles.
+    await register({ cases: { ...owners, [generated]: "agent/chat" } });
+    check(/keep case owners/);
     await register({ scenario: "agent/chat" });
     check(/keep case owners/);
     await writeFile(

@@ -151,7 +151,10 @@
           "Agent draft plugin browsing explains a missing hosted credential": "drivers/plugin/use-tool",
           "Agent draft browses compatible OCC plugins on Codex without a model credential": "drivers/plugin/use-tool",
           "Dedicated OpenClaw credentials and plugins do not offer Codex-only controls": "drivers/plugin/use-tool",
-          "Harness controls submit the latest request directly and recover from destination refusal": "agent/override-harness"
+          "Harness controls submit the latest request directly and recover from destination refusal": "agent/override-harness",
+          "Credentials refreshes the failed grant receipt when Deploy is revoked": "drivers/iam/grant-access",
+          "Credentials refreshes the missing Source grant warning when Deploy is revoked": "drivers/iam/grant-access",
+          "a member authentication save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
       }
     },
