@@ -390,6 +390,8 @@ export async function checkActivationWithoutStatusProxy(
 export async function checkPendingManifestRechecks(createFixture: DedicatedDeployFixtureFactory) {
   const fixture = createFixture();
   assert.equal((await fixture.prepare()).ready, false);
+  // The first pass creates the Gateway. Its next pass adopts the fields for Apply.
+  assert.equal((await fixture.prepare()).ready, false);
   const before = new Map(
     [...fixture.objects]
       .filter(([, object]) =>

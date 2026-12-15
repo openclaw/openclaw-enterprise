@@ -22,8 +22,7 @@ import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/b
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
-  editStoredRepositoryGrants,
-  rejectStaleRepositoryPolicySave,
+  verifyStoredRepositoryGrants,
   verifyEmptyRepositoryPolicyPlacement,
   verifyChannelPolicyHandoff,
   verifyDeploymentAuthorityAfterWait,
@@ -1705,11 +1704,11 @@ test(
 );
 
 test(
-  "Agent policy HTTP preserves and withdraws stored repository grants",
+  "Agent policy HTTP preserves stored repository grants and rejects retired edits",
   requiresPostgres,
   async (t) => {
     const fixture = await createPolicyApp(t, true);
-    await editStoredRepositoryGrants(fixture, fixture.grant);
+    await verifyStoredRepositoryGrants(fixture, fixture.grant);
   },
 );
 
@@ -1742,18 +1741,3 @@ for (const boundary of /** @type {const} */ (["channel", "admission"])) {
     },
   );
 }
-
-test(
-  "PostgreSQL rejects scoped SandboxPolicy saves after IAM revocation during an advisory lock wait",
-  requiresPostgres,
-  async (t) => {
-    const label = "repository-policy-lock";
-    const fixture = await createPolicyApp(t, false, {
-      poolOptions: {
-        application_name: label,
-        options: "-c default_transaction_isolation=repeatable\\ read",
-      },
-    });
-    await rejectStaleRepositoryPolicySave(t, fixture, label);
-  },
-);

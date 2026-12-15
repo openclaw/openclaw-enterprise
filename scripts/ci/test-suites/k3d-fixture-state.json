@@ -40,18 +40,18 @@
     },
     {
       "path": "tests/integration/kubernetes-compute-provisioning-real.test.mjs",
-      "expectedTests": [
-        "real Kubernetes Drivers safely use and preserve an externally managed tenant namespace",
-        "provisioning API retains the first deployment outcome with real Kubernetes fixture storage",
-        "real Kubernetes Compute suppresses unchanged SSA writes across pending passes and activation while repairing drift, managedFields loss, deletion, and rejecting foreign ownership"
-      ],
       "ownership": {
         "cases": {
           "real Kubernetes Drivers safely use and preserve an externally managed tenant namespace": "installation/create-namespace",
           "provisioning API retains the first deployment outcome with real Kubernetes fixture storage": "agent/first-start",
-          "real Kubernetes Compute suppresses unchanged SSA writes across pending passes and activation while repairing drift, managedFields loss, deletion, and rejecting foreign ownership": "agent/deploy"
+          "real Kubernetes Compute suppresses unchanged writes, repairs drift and deletion, and rejects delayed Gateway writes and foreign ownership": "agent/deploy"
         }
-      }
+      },
+      "expectedTests": [
+        "real Kubernetes Drivers safely use and preserve an externally managed tenant namespace",
+        "provisioning API retains the first deployment outcome with real Kubernetes fixture storage",
+        "real Kubernetes Compute suppresses unchanged writes, repairs drift and deletion, and rejects delayed Gateway writes and foreign ownership"
+      ]
     },
     {
       "path": "tests/integration/production-install-retained-job-k3d.test.ts",

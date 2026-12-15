@@ -62,7 +62,7 @@ graph TD
 `selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
 `scripts/ci/check-test-ownership.ts:checkRegistrations` compares [new tests](../testing/ci.md#register-a-test-under-a-scenario)
-against the PR, push or group base, including installed and Smoke owners.
+with the first parent, push or group base. It checks [baseline](../testing/ci.md#when-baseline-tests-run), installed and Smoke owners.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) uses the event checkout without external service credentials.
 Kubernetes runners require kernel NetworkPolicy enforcement.
 
@@ -90,7 +90,7 @@ PRs can change workflows.
 `.github/workflows/qa-advisory.yml:eligibility` preserves file and label scope.
 Focused PRs verify SHA and parent order. `scripts/ci/qa-advisory.mjs:planAdvisory`
 groups [paths](../testing/ci.md#select-qa-advisory-by-feature) before credential setup.
-`scripts/ci/qa-runtime-image.mjs:advisoryRuntimeConsumers` selects the jobs that wait for `runtime-artifact`.
+`scripts/ci/qa-runtime-image.mjs:advisoryRuntimeConsumers` selects `runtime-artifact` consumers.
 
 `.github/workflows/full-integration-execution.yml:jobs`,
 `scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`
@@ -107,8 +107,7 @@ Both require complete lists, nondecreasing totals and unchanged eligible
 artifact IDs, runs, SHAs and timestamps.
 Matching short pages can only justify skipping. Preflight rechecks the newest
 scheduled admission and verifies a running lane step or completed work in
-cooldown. Both job timestamps must precede or equal run completion. Only
-skipped jobs can report them in reverse order. Partial history never proves
+cooldown. Job timestamps cannot exceed run completion. Only skipped jobs can reverse them. Partial history never proves
 eligibility.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
@@ -133,11 +132,11 @@ Only the native IAM barrier test gets a disposable migrated database and both ro
 and Docker Model Runtime, and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 Aggregates check producer and consumers.
 
-`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and waits for parallel builds.
+`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and waits for parallel builds before reporting failure.
 `first-agent-smoke.ts:smoke` records three outcomes per installation.
 
 [run-ci-lane](../../.github/actions/run-ci-lane/action.yml) runs tests and uploads sanitized results.
-Callers supply source, credentials, environment and timeout. Reserve five minutes.
+Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
 
 PR merge-ref and main dependency caches exclude results and credential-bearing state. Protected jobs never promote PR artifacts.
 
@@ -233,12 +232,12 @@ by path, cell and Agent. `scripts/ci/qa-phase-timing.ts:summarize` records
 `attempt-<run attempt>-<artifact-prefix>-<lane>` keeps failed `--failed` attempts outside aggregation.
 
 `scripts/ci/memory-sampler.sh` samples memory pressure, RSS, process IDs, containers and disk every 15 seconds.
-Runtime startup and browser lanes sample through cleanup.
-Uploads of `memory-<artifact-prefix>-<lane>-attempt-<run attempt>` (about 1 MiB) and sampling are advisory.
+Runtime startup and browser lanes sample from setup through cleanup.
+Uploads of `memory-<artifact-prefix>-<lane>-attempt-<run attempt>` (about 1 MiB maximum) and sampling are advisory.
 Only live `k3d-fixture-configuration` summaries survive runner loss.
 
 `scripts/ci/export-image-reconciliation.ts` retains `images-packaging` controller and runtime tag cleanup records.
-Plans cannot prove creation. Tags grant no access. Missing or empty records cannot prove cleanup.
+Plans cannot prove creation. Tags grant no access. Empty or missing records cannot prove cleanup. Export, upload or runner failures can prevent retention.
 
 `diagnostics-<artifact-prefix>-<lane>-attempt-<N>` preserves fixture bootstrap
 diagnostics through cluster/private-state cleanup.
@@ -298,7 +297,7 @@ awaits an approved resource ledger.
 
 ## Changelog
 
-- 2026-12-14 15:49: Report installed scenarios and verify dashboard views. (authoring-run/6ab832e4-cf2a-49e4-a8ad-a43aac31d665 - 3cdb9fc5d47ed16294988b9749e94dfa767fe125)
+- 2026-12-14 15:49: Check installed scenarios and dashboards. (authoring-run/6ab832e4-cf2a-49e4-a8ad-a43aac31d665 - 3cdb9fc5d47ed16294988b9749e94dfa767fe125)
 - 2026-12-14 14:17: Check baseline ownership and require fresh Full Integration results. (authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5 - d41b1ba0a142ae967045ecc4f581b57bda7f5710)
 
 - 2026-12-14 10:13: Check scenario registration and shared installations. (authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640 - d825db029830d42101dc39b699bfd759c2341a5c)

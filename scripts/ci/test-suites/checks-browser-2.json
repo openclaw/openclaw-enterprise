@@ -200,7 +200,6 @@
         "cases": {
           "read-only Installation defaults display formatted JSON within the policy card": "network/enforce-egress",
           "a policy reader can inspect repository limits without opening a proposal": "drivers/repo/git-access",
-          "withdrawing legacy repository grants keeps deny-all until the operator resets it": "drivers/repo/git-access",
           "the Policy denials page controls policy editing and disabling preserves saved rules": "network/enforce-egress",
           "denial selection spans pages, keeps the inspected window, and requests application of the deduplicated batch": "network/enforce-egress",
           "Allow this opens the editor at its new rule and a covered suggestion adds none": "network/enforce-egress",
