@@ -108,8 +108,10 @@ and freezes their TCP rules.
 Compute checks Installation restrictions and [Gateway network controls](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md).
 Reject denied routes, channel-policy conflicts and unenforceable destinations
 before replacement. Native NetworkPolicy accepts IP addresses and CIDRs.
-A grant applies to **all containers in the Gateway Pod**. An empty list adds
-no access. Preserve DNS, existing routes and Harness policy.
+A grant applies to **all containers in the Gateway Pod**. Sidecars also
+inherit Gateway egress and share its loopback interface. Treat sidecars as
+trusted code. Do not expose unauthenticated local control endpoints. An empty
+list adds no access. Preserve DNS, existing routes and Harness policy.
 
 ### Register a Platform Driver
 
@@ -172,7 +174,9 @@ Cluster operators own admission webhooks and mesh infrastructure.
 
 A sidecar may mount a [projected token](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/)
 for the Gateway's existing ServiceAccount. Validate audience and lifetime
-against Installation policy. Reject API server and OCE audiences, mixed
+against Installation policy. Operators must list every Kubernetes API audience
+in `platformPolicy.apiServerAudiences` and approve a disjoint set of broker
+audiences in `platformPolicy.tokenAudiences`. Reject API server and OCE audiences, mixed
 sources, extra consumers, absolute or escaping file paths and `subPath`.
 Only the designated sidecar mounts the read-only token directory. The kubelet
 rotates tokens. Reopen the file before authentication. Never persist or log
@@ -315,7 +319,10 @@ revisions. No credential API is required.
 ### IAM
 
 Keep [Agent authorization](../../docs/reference/authorization.md) and existing
-development-mode requirements. Operators control registrations, approved
+[development-mode requirements](../../docs/reference/agents/deployment.md#development-mode).
+Unsandboxed Kubernetes Agents still require `development: true`, even for
+data-only mounts. A Gateway-only registration adds no such requirement to
+an otherwise eligible sandboxed Agent. Operators control registrations, approved
 labels, images, destinations and audiences. Agent editors select only IDs.
 Selection grants no Secret access. Audit actor, registration, scope, decision
 and cleanup. Exclude credentials and raw errors from reads, logs and audit.
