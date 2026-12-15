@@ -1964,6 +1964,7 @@ test(
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3942,6 +3943,7 @@ test(
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6919,6 +6921,7 @@ test(
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7111,6 +7114,7 @@ test(
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7987,6 +7991,7 @@ test(
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8061,6 +8066,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [147, "GRANT"],
                 [146, "CREATE FUNCTION"],
                 [144, "ALTER TABLE"],
                 [143, "CREATE FUNCTION"],

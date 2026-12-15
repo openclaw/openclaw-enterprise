@@ -1030,6 +1030,13 @@
       "when": 1787000000149,
       "tag": "0149_scim_membership_removal",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1787000000150,
+      "tag": "0150_oidc_group_mapping_iat",
+      "breakpoints": true
     }
   ]
 }

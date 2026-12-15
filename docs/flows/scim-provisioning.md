@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-10 19:02"
-last_updated_session: "authoring-run/206770e4-b662-47a1-8688-cf06a0ef3442"
+updated: "2026-12-14 22:12"
+last_updated_session: "authoring-run/5770d02c-7033-4f24-8025-420e2e661671"
 ---
 
 # SCIM provisioning flow
@@ -160,8 +160,9 @@ If the sync starts first, the local writer sees the directory link and cannot
 add a grant. PostgreSQL rejects writes that use a fixed transaction snapshot.
 
 `packages/occ/src/state/postgres-native-iam.ts:addLocalGroupMemberships`
-skips directory-managed Groups. When an administrator creates an account,
-the audit event lists only the Groups the account joined.
+and `removeLocalGroupMemberships` skip directory-managed Groups. When an
+administrator creates an account, the audit event lists only the Groups the
+account joined.
 
 On Group deletion, `PostgresScimGroups.change` removes the directory
 memberships while the native group ID is still available.
@@ -201,6 +202,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-14 22:12: Note that OIDC group mapping removal also skips directory-managed Groups. (authoring-run/5770d02c-7033-4f24-8025-420e2e661671 - a11c7868583645006fdb0479cde3f31d4771136c)
 - 2026-12-10 19:02: Trace native membership removal for large Groups. (authoring-run/206770e4-b662-47a1-8688-cf06a0ef3442 - e2d7f633bb820a491e1ec7db604842f96ea81e81)
 - 2026-12-10 11:11: Trace direct User references and membership removal on Group deletion. (authoring-run/d595c9e1-7943-43e4-8261-9248eef17e52 - 70ec881ad3e9d74c6852df2003ee071a9fc0f098)
 - 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
