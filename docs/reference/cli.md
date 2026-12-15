@@ -104,9 +104,12 @@ Use the [HTTP API](api.md) for configured Backends, ServiceAccount operations
 outside this inventory and [Preset writes](presets.md#crud-and-permissions).
 Configuration listing is unavailable. After deployment, `agent get` reports
 desired state, lifecycle and selected version. Use `agent deployment-status ID`
-for the latest status and error. The table shows a `CLEANUP` column when OCC
-reports [cleanup status](agents.md#deployment-status) for that revision.
+for the latest status and error. `CLEANUP` appears when OCC reports
+[cleanup status](agents.md#deployment-status) for that revision.
 Verify model execution separately.
+
+If stdout returns a write error after acceptance, `agent deploy` exits nonzero.
+Check stderr for the [exact status command](../guides/topics/agent-revisions.md#update-and-deploy).
 
 For [unreadable saved settings](agents.md#unreadable-saved-settings), Agent
 reads retain metadata and identify the field in `CONFIGURATION ERROR` or
