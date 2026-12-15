@@ -9,13 +9,10 @@ specs/
   .archive/  Preserved historical specifications
 ```
 
-An RFC defines a decision; a plan describes its implementation. Plans can also
-stand alone, and link relevant RFCs through `rfc` frontmatter. Use one Markdown
-file per document, or a folder with `index.md` when companions are needed.
-Browse [implementation plans](plans/) directly for delivery records.
 See the [specification process](../docs/contributing/specifications.md) for
-authoring, naming, and review. New RFCs use `yyyymmdd-title`; existing numeric
-RFCs keep the names and links listed below.
+naming, companion files and review. Browse [implementation plans](plans/) for
+delivery records. Plans can stand alone or link an RFC in `rfc` frontmatter.
+New RFCs use `yyyymmdd-title`. Numeric RFCs retain their names and links.
 
 ## RFCs
 
@@ -33,10 +30,11 @@ on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0c
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 40 implemented · 🟡 28 partially implemented · ❌ 14 not implemented.**
+**✅ 40 implemented · 🟡 28 partially implemented · ❌ 15 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261215-shared-sandbox-network-policy](rfcs/20261215-shared-sandbox-network-policy.md) | ❌ | [TASK-0057](plans/0057-shared-sandbox-network-policy.md) proposes shared network rules for OpenShell and Strands Box. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261214-agent-plugin-selections](rfcs/20261214-agent-plugin-selections.md) | ✅ | [#8718](https://github.com/openclaw/openclaw-enterprise/pull/8718) pins [selected releases](../docs/reference/namespace-plugin-releases.md). | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261214-active-plugin-revisions](rfcs/20261214-active-plugin-revisions.md) | ✅ | [#8585](https://github.com/openclaw/openclaw-enterprise/pull/8585) keeps idle MCP connections out of revisions and credential grants. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261211-openshift-restricted-v2: Run OCE workloads under restricted Pod admission policies](rfcs/20261211-openshift-restricted-v2.md) | ❌ | Unmerged. See [candidate verification](plans/20261211-openshift-restricted-v2.md#verification). | [@sjenning](https://github.com/sjenning) |

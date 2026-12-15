@@ -1,0 +1,201 @@
+---
+status: Proposed
+implementation_status: Not implemented
+author: kevinlin-openai
+---
+
+# Share sandbox network policy across OpenShell and Strands Box
+
+- **ID** RFC-20261215-shared-sandbox-network-policy
+- **Created** 2026-12-15
+- **Implementation plan** [TASK-0057](../plans/0057-shared-sandbox-network-policy.md)
+
+## Summary
+
+An Installation administrator should be able to use one network policy with
+OpenShell and Strands Box. Use `binary: "/**"` for all processes in one Agent's
+sandbox. Require each selected Driver to enforce the complete request.
+Keep permission to reach a destination separate from permission to send credentials.
+
+## Motivation
+
+Today an administrator must repeat managed destinations in Box settings.
+The [Box contract](20261208-strands-deployment-policy.md#driver-contracts)
+and [deployment grants](20261207-sandbox-deployment-network-grants.md)
+also use a separate Agent selector. A repository user can get a different
+result for the same metadata request depending on the executable and Sandbox.
+This proposal replaces those decisions. It keeps the existing owners of
+[Agent policy](../../docs/reference/sandbox-policies.md) and credential approval.
+
+## Goals
+
+1. Give editors a consistent preview, save and deployment result.
+2. Enforce each request and destination with the selected Sandbox and Credential Proxy.
+3. Preserve authority across deployment, renewal, withdrawal and restart.
+
+Box live updates, arbitrary TCP and TLS passthrough are outside this proposal.
+OpenShell retains its transport and eligible live updates.
+
+## Proposal
+
+The dashed arrows show how the proposed checks combine at deployment.
+
+```mermaid
+---
+config:
+  theme: base
+  htmlLabels: true
+  themeVariables:
+    fontSize: 14px
+    primaryTextColor: "#344054"
+    lineColor: "#8B949E"
+    edgeLabelBackground: "#FFFFFF"
+  flowchart:
+    curve: linear
+    nodeSpacing: 28
+    rankSpacing: 32
+    padding: 14
+---
+flowchart TB
+  Access["<b>Ordinary access</b><br/>Defaults and allowed<br/>Agent additions"]
+  Managed["<b>Managed requests</b><br/>Source and repository<br/>permissions"]
+  Check["<b>OCC admission</b><br/>Narrow protected ports<br/>Reject conflicts"]
+  Revision["<b>Agent revision</b><br/>Freeze allowed requests"]
+  Sandbox["<b>Sandbox</b><br/>Enforce destinations"]
+  Proxy["<b>Credential Proxy</b><br/>Check each request"]
+  Access -.-> Check
+  Managed -.-> Check
+  Check -.->|both Drivers can enforce| Revision
+  Revision -.-> Sandbox
+  Revision -.-> Proxy
+  classDef input fill:#F1EEF5,stroke:#A091AD,color:#3A3243
+  classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532
+  classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A
+  classDef runtime fill:#EBF3F0,stroke:#7F9D93,color:#2B4038
+  class Access,Managed input
+  class Check gate
+  class Revision state
+  class Sandbox,Proxy runtime
+```
+
+### Authorize requests before combining them
+
+OpenClaw Control Plane (OCC) checks ordinary additions against the Installation
+ceiling. Defaults grant access independently. A ceiling for curl cannot grant
+whole-Agent access. A whole-Agent rule overlaps a curl rule.
+
+For a model preset or direct API Connection Template, check both Agent and
+deployer access to the Source. Require no ordinary grant or endpoint entry.
+Remove the protected port from every matching exact addition in the compiled
+policy, in either edit order. Keep other ports, unrelated defaults and the
+saved additions intact. For example, a Responses binding can restrict 443 to
+`POST /v1/responses` and leave 8443 unchanged. Reject covering wildcards,
+ambiguous defaults and combinations the Drivers cannot enforce.
+Only inject on HTTPS for the approved binding, host, port, method, path and
+header. Reject stale or misplaced placeholders.
+
+Use shared repository admission for OpenShell and managed stock Box with its
+Credential Proxy. Omission enables anonymous Git clone and fetch unless a rule
+conflicts. An explicit `[github-public-git]` rejects a conflict. An empty list
+disables the default. Only managed Git can share that route. Check the App,
+Source and Installation, Namespace and Agent limits for each managed operation,
+even when anonymous Git is off.
+
+Read or Write access permits the exact credential-free metadata request
+`GET https://api.github.com/repos/{owner}/{repo}` from any executable without
+a ceiling entry. That exception cannot authorize additions. Keep Actions storage
+downloads GET-only, without token injection, for `/usr/local/bin/gh` on OpenShell
+and `/**` on Box. Honor the deployment grant opt-out for new grants.
+
+### Enforce destinations at each connection
+
+Permit an exact name to resolve to a private address, including after a DNS
+change. A literal permits only its canonical address. A wildcard matches one DNS
+label and public addresses only. Always deny metadata, loopback, link-local and
+protected infrastructure. Check both the requested name and the address used
+for the connection.
+
+Kubernetes Compute owns the protected cluster ranges. Expose them through
+`drivers.compute.configuration.network.excludedCidrs` independently of channel
+enablement. Use the [existing cluster inventory](../../docs/reference/drivers/kubernetes-compute/channel-egress.md#configuration)
+for Pod, Service and node addresses, including public node addresses. Preserve
+channel exclusions. Do not accept a second inventory in Box policy.
+
+Derive Box Pod egress from admitted routes. Permit public ranges on hostname
+ports and specific address and port pairs for literals and private answers to
+exact names. Refresh private pins before permitting new answers. Keep DNS,
+control-plane and Gateway access and ingress isolation. Overlapping Pod rules
+cannot substitute for the per-connection check in Box. If a provider cannot
+enforce a required check, refuse the affected policy.
+
+## Interface changes
+
+### APIs
+
+Keep the [existing operations](../../docs/flows/agent-sandbox-policy.md).
+Accept an omitted binary only in Agent addition inputs and Installation YAML.
+Expand omission before preview, authorization and storage. Return explicit
+selectors, executable support and preview restrictions. Reject stale versions
+without changing saved or running policy.
+
+### IAM
+
+No changes. Keep SandboxPolicy permissions and identity subjects.
+
+### Database entities
+
+Require explicit binary selectors in ceilings, saved policies, generated grants
+and executable revisions. Reject network `subject`, even alongside `binary`.
+Keep immutable history. Do not convert old records.
+
+### Driver contracts
+
+- Both Sandbox Drivers accept `policy.networkPolicies`. Expand each named
+  rule into grants for each binary and destination. An empty rule list grants
+  no custom defaults. Reject empty binary lists, null selectors and legacy
+  `policy.network` settings, including egress modes.
+- OpenShell retains executable paths and patterns. Box accepts only `/**`.
+  Generate `net:connect` and `http:request` checks for credential-free HTTP and
+  HTTPS independently of port, from 1 through 65535. Box terminates HTTPS.
+- Remove `supportsAgentSubject`. Check `distinguishesExecutable`,
+  `supportsNetworkPolicy` and `supportsBindingRequest` where applicable.
+  A selector alone identifies neither a Driver nor permission to use a credential.
+- Compute must check the frozen policy before publication. Recheck continuing
+  authority on recovery and renewal. Withdrawal must never restore unrestricted
+  access on a running revision.
+
+## Simplifications
+
+Translating a second selector at the Box boundary would retain two storage
+formats and two sets of overlap rules. One selector removes that translation.
+Deriving Pod rules from admitted routes also removes the operator's choice
+between two egress modes. A single Pod allowlist cannot enforce per-request
+credential permissions or distinguish two names that resolve to one address.
+
+## Acceptance Criteria
+
+Use the [verification matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
+with disposable PostgreSQL, Kubernetes with enforced NetworkPolicies, both real
+Sandbox Drivers, controlled destinations and test credentials.
+
+- **AC-1 (goal 1)** An authorized editor previews and saves omitted and explicit
+  selectors through the API and Console. Compare reads, stored policy and the
+  deployed revision. Verify stale, unsupported and over-ceiling edits change nothing.
+- **AC-2 (goal 2)** From each Agent, verify HTTP and HTTPS on standard and
+  alternate ports, exact names, literals, wildcards and changed DNS answers.
+  Deny prohibited addresses, unlisted ports and deeper names. Verify Pod isolation.
+- **AC-3 (goal 2)** Exercise both credential edit orders, other ports, missing
+  Source access, anonymous and managed Git, metadata from curl and Node, and the
+  Actions opt-out. Observe allowed and denied requests and absence of unintended
+  injection at controlled destinations.
+- **AC-4 (goal 3)** Compare applied policy after live apply, redeployment,
+  renewal, withdrawal and restart. Verify preflight refuses incompatible work
+  until the original Worker retires it.
+
+## Delivery and verification
+
+Release the changes together. Preflight must flag old selectors, Box endpoint
+settings and changes to private DNS access, anonymous Git defaults and metadata
+access. Block activation while incompatible work needs execution or cleanup.
+Use the original Worker to retire it and deploy fresh revisions from reviewed
+settings. A restart must never widen a grant. All runtime checks remain pending.
