@@ -646,10 +646,14 @@ export function credentialsScenarios({
       name: "Authentication saved, grant denied",
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
+      revokeDeployOnRefresh: true,
       rules: [{ suffix: "/iam/access-bindings", method: "POST", status: 403, once: true }],
       actions: [click("Save authentication source")],
       description:
         "The managed Proxy binding is saved, but the exact Agent Source grant is refused. Retry credential access retries the grant without another Agent PATCH.",
+      steps: [
+        "Switch to another window and return. Check that the receipt names someone who can deploy and still offers Retry and Reload.",
+      ],
     },
     authSourceGrantMissing: {
       group: "Components/Credentials",

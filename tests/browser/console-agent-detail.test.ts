@@ -1139,6 +1139,44 @@ test("Credentials refreshes the missing Source grant warning when Deploy is revo
   await warning.filter({ hasText: "Ask someone who can deploy this Agent" }).waitFor();
 });
 
+test("Credentials refreshes the failed grant receipt when Deploy is revoked", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Grant receipt",
+    true,
+  );
+  const original = await enroll("Original model");
+  const replacement = await enroll("Replacement model");
+  const agent = await createAgent("Grant receipt", original);
+  const { page } = await newPage(t, fixture);
+  const grantPath = fixture.origin + `/namespaces/${namespace.id}/iam/access-bindings`;
+  const requestId = "req_00000000-0000-4000-8000-000000000633";
+  // Only the follow-up grant fails. The Agent PATCH and permission refresh use the real routes.
+  await page.route(grantPath, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Grant denied", { requestId }))
+      : route.continue(),
+  );
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  const receipt = page.getByRole("alert").filter({ hasText: requestId });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.match(
+    await receipt.innerText(),
+    /Retry credential access or reload the authentication source/,
+  );
+  await waitForEnabled(page.getByRole("button", { name: "Retry credential access", exact: true }));
+  await waitForEnabled(
+    page.getByRole("button", { name: "Reload authentication source", exact: true }),
+  );
+});
+
 test("the Proxy missing-grant warning follows the saved Source across tab and selection changes", async (t) => {
   const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
     t,

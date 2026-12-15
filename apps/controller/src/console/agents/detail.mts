@@ -328,6 +328,7 @@ interface AuthenticationDraft {
   outcomeUnknown: boolean;
   // Why the saved source's grant is outstanding, once a grant attempt answered (finding 2259).
   grantProblem?: CredentialGrantProblem;
+  grantDetails?: string;
 }
 
 interface DirectCredentialsDraft {
@@ -6843,6 +6844,7 @@ export async function renderAgentDetail(
       // Ordinary permission changes update controls in place. If the selected delivery profile
       // changes, rebuild the authentication editor from its tracked draft so its options follow
       // the authoritative hint. Removing the old picker also clears its open Source dialog.
+      const grantAdvice = document.createTextNode("");
       followConfigurationAccess(() => {
         if (!context.isCurrent() || !form.isConnected) {
           return;
@@ -6865,13 +6867,27 @@ export async function renderAgentDetail(
           return;
         }
         applyUpdateDenial(agentSaveReason());
+        if (grantAdvice.parentNode === feedback) {
+          const advice = credentialAccessAtDeploy(callerPermissions);
+          if (grantAdvice.data !== advice) {
+            grantAdvice.data = advice;
+          }
+        }
         syncUnsavedAuthentication();
       });
       let savedAuthentication = retained?.savedAuthentication ?? null;
       let grantProblem = retained?.grantProblem ?? null;
       // A failed grant leaves the previous Agent on screen until Retry or Reload refreshes it.
-      const grantText = (problem: CredentialGrantProblem) =>
-        `${grantWarning(problem)} Retry credential access or reload the authentication source. ${credentialAccessAtDeploy(callerPermissions)}`;
+      let grantDetails = retained?.grantDetails ?? "";
+      const showGrantReceipt = (problem: CredentialGrantProblem) => {
+        grantAdvice.data = credentialAccessAtDeploy(callerPermissions);
+        setStatusTone(feedback, "warning");
+        feedback.replaceChildren(
+          `${grantWarning(problem)} Retry credential access or reload the authentication source. `,
+          grantAdvice,
+          grantDetails,
+        );
+      };
       let managedGrantMissing = false;
       const missingManagedGrant = () => {
         const action = updateDenied
@@ -6914,7 +6930,7 @@ export async function renderAgentDetail(
               baseline,
               savedAuthentication,
               outcomeUnknown: outcomeUnknown || pending,
-              ...(grantProblem ? { grantProblem } : {}),
+              ...(grantProblem ? { grantProblem, grantDetails } : {}),
             }
           : undefined;
       };
@@ -6925,10 +6941,13 @@ export async function renderAgentDetail(
       if (savedAuthentication) {
         save.textContent = "Retry credential access";
         setAuthUnavailable(true);
-        setStatusTone(feedback, "warning");
-        feedback.textContent = grantProblem
-          ? grantText(grantProblem)
-          : "Authentication source saved. Retry credential access to confirm this Agent can use the selected Credential Source.";
+        if (grantProblem) {
+          showGrantReceipt(grantProblem);
+        } else {
+          setStatusTone(feedback, "warning");
+          feedback.textContent =
+            "Authentication source saved. Retry credential access to confirm this Agent can use the selected Credential Source.";
+        }
       }
       if (outcomeUnknown) {
         setSaveUnavailable(true);
@@ -7129,13 +7148,10 @@ export async function renderAgentDetail(
               // keeps Retry; a lost answer or a server error stays unconfirmed (findings 1920,
               // 2259).
               grantProblem = grantProblemFor(status) ?? "unconfirmed";
-              say(
-                grantText(grantProblem) +
-                  // The grant request's own reason, never a form's "entered values".
-                  (grantProblem === "refused" ? "" : ` ${describeFailure(error)}`) +
-                  requestNote,
-                "warning",
-              );
+              grantDetails =
+                (grantProblem === "refused" ? "" : ` ${describeFailure(error)}`) + requestNote;
+              showGrantReceipt(grantProblem);
+              revealStatus(feedback, form);
             }
           } else {
             const fields = responseFields(error);

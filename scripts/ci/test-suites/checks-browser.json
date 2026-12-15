@@ -46,6 +46,7 @@
       "path": "tests/browser/console-agent-detail.test.ts",
       "ownership": {
         "cases": {
+          "Credentials refreshes the failed grant receipt when Deploy is revoked": "drivers/iam/grant-access",
           "Credentials refreshes the missing Source grant warning when Deploy is revoked": "drivers/iam/grant-access"
         }
       },

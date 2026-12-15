@@ -252,7 +252,7 @@ prior saved-binding success and identify the failed read, without names or ident
 No write or grant starts on denied preflight. Transient reads and PATCH refusals keep their
 contextual recovery. Lifecycle polling remains separately owned.
 
-The Console disables Deploy when the caller lacks Source `operate`. A pending policy read or missing Agent grant leaves Deploy available. `apps/controller/src/http/permission-advice.ts:getAgentCallerPermissions` reports `deployGrantsSources` from the IAM policy owner. The Console checks `deploy` separately before it suggests deployment. When the Credentials tab regains focus, the Console updates the missing-grant warning with the refreshed permissions. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
+The Console disables Deploy when the caller lacks Source `operate`. A pending policy read or missing Agent grant leaves Deploy available. `apps/controller/src/http/permission-advice.ts:getAgentCallerPermissions` reports `deployGrantsSources` from the IAM policy owner. The Console checks `deploy` separately before it suggests deployment. When the Credentials tab regains focus, the Console updates deployment advice in the missing-grant warning and in the receipt for a saved Source whose grant failed. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
 names denied Source bindings for callers who can read the Configuration and
 either update it or deploy the Agent. Deploy checks each bound Source again.
 Deployment requires neither draft editing nor Source metadata read access.
