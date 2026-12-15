@@ -385,7 +385,12 @@ export async function checkKeycloakLaneInputs(t: TestContext) {
   // Run the shipped lane input filter with a child that checks transport, not sign-in.
   await writeEnvironmentTest(join(root, file), "Keycloak inputs", inputs);
   await writeRunnerManifest(root, {
-    lanes: { "keycloak-oidc": { ...lane, files: [{ path: file }] } },
+    lanes: {
+      "keycloak-oidc": {
+        ...lane,
+        files: [{ path: file, ownership: { scenario: "tooling/select-tests" } }],
+      },
+    },
   });
   const result = runRunnerSync(
     laneArgs(root, "keycloak-oidc", "state/keycloak.json", "results/keycloak.json"),

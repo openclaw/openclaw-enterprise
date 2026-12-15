@@ -58,6 +58,7 @@
     "drivers/token-service/renew",
     "identity/connect-database",
     "identity/manage-service-key",
+    "identity/provision-users",
     "identity/sign-in",
     "installation/create-namespace",
     "installation/initialize",

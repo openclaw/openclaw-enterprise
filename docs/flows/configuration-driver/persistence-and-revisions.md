@@ -175,21 +175,19 @@ admitted values. OCC then applies
 [`withAgentIdentityName`](../../../packages/occ/src/openclaw-roster.ts), which
 sets the Agent name as the sole roster entry's `identity.name` unless the
 Configuration names it ([rules](../../reference/agents/deployment.md#versions-and-deployment)).
-No check above reads that setting. OCC freezes
-the result, including any remaining inline unresolved SecretRefs, into
-`AgentRevision.configuration`; separate `configurationId`, `configurationKind`,
-and `configurationGeneration` fields pin the selected Configuration metadata.
-The Agent revision also pins the selected OpenClaw or Codex Harness descriptor,
-execution mode, Compute identity, optional Sandbox identity, Agent service
-principal and normalized Source bindings. Model bindings identify the selected TokenService.
-Backend locators and value bytes are not stored in the Agent revision. Subsequent nested
-Configuration edits increment its generation but affect only later explicit
-deployments; historical Agent revisions and their admitted snapshots remain unchanged.
+OCC freezes the values and unresolved SecretRefs in `AgentRevision.configuration`.
+The revision pins `configurationId`, `configurationKind`, `configurationGeneration`,
+the OpenClaw or Codex Harness descriptor, execution mode, Compute and optional
+Sandbox identities, Agent service principal and normalized Source bindings.
+Model bindings identify the selected TokenService. The revision excludes backend
+locators and credential values. Later Configuration edits apply to new deployments.
 
 After any required runtime credential provisioning,
 [`prepareComputeRevision`](../../../packages/occ/src/deployment-revision.ts)
-calls the optional `admitRevision` hook. Kubernetes Compute
-[refuses oversized Gateway ConfigMaps](../../reference/drivers/compute-admission.md#gateway-configmap-size)
+calls the optional `admitRevision` hook. [Kubernetes Compute](../../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+uses `gatewayToolAndSkillConfiguration` during admission, preparation and activation.
+It refuses [malformed settings](../../reference/drivers/compute-admission.md#gateway-tools-and-skills)
+and [oversized Gateway ConfigMaps](../../reference/drivers/compute-admission.md#gateway-configmap-size)
 before OCC saves the revision or queues replacement.
 
 OCC saves the selected Driver's optional `snapshotRuntimeInputs` result in

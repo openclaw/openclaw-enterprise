@@ -91,6 +91,40 @@ admission string and ignore this optional metadata; older controllers do not
 provide the image-preservation guarantee. This capability alone does not enable
 completion waiting, change new-message admission, or extend deployment timeouts.
 
+## Gateway tools and skills
+
+At deployment, Kubernetes Compute checks the settings it needs to change
+for the selected Harness, Sandbox and credential delivery. A Configuration
+can pass save checks before these choices are known.
+
+- When an embedded Gateway runs the repository client, Compute prepends its
+  directory to `tools.exec.pathPrepend`. If present, `tools`, `tools.exec`,
+  `agents`, `agents.entries`, each Agent entry, and each entry's `tools` and
+  `tools.exec` must be objects, and `pathPrepend` (at `tools.exec` or under an
+  Agent entry) must be an array of strings.
+- When Compute adds a repository or direct-credential skill directory or checks
+  repository skill settings on a Dedicated Codex Agent, `skills`, `skills.load`,
+  `agents`, `agents.defaults`, and `agents.entries` (with each entry) must be
+  objects if present, and a non-null `skills.load.extraDirs` must be an array of
+  strings.
+- When staged native repository access updates managed GitHub skill entries,
+  `skills`, `skills.entries`, `skills.entries.github`, and (without REST
+  access) `skills.entries.github-repository-rest` must be objects if present.
+- Managed Strands Box sets the default for `skills.allowBundled` even without
+  repository access. If you set `skills`, use an object.
+
+If a setting prevents the change, direct deployment returns `400 INVALID_REQUEST`
+before OCC saves a revision or queues replacement. The message names the
+setting and the required type. Correct the Configuration and deploy again.
+
+A revision saved before this check keeps its immutable settings. The worker
+fails its deployment on the first attempt with `INVALID_GATEWAY_CONFIGURATION`
+instead of retrying, and `worker.compute-prepare-failed` names the setting under
+the same code when preparation fails. For a historical dedicated replacement,
+the worker may already have stopped the previous workload and does not restore
+it. Periodic maintenance on an already-running revision keeps its maintenance
+chain.
+
 ## Kubernetes Compute
 
 [Kubernetes Compute](kubernetes-compute.md) keeps these rules in

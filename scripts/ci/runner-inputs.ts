@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openShellHarnessError } from "./openshell-model-inputs.ts";
-import { loadTestSuites } from "./test-suites.ts";
+import { installedLanes, loadTestSuites } from "./test-suites.ts";
 import { isRecord } from "./records.ts";
 
 type IssueDetails = {
@@ -17,6 +17,7 @@ type IssueDetails = {
 export type RunnerIssue = IssueDetails & { code: string; message: string };
 
 export type RunnerFile = {
+  ownership?: Record<string, unknown>;
   path: string;
   expectedTests: string[];
   env: Record<string, string>;
@@ -188,8 +189,13 @@ function normalizeFile(
     }
   }
 
+  const ownership = installedLanes.has(laneName) ? file.ownership : undefined;
+  if (installedLanes.has(laneName) && !isRecord(ownership)) {
+    issues.push(issue("invalid-manifest", `${path}: missing scenario ownership`));
+  }
   return {
     path: file.path,
+    ...(isRecord(ownership) && { ownership }),
     expectedTests: stringArray(file.expectedTests, `${path}.expectedTests`, issues),
     env: envObject(file.env, `${path}.env`, issues),
     requiredEnv: stringArray(file.requiredEnv, `${path}.requiredEnv`, issues),

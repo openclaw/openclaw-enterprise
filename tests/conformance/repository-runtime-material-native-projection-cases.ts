@@ -1,6 +1,8 @@
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { RevisionGatewayConfigurationError } from "../../apps/controller/src/drivers/compute/configuration-failure.ts";
 import {
   codexPluginState,
   openClawPluginState,
@@ -177,41 +179,33 @@ test("Kubernetes preserves native exec settings without repository bindings", as
 test("Kubernetes rejects malformed repository exec configuration before any API access", async (t) => {
   const rosterRefusal =
     "The OpenClaw Gateway rejects agents.list: remove it and configure each Agent under agents.entries, keyed by its Agent ID.";
-  const malformed: Array<[string, OpenClawConfigurationDocument, string]> = [
-    ["tools null", { tools: null }, "Repository credentials require tools to be an object."],
-    ["tools array", { tools: [] }, "Repository credentials require tools to be an object."],
+  const malformed: Array<[string, OpenClawConfigurationDocument, string, mode?: "dedicated"]> = [
+    ["tools null", { tools: null }, "Configuration setting tools must be an object."],
+    ["tools array", { tools: [] }, "Configuration setting tools must be an object."],
     [
       "exec string",
       { tools: { exec: "full" } },
-      "Repository credentials require tools.exec to be an object.",
+      "Configuration setting tools.exec must be an object.",
     ],
-    [
-      "exec null",
-      { tools: { exec: null } },
-      "Repository credentials require tools.exec to be an object.",
-    ],
-    [
-      "exec array",
-      { tools: { exec: [] } },
-      "Repository credentials require tools.exec to be an object.",
-    ],
+    ["exec null", { tools: { exec: null } }, "Configuration setting tools.exec must be an object."],
+    ["exec array", { tools: { exec: [] } }, "Configuration setting tools.exec must be an object."],
     [
       "prefix scalar",
       { tools: { exec: { pathPrepend: "/operator/bin" } } },
-      "Repository credentials require tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting tools.exec.pathPrepend must be an array of strings.",
     ],
     [
       "prefix null",
       { tools: { exec: { pathPrepend: null } } },
-      "Repository credentials require tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting tools.exec.pathPrepend must be an array of strings.",
     ],
     [
       "prefix nonstring",
       { tools: { exec: { pathPrepend: ["/operator/bin", 1] } } },
-      "Repository credentials require tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting tools.exec.pathPrepend must be an array of strings.",
     ],
-    ["agents null", { agents: null }, "Repository credentials require agents to be an object."],
-    ["agents array", { agents: [] }, "Repository credentials require agents to be an object."],
+    ["agents null", { agents: null }, "Configuration setting agents must be an object."],
+    ["agents array", { agents: [] }, "Configuration setting agents must be an object."],
     // The projection leaves agents.list to the roster refusal: the Gateway rejects every list.
     ["agent list object", { agents: { list: {} } }, rosterRefusal],
     ["agent list null", { agents: { list: null } }, rosterRefusal],
@@ -224,74 +218,107 @@ test("Kubernetes rejects malformed repository exec configuration before any API 
     [
       "agent entries null",
       { agents: { entries: null } },
-      "Repository credentials require agents.entries to be an object.",
+      "Configuration setting agents.entries must be an object.",
     ],
     [
       "agent entries array",
       { agents: { entries: [] } },
-      "Repository credentials require agents.entries to be an object.",
+      "Configuration setting agents.entries must be an object.",
     ],
     [
       "agent entry null",
       { agents: { entries: { main: null } } },
-      "Repository credentials require agents.entries entry to be an object.",
+      "Configuration setting agents.entries entry must be an object.",
     ],
     [
       "agent entry exec string",
       { agents: { entries: { main: { tools: { exec: "full" } } } } },
-      "Repository credentials require agents.entries entry.tools.exec to be an object.",
+      "Configuration setting agents.entries entry.tools.exec must be an object.",
     ],
     [
       "agent entry prefix nonstring",
       { agents: { entries: { main: { tools: { exec: { pathPrepend: [false] } } } } } },
-      "Repository credentials require agents.entries entry.tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting agents.entries entry.tools.exec.pathPrepend must be an array of strings.",
     ],
     [
       "agent entry array",
       { agents: { entries: { main: [] } } },
-      "Repository credentials require agents.entries entry to be an object.",
+      "Configuration setting agents.entries entry must be an object.",
     ],
     [
       "agent tools null",
       { agents: { entries: { main: { tools: null } } } },
-      "Repository credentials require agents.entries entry.tools to be an object.",
+      "Configuration setting agents.entries entry.tools must be an object.",
     ],
     [
       "agent tools array",
       { agents: { entries: { main: { tools: [] } } } },
-      "Repository credentials require agents.entries entry.tools to be an object.",
+      "Configuration setting agents.entries entry.tools must be an object.",
     ],
     [
       "agent exec null",
       { agents: { entries: { main: { tools: { exec: null } } } } },
-      "Repository credentials require agents.entries entry.tools.exec to be an object.",
+      "Configuration setting agents.entries entry.tools.exec must be an object.",
     ],
     [
       "agent exec array",
       { agents: { entries: { main: { tools: { exec: [] } } } } },
-      "Repository credentials require agents.entries entry.tools.exec to be an object.",
+      "Configuration setting agents.entries entry.tools.exec must be an object.",
     ],
     [
       "agent prefix scalar",
       { agents: { entries: { main: { tools: { exec: { pathPrepend: "/agent/bin" } } } } } },
-      "Repository credentials require agents.entries entry.tools.exec.pathPrepend to be an array of strings.",
+      "Configuration setting agents.entries entry.tools.exec.pathPrepend must be an array of strings.",
+    ],
+    // A Dedicated Codex Agent gets a repository skill directory instead of the exec path.
+    [
+      "dedicated skill directories scalar",
+      { skills: { load: { extraDirs: "/operator/skills" } } },
+      "Configuration setting skills.load.extraDirs must be an array of strings.",
+      "dedicated",
     ],
   ];
-  for (const [name, configuration, message] of malformed) {
+  for (const [name, configuration, message, mode] of malformed) {
     await t.test(name, async () => {
-      const f = await fixture();
+      const f = await fixture(mode);
       const agentDefaults = f.revision.configuration.agents.defaults;
       Object.assign(f.revision.configuration, structuredClone(configuration));
       if (configuration.agents && !Array.isArray(configuration.agents)) {
         recordField(f.revision.configuration, "agents").defaults = agentDefaults;
       }
       const before = structuredClone(f.revision.configuration);
-      // If the Gateway cannot render, admission has no bytes to count. The
-      // worker still reports the original preparation error.
-      assert.doesNotThrow(() => f.driver.admitRevision(f.revision));
-      await assert.rejects(f.driver.prepareRevision(f.revision, f.context([runtimeBinding()])), {
-        message,
-      });
+      // Issue 8792: deployment refuses projected settings as a caller error (`ConfigurationHarnessError`).
+      // A revision saved before that check gets the same narrow subclass (`RevisionGatewayConfigurationError`)
+      // so the worker fails it on the first attempt with `INVALID_GATEWAY_CONFIGURATION`, while unrelated
+      // rules such as the roster refusal keep their existing error class.
+      const projected = message !== rosterRefusal;
+      const refusal = (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, message);
+        assert.equal(error instanceof RevisionGatewayConfigurationError, projected);
+        if (projected) {
+          assert.ok(error instanceof ConfigurationHarnessError);
+          assert.ok(error instanceof RevisionGatewayConfigurationError);
+          assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+          assert.deepEqual(f.driver.describePrepareRevisionFailure(error), {
+            code: "INVALID_GATEWAY_CONFIGURATION",
+            stage: "prepare_revision",
+            errorClass: "RevisionGatewayConfigurationError",
+            message,
+          });
+        }
+        return true;
+      };
+      if (projected) {
+        assert.throws(() => f.driver.admitRevision(f.revision), refusal);
+      } else {
+        // The roster check still belongs to Harness validation and preparation.
+        assert.doesNotThrow(() => f.driver.admitRevision(f.revision));
+      }
+      await assert.rejects(
+        f.driver.prepareRevision(f.revision, f.context([runtimeBinding()])),
+        refusal,
+      );
       assert.deepEqual(
         f.apiCalls,
         [],
@@ -299,9 +326,10 @@ test("Kubernetes rejects malformed repository exec configuration before any API 
       );
       // Activation is a separate reconciliation entrypoint and must not bypass
       // the same native configuration validation before consulting workloads.
-      await assert.rejects(f.driver.activateRevision(f.revision, f.context([runtimeBinding()])), {
-        message,
-      });
+      await assert.rejects(
+        f.driver.activateRevision(f.revision, f.context([runtimeBinding()])),
+        refusal,
+      );
       assert.deepEqual(f.apiCalls, [], "activation must reject before Kubernetes reads or writes");
       assert.deepEqual(f.revision.configuration, before);
     });

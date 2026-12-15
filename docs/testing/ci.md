@@ -173,6 +173,10 @@ to the file's `ownership.cases`. For example, both checks below use one flow.
   `generated: tests/browser/history.mts :: row.name`. All rows under that key
   must support one outcome. Split a generator that tests independent outcomes.
   Keep case owners while the file still contains tests for different flows.
+- For [installed tests](#read-installed-test-results), use one file owner or
+  enter each actual test title in `ownership.cases`. Include imported tests,
+  each generated row and each required title in `expectedTests`. Use the title
+  from the result JSON. A helper that the file never calls adds no test.
 - For [Go and interface sketches](../../scripts/ci/baseline-direct.json),
   use the source path as the key and put `scenario` or `cases` directly under
   it. Use Go function names for mixed files. Subtests inherit their parent's
@@ -197,10 +201,14 @@ node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
 ```
 
 `CI Required` includes both checks. The first checks file registration.
-The second checks the catalog, selectors and all baseline owners. Outside
-the baseline it checks changed registrations, new Node.js test declarations
-and imported test helpers. Review new generator rows and verify the caller's
-result and cleanup during execution.
+The second checks owners, [run tags](scenario-taxonomy.md#read-the-selection-tags), matrix
+configurations, new registrations and fixture sharing. For a new lane, set
+`runTags` to match its callers, including an explicit `[]` if neither group
+applies. The `openshell` caller also selects `openshell-private-model`.
+For a [direct call](../../scripts/ci/direct-test-callers.json), record the
+source, command (`entry`), configuration and tags. Identify the scenario,
+owner file or selected files. Check generated rows and cleanup in the run.
+These checks cannot discover every command embedded in a script.
 
 ### When baseline tests run
 
@@ -217,6 +225,28 @@ sketches, Credential Proxy assets, controller or package sources, or that
 workflow. Its Linux job fails on a skip or TODO. A local run on another
 platform skips the Linux pipe test. Scenario assignment does not add an
 Advisory job or change the merge gate.
+
+### Read installed test results
+
+Open the selected [ordinary CI lane](ci/required-checks.md#scenarios) and
+download its `ci-results-<lane>` artifact. Read `files[].tests[].scenario`
+beside the title and status. The same path can appear in several lanes.
+Compare each lane and configuration separately, including its source SHA,
+required cases and cleanup. A passing variant cannot qualify another.
+
+- PostgreSQL, image, Kubernetes, logging, repository credential and Keycloak
+  tests keep their existing jobs. A subtest uses its own assignment if present.
+  Otherwise, it inherits its parent's owner. A suite cannot assign one owner
+  to its children. A result without an owner fails the file.
+  The [Azure database check](manual-tests.md) still needs a prepared identity.
+- [First Agent Smoke](ci/first-agent-smoke.md#scenarios) reports three flows in
+  one job summary. The job uses one installation and controlled services.
+- The [observability demo](ci/observability-demo.md#results-and-limits) needs the
+  installed Grafana check and three dashboard images. Its chart and guide tests
+  alone cannot complete `observability/dashboard`.
+
+These paths describe results. They do not add jobs to QA Advisory or grant
+access to credentials.
 
 ### Select QA Advisory by feature
 
