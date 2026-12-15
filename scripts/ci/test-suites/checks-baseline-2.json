@@ -816,7 +816,13 @@
       ]
     },
     {
-      "path": "tests/integration/runtime-assets.test.ts"
+      "path": "tests/integration/runtime-assets.test.ts",
+      "ownership": {
+        "cases": {
+          "runtime build metadata matches the packaged source before recording the OCE revision": "delivery/verify-artifact",
+          "bundled chunks resolve plugin dependencies after relocation without replacing core versions": "delivery/start-images"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-ai-package-relocation.test.ts",
@@ -896,7 +902,12 @@
       ]
     },
     {
-      "path": "tests/integration/staging-qualification.test.ts"
+      "path": "tests/integration/staging-qualification.test.ts",
+      "ownership": {
+        "cases": {
+          "staging sign-in preparation checks the current runtime-helper source pair": "delivery/verify-artifact"
+        }
+      }
     },
     {
       "path": "tests/integration/gateway-workspace-readiness.test.ts"
