@@ -103,18 +103,19 @@ import { waitUntil } from "../helpers/wait-for.ts";
 // Shared with the API tests, which drive the same fixture without a browser.
 export { authorizationDenials, grantMember } from "../helpers/console-app.mjs";
 
-export async function publishNamespacePlugin(
+export async function publishPluginRelease(
   fixture: Fixture,
-  namespaceId: string,
+  namespaceId: string | null,
   archiveBase64: string,
 ) {
-  const releases = `/namespaces/${namespaceId}/plugin-releases`;
+  const releases =
+    namespaceId === null ? "/plugin-releases" : `/namespaces/${namespaceId}/plugin-releases`;
   const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
   const { data } = fixture.fixtureResponse(
     preview,
     200,
     PluginPackagePreviewResponse,
-    "preview Namespace plugin",
+    "preview plugin release",
   );
   assert.ok("digest" in data, "Expected a single plugin preview");
   const { digest, archiveSha256 } = data;

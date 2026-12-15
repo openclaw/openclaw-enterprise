@@ -1,7 +1,8 @@
-import type {
-  InspectedPluginPackage,
-  PluginRelease,
-  PluginCatalogRelease,
+import {
+  pluginReleaseSummary,
+  type InspectedPluginPackage,
+  type PluginRelease,
+  type PluginCatalogRelease,
 } from "@openclaw-enterprise/contracts";
 
 // The importer records a pinned GitHub URL only when it fetched the package itself.
@@ -36,6 +37,30 @@ export function catalogRelease(
 }
 
 type Release = Readonly<InspectedPluginPackage>;
+
+// Catalog queries read only summary. The database also checks the document digest against its key.
+export function storePluginPackage(release: Release) {
+  const { digest, format, archiveSha256, skills, unsupported, marketplaceEntry, presentation } =
+    release;
+  return {
+    summary: pluginReleaseSummary(release),
+    digest,
+    format,
+    archiveSha256,
+    skills,
+    unsupported,
+    ...(marketplaceEntry !== undefined && { marketplaceEntry }),
+    ...(presentation && { presentation }),
+  };
+}
+
+export type StoredPluginPackage = ReturnType<typeof storePluginPackage>;
+
+export function readPluginPackage(document: StoredPluginPackage): Release {
+  const { summary, ...content } = document;
+  const { id: _id, skills: _skills, ...metadata } = summary;
+  return { ...metadata, ...content };
+}
 
 export interface PluginReleaseReadRepository {
   /** Source labels belong only to catalog results, never to revision pins. */

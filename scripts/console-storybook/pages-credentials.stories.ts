@@ -51,6 +51,7 @@ export const CredentialSourceCreateDenied = story("credentialsSourceCreateDenied
 export const ConnectionTemplates = story("credentialsTemplateCatalog");
 export const ImportTemplate = story("credentialsImportTemplate");
 export const EditWorkspaceServers = story("credentialsEditWorkspaceServers");
+export const ImportSharedMcp = story("credentialsImportSharedMcp");
 export const ImportGoogleWorkspace = story("credentialsImportGoogleWorkspace");
 export const PluginTemplatePrefill = story("credentialsPluginTemplatePrefill");
 export const PluginTemplateEdit = story("credentialsPluginTemplateEdit");

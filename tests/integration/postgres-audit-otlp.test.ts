@@ -302,6 +302,8 @@ async function setupExportFixture(
     return result.json().data.id as string;
   };
   const binding = await grant();
+  // Drain the initial grant audit before export approval so it cannot take a test event's slot.
+  await waitUntil("grant audit drain", () => app.state.auditDelivery.health().queuedEvents === 0);
 
   const approveAgent = (
     targetPool: pg.Pool,
@@ -1016,11 +1018,8 @@ test(
 );
 
 test("Mixed audit retries and removals lock slots in revocation order", options, async (t) => {
-  const app = await setupExportFixture(t, { approve: false });
+  const app = await setupExportFixture(t);
   const { pool, migrator, collector, receipts, respond } = app;
-  // A late IAM grant audit could take an earlier slot that settlement locks before ours.
-  await waitUntil("grant audit drain", () => app.state.auditDelivery.health().queuedEvents === 0);
-  await app.approve(migrator);
 
   const first = app.event();
   const second = app.event();
