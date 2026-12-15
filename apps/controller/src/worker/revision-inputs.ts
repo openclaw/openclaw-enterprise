@@ -1,4 +1,5 @@
 import {
+  assertExecutionAdmission,
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
   startupModelSourceAuth,
@@ -50,9 +51,7 @@ export function validateExecutionAdmission(
   revision: AgentRevision,
   credentialDeliveryRef?: NonNullable<AgentRevision["credentialDeployment"]>["driver"],
 ): void {
-  if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-    throw new DependencyUnavailableError("This revision uses retired protected egress.");
-  }
+  assertExecutionAdmission(revision);
   if (
     revision.executionAdmission.mode === "standalone" &&
     (credentialDeliveryRef === undefined ||
@@ -307,7 +306,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
             (importedMaterial ??= state.read(async (view) => {
               const releases: Record<string, InspectedPluginPackage> = {};
               for (const { id, digest } of imported) {
-                const release = await view.pluginReleases.find(revision.namespaceId, digest);
+                const release = await view.pluginReleases.findPinned(revision.namespaceId, digest);
                 if (!release || release.digest !== digest || publishedPluginId(release) !== id) {
                   return undefined;
                 }

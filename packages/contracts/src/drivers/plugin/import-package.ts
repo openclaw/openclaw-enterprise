@@ -4,8 +4,8 @@ import { Type, type Static } from "typebox";
 /** Malformed package detail suitable for display. Never include supplied file contents or credentials. */
 export class PluginPackageInspectionError extends Error {}
 
-/** Content of one admitted skill directory, relative to its SKILL.md. */
-export interface ImportedPluginSkill {
+/** Files of one skill, keyed by the same name used in PluginRelease.skills. Paths are relative to SKILL.md. */
+export interface PluginSkillFiles {
   readonly name: string;
   readonly files: readonly {
     readonly path: string;
@@ -18,6 +18,7 @@ const strict = { additionalProperties: false };
 const nonEmpty = Type.String({ pattern: "\\S" });
 const metadata = Type.Object({
   name: nonEmpty,
+  displayName: Type.Optional(nonEmpty),
   version: Type.Optional(Type.String()),
   description: Type.Optional(Type.String()),
   digest: Type.String({ pattern: "^[a-f0-9]{64}$" }),
@@ -46,26 +47,51 @@ export const PluginReleaseSchema = Type.Object(
 );
 
 export type ReleaseMetadata = Readonly<Static<typeof metadata>>;
-export type ReleaseSkill = Readonly<Static<typeof skill>>;
-export type ImportedMcpServer = Readonly<Static<typeof server>>;
+/** Skill metadata for selection and deployment. The package retains its files separately. */
+export type PluginSkill = Readonly<Static<typeof skill>>;
+export type PluginMcpServer = Readonly<Static<typeof server>>;
 
 /** The release selected by an Agent. Skill contents stay in the package store. */
 export interface PluginRelease extends ReleaseMetadata {
   readonly id: string;
-  readonly skills: readonly ReleaseSkill[];
-  readonly mcpServers: readonly ImportedMcpServer[];
+  readonly skills: readonly PluginSkill[];
+  readonly mcpServers: readonly PluginMcpServer[];
 }
 
 export type PluginReleaseMap = Readonly<Record<string, PluginRelease>>;
 
-type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
+type PluginPackageFormat = "agent-plugins" | "claude" | "codex" | "mcp-url";
+
+/** Optional catalog content. Images come from the package and never affect runtime identity. */
+export interface PluginPresentation {
+  readonly displayName?: string;
+  readonly developerName?: string;
+  readonly shortDescription?: string;
+  readonly longDescription?: string;
+  readonly category?: string;
+  readonly websiteUrl?: string;
+  readonly sourceUrl?: string;
+  readonly prompts?: string[];
+  readonly license?: string;
+  readonly logo?: string;
+  readonly logoDark?: string;
+  readonly screenshots?: string[];
+  readonly skillIcons?: Readonly<Record<string, string>>;
+}
 
 export interface InspectedPluginPackage extends Omit<PluginRelease, "id" | "skills"> {
-  readonly skills: readonly ImportedPluginSkill[];
   readonly format: PluginPackageFormat;
+  readonly presentation?: PluginPresentation;
+  /** Hash of the upload bytes or the canonical source descriptor for a direct MCP URL. */
   readonly archiveSha256: string;
   readonly marketplaceEntry?: string;
-  readonly unsupported: readonly { readonly component: string; readonly reason: string }[];
+  readonly skills: readonly PluginSkillFiles[];
+  readonly unsupported: readonly {
+    readonly component: string;
+    /** Existing release digests include reason. Keep revised preview copy out of the pin. */
+    readonly reason: string;
+    readonly displayReason?: string;
+  }[];
 }
 
 // This function also runs in the init container when verifying the published package.
@@ -84,12 +110,13 @@ export function publishedPluginId({
 }
 
 export function pluginReleaseSummary(release: InspectedPluginPackage): PluginRelease {
-  const { name, version, description, digest, skills, mcpServers } = release;
+  const { name, displayName, version, description, digest, skills, mcpServers } = release;
   return {
     id: publishedPluginId(release),
     name,
     digest,
     mcpServers,
+    ...(displayName !== undefined && { displayName }),
     ...(description !== undefined && { description }),
     ...(version !== undefined && { version }),
     skills: skills.map(({ name, files }) => ({
@@ -110,6 +137,7 @@ export function canonicalPluginPackageContent(
   return JSON.stringify({
     format: release.format,
     name: release.name,
+    displayName: release.displayName,
     version: release.version,
     description: release.description,
     marketplaceEntry: release.marketplaceEntry,

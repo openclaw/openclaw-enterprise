@@ -1,42 +1,53 @@
 {
-  "operationsSha256": "8d3141d2d29503789b390a3c15df8591d8b12f083344054c3ac127f00cae7a22",
-  "release": "google-install-v1",
+  "release": "google-mcp-v1",
   "placement": {
     "harnessId": "openclaw",
     "mode": "dedicated",
     "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
   },
+  "mcpServersSha256": "58dc3af2c23726ccedc58a83158fe22224a5e9e878a4b350236b1bff84dbe28e",
   "credentials": {
-    "account": {
-      "label": "Google account",
+    "gmail": {
+      "label": "Gmail account",
+      "issuer": "https://accounts.google.com",
       "delivery": {
         "role": "harness",
-        "env": "GOG_ACCESS_TOKEN",
+        "env": "GMAIL_MCP_TOKEN",
         "presentation": "bearer"
+      },
+      "mcp": {
+        "server": "gmail",
+        "resource": "https://gmailmcp.googleapis.com/mcp/v1",
+        "versions": ["2025-03-26", "2025-06-18", "2025-11-25"]
+      }
+    },
+    "drive": {
+      "label": "Google Drive account",
+      "issuer": "https://accounts.google.com",
+      "delivery": {
+        "role": "harness",
+        "env": "DRIVE_MCP_TOKEN",
+        "presentation": "bearer"
+      },
+      "mcp": {
+        "server": "drive",
+        "resource": "https://drivemcp.googleapis.com/mcp/v1",
+        "versions": ["2025-03-26", "2025-06-18", "2025-11-25"]
+      }
+    },
+    "calendar": {
+      "label": "Google Calendar account",
+      "issuer": "https://accounts.google.com",
+      "delivery": {
+        "role": "harness",
+        "env": "CALENDAR_MCP_TOKEN",
+        "presentation": "bearer"
+      },
+      "mcp": {
+        "server": "calendar",
+        "resource": "https://calendarmcp.googleapis.com/mcp/v1",
+        "versions": ["2025-03-26", "2025-06-18", "2025-11-25"]
       }
     }
-  },
-  "clawhub": {
-    "skill": "@steipete/gog",
-    "version": "1.0.0",
-    "skillSha256": "00c1af6cde01299753439088916cb6e245ce00e1672b8cd4305a66d7eac2abad",
-    "sourceUrl": "https://raw.githubusercontent.com/openclaw/openclaw/246adaa1191438b9e9e178384a026b4c123782f1/skills/gog/SKILL.md"
-  },
-  "skill": "oce-google",
-  "skillSha256": "521d1151e0ded46e599368af023ab93a031cbb47862541f38b7d69f908085bfc",
-  "executable": "gog",
-  "version": "0.48.3",
-  "artifacts": {
-    "linux-amd64": {
-      "url": "https://github.com/openclaw/gogcli/releases/download/v0.48.3/gogcli_0.48.3_linux_amd64.tar.gz",
-      "archiveSha256": "b39bcf79392def0f6df58d317c78b971dfbc7a3afae2a228b9fb1f675e0419e2",
-      "binarySha256": "3d26c4153dc40d1846864464997fc477f07364433a5328508d994c46eb27899d"
-    },
-    "linux-arm64": {
-      "url": "https://github.com/openclaw/gogcli/releases/download/v0.48.3/gogcli_0.48.3_linux_arm64.tar.gz",
-      "archiveSha256": "f204c043817812652aa2fc0ea07f6c1e704b534abd51a57563815a8a5c732dfb",
-      "binarySha256": "a7dfb0b4df288352ad3c08080ca5b24de8f19986b825479e228b8cc91c1a39ee"
-    }
-  },
-  "runtimeDirectory": "/usr/local/lib/oce/plugins/google"
+  }
 }

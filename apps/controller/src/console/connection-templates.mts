@@ -530,7 +530,8 @@ export function openConnectionTemplateEditor(
     parent: HTMLElement;
     namespaces: readonly TemplateNamespace[];
     examples?: readonly TemplateDraft[];
-    initialAvailability?: string;
+    initialAvailability?: string | null;
+    lockAvailability?: boolean;
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -556,7 +557,8 @@ export function openConnectionTemplateEditor(
   });
   const scope = availabilitySelect(namespaces, currentNamespace, template);
   if (options.initialAvailability !== undefined && !template) {
-    scope.value = options.initialAvailability;
+    scope.value = options.initialAvailability ?? installationWide;
+    scope.disabled = !!options.lockAvailability;
   }
   const authentication = element(
     "select",
@@ -1060,9 +1062,9 @@ export function openConnectionTemplateEditor(
   if (!mcpFields) {
     showMode();
   }
-  if (!template && !options.prefill?.mcpServerUrl && !mcpFields) {
+  if (!template) {
     function apply(draft?: TemplateDraft) {
-      if (draft && "mcpServers" in draft) {
+      if (draft && (mcpFields || "mcpServers" in draft)) {
         closeEditor();
         openConnectionTemplateEditor(context, {
           ...options,
@@ -1107,27 +1109,19 @@ export function openConnectionTemplateEditor(
         trigger.focus();
       }
       const importer = templateImport((draft) => {
-        if ("mcpServers" in draft) {
-          if (options.examples) {
-            return "Import shared MCP templates from Credentials.";
-          }
-          if (!sharedMcpExample(draft)) {
-            return "Use the issuer and server URLs from a shared MCP example.";
-          }
-          apply(draft);
-          return;
-        }
         finish();
         apply(draft);
-        onLoaded?.();
-        name.focus();
+        if (dialog.open) {
+          onLoaded?.();
+          name.focus();
+        }
       }, finish);
       inputs.hidden = actions.hidden = status.hidden = true;
       inputs.before(importer);
       importer.querySelector("textarea")?.focus();
     }
     const choices = options.examples;
-    if (choices?.length) {
+    if (choices?.length && !mcpFields && !options.prefill?.mcpServerUrl) {
       const start = element(
         "select",
         { id: "connection-template-start" },
@@ -1140,11 +1134,21 @@ export function openConnectionTemplateEditor(
         ),
       );
       inputs.prepend(field({ label: "Start from", control: start }));
-      if (options.example) {
-        start.value = String(choices.indexOf(options.example));
-        apply(options.example);
-      }
       let previous = start.value;
+      function showImported() {
+        if (!start.querySelector('[value="loaded"]')) {
+          start.append(element("option", { value: "loaded", disabled: true }, "Imported JSON"));
+        }
+        previous = start.value = "loaded";
+      }
+      if (options.example) {
+        const index = choices.indexOf(options.example);
+        if (index < 0) {
+          showImported();
+        } else {
+          previous = start.value = String(index);
+        }
+      }
       start.addEventListener("change", () => {
         if (start.value !== "import") {
           previous = start.value;
@@ -1152,12 +1156,7 @@ export function openConnectionTemplateEditor(
           return;
         }
         start.value = previous;
-        importJson(start, () => {
-          if (!start.querySelector('[value="loaded"]')) {
-            start.append(element("option", { value: "loaded", disabled: true }, "Imported JSON"));
-          }
-          previous = start.value = "loaded";
-        });
+        importJson(start, showImported);
       });
     } else {
       const load = button("Import JSON", () => importJson(load), {
@@ -1166,6 +1165,9 @@ export function openConnectionTemplateEditor(
         className: "template-import",
       });
       nameField.prepend(load);
+    }
+    if (options.example && !mcpFields) {
+      apply(options.example);
     }
   }
   dialog.showModal();

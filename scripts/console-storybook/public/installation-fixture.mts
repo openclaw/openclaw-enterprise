@@ -201,7 +201,7 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-function installationPluginCatalogs({
+export function installationPluginCatalogs({
   pluginCapabilities,
 }: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
   if (!pluginCapabilities) {

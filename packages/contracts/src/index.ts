@@ -19,11 +19,7 @@ import type {
   RepositoryWorkerRestartDisposition,
 } from "./drivers/compute/index.ts";
 import type { DriverCapability, DriverRegistrationRef } from "./drivers/index.ts";
-import type {
-  ExecutionAdmission,
-  ProtectedEgressSource,
-  ProxyPlan,
-} from "./drivers/credential-proxy/index.ts";
+import type { ExecutionAdmission } from "./drivers/credential-proxy/index.ts";
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
 
 export type { NetworkDestinationRule } from "./network-destination.ts";
@@ -38,53 +34,22 @@ export {
 } from "./network-destination.ts";
 
 export type {
-  CredentialPolicyReduction,
-  CredentialPolicyObservation,
-  CredentialPolicyReducer,
   EgressRef,
   EgressSourceKey,
   ExecutionAdmission,
-  StaticEgressSource,
   CredentialReadLifetime,
   EgressExecution,
-  InferenceGrant,
-  EgressBinding,
-  EgressRoute,
-  ProxyPlan,
   RepositoryGitDeliveryProfile,
-  RepositoryGitRecipient,
-  EgressInstallation,
-  EgressRequest,
-  InferenceOperation,
   StaticMaterialEvidence,
-  ProtectedEgressSource,
-  EgressOperation,
   EgressMaterialEvidence,
   EgressSelectionEvidence,
-  EgressRefusal,
-  EgressResponse,
-  ProxyRevisionContext,
-  CredentialProviderDefinition,
-  CredentialSourceControl,
+  NoMaterialSelection,
   CredentialUpdateNotification,
   CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
-export type {
-  CredentialProxyBinding,
-  CredentialProxyExchange,
-  EgressPeer,
-  CapturedEgressUse,
-  EgressExchangeOwner,
-  AcceptedEgressAssociation,
-  AuthorizedSend,
-  EgressResolution,
-  EgressSendDecision,
-  EgressStreamProgress,
-  EgressStreamLease,
-} from "./credential-proxy-exchange.ts";
-export { egressAssociationInstallation } from "./credential-proxy-exchange.ts";
+export type { AcceptedEgressAssociation, AuthorizedSend } from "./credential-proxy-exchange.ts";
 export type {
   PreparedTokenGrant,
   PreparedTokenSource,
@@ -117,21 +82,8 @@ export type {
   PreparedGitHubPullResult,
 } from "./prepared-github-egress.ts";
 export {
-  credentialFreeMetadataType,
-  credentialFreeProviderRef,
-  credentialFreeMetadataGrant,
-} from "./credential-free-metadata.ts";
-export type {
-  CredentialFreeMetadataGrant,
-  CredentialFreeEgressSource,
-  NoMaterialSelection,
-} from "./credential-free-metadata.ts";
-export {
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
-  repositoryGitRecipientFields,
-  validRepositoryGitRecipient,
-  protectedRepositoryGitAdmission,
 } from "./drivers/credential-proxy/index.ts";
 
 export type {
@@ -148,6 +100,7 @@ export {
   requireConfiguration,
   serializeStartupConfiguration,
 } from "./configuration-definition.ts";
+export type { InstallationSandboxNetworkPolicyCeiling } from "./sandbox-policy.ts";
 export type { SandboxPolicyDecision } from "./sandbox-policy.ts";
 export type { SandboxPolicyViewWire } from "./api/sandbox-policy.ts";
 export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandbox-policy.ts";
@@ -692,7 +645,6 @@ export type CredentialSource =
 export interface LegacyCredentialSource {
   readonly ownerCapability: "credential_gateway" | "credential_proxy";
   readonly driverId: string;
-  readonly egress?: ProtectedEgressSource;
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
@@ -977,6 +929,7 @@ export interface PluginApprover {
 export type PluginApprovers = readonly PluginApprover[];
 
 export interface PluginDesiredSelection {
+  readonly releaseSha256?: string;
   readonly enabled: boolean;
   readonly approvers?: PluginApprovers;
   readonly toolDefaults?: PluginToolDefaults;
@@ -1055,6 +1008,8 @@ export interface PluginCatalogLink {
 export interface PluginCatalogEntry {
   readonly id: string;
   readonly name: string;
+  /** Display only. Never part of a plugin selection or release pin. */
+  readonly sourceLabel?: string;
   readonly remoteId?: string;
   readonly description?: string;
   /** Public HTTPS presentation image; may expire and is never selection state. */
@@ -1065,6 +1020,7 @@ export interface PluginCatalogEntry {
   readonly available?: boolean;
   readonly unavailableReason?: string;
   readonly unavailableHelp?: PluginCatalogLink;
+  readonly releaseSha256?: string;
   readonly selectableWithoutTools?: boolean;
   readonly policyScope?: "enablement_only";
   readonly tools: readonly PluginToolCatalogEntry[] | null;
@@ -1083,24 +1039,32 @@ export function isManagedPluginId(id: string) {
   return id.startsWith("occ-plugin:") && id.includes("@");
 }
 
-export function managedPluginEntry(release: PluginRelease): PluginCatalogEntry {
+/** The directory and Agent picker add these display fields only when reading the catalog. */
+export type PluginCatalogRelease = PluginRelease & {
+  readonly sourceLabel?: string;
+  readonly logo?: string;
+};
+
+export function managedPluginEntry(release: PluginCatalogRelease): PluginCatalogEntry {
   const { id, name, description, skills, mcpServers } = release;
   return {
     id,
-    name,
+    name: release.displayName ?? name,
+    ...(release.sourceLabel && { sourceLabel: release.sourceLabel }),
     ...(description !== undefined && { description }),
     ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    releaseSha256: release.digest,
     selectableWithoutTools: skills.length > 0,
     tools: [],
   };
 }
 
-export function managedCatalogEntries(releases: readonly PluginRelease[], query?: string) {
+export function managedCatalogEntries(releases: readonly PluginCatalogRelease[], query?: string) {
   const q = query?.toLowerCase() ?? "";
   return releases
     .map(managedPluginEntry)
-    .filter(({ id, name, description }) =>
-      [id, name, description].some((value) => value?.toLowerCase().includes(q)),
+    .filter(({ id, name, description, sourceLabel }) =>
+      [id, name, description, sourceLabel].some((value) => value?.toLowerCase().includes(q)),
     );
 }
 
@@ -1412,7 +1376,6 @@ export interface AgentRevision extends Scope {
   /** Private selected owner for this revision's upstream proxy Source. */
   readonly networkProxyTokenServiceInstanceId?: string;
   readonly executionAdmission: ExecutionAdmission;
-  readonly egressPlan?: ProxyPlan;
   /** Immutable staged credential and network authority for this revision's selected Proxy. */
   readonly credentialDeployment?: DeploymentPolicy & {
     readonly driver: DriverRegistrationRef;
@@ -1497,9 +1460,6 @@ export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevi
   return Object.freeze({
     ...revision,
     executionAdmission: immutableCopy(revision.executionAdmission),
-    ...(revision.egressPlan === undefined
-      ? {}
-      : { egressPlan: immutableCopy(revision.egressPlan) }),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -1879,11 +1839,12 @@ export {
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
-  ImportedPluginSkill,
-  ImportedMcpServer,
+  PluginSkillFiles,
+  PluginMcpServer,
   PluginRelease,
   PluginReleaseMap,
-  ReleaseSkill,
+  PluginPresentation,
+  PluginSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
@@ -1993,6 +1954,8 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
+export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
 export {
   ScimConfigurationStatusSchema,
   ScimConfigurationMutationSchema,
@@ -2060,23 +2023,6 @@ export {
   WORKSPACE_DEFAULTS_ID,
   WORKSPACE_DEFAULTS_VERSION,
 } from "./workspace-defaults.ts";
-
-export type {
-  ProtectedRepositoryGitAuthority,
-  RepositoryGitBinding,
-  ProtectedRepositoryGitMaterial,
-  ProtectedGitHubRepositoryMaterial,
-  ProtectedGitHubInstallationMaterial,
-  GitHubInstallationSendDecision,
-  GitHubInstallationSendPermit,
-  RepositoryGitInstallationFence,
-  RepositoryGitMaterialVersion,
-  RepositoryGitSendDecision,
-  RepositoryGitAuthority,
-  RepositoryGitOnlineAllow,
-  RepositoryGitOnlineDecision,
-  RepositoryGitSendPermit,
-} from "./protected-repository-git.ts";
 
 export type {
   NamespaceLifecycleFailure,
