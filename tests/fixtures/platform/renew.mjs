@@ -4,6 +4,9 @@ import { isIPv4 } from "node:net";
 import { readFileSync, writeFileSync, renameSync, rmSync, existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
+// As PID 1, exit on kubelet shutdown even when another container still runs.
+process.on("SIGTERM", () => process.exit(0));
+
 // Only a literal fixture Pod IP is valid. TLS also authenticates broker.test
 // against the public certificate pinned in the immutable fixture ConfigMap.
 const broker = process.env.BROKER_IP;

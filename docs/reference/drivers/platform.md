@@ -147,7 +147,9 @@ you approve it. Operators manage the mesh.
 
 - One-time `initContainers` complete before `sidecars`. Sidecars use native
   restartable init containers and optional exec startup, readiness and liveness
-  probes. Set `terminationGracePeriodSeconds` on startup or liveness probes to bound a restart independently of the Gateway shutdown period. A writable volume must be an
+  probes. The image entrypoint must handle `SIGTERM` as PID 1 to drain promptly.
+  Set `terminationGracePeriodSeconds` on startup or liveness probes to limit
+  restart time separately from Gateway shutdown. A writable volume must be an
   `emptyDir` with `medium: Memory` and a `sizeLimit`.
 - List permitted IP or CIDR TCP rules in `platformPolicy.destinations`. The
   manifest requests ports for those exact destinations. Native NetworkPolicy

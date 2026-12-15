@@ -152,7 +152,11 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   };
   const label = "mesh.example.org/enroll";
   const ids = ["test-credentials", "data", "observer", "enrollment"];
-  const observer = { name: "observe", image, command: ["node", "-e", "setInterval(()=>{},60000)"] };
+  const observer = {
+    name: "observe",
+    image,
+    command: ["node", "-e", 'process.on("SIGTERM",()=>process.exit(0));setInterval(()=>{},60000)'],
+  };
   const manifests = {
     "test-credentials": credentials,
     data,
