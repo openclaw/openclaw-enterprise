@@ -286,6 +286,9 @@ test("Kubernetes rejects malformed repository exec configuration before any API 
         recordField(f.revision.configuration, "agents").defaults = agentDefaults;
       }
       const before = structuredClone(f.revision.configuration);
+      // If the Gateway cannot render, admission has no bytes to count. The
+      // worker still reports the original preparation error.
+      assert.doesNotThrow(() => f.driver.admitRevision(f.revision));
       await assert.rejects(f.driver.prepareRevision(f.revision, f.context([runtimeBinding()])), {
         message,
       });
