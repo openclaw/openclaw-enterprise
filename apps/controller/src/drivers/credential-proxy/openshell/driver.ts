@@ -91,6 +91,10 @@ type SourceVersionResolver = (
   signal: AbortSignal,
 ) => Promise<string>;
 
+// OpenShell encodes ConfigurationAdmissionState as an integer in Sandbox status.
+const ADMISSION_PENDING = 1;
+const ADMISSION_ACCEPTED = 2;
+
 /** Attach the Provider for a credential binding to the paired OpenShell Sandbox. */
 export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy" as const;
@@ -457,7 +461,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       sandbox = await readTarget();
       const admission = sandbox.configurationAdmission;
-      if (admission?.state !== 2) {
+      if (admission?.state !== ADMISSION_ACCEPTED) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
       const desired = assertProviderStatusReady(status, {
@@ -865,8 +869,27 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       if (!admission) {
         return { state: "pending" };
       }
+      // The supervisor can accept the loaded policy between the Sandbox and policy reads.
+      // Confirm the transition, then let the Worker check all evidence together next time.
       if (
-        admission.state !== 2 ||
+        !admission.error &&
+        config.version === revision.version &&
+        (admission.state === ADMISSION_PENDING ||
+          (admission.state === ADMISSION_ACCEPTED &&
+            Number(admission.policy_version) < Number(config.version)))
+      ) {
+        const { sandbox } = await this.readSandboxTarget(context, expected);
+        const latest = sandbox.configurationAdmission;
+        if (
+          latest?.state === ADMISSION_ACCEPTED &&
+          !latest.error &&
+          latest.policy_version === config.version
+        ) {
+          return { state: "pending" };
+        }
+      }
+      if (
+        admission.state !== ADMISSION_ACCEPTED ||
         admission.error ||
         !admission.instance_id ||
         !hasAdmittedFailClosedSandboxConfig(config, target.workspace) ||

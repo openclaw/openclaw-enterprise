@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/ca6cf29d-ed26-4fd3-85a8-c46dfe9bcb43"
 ---
 
 # Credential source lifecycle flow
@@ -140,6 +140,8 @@ On OpenShell, admission grants every Sandbox process [three OAuth](../reference/
 
 Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from Agent revision and Sandbox resource version. Compute waits for Sandbox policy and Proxy readiness.
 
+[OpenShell Credential Proxy](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts) reads the Sandbox and its policy separately. If the supervisor was still starting or had accepted an older policy, `getDeploymentStatus` checks the same Sandbox again. If the supervisor has since accepted the loaded policy, the Worker repeats the full readiness check before activation. A persistent version mismatch or an explicit rejection fails deployment.
+
 ### 4. Activate and stop the Agent
 
 `apps/controller/src/worker.ts:authorizedCredentialDeployment`, `apps/controller/src/worker.ts:stagedRevision`, `apps/controller/src/drivers/compute/kubernetes/index.ts:activateRevision`
@@ -251,6 +253,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-15 01:42: Trace supervisor policy changes during credential readiness checks. (authoring-run/ca6cf29d-ed26-4fd3-85a8-c46dfe9bcb43 - debd12fd4fc7cbf69093ad190f25891a519332b5)
 - 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
 - 2026-12-11 08:38: Trace OpenShell dispatch. (authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5 - 00dd0c1d7bcbdeb9ac7f173287b3462e959004e6)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

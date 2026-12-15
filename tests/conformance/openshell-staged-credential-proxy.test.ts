@@ -3095,6 +3095,31 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   const endpoint = (record(record(evidence.policy.network_policies).model).endpoints as Wire[])[0]!;
   assert.equal(endpoint.path, undefined, "model path is enforced by the REST rule");
   const status = () => f.proxy.getDeploymentStatus(f.context, configuration);
+  // A restart can expose a pending supervisor or its previous policy before the
+  // Gateway reports the new policy as loaded. A persistent mismatch still fails.
+  const current = record(f.sandbox.status.configuration_admission);
+  const previous = {
+    ...current,
+    policy_version: Number(current.policy_version) - 1,
+    policy_hash: "c".repeat(64),
+    config_revision: "10",
+  };
+  f.sandbox.status.configuration_admission = previous;
+  assert.deepEqual(await status(), {
+    state: "failed",
+    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+  });
+
+  for (const initial of [previous, { state: 1, instance_id: current.instance_id }]) {
+    f.sandbox.status.configuration_admission = initial;
+    f.state.onNextSandboxRead = () => {
+      f.state.onNextSandboxRead = () => {
+        f.sandbox.status.configuration_admission = current;
+      };
+    };
+    assert.deepEqual(await status(), { state: "pending" });
+  }
+  assert.equal(f.state.statusReads.length, 0);
   assert.deepEqual(await status(), { state: "ready" });
   assert.equal(f.state.statusReads[0]?.sandbox, f.sandbox.metadata.name);
   assert.equal(f.state.statusReads[0]?.provider, f.state.provider!.metadata.name);
