@@ -31,7 +31,13 @@ import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 type TemplateNamespace = Pick<Namespace, "id" | "name">;
-type TemplatePrefill = { issuer?: string; tokenUrl?: string; mcpServerUrl?: string };
+type TemplatePrefill = {
+  issuer?: string;
+  tokenUrl?: string;
+  mcpServerUrl?: string;
+  displayName?: string;
+  discover?: boolean;
+};
 const GITHUB_DESTINATION_HOSTS = new Set(["github.com", "api.github.com"]);
 const GITHUB_DESTINATION_HINT =
   "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.";
@@ -553,7 +559,7 @@ export function openConnectionTemplateEditor(
   const name = element("input", {
     required: true,
     maxLength: 200,
-    value: template?.displayName ?? preset?.displayName ?? "",
+    value: template?.displayName ?? preset?.displayName ?? options.prefill?.displayName ?? "",
   });
   const scope = availabilitySelect(namespaces, currentNamespace, template);
   if (options.initialAvailability !== undefined && !template) {
@@ -846,9 +852,15 @@ export function openConnectionTemplateEditor(
     const epoch = ++discoveryEpoch;
     const serverUrl = server.value.trim();
     discover.disabled = true;
-    status.textContent = "Discovering OAuth settings…";
+    status.textContent = "";
     observed = undefined;
     renderDiscovery();
+    const progress = element(
+      "p",
+      { className: "hint", role: "status" },
+      "Discovering OAuth settings…",
+    );
+    observation.append(progress);
     try {
       const result = (await context.request("/connection-templates/discover", {
         method: "POST",
@@ -864,7 +876,7 @@ export function openConnectionTemplateEditor(
         : "Choose an advertised authorization server to continue.";
     } catch (cause) {
       if (epoch === discoveryEpoch && dialog.open) {
-        status.textContent = failure(cause, "OAuth discovery");
+        progress.textContent = failure(cause, "OAuth discovery");
       }
     } finally {
       if (epoch === discoveryEpoch) {
@@ -1172,4 +1184,7 @@ export function openConnectionTemplateEditor(
   }
   dialog.showModal();
   name.focus();
+  if (options.prefill?.discover) {
+    void inspect();
+  }
 }

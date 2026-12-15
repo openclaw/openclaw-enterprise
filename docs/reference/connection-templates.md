@@ -3,20 +3,16 @@
 Installation administrators manage Static and OAuth Templates for an Installation
 or Namespace under **Credentials → Connection templates**.
 
-For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
-with the provider and register a compatible Client in OCC. At sign-in, select
-an Installation Client or one in the current Namespace.
+At sign-in, select an Installation Client or one in the current Namespace.
 
 ## Register a client
 
-**Register client** copies the saved issuer and token URL, even for **Setup
-required**. Complete setup and register the callback before sign-in.
+Select **Register client** on a [saved Template](#create-a-template). If the MCP issuer offers dynamic registration and a callback is configured, review the endpoint and authentication method, then choose **Register with the OAuth provider**. Check the provider and **Credential clients** before retrying an uncertain registration.
 
-Registration leaves the template unchanged. Other compatible templates can
-use the same client.
+Otherwise, [register the callback](#register-the-callback) manually. Compatible templates can share clients.
 
-To enter the settings yourself, open **Credentials → Credential clients →
-Register client** and select **OAuth 2.0**.
+To register independently, select **Credentials → Credential clients →
+Register client → OAuth 2.0**.
 Enter the availability, issuer, provider-issued client ID, authentication method
 and at least one allowed HTTPS token URL (`allowedTokenUrls` in the API). Check
 these URLs against the provider's instructions. OCC requires an exact match

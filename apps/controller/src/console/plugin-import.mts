@@ -1,10 +1,14 @@
 import type {
+  Namespace,
   PluginBatchResult,
   PluginMarketplaceListing,
   PluginPackagePreview as Preview,
   PublishPluginPackageBody,
 } from "@openclaw-enterprise/contracts";
 import { type RequestOptions, requestFailure } from "./api-client.mjs";
+import { openConnectionTemplateEditor } from "./connection-templates.mjs";
+import { isOAuthTemplate, type OAuthTemplate } from "./credential-consent.mjs";
+import { openCredentialClientRegistration } from "./oauth-client-registration.mjs";
 import { button, dismissOnBackdrop, element, field, withRequestId } from "./dom.mjs";
 import {
   marketplacePicker,
@@ -16,6 +20,8 @@ import { pluginComponents } from "./plugin-components.mjs";
 
 interface PluginImportContext {
   namespaceId: string | null;
+  namespace?: Namespace | undefined;
+  installationAdmin?: boolean | null;
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;
   isCurrent(): boolean;
   onExpired(): void;
@@ -23,6 +29,90 @@ interface PluginImportContext {
 
 type PackageSource = { archiveBase64: string } | { repositoryUrl: string; commit: string };
 type Batch = Extract<PublishPluginPackageBody, { selections: unknown }>;
+
+// Discovery contacts the provider only when the publisher chooses an endpoint.
+function offerConnections(context: PluginImportContext, published: Preview[]) {
+  if (!context.installationAdmin) {
+    return;
+  }
+  const endpoints = new Map<string, string>();
+  for (const plugin of published) {
+    for (const { name, url } of plugin.mcpServers) {
+      endpoints.set(url, plugin.mcpServers.length > 1 ? plugin.name + " · " + name : plugin.name);
+    }
+  }
+  if (!endpoints.size) {
+    return;
+  }
+  const panel = element(
+    "section",
+    { "aria-label": "Connect MCP servers" },
+    element("h3", {}, "Connect MCP servers (optional)"),
+    element(
+      "p",
+      { className: "hint" },
+      "Discover OAuth settings now or set up connections later from Plugins.",
+    ),
+  );
+  const namespaces = context.namespace ? [context.namespace] : [];
+  for (const [url, name] of endpoints) {
+    const notice = element("span", { role: "status" });
+    const actions = element(
+      "p",
+      { className: "plugin-connection-actions" },
+      element("span", { className: "resource-id" }, url),
+    );
+    function offerRegistration(template: OAuthTemplate) {
+      const register = button(
+        "Register client",
+        () =>
+          openCredentialClientRegistration(context, {
+            parent: panel,
+            namespaces,
+            selected: template,
+            lockAvailability: true,
+            onRegistration(client) {
+              register.remove();
+              notice.textContent = client
+                ? "Client registered · " + client.displayName
+                : "Check Credential clients before trying again.";
+            },
+          }),
+        { size: "sm" },
+      );
+      actions.append(register);
+      register.focus();
+    }
+    const setup = button(
+      "Set up OAuth",
+      () => {
+        openConnectionTemplateEditor(context, {
+          parent: panel,
+          namespaces,
+          currentNamespace: context.namespaceId,
+          initialAvailability: context.namespaceId,
+          lockAvailability: true,
+          prefill: { mcpServerUrl: url, discover: true, displayName: name },
+          onSaved(template) {
+            notice.textContent = "Template created · " + template.displayName;
+            setup.remove();
+            if (isOAuthTemplate(template)) {
+              offerRegistration(template);
+            }
+          },
+          onUnconfirmed() {
+            setup.remove();
+            notice.textContent = "Check Connection templates before trying again.";
+          },
+        });
+      },
+      { size: "sm" },
+    );
+    actions.append(setup, notice);
+    panel.append(actions);
+  }
+  return panel;
+}
 
 function fileContents(file: File) {
   return new Promise<string>((resolve, reject) => {
@@ -86,7 +176,14 @@ export function pluginImportControl(
   const review = element("div");
   const rootSlot = element("div");
   let rootComponents: ReturnType<typeof pluginComponents> | undefined;
-  const preview = button("Preview package", () => void submit(false));
+  const preview = button("Preview package", () => {
+    if (form.hidden) {
+      resetReview();
+      source.focus();
+    } else {
+      void submit(false);
+    }
+  });
   const scope = context.namespaceId === null ? "Installation" : "Namespace";
   const publish = button("Publish to " + scope, () => void submit(true), { tone: "primary" });
   publish.hidden = true;
@@ -134,6 +231,7 @@ export function pluginImportControl(
   const reviewed = new Map<string, MarketplaceResult>();
   let approved: PublishPluginPackageBody | undefined;
   let pending = false;
+  let connections: HTMLElement | undefined;
 
   function setBusy(value: boolean, publishing = false) {
     pending = value;
@@ -162,6 +260,8 @@ export function pluginImportControl(
     return !count && ((!!picker && !standalone) || !!rootComponents?.empty());
   }
   function resetReview() {
+    connections?.remove();
+    form.hidden = false;
     reviewed.clear();
     approved = undefined;
     if (source.value === "mcp") {
@@ -366,12 +466,12 @@ export function pluginImportControl(
     if (!context.isCurrent()) {
       return;
     }
+    const published: Preview[] = [];
     if ("selections" in body) {
       const { results } = result as { results: PluginBatchResult[] };
-      let saved = 0;
       for (const { marketplaceEntry, preview: release, error } of results) {
         if (release) {
-          saved++;
+          published.push(release);
           reviewed.set(marketplaceEntry, { preview: release, published: true });
         } else {
           reviewed.set(marketplaceEntry, {
@@ -384,20 +484,31 @@ export function pluginImportControl(
       const remaining = picker?.selectedCount ?? 0;
       status.textContent =
         "Published " +
-        saved +
-        (saved === 1 ? " plugin" : " plugins") +
+        published.length +
+        (published.length === 1 ? " plugin" : " plugins") +
         " to this " +
         scope +
         "’s plugin catalog." +
         (remaining ? " " + remaining + " still selected." : "");
     } else {
+      published.push(result as Preview);
       resetMarketplace();
       for (const control of [archive, repository, ref, mcpUrl]) {
         control.value = "";
       }
       status.textContent = "Release published to this " + scope + "’s plugin catalog.";
     }
-    status.scrollIntoView({ block: "nearest" });
+    connections = offerConnections(context, published);
+    if (connections) {
+      if (picker) {
+        content.prepend(connections);
+      } else {
+        form.hidden = true;
+        preview.textContent = "Import another";
+        status.after(connections);
+      }
+    }
+    (connections ?? status).scrollIntoView({ block: "nearest" });
     onPublished();
   }
 
@@ -511,6 +622,8 @@ export function openPluginImport(
       pluginImportControl(
         {
           namespaceId: scope.id,
+          namespace: context.namespace,
+          installationAdmin: context.installationAdmin === true,
           request: context.request,
           isCurrent: () => context.isCurrent() && dialog.open,
           onExpired: context.onExpired,

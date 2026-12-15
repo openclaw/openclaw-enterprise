@@ -1020,7 +1020,13 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
           ],
         }),
       ],
-      ["reviews/.codex-plugin/plugin.json", JSON.stringify({ name: "reviews" })],
+      [
+        "reviews/.codex-plugin/plugin.json",
+        JSON.stringify({
+          name: "reviews",
+          mcpServers: { reviews: { url: "https://reviews.example.org/mcp" } },
+        }),
+      ],
       [
         "reviews/skills/review/SKILL.md",
         "---\ndescription: Review weekly changes.\n---\nReview the changes.\n",
@@ -1050,14 +1056,56 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
     "base64",
   );
   const archiveSha256 = createHash("sha256").update(archive).digest("hex");
-  // Replace only the external GitHub download. The controller lists, inspects and publishes the archive.
+  // Simulate only the external GitHub download and provider. OCC owns discovery and storage.
+  const mcpUrl = "https://reports.example.org/mcp";
+  const issuer = "https://identity.example.org";
+  const transport = {
+    resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
+    async fetchMetadata(url: string | URL, init?: RequestInit) {
+      switch (String(url)) {
+        case "https://reports.example.org/.well-known/oauth-protected-resource/mcp":
+          return Response.json({ resource: mcpUrl, authorization_servers: [issuer] });
+        case issuer + "/.well-known/oauth-authorization-server":
+          return Response.json({
+            issuer,
+            authorization_endpoint: issuer + "/authorize",
+            token_endpoint: issuer + "/token",
+            registration_endpoint: issuer + "/register",
+            token_endpoint_auth_methods_supported: ["none"],
+            response_types_supported: ["code"],
+          });
+        case issuer + "/register":
+          return Response.json(
+            { ...JSON.parse(String(init?.body)), client_id: "reports-client" },
+            { status: 201 },
+          );
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+  };
+  let state: PlatformStateStore | undefined;
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Import sources", {
+    publicOrigin: true,
+    wrapState(store: PlatformStateStore) {
+      state = store;
+      return store;
+    },
+    oauthIssuer: oauthIssuerWithTransport(transport),
+    discoverMcpAuthorization: (url: string, choice?: string) =>
+      discoverMcpAuthorization(url, choice, undefined, transport),
     fetchGithubMarketplace: async () => ({
       archive: async () => archive,
       commit,
       sourceUrl: repositoryUrl + "/tree/" + commit,
     }),
   });
+  assert.ok(state);
+  await installDeviceTokenService(
+    fixture.controller,
+    state,
+    fixture.controller.selectedDriver("secret"),
+  );
   controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
   const { page } = await newPage(t, fixture, { browser });
   const namespacePermissions = responseTo(
@@ -1145,6 +1193,8 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
     github({ ...subset, digest: reviewed.digest, archiveSha256 }),
   );
   await dialog.getByText("Published 1 plugin to this Namespace’s plugin catalog.").waitFor();
+  const setup = dialog.getByRole("button", { name: "Set up OAuth" });
+  assert.equal(await setup.count(), 0);
   assert.ok(await plugin.isDisabled());
   await changeSource.click();
 
@@ -1175,8 +1225,15 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
       archiveSha256,
     })),
   });
+  // Reports conflicts with the subset published above. Only successful entries can offer setup.
+  await setup.waitFor();
+  await dialog
+    .getByRole("region", { name: "Connect MCP servers" })
+    .getByText("https://reviews.example.org/mcp")
+    .waitFor();
 
   await changeSource.click();
+  assert.ok(await setup.isHidden());
   await source.selectOption({ label: "MCP server URL" });
   const endpoint = dialog.getByLabel("MCP server URL", { exact: true });
   const draftUrl = "https://draft.example.org/mcp";
@@ -1186,7 +1243,6 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   const displayName = "Weekly reports";
   await nameField.fill(displayName);
   assert.ok(await publish.isHidden());
-  const mcpUrl = "https://reports.example.org/mcp";
   await endpoint.fill(mcpUrl);
   const description = "Read weekly reports from the MCP server.";
   await descriptionField.fill(description);
@@ -1201,6 +1257,27 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
     archiveSha256: mcp.archiveSha256,
   });
   await dialog.getByText("Release published to this Namespace’s plugin catalog.").waitFor();
+  await setup.click();
+  const editor = dialog.getByRole("dialog", { name: "Create connection template" });
+  await editor.getByRole("heading", { name: "Discovered provider settings" }).waitFor();
+  const availability = editor.getByLabel("Template availability");
+  assert.equal(await availability.inputValue(), namespace.id);
+  assert.ok(await availability.isDisabled());
+  assert.equal(await editor.getByLabel("MCP server URL").inputValue(), mcpUrl);
+  await editor.getByRole("button", { name: "Create template" }).click();
+  await dialog.getByRole("button", { name: "Register client" }).click();
+  const client = dialog.getByRole("dialog", { name: "Register credential client" });
+  assert.equal(await client.getByLabel("Availability").inputValue(), namespace.id);
+  assert.ok(await client.getByLabel("Availability").isDisabled());
+  assert.ok(await client.getByLabel("Client ID").isHidden());
+  const registered = responseTo(page, "POST", fixture.origin + "/credential-clients");
+  await client.getByRole("button", { name: "Register client" }).click();
+  const registration = await registered;
+  assert.equal(registration.status(), 201, await registration.text());
+  const saved = responseData(await registration.json());
+  assert.equal(saved.clientId, "reports-client");
+  assert.equal(saved.namespaceId, namespace.id);
+  await dialog.getByText(/Client registered/).waitFor();
 
   // Publishing the same digest at both scopes must leave each copy independently manageable.
   await dialog.getByRole("button", { name: "Close" }).click();

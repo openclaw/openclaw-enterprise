@@ -484,6 +484,7 @@ export function pluginImportScenarios(draft: string) {
     group: "Pages/Plugins",
     path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
     pluginImport: "admin",
+    oauthCatalog: "plugin-publisher",
     agentPlugins: {
       "occ-plugin:release-notes@1.2.0": { enabled: true },
       "occ-plugin:slack@1.0.1": { enabled: true },
@@ -494,6 +495,16 @@ export function pluginImportScenarios(draft: string) {
     gap: "This preview uses simulated Agents, releases, permissions and marketplace responses.",
     actions: [],
   } as const;
+  const published = [
+    click("Import plugin"),
+    { selector: ".plugin-import select", value: "mcp" },
+    {
+      selector: '.plugin-import input[placeholder="https://example.com/mcp"]',
+      value: "https://reports.example.com/mcp",
+    },
+    click("Preview package"),
+    click("Publish to Namespace"),
+  ];
   const namespacePublisher = {
     group: "Pages/Plugins",
     path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
@@ -588,6 +599,25 @@ export function pluginImportScenarios(draft: string) {
         "Expand weekly-reports, edit its display name and description, and clear the reports server checkbox.",
         "Preview both plugins. Publish and confirm weekly-reports kept its skill and omitted the server.",
       ],
+    },
+    pluginDirectoryOAuth: {
+      ...directory,
+      name: "OAuth after publication",
+      actions: published,
+      description: "Set up an optional connection after publishing a remote MCP server.",
+      steps: [
+        "Choose Set up OAuth. Check the locked Namespace and review the discovered issuer.",
+        "Choose Create template, then Register client. Compare provider registration and using an existing client.",
+        "Register with the provider. Check the confirmation and close the dialog.",
+      ],
+      gap: "The server, OAuth metadata, template save and client registration are simulated.",
+    },
+    pluginDirectoryOAuthUnavailable: {
+      ...directory,
+      name: "OAuth discovery unavailable",
+      actions: [...published, click("Set up OAuth")],
+      oauthCatalog: "error",
+      description: "Cancel the template editor after discovery fails. The plugin stays published.",
     },
     pluginDirectoryNamespace: {
       ...directory,
