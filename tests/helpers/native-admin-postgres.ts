@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import { createConnection, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -79,6 +79,7 @@ const authBaseURL = publicOrigin;
 const cookieDomain = "example.test";
 export const nativeDomain = `native-pg.${cookieDomain}`;
 export const nativeGatewayApiKey = `native-postgres-gateway-key-${randomUUID()}`;
+export const nativeBrowserCredential = randomBytes(32).toString("hex");
 // Production renews every 25 s and bounds each renewal at 5 s, which is the documented
 // 30 s revocation bound. A short interval proves the same renewal path without the wait.
 const leaseIntervalMs = 500;
@@ -109,12 +110,13 @@ function nativeComputeDriver(upstreamPort: number): ComputeDriver {
     implementation: "native-admin-postgres-test-upstream",
     validateHarnessAuth() {},
     async getGatewayBrowserRequest(revision, { principalId, mode }) {
+      const subject = `oce:v1:${createHash("sha256").update(principalId).digest("hex")}`;
       return {
         endpoint: `wss://localhost:${upstreamPort}/native-browser/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`,
-        subject: `test:${principalId}`,
+        subject,
         headers: {
-          "x-occ-identity": `test:${principalId}`,
-          "x-occ-browser-key": "server-browser-credential",
+          "x-occ-identity": subject,
+          "x-occ-browser-key": nativeBrowserCredential,
           "x-openclaw-scopes": mode === "admin" ? "operator.admin" : "operator.sessions.write",
         },
       };

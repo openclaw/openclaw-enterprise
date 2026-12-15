@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { Check } from "typebox/value";
 
@@ -10,6 +10,7 @@ import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
 import { injectJson as inject } from "../helpers/inject-json.ts";
 import {
   publicOrigin,
+  nativeBrowserCredential,
   nativeGatewayApiKey,
   requiresPostgres,
   ensureBootstrap,
@@ -198,6 +199,7 @@ test(
       "x-occ-git-coauthor-name": "Forged Name",
       "x-occ-git-coauthor-email": "forged@example.test",
       "x-occ-git-coauthor-email-verified": "true",
+      "x-occ-git-coauthor-assertion": "untrusted",
     };
     const assertCredit = async (expected?: { name: string; email: string }) => {
       const response = await inject(apiB.app, "GET", "/settings/profile", {
@@ -206,9 +208,29 @@ test(
       assert.equal(response.statusCode, 200, response.body);
       const received = upstream.requests.at(-1)?.headers;
       assert.ok(received);
-      assert.equal(received["x-occ-git-coauthor-name"], expected?.name);
-      assert.equal(received["x-occ-git-coauthor-email"], expected?.email);
-      assert.equal(received["x-occ-git-coauthor-email-verified"], expected && "true");
+      assert.equal(received["x-occ-git-coauthor-name"], undefined);
+      assert.equal(received["x-occ-git-coauthor-email"], undefined);
+      assert.equal(received["x-occ-git-coauthor-email-verified"], undefined);
+      const assertion = received["x-occ-git-coauthor-assertion"];
+      if (!expected) {
+        assert.equal(assertion, undefined);
+        return;
+      }
+      assert.ok(typeof assertion === "string");
+      const envelope = /^v1\.([\w-]+)\.([0-9a-f]{64})$/u.exec(assertion);
+      assert.ok(envelope);
+      const [, payload, mac] = envelope;
+      assert.ok(payload);
+      assert.deepEqual(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), [
+        expected.name,
+        expected.email,
+      ]);
+      assert.equal(
+        mac,
+        createHmac("sha256", Buffer.from(nativeBrowserCredential, "hex"))
+          .update(JSON.stringify(["oce-git-coauthor:v1", received["x-occ-identity"], payload]))
+          .digest("hex"),
+      );
     };
 
     // Exercise both states explicitly because the account fixture provisions
@@ -219,7 +241,7 @@ test(
     );
     assert.equal(unverified.rowCount, 1);
     await assertCredit();
-    const contributorName = "José Example";
+    const contributorName = "José 山田";
     const verified = await apiA.pool.query(
       'UPDATE occ."user" SET name = $1, email_verified = true WHERE email = $2',
       [contributorName, contributor.credentials.email],
@@ -243,8 +265,7 @@ test(
     await assertNativeWebSocketRejected(port, native, nativeCookie, { origin: publicOrigin });
     assert.equal(upstream.upgrades.length, upgradesBeforeOriginChecks);
 
-    // A draft change does not alter the selected Gateway. Once an unmanaged
-    // revision is deployed from that same mapping, OCC omits the account details.
+    // Signed account details work in both modes with the saved import mapping.
     const modeChange = await inject(
       apiA.app,
       "PATCH",
@@ -262,7 +283,7 @@ test(
     await apiA.state.transact((unit) =>
       unit.agents.compareAndSetActiveRevision(namespace.id, agent.id, revision.id, unmanaged.id),
     );
-    await assertCredit();
+    await assertCredit({ name: contributorName, email: contributor.credentials.email });
 
     const limited: SessionOperator = await createAgentPermissionSession(
       apiA,

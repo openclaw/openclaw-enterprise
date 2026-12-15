@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import type { AgentRevision } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import type { AuthenticatedAccountProfile } from "../admission/admission-verifier.ts";
@@ -5,11 +6,12 @@ import type { AuthenticatedAccountProfile } from "../admission/admission-verifie
 const nameHeader = "x-occ-git-coauthor-name";
 const emailHeader = "x-occ-git-coauthor-email";
 const verifiedHeader = "x-occ-git-coauthor-email-verified";
+const assertionHeader = "x-occ-git-coauthor-assertion";
 
 export function nativeAdminGitCoauthor(
   revision: Readonly<AgentRevision>,
   account: AuthenticatedAccountProfile | undefined,
-  managedConfig: boolean,
+  transport: { subject: string; headers: Readonly<Record<string, string>> },
 ): { headers?: Readonly<Record<string, string>>; strip: readonly string[] } {
   const gateway = asRecord(revision.configuration.gateway);
   const auth = asRecord(gateway?.auth);
@@ -24,10 +26,20 @@ export function nativeAdminGitCoauthor(
       ? mapping.emailVerifiedHeader.toLowerCase()
       : "";
   // OCE is the browser's trusted proxy even if another ingress uses this Agent.
-  const strip = [nameHeader, emailHeader, verifiedHeader, mappedName, mappedEmail, mappedVerified];
-  // Only a read-only managed Gateway necessarily uses the selected revision's mapping.
+  const strip = [
+    assertionHeader,
+    nameHeader,
+    emailHeader,
+    verifiedHeader,
+    mappedName,
+    mappedEmail,
+    mappedVerified,
+  ];
+  const key = transport.headers["x-occ-browser-key"];
   if (
-    !managedConfig ||
+    !key ||
+    !/^[0-9a-f]{64}$/u.test(key) ||
+    !/^oce:v1:[0-9a-f]{64}$/u.test(transport.subject) ||
     mappedName !== nameHeader ||
     mappedEmail !== emailHeader ||
     mappedVerified !== verifiedHeader ||
@@ -38,17 +50,24 @@ export function nativeAdminGitCoauthor(
 
   const name = account.name.trim();
   const email = account.email.trim().toLowerCase();
-  // OpenClaw's current HTTP header importer reads Latin-1. Omit names that
-  // cannot survive that transport, and skip the OCE fallback of email as name.
+  // An account with no display name carries its email as its name.
   if (
     !name ||
     name.toLowerCase() === email ||
-    /[^\x20-\x7e\xa0-\xff]|[<>\p{Cf}]/u.test(name) ||
+    !name.isWellFormed() ||
+    name.length > 256 ||
+    /[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) ||
     email.length > 254 ||
     !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+$/u.test(email)
   ) {
     return { strip };
   }
 
-  return { strip, headers: { [nameHeader]: name, [emailHeader]: email, [verifiedHeader]: "true" } };
+  // OpenClaw's delegation verifier authenticates this envelope for the same
+  // revision credential and subject before handing the pair to the importer.
+  const payload = Buffer.from(JSON.stringify([name, email]), "utf8").toString("base64url");
+  const mac = createHmac("sha256", Buffer.from(key, "hex"))
+    .update(JSON.stringify(["oce-git-coauthor:v1", transport.subject, payload]))
+    .digest("hex");
+  return { strip, headers: { [assertionHeader]: `v1.${payload}.${mac}` } };
 }

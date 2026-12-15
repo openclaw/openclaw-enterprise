@@ -112,13 +112,11 @@ route and test the recovery password before restricting password access.
 
 ## Import Git co-author details
 
-Enable [Gateway managed mode](../../reference/agents/gateway-managed-mode.md)
-before opting an Agent into organization Git co-author credit. The read-only
-Gateway configuration keeps the import mapping aligned with the selected Agent
-revision. Merge this object into the Agent Configuration at
-`gateway.auth.trustedProxy`, then deploy the Agent.
-Use an OpenClaw runtime that supports
-[organization co-author defaults](https://docs.openclaw.ai/gateway/trusted-proxy-auth#organization-co-author-defaults).
+Use an OpenClaw runtime that verifies Git co-author claims from
+[Enterprise browser delegation](https://docs.openclaw.ai/gateway/trusted-proxy-auth#enterprise-browser-delegation).
+Merge this object into the Agent Configuration at `gateway.auth.trustedProxy`,
+then deploy the Agent. This mapping opts the Agent into verified OCE account
+details.
 
 ```json
 {
@@ -130,15 +128,16 @@ Use an OpenClaw runtime that supports
 }
 ```
 
-On an authorized Agent browser request, OCC supplies the signed-in account's
-name and verified email. When enrollment creates the account, these values
-come from the identity provider's signed claims. A usable pair needs a name
-distinct from the email and characters that fit the runtime's Latin-1 HTTP
-header format. Incomplete or unverified pairs yield no organization credit.
+On an authorized Agent browser request, OCC signs the account's name and
+verified email for that user and Gateway revision. When enrollment creates the
+account, these values come from the identity provider's signed claims. A usable
+pair needs a name distinct from the email. Incomplete or unverified pairs yield
+no organization credit.
 
 In the Agent UI, open **Settings → Profile** to check the organization pair.
 Each user enables **Git co-author credit** to allow the address in commit
-history. The pair supplies attribution for that user.
+history. An existing user is asked for consent when the organization pair
+is first imported.
 
 ## Trust a private IdP CA
 
