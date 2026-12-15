@@ -8198,7 +8198,8 @@ test(
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
         } else if (
           history === "preAgentRevisionDevelopment" ||
-          history === "preAdminSelectedMcpRecipients"
+          history === "preAdminSelectedMcpRecipients" ||
+          history === "preModelProviderBasePaths"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
@@ -8236,9 +8237,6 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
-        } else if (history === "preModelProviderBasePaths") {
-          // Abort after the URL check changes. A retry must see the original constraint and receipts.
-          rollbackEvent = "ddl_command_end";
         } else if (history === "preModelProviders") {
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =

@@ -6770,10 +6770,8 @@ test(
         async () => {
           const host = "inference.models.svc.cluster.local";
           const nextHost = "10.42.0.12";
-          const destinations = [
-            post(host, 443, "/responses"),
-            post(nextHost, 8443, "/team/ai/chat/completions"),
-          ];
+          const chatPath = "/team/ai/chat/completions";
+          const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
           const template = await createTemplate("Inference", undefined, destinations);
           const source = await createStaticSource("Inference key", {
             connectionTemplateId: template.id,
@@ -6962,12 +6960,7 @@ test(
             201,
           );
           const revision = await deploy(second.id);
-          const nextRoute = modelRequest(
-            ANY_EXECUTABLE,
-            nextHost,
-            8443,
-            "/team/ai/chat/completions",
-          );
+          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, chatPath);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [nextRoute]);
           assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
             {
@@ -6991,7 +6984,7 @@ test(
             `/connection-templates/${template.id}`,
             {
               mode: "static",
-              destinations: [destinations[0]],
+              destinations: [post(nextHost, 8443, "/v1/chat/completions")],
             },
             200,
           );

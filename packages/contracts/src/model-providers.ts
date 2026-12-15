@@ -4,7 +4,12 @@ import {
   type ConnectionTemplateSettings,
 } from "./connection-templates.ts";
 
-export type InferenceProtocol = "openai-responses" | "openai-completions";
+const inferenceOperations = {
+  "openai-responses": "/responses",
+  "openai-completions": "/chat/completions",
+} as const;
+
+export type InferenceProtocol = keyof typeof inferenceOperations;
 
 const sourceProviderPresetIds = ["openai", "codex-pat"] as const;
 
@@ -72,20 +77,19 @@ export function normalizeInferenceBaseUrl(value: string): string {
 }
 
 export function inferenceKeyDestination(baseUrl: string, protocol: InferenceProtocol) {
-  const url = new URL(normalizeInferenceBaseUrl(baseUrl));
-  if (protocol !== "openai-responses" && protocol !== "openai-completions") {
+  const normalizedBaseUrl = normalizeInferenceBaseUrl(baseUrl);
+  if (typeof protocol !== "string" || !Object.hasOwn(inferenceOperations, protocol)) {
     throw new ConnectionTemplateValidationError(
       "protocol",
       "Choose a supported inference protocol.",
     );
   }
+  const url = new URL(normalizedBaseUrl + inferenceOperations[protocol]);
   return {
     method: "POST" as const,
     host: url.hostname,
     port: Number(url.port || 443),
-    path:
-      url.pathname.replace(/\/$/u, "") +
-      (protocol === "openai-responses" ? "/responses" : "/chat/completions"),
+    path: url.pathname,
   };
 }
 
