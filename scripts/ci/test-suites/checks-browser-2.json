@@ -119,6 +119,7 @@
       "path": "tests/browser/console-agent-saves.test.ts",
       "ownership": {
         "cases": {
+          "a member without Deploy gets a recovery step after saving a Slack Source": "drivers/iam/grant-access",
           "Retry sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus": "drivers/iam/grant-access"
         }
       },
