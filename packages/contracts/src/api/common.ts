@@ -1,8 +1,5 @@
 import { Type } from "typebox";
-import {
-  maxRepositoryNetworkGrants,
-  repositoryNetworkGrantPattern,
-} from "../repository-network-policy.ts";
+import { repositoryNetworkGrantPattern } from "../repository-network-policy.ts";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
@@ -835,13 +832,6 @@ export const CreateAgentBody = Type.Object(
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
-    repositoryNetworkPolicy: Type.Optional(
-      Type.Array(RepositoryNetworkGrantSchema, {
-        description:
-          "Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access.",
-        maxItems: maxRepositoryNetworkGrants,
-      }),
-    ),
   },
   { additionalProperties: false },
 );

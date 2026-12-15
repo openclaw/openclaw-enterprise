@@ -54,12 +54,14 @@ import {
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
 import { isAllowedDirectCredentialEnvironment } from "../../packages/contracts/src/secret-bindings.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  bundledImage,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import {
   hasPublicGitReads,
@@ -1577,46 +1579,41 @@ async function verifyMcpDelivery(
 
 async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string) {
   const f = await fixture(t);
-  const google = managedGoogleInstall;
-  const slot = Object.keys(google.credentials)[0]!;
-  const pluginSourceRef = { ...binding.sourceRef, id: "cs_google" };
-  f.sourceVersions.set(pluginSourceRef.id, "google-v1");
+  const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph && "skill" in graph);
+  const slot = Object.keys(graph.credentials)[0]!;
+  const pluginSourceRef = { ...binding.sourceRef, id: "cs_graph" };
+  f.sourceVersions.set(pluginSourceRef.id, "graph-v1");
   const selection = {
     enabled: true,
-    releaseSha256: google.digest,
+    releaseSha256: graph.digest,
     driverPolicy: { credentials: { [slot]: pluginSourceRef.id } },
   };
   const described = await new OCCPluginDriver().describeDeployment({
-    plugin: { catalog: "driver", pluginId: google.id },
+    plugin: { catalog: "driver", pluginId: graph.id },
     selection,
     connections: { [slot]: { default: pluginSourceRef } },
   });
   const credential = described.credentials[slot]?.default;
   assert.ok(credential);
-  // The Proxy receives the exact authorized limit selected from the Plugin's reviewed routes.
-  const pluginRequest = described.networkRequirements.find(
-    ({ id, match }) =>
-      credential.requests.some((rule) => rule.networkRequirementId === id) &&
-      match.host === "www.googleapis.com" &&
-      match.requestPolicy?.type === "http" &&
-      match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === "/drive/v3/files",
-  )?.match;
-  const discoveryRequest = described.networkRequirements.find(
-    ({ id, match }) =>
-      !credential.requests.some((rule) => rule.networkRequirementId === id) &&
-      match.host === "www.googleapis.com" &&
-      match.requestPolicy?.type === "http" &&
-      match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === "/discovery/v1/apis/drive/v3/rest",
-  )?.match;
-  assert.ok(pluginRequest && discoveryRequest);
+  // The Proxy sees the narrowed GET after admission, alongside an
+  // independent public route on the same host.
+  const pluginRequest = {
+    binary: ANY_EXECUTABLE,
+    host: "graph.microsoft.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET", path: "/v1.0/me/events" },
+  };
+  const discoveryRequest = {
+    ...pluginRequest,
+    requestPolicy: { ...pluginRequest.requestPolicy, path: "/v1.0/$metadata" },
+  };
   const plugin = {
-    bindingRef: "google-default",
+    bindingRef: "graph-default",
     sourceRef: pluginSourceRef,
     consumer: {
       kind: "plugin" as const,
-      pluginId: google.id,
+      pluginId: graph.id,
       requirement: slot,
       connection: "default",
     },
@@ -1658,7 +1655,7 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
       ],
       plugins: {
         driver: { id: "openclaw-plugin", implementation: "occ/openclaw-plugin" },
-        plugins: { [google.id]: selection },
+        plugins: { [graph.id]: selection },
       },
       credentialDeployment: {
         ...f.context.revision.credentialDeployment!,
@@ -1697,7 +1694,7 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
         binding: plugin,
         resolveCredential: async () => {
           pluginResolutions++;
-          return { credential: "synthetic-google-token", version: "google-v1" };
+          return { credential: "synthetic-graph-token", version: "graph-v1" };
         },
       },
     ],
@@ -1733,7 +1730,7 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
     f.state.creates.map((creation) => record(creation.provider).credentials),
     [
       { OPENAI_API_KEY: "synthetic-material" },
-      { [plugin.projection.environment]: "synthetic-google-token" },
+      { [plugin.projection.environment]: "synthetic-graph-token" },
     ],
   );
 
@@ -1746,12 +1743,12 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   evidence.rule.binaries = [{ path: modelRequest.binary }];
   const pluginEndpoint = {
     host: pluginRequest.host,
-    path: "/drive/v3/files",
+    path: "/v1.0/me/events",
     ports: [443],
     protocol: "rest",
     enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-    rules: [{ allow: { method: "GET", path: "/drive/v3/files" } }],
-    deny_rules: [{ method: "HEAD", path: "/drive/v3/files" }],
+    rules: [{ allow: { method: "GET", path: "/v1.0/me/events" } }],
+    deny_rules: [{ method: "HEAD", path: "/v1.0/me/events" }],
     credential_binding: { provider: pluginName },
     provider_credentialed: true,
   };
@@ -1766,11 +1763,11 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
     endpoints: [
       {
         host: pluginRequest.host,
-        path: "/discovery/v1/apis/drive/v3/rest",
+        path: "/v1.0/$metadata",
         ports: [443],
         protocol: "rest",
         enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-        rules: [{ allow: { method: "GET", path: "/discovery/v1/apis/drive/v3/rest" } }],
+        rules: [{ allow: { method: "GET", path: "/v1.0/$metadata" } }],
       },
     ],
   };
@@ -1807,7 +1804,7 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
 
-  // The Google Source update leaves the separately authorized model Source untouched.
+  // The Graph Source update leaves the separately authorized model Source untouched.
   f.proxy.bindSourceRevisionResolver(async (_sourceRef, agentId, revisionId) => {
     assert.equal(agentId, context.revision.agentId);
     assert.equal(revisionId, context.revision.id);
@@ -1819,8 +1816,8 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
     };
   });
   await f.proxy.notifyCredentialUpdated(
-    { sourceRef: pluginSourceRef, version: "google-v2" },
-    async () => ({ credential: "synthetic-google-token-v2", version: "google-v2" }),
+    { sourceRef: pluginSourceRef, version: "graph-v2" },
+    async () => ({ credential: "synthetic-graph-token-v2", version: "graph-v2" }),
     t.signal,
   );
   const [rotation] = f.state.updates;
@@ -1829,9 +1826,9 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   const updated = record(rotation.provider);
   assert.equal(record(updated.metadata).name, pluginName);
   assert.deepEqual(updated.credentials, {
-    [plugin.projection.environment]: "synthetic-google-token-v2",
+    [plugin.projection.environment]: "synthetic-graph-token-v2",
   });
-  assert.deepEqual(updated.config, { oce_source_version: "google-v2" });
+  assert.deepEqual(updated.config, { oce_source_version: "graph-v2" });
   assert.deepEqual(f.state.provider!.config, { oce_source_version: "source-v1" });
 
   // A loaded route must use the projection for its own Source.
@@ -1846,14 +1843,14 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   const discoveryEndpoint = (
     record(record(evidence.policy.network_policies).discovery).endpoints as Wire[]
   )[0]!;
-  discoveryEndpoint.path = "/drive/v3/files";
+  discoveryEndpoint.path = "/v1.0/me/events";
   f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
   assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
     state: "failed",
     code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
   });
-  discoveryEndpoint.path = "/discovery/v1/apis/drive/v3/rest";
+  discoveryEndpoint.path = "/v1.0/$metadata";
   Reflect.deleteProperty(record(evidence.policy.network_policies), "plugin");
   f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
@@ -1943,11 +1940,11 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   });
 }
 
-test("native Proxy isolates model and Google Plugin delivery and rotates only the selected Source", async (t) => {
+test("native Proxy isolates model and Graph Plugin delivery and rotates only the selected Source", async (t) => {
   await isolateModelAndPluginDelivery(t, ANY_EXECUTABLE);
 });
 
-test("native Proxy isolates a retained model route on its executable from Google Plugin delivery and rotates only the selected Source", async (t) => {
+test("native Proxy isolates a retained model route on its executable from Graph Plugin delivery and rotates only the selected Source", async (t) => {
   await isolateModelAndPluginDelivery(t, "/usr/local/bin/node");
 });
 
@@ -4133,21 +4130,21 @@ async function repositoryDelivery(t: TestContext, retained = false, publicReads 
     })),
   };
   const optionalPlugin = {
-    bindingRef: "google-default",
-    sourceRef: { kind: "credential_source", id: "cs_google", namespaceId: namespace.id },
+    bindingRef: "graph-default",
+    sourceRef: { kind: "credential_source", id: "cs_graph", namespaceId: namespace.id },
     consumer: {
       kind: "plugin",
-      pluginId: managedGoogleInstall.id,
+      pluginId: "occ-plugin:microsoft-graph@1.0.1",
       requirement: "account",
       connection: "default",
     },
-    projection: { environment: "GOG_ACCESS_TOKEN" },
+    projection: { environment: "MICROSOFT_GRAPH_TOKEN" },
   } as const;
   const pluginRequest: DeploymentRequestMatch = {
-    binary: managedGoogleInstall.binaryPath,
-    host: "gmail.googleapis.com",
+    binary: ANY_EXECUTABLE,
+    host: "graph.microsoft.com",
     ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/me/messages" },
+    requestPolicy: { type: "http", method: "GET", path: "/v1.0/me/messages" },
   };
   const pluginInjection = {
     bindingRef: optionalPlugin.bindingRef,
@@ -4332,21 +4329,21 @@ test("withdrawStagedCredentialRoute succeeds for a non-repo binding when public 
   const { sandbox } = managedDelivery(f, f.proxy.id);
   const pluginSourceId = "cs_00000000-0000-4000-8000-000000000077";
   const pluginBinding: DeploymentCredentialBinding = {
-    bindingRef: "google-default",
+    bindingRef: "graph-default",
     sourceRef: { ...binding.sourceRef, id: pluginSourceId },
     consumer: {
       kind: "plugin",
-      pluginId: managedGoogleInstall.id,
+      pluginId: "occ-plugin:microsoft-graph@1.0.1",
       requirement: "account",
       connection: "default",
     },
-    projection: { environment: "GOG_ACCESS_TOKEN" },
+    projection: { environment: "MICROSOFT_GRAPH_TOKEN" },
   };
   const pluginRequest: DeploymentRequestMatch = {
-    binary: managedGoogleInstall.binaryPath,
-    host: "gmail.googleapis.com",
+    binary: ANY_EXECUTABLE,
+    host: "graph.microsoft.com",
     ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/me/messages" },
+    requestPolicy: { type: "http", method: "GET", path: "/v1.0/me/messages" },
   };
   const defaults = repositoryDefaults(true);
   const baseline = { version: 1, network_policies: defaults };
@@ -4383,7 +4380,7 @@ test("withdrawStagedCredentialRoute succeeds for a non-repo binding when public 
   f.sandbox.spec.policy = structuredClone(baseline);
   f.sandbox.spec.providers = [
     openShellProviderName(binding.sourceRef.id),
-    openShellProjectedCredentialProviderName(pluginBinding.sourceRef.id, "GOG_ACCESS_TOKEN"),
+    openShellProjectedCredentialProviderName(pluginBinding.sourceRef.id, "MICROSOFT_GRAPH_TOKEN"),
   ];
   const { admitted } = stagedCredentialPolicies(
     baseline,
@@ -4437,7 +4434,7 @@ test("withdrawStagedCredentialRoute succeeds for a non-repo binding when public 
   assert.deepEqual(remaining[PUBLIC_GIT_READ_RULE_NAME], publicGitReadRule());
   const pluginEndpoints = Object.values(remaining)
     .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
-    .filter((endpoint) => endpoint.host === "gmail.googleapis.com");
+    .filter((endpoint) => endpoint.host === "graph.microsoft.com");
   assert.deepEqual(pluginEndpoints, []);
 });
 
@@ -4480,13 +4477,13 @@ test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider 
     ]),
     [["/repos/fixture/write/pulls", git]],
   );
-  const [gmail] = forHost(pluginInjection.allowedRequests[0]!.host);
-  assert.ok(gmail);
-  assert.equal(record(gmail.credential_binding).provider, plugin);
+  const [graph] = forHost(pluginInjection.allowedRequests[0]!.host);
+  assert.ok(graph);
+  assert.equal(record(graph.credential_binding).provider, plugin);
 
   // Model a Sandbox that predates explicit Plugin HEAD denials. Withdrawing Git
-  // must also narrow the retained read, without detaching the Google Provider.
-  Reflect.deleteProperty(gmail, "deny_rules");
+  // must also narrow the retained read, without detaching the Graph Provider.
+  Reflect.deleteProperty(graph, "deny_rules");
   f.state.config = { workspace: namespace.name };
   await proxy.removeDeployment(context, {
     targetRef: configuration.targetRef,
@@ -4500,9 +4497,7 @@ test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider 
     remaining.map((endpoint) => record(endpoint.credential_binding).provider),
     [plugin],
   );
-  assert.deepEqual(remaining[0]!.deny_rules, [
-    { method: "HEAD", path: "/gmail/v1/users/me/messages" },
-  ]);
+  assert.deepEqual(remaining[0]!.deny_rules, [{ method: "HEAD", path: "/v1.0/me/messages" }]);
 });
 
 test("OpenShell requires Git and pull request endpoint paths to match the admitted route", async (t) => {
@@ -6381,6 +6376,19 @@ test("OpenShell credentialed routes accept the any-executable path on direct, mo
   );
   refused(policyWith([mcpRoute(ANY_EXECUTABLE)], undefined, pluginBinding), "plugin MCP");
   refused(policyWith([anyRoute], undefined, pluginBinding), "plugin REST");
+  refused(
+    policyWith(
+      [
+        {
+          ...mcpRoute(slack.binaryPath),
+          requestPolicy: { type: "http", method: "POST", path: slack.endpoint.path },
+        },
+      ],
+      undefined,
+      pluginBinding,
+    ),
+    "MCP binding cannot authorize REST even on its own executable",
+  );
 });
 
 function pluginRoutes() {

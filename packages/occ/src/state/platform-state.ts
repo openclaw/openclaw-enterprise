@@ -122,7 +122,6 @@ import type {
   ServiceAccount,
   ServicePrincipal,
   Role,
-  IAMPolicyRepository,
 } from "@openclaw-enterprise/contracts";
 import {
   normalizeInitialWorkspaceFiles,
@@ -3335,7 +3334,6 @@ function repositories(
   };
 
   const sandboxPolicies: SandboxPolicyRepository = {
-    supportsRepositoryNetworkPolicy: true,
     find: async (namespaceId, agentId) => {
       const value = snapshot.sandboxPolicies.get(agentKey(namespaceId, agentId));
       return value === undefined ? undefined : immutableCopy(value);
@@ -3359,20 +3357,8 @@ function repositories(
         throw new ScopeViolationError("Invalid SandboxPolicy ownership or version.");
       }
       const grants = policy.repositoryNetworkPolicy;
-      const reset = existing.repositoryNetworkPolicy !== undefined && grants === undefined;
-      if (reset) {
-        const agent = snapshot.agents.get(key);
-        if (
-          existing.repositoryNetworkPolicy?.length !== 0 ||
-          policy.version !== expectedVersion + 1 ||
-          !isDeepStrictEqual(policy.additions, existing.additions) ||
-          agent?.status !== "active" ||
-          agent.desiredRuntimeState !== "stopped" ||
-          agent.activeRevisionId !== undefined ||
-          (agent.repositoryAccess?.repositories.length ?? 0) > 0
-        ) {
-          throw new ScopeViolationError("Invalid repository network policy transition.");
-        }
+      if (existing.repositoryNetworkPolicy !== undefined && grants === undefined) {
+        return undefined;
       }
       if (grants !== undefined && !isCanonicalRepositoryGrantList(grants)) {
         throw new ScopeViolationError("Repository network policy grants must be canonical.");
@@ -4240,11 +4226,11 @@ function repositories(
     );
   };
 
-  const iamPolicy: IAMPolicyRepository = {
-    listRoles: async (namespaceId) =>
+  const iamPolicy: PlatformUnitOfWork["iamPolicy"] = {
+    listRoles: async (namespaceId, ids) =>
       Object.freeze(
         Array.from(snapshot.roles.values())
-          .filter((role) => role.namespaceId === namespaceId)
+          .filter((role) => role.namespaceId === namespaceId && (!ids || ids.has(role.id)))
           .map((role) => immutableCopy(role)),
       ),
     getRole: async (namespaceId, roleId) => {
@@ -4294,10 +4280,16 @@ function repositories(
       snapshot.roles.delete(key);
       return true;
     },
-    listAccessBindings: async (namespaceId) =>
+    listAccessBindings: async (namespaceId, target) =>
       Object.freeze(
         Array.from(snapshot.bindings.values())
-          .filter((binding) => binding.namespaceId === namespaceId)
+          .filter(
+            (binding) =>
+              binding.namespaceId === namespaceId &&
+              (!target ||
+                (binding.resourceKind === target.resourceKind &&
+                  binding.resourceId === target.resourceId)),
+          )
           .map((binding) => immutableCopy(binding)),
       ),
     getAccessBinding: async (namespaceId, bindingId) => {

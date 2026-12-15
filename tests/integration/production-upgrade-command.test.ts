@@ -686,6 +686,80 @@ test("status keeps Helm uncertainty with linked, nonprivate, or unreadable dispa
   }
 });
 
+function statusDuringScan(evidence: string, setup: string) {
+  const interleave = `
+import os
+import runpy
+import sys
+
+${setup}
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+  const result = spawnSync(
+    "python3",
+    ["-c", interleave, command, "status", "--evidence-dir", evidence],
+    {
+      cwd: repository,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /evidence changed during this read.*Run status again/u);
+  return result.stdout;
+}
+
+for (const [change, replace] of [
+  ["names another run", 'run.with_name("restored").rename(run)'],
+  ["links back to the original", "run.symlink_to(previous)"],
+  ["disappears", ""],
+] as const) {
+  test(`status withholds completion when the run path ${change} during the scan`, async (t) => {
+    const f = await fixture(t);
+    await mkdir(f.evidence, { mode: 0o700 });
+    for (const marker of ["prepared", "helm-started", "completed"]) {
+      await writeFile(join(f.evidence, marker), "", { mode: 0o600 });
+    }
+
+    if (change === "names another run") {
+      const restored = join(f.directory, "restored");
+      await mkdir(restored, { mode: 0o700 });
+      for (const marker of ["prepared", "helm-started"]) {
+        await writeFile(join(restored, marker), "", { mode: 0o600 });
+      }
+    }
+
+    // Both scans still see completion on the open directory. A trailing /. must
+    // not make the final path check follow a replacement link back to it.
+    const output = statusDuringScan(
+      f.evidence + "/.",
+      `
+from pathlib import Path
+
+run = Path(sys.argv[-1])
+stat = os.stat
+
+def move_run(path, *args, **kwargs):
+    if path == "completed" and "dir_fd" in kwargs:
+        os.stat = stat
+        previous = run.rename(run.with_name("previous"))
+        ${replace}
+    return stat(path, *args, **kwargs)
+
+os.stat = move_run
+`,
+    );
+    assert.doesNotMatch(output, /Historical local evidence|Completion was recorded/u);
+    if (change === "names another run") {
+      const current = run("status", f);
+      assert.equal(current.status, 0, current.stderr);
+      assert.match(current.stdout, /Helm intent was recorded/u);
+      assert.match(current.stdout, /Keep writes paused/u);
+    }
+  });
+}
+
 test("status withholds conclusions when dispatch evidence is replaced during the scan", async (t) => {
   const f = await fixture(t);
   const dispatch = join(f.evidence, "dispatch");
@@ -695,11 +769,9 @@ test("status withholds conclusions when dispatch evidence is replaced during the
   await writeFile(join(dispatch, "attempt.intent"), "", { mode: 0o600 });
 
   // Replace the directory after it is opened so the old descriptor still has an entry.
-  const interleave = `
-import os
-import runpy
-import sys
-
+  const output = statusDuringScan(
+    f.evidence,
+    `
 dispatch = os.path.join(sys.argv[-1], "dispatch")
 inode = os.stat(dispatch).st_ino
 scandir = os.scandir
@@ -711,20 +783,9 @@ def scandir_during_upgrade(fd):
     return scandir(fd)
 
 os.scandir = scandir_during_upgrade
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-`;
-  const result = spawnSync(
-    "python3",
-    ["-c", interleave, command, "status", "--evidence-dir", f.evidence],
-    { cwd: repository, encoding: "utf8", env: { PATH: process.env.PATH } },
+`,
   );
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /evidence changed during this read.*Run status again/u);
-  assert.doesNotMatch(
-    result.stdout,
-    /Historical local evidence|Agent deployments may|No deployment/u,
-  );
+  assert.doesNotMatch(output, /Historical local evidence|Agent deployments may|No deployment/u);
   assert.deepEqual(await readdir(dispatch), []);
 });
 
@@ -735,20 +796,14 @@ test("status withholds conclusions when preparation is recorded during the scan"
   await mkdir(join(f.evidence, ".upgrade-lock"), { mode: 0o700 });
 
   // Publish preparation and release the lock after the first lookup, within one timestamp interval.
-  const interleave = `
-import os
-import runpy
-import sys
-from types import SimpleNamespace
-
+  const output = statusDuringScan(
+    f.evidence,
+    `
 stat = os.stat
 fstat = os.fstat
 
 def fstat_with_constant_times(fd):
-    item = fstat(fd)
-    return SimpleNamespace(
-        st_uid=item.st_uid, st_mode=item.st_mode, st_mtime_ns=0, st_ctime_ns=0
-    )
+    return os.stat_result(fstat(fd), {"st_mtime_ns": 0, "st_ctime_ns": 0})
 
 def stat_during_upgrade(path, *args, **kwargs):
     try:
@@ -762,22 +817,10 @@ def stat_during_upgrade(path, *args, **kwargs):
 
 os.stat = stat_during_upgrade
 os.fstat = fstat_with_constant_times
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-`;
-  const result = spawnSync(
-    "python3",
-    ["-c", interleave, command, "status", "--evidence-dir", f.evidence],
-    {
-      cwd: repository,
-      encoding: "utf8",
-      env: { PATH: process.env.PATH },
-    },
+`,
   );
-  assert.equal(result.status, 0, result.stderr);
   assert.equal(await readFile(join(f.evidence, "prepared"), "utf8"), "");
-  assert.match(result.stdout, /evidence changed during this read.*Run status again/u);
-  assert.doesNotMatch(result.stdout, /Historical local evidence|No deployment|Candidate startup/u);
+  assert.doesNotMatch(output, /Historical local evidence|No deployment|Candidate startup/u);
 });
 
 test("private profiles reject credentials and target overrides without disclosure", async (t) => {

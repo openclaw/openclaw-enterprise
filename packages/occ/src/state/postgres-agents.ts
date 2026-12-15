@@ -310,7 +310,6 @@ export function postgresAgentRepositories(
   };
 
   const sandboxPolicies: SandboxPolicyRepository = {
-    supportsRepositoryNetworkPolicy: true,
     find: async (namespaceId, agentId) => {
       const row = decodeQueryRows(
         await client.query(
@@ -324,7 +323,10 @@ export function postgresAgentRepositories(
     },
     save: async (policy, expectedVersion) => {
       const result = await client.query(
-        "UPDATE occ.sandbox_policies SET version = $4, document = $5::jsonb WHERE namespace_id = $1 AND agent_id = $2 AND id = $3 AND version = $6 RETURNING document",
+        `UPDATE occ.sandbox_policies SET version = $4, document = $5::jsonb
+         WHERE namespace_id = $1 AND agent_id = $2 AND id = $3 AND version = $6
+           AND (NOT (document ? 'repositoryNetworkPolicy') OR $5::jsonb ? 'repositoryNetworkPolicy')
+         RETURNING document`,
         [
           policy.namespaceId,
           policy.agentId,

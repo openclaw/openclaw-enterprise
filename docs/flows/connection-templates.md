@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc"
 ---
 
 # How OCC saves a connection template
@@ -56,10 +56,11 @@ graph TD
 
 `apps/controller/src/console/connection-templates.mts:openConnectionTemplateEditor`, `packages/occ/src/connection-administration.ts:createConnectionTemplate`, `packages/occ/src/connection-administration.ts:updateConnectionTemplate`, `packages/occ/src/state/postgres-connection-templates.ts:postgresConnectionTemplates`, and `apps/controller/src/connections/mcp-discovery.ts:discoverMcpAuthorization`
 
-Administrators enter settings or import JSON in Credentials.
+Administrators can import JSON in Credentials or the Agent editor.
 `apps/controller/src/console/agents/plugin-connection.mts:pluginConnectionControl`
-also offers plugin examples in the Agent editor. OCC checks Installation
-administration and Namespace access on save. New Installations have no Google Template.
+offers examples. For [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md),
+[the editor](../../apps/controller/src/console/mcp-template-editor.mts) builds the API setup link from selected URLs.
+OCC checks Installation administration and Namespace access on save.
 
 OCC validates and canonicalizes each Static Template rule (method, host, port and path). Credential policies share `packages/contracts/src/request-path.ts:validRequestPath`. PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
 
@@ -71,14 +72,12 @@ The editor omits `methods` for unchecked destinations and recommends
 GitHub App Repository Access for `github.com` and `api.github.com`.
 
 MCP discovery pins HTTPS requests to public addresses. `issuerDiscoveryUrl`
-ignores a trailing slash on the root URL. The single-server editor offers a
-preview. Shared Templates supply the issuer directly. On save, OCC discovers
-each server and verifies its exact issuer. A shared callback requires verified
-`authorization_response_iss_parameter_supported: true`.
+ignores a trailing slash on the root URL. OCC verifies the exact issuer on save.
+A shared callback requires verified `authorization_response_iss_parameter_supported: true`.
 
-`packages/occ/src/connection-administration.ts:sharedMcpTemplate` checks that
-each server belongs to one approved group with matching OAuth settings.
-Discovery requires a bundled URL, identical resource URL and approved issuer.
+Administrators approve the servers that can receive one token.
+`packages/occ/src/connection-administration.ts:sharedMcpTemplate` discovers
+each server, checks its advertised scopes and requires matching OAuth settings.
 OCC records each URL, resource, allowed and required scopes, then combines
 the allowed scopes without duplicates.
 
@@ -259,6 +258,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-15 01:58: Trace administrator approval of shared MCP recipients. (authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc - 2afc4f3ee134c051a1d7fbcc2811b40749b65bfd)
+- 2026-12-11 18:41: Trace the API setup link for selected servers. (authoring-run/23c6d837-60b1-4ade-a84d-dc89feef4eb5 - 9950f18a514183f86f12e1792258f0ce08e661f4)
 - 2026-12-11 04:28: Trace consent recipients and discovery during a scope reduction. (authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac - 89a1ae66a284cf3346f02087f4c2feddc2176097)
 - 2026-12-11 01:44: Use OpenShell write responses for Client registration and rotation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-11 01:01: Trace shared MCP scopes and resources through consent and renewal. (authoring-run/f8750648-02c7-4135-b84b-00fdd1f617b4 - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
