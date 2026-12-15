@@ -216,8 +216,8 @@ accept recognized pending history. Separate mode's hook requires completion.
 Pods retain chart security and NetworkPolicy labels. Cleanup removes Jobs and
 Pods before Secrets and NetworkPolicies.
 
-Workspace warnings are advisory. Before switching controllers, reconcile
-[pending initial files](../topics/workspace-files.md) and provisioning requests.
+Workspace warnings do not stop the upgrade. Before switching controllers,
+[check pending files and requests](../topics/workspace-files.md#check-pending-files-before-an-upgrade).
 
 Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
 Missing or unknown restart assessments prevent startup and migration checks.
