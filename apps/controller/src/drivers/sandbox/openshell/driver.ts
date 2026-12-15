@@ -2,6 +2,7 @@ import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
+  assertExecutionAdmission,
   bindingUsesHeader,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
@@ -2315,14 +2316,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     staged: boolean,
   ): Promise<SandboxResourceRef> {
-    if (
-      context.revision.executionAdmission.mode === "protected" ||
-      context.revision.egressPlan !== undefined
-    ) {
-      throw new SandboxRevisionUnsupportedError(
-        "SANDBOX_HARNESS_UNSUPPORTED",
-        "OpenShell no longer supports legacy protected execution. Deploy a new revision.",
-      );
+    try {
+      assertExecutionAdmission(context.revision);
+    } catch {
+      credentialPolicyFailure();
     }
     assertNoRepositoryEnrollment(context);
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
@@ -3312,9 +3309,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     ) {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
-    if (context.revision.executionAdmission.mode === "protected") {
-      throw new Error("Live policy application is unavailable for protected execution.");
-    }
+    assertExecutionAdmission(context.revision);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.updatePolicy === undefined) {
       throw new Error("Live policy application is unsupported.");

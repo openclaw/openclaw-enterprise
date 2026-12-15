@@ -453,7 +453,7 @@ export function renderScimSettings(context: Context) {
         element(
           "p",
           { className: "hint" },
-          "The first sync matches new and retained groups by name. A full sync replaces local memberships and gives members the group’s permissions. Disabling group provisioning or deleting a group in the directory preserves current access.",
+          "The first sync matches new and retained groups by name. A full sync replaces local memberships and gives members the group’s permissions. Disabling group provisioning preserves access. When the directory deletes a group through SCIM, members lose access granted by that group.",
         ),
         element("div", { className: "scim-actions" }, toggle),
       );

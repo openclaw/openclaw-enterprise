@@ -204,6 +204,22 @@ export async function consoleShareScope(context: TestContext) {
     ]);
     return { namespaceBinding, agentBinding };
   });
+  // Direct Agent reads must exclude the discovery binding and its separate Role.
+  await state.read(async ({ iamPolicy }) => {
+    const bindings = await iamPolicy.listAccessBindings(namespace.id, {
+      resourceKind: "agent",
+      resourceId: agent.id,
+    });
+    assert.deepEqual(
+      bindings.map(({ id }) => id),
+      [agentBinding.id],
+    );
+    const roles = await iamPolicy.listRoles(namespace.id, new Set([agentBinding.roleId]));
+    assert.deepEqual(
+      roles.map(({ id }) => id),
+      [agentBinding.roleId],
+    );
+  });
   // OCC authorizes every route below against the live PostgreSQL policy.
   const controller = new OpenClawController(installation, { state, recordOperations: false });
   controller.registerDriver(iam);

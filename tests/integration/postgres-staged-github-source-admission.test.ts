@@ -88,6 +88,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
+import { insertRetiredRevision } from "../helpers/postgres-retired-revision.ts";
 import { makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
 import { WITHDRAWAL_SOURCE_NOT_USED } from "../helpers/refusal-credential-admission.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -2952,13 +2953,20 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(github.issuesOfTokens.length, mintsBeforeDeniedSelection);
     assert.equal(new Set(agents).size, 2);
 
-    const modelOnly = await request("POST", `${base}/agents`, {
+    const modelDraft = {
       name: `Existing model Agent ${randomUUID()}`,
       configurationId: config.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSource.id },
       credentialSources: [{ sourceId: modelSource.id }],
+    };
+    const retiredDraft = await request("POST", `${base}/agents`, {
+      ...modelDraft,
+      repositoryNetworkPolicy: [],
     });
+    assert.equal(retiredDraft.statusCode, 400, retiredDraft.body);
+    assert.equal(retiredDraft.json().error.code, "INVALID_REQUEST");
+    const modelOnly = await request("POST", `${base}/agents`, modelDraft);
     assert.equal(modelOnly.statusCode, 201, modelOnly.body);
     const agentId = modelOnly.json().data.id;
     const agentPath = `${base}/agents/${agentId}`;
@@ -3004,6 +3012,23 @@ function openShellGitCase(mode: "configured" | "live") {
         message: WITHDRAWAL_SOURCE_NOT_USED,
       });
     }
+    // Seed retired history before selecting Git. The next scoped deployment must
+    // count this revision for numbering without using it to decide Git eligibility.
+    const retiredId = await insertRetiredRevision(pool, firstId);
+    // A previous installation used runtime authentication without managed credentials.
+    const unprotectedId = `rev_${randomUUID()}`;
+    await pool.query(
+      `INSERT INTO occ.agent_revisions
+        (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec,
+         gateway_managed_mode, development, admitted_at)
+       SELECT $1, namespace_id, agent_id, revision_number + 2, backend_id,
+         (admitted_spec - 'credential_deployment' - 'credential_sources') || jsonb_build_object(
+           'execution_admission', '{"version":2,"mode":"unprotected"}'::jsonb,
+           'harness_auth', '{"method":"runtime"}'::jsonb),
+         gateway_managed_mode, development, now()
+       FROM occ.agent_revisions WHERE id = $2`,
+      [unprotectedId, firstId],
+    );
     const draft = await request("PATCH", agentPath, {
       configurationId: config.json().data.id,
       repositoryAccess: {
@@ -3033,10 +3058,15 @@ function openShellGitCase(mode: "configured" | "live") {
       issueCountBeforeSave + 1,
       "an active Agent cannot cause a mint for its newly selected Repository scope",
     );
+    // Model the active v2 pointer at upgrade. Stop must still finish before v8 can take over.
+    const previous = await state.transact((unit) =>
+      unit.agents.compareAndSetActiveRevision(namespaceId, agentId, firstId, unprotectedId),
+    );
+    assert.equal(previous?.activeRevisionId, unprotectedId);
     const stopped = await request("POST", `${agentPath}/stop`);
     assert.equal(stopped.statusCode, 202, stopped.body);
     const retired = await state.transact((unit) =>
-      unit.agents.compareAndClearActiveRevision(namespaceId, agentId, firstId),
+      unit.agents.compareAndClearActiveRevision(namespaceId, agentId, unprotectedId),
     );
     assert.equal(retired?.desiredRuntimeState, "stopped");
     assert.equal(retired?.activeRevisionId, undefined);
@@ -3055,10 +3085,21 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(second.statusCode, 202, second.body);
     const history = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
     assert.deepEqual(history[0], firstRevision);
-    const agedRevision = history[1];
+    assert.equal(history[1]?.id, unprotectedId);
+    assert.deepEqual(history[1]?.executionAdmission, { version: 2, mode: "unprotected" });
+    assert.equal(history[1]?.sandboxPolicy?.repositoryNetworkPolicy, undefined);
+    const agedRevision = history[2];
     assert.ok(agedRevision && isNativeStagedRepositoryRevision(agedRevision));
+    assert.deepEqual(agedRevision.executionAdmission, { version: 8, mode: "standalone" });
     assert.equal(agedRevision.id, second.json().data.id);
-    assert.equal(agedRevision.revision, 2);
+    assert.equal(agedRevision.revision, 4);
+    const metadata = await state.read((view) =>
+      view.revisions.listRevisionMetadata(namespaceId, agentId),
+    );
+    assert.deepEqual(
+      metadata.map(({ id }) => id),
+      [firstId, retiredId, unprotectedId, agedRevision.id],
+    );
     assert.ok(Date.parse(agedRevision.createdAt) > formerDeadline);
     assert.deepEqual(agedRevision.sandboxPolicy?.additions, [modelGrant]);
     assert.deepEqual(agedRevision.sandboxPolicy?.repositoryNetworkPolicy?.grants, newGrants);

@@ -7,7 +7,6 @@ import {
   DependencyUnavailableError,
   EGRESS_REVISION_INSTALLED_CONFLICT,
   EGRESS_SANDBOX_INSTALLED_CONFLICT,
-  LegacyRepositoryPolicyResetNotReadyError,
   NAMESPACE_NAME_CONFLICT,
   PersistedStateInvalidError,
   PRESET_NAME_CONFLICT,
@@ -142,9 +141,6 @@ export function databaseError(error: unknown): Error {
   }
   if (code === "23514" && constraint === "held_authentication_session_is_current") {
     return new CallerStateDeniedError("The assigning session is no longer current.");
-  }
-  if (code === "23514" && constraint === "legacy_repository_policy_reset_not_ready") {
-    return new LegacyRepositoryPolicyResetNotReadyError();
   }
   if (code === "23514" && constraint === "repository_session_admission_not_withdrawn") {
     return new RepositorySessionWithdrawnError();

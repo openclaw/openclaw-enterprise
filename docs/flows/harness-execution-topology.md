@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-13
-last_updated_session: authoring-run/b71da713-3574-49f3-8d00-41b31135f11c
+updated: 2026-12-14
+last_updated_session: authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9
 ---
 
 # Harness Execution Topology Flow
@@ -111,6 +111,13 @@ separately reads saved launch facts for cleanup and public-reader withdrawal.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
 checks ownership, routing preconditions and Deployment authorization.
+
+Compute rejects newer or conflicting Gateway revisions. Deployment and
+Service updates require the observed UID and `resourceVersion`. The same
+read determines the Service selector. Compute creates missing objects with
+POST and transfers its fields to the Apply manager before caching a later
+Apply. Conflicts require a fresh read.
+
 `apps/controller/src/drivers/compute/kubernetes/applied-manifests.ts:AppliedManifests.apply`
 skips writes when canonical digest and fresh UID match a verified apply for that
 plane/resource, and either
@@ -200,7 +207,6 @@ Missing or inconsistent saved settings refuse execution before workload effects.
 Source authorization cannot override routing.
 `pluginRuntimeConfigMapData` in `apps/controller/src/drivers/compute/plugin-runtime.ts`
 writes Codex's provider and optional standalone-search declaration.
-Protected `providerTools: none` still disables search.
 Nested Codex omits native helpers (`runtime-entrypoints.ts:pluginRuntimeHelpers`).
 OpenShell compresses preludes with `node-program.ts:prependNodeProgramArguments`.
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:writeCodexConfigToml`
@@ -212,12 +218,8 @@ Login, authentication probes and app-server launch override native log and metri
 uses CLI overrides because the probe ignores user configuration. Account login and
 other Harnesses keep their endpoints; only the Harness holds model credentials.
 
-Compute records inference launch settings in new protected Codex revisions. The authentication probe and app-server disable unbounded
-native connection retries, avoiding indefinite reconnects. Stored revisions retain
-original retry settings.
-
 For a new dedicated Codex revision on a provider-owned Sandbox other than OpenShell,
-Kubernetes Compute also records which probe command to use. That probe inherits the
+Kubernetes Compute records which probe command to use. That probe inherits the
 Harness's nonempty `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` settings in either case, just
 as the serving Codex process already did. Codex decides how to use them; the Sandbox
 still enforces egress. Retrying a revision admitted before this change reuses its
@@ -317,6 +319,8 @@ removal.
 
 - Placement, immutable policy and conflicts:
   `node --test tests/conformance/configuration-occ.test.ts`.
+- Check delayed Gateway writes with
+  `node --test --test-name-pattern='delayed Gateway writes' tests/conformance/kubernetes-compute.test.mjs`.
 - Guarded activation and recovery:
   `node --test tests/integration/postgres-worker-agent-revision.test.mjs` with an explicitly
   provisioned application-role PostgreSQL database.
@@ -351,8 +355,6 @@ removal.
 
 ## Changelog
 
-- 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)
-- 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
-- 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)
+- 2026-12-14 15:01: Guard shared Gateway writes during replacement. (authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9 - e924021564)
 
 [Earlier changes](harness-execution-topology/history.md).

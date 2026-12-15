@@ -1005,8 +1005,23 @@ esac`)
 "-n default get endpoints kubernetes -o jsonpath={.subsets[0].addresses[0].ip}") echo "172.30.0.2" ;;
 "-n default get endpoints kubernetes -o jsonpath={.subsets[0].ports[0].port}") echo "6443" ;;
 "-n envoy-gateway-system get pods -l "*" -o json") echo '{"items":[{"status":{"podIP":"10.42.0.20"}}]}' ;;
+"-n "*" get pod occ-netcheck-control-"*" -o json") echo '{"status":{"podIP":"10.42.0.31"}}' ;;
 "-n "*" get pod "*" -o json") echo '{"status":{"podIP":"10.42.0.30"}}' ;;
-"-n "*" exec "*" -- node -e "*) ;;
+"-n "*" exec occ-netcheck-"*" -- node -e "*)
+	# Only the expected remote network probe can return its completion receipt.
+	[ "$#" -eq 12 ] && [ "$8" = `+shellQuote(developmentProbeRequest)+` ] || exit 97
+	id=${4##*-}
+	case "$4:$9" in
+		"occ-netcheck-allowed-$id:allow"|"occ-netcheck-wrong-label-$id:deny")
+			[ "$2" = "occ-netcheck-envoy-$id" ] || [ "$2" = envoy-gateway-system ] || exit 97 ;;
+		"occ-netcheck-wrong-ns-$id:deny") [ "$2" = "occ-netcheck-other-$id" ] || exit 97 ;;
+		*) exit 97 ;;
+	esac
+	[ "${10}" = 10.42.0.30 ] && [ "${11}" = 10.42.0.31 ] || exit 97
+	nonce=${12#OCC_NETCHECK_}
+	[ "$nonce" != "${12}" ] && [ "${#nonce}" -ge 26 ] || exit 97
+	case "$nonce" in *[!A-Z2-7]*) exit 97 ;; esac
+	printf '%s\n' "${12}" ;;
 "get namespaces --selector openclaw.dev/namespace -o json") echo '{"items":[{"metadata":{"name":"oce-ns-1","labels":{"openclaw.dev/namespace":"`+namespaceID+`"},"annotations":{"openclaw.dev/namespace-id":"`+namespaceID+`"}}}]}' ;;
 "get namespaces -l openclaw.dev/gateway-namespace=`+namespaceID+` -o json") echo '{"items":[{"metadata":{"name":"oce-gw-1","annotations":{"openclaw.dev/namespace-id":"`+namespaceID+`"}}}]}' ;;
 *) echo "unexpected kubectl: $*" >&2; exit 97 ;;
