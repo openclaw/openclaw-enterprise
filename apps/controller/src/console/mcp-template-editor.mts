@@ -1,4 +1,5 @@
-import examples, { type SetupLink } from "./connection-template-examples.mjs";
+import examples from "./connection-template-examples.mjs";
+import type { SetupLink } from "./connection-template-examples.mjs";
 import type { SharedMcpDraft } from "./connection-template-draft.mjs";
 import { scopeLabel, type OAuthTemplate } from "./credential-consent.mjs";
 import { element, field, setFieldError } from "./dom.mjs";
