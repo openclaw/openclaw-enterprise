@@ -395,7 +395,8 @@
           "QA HTTP chat leaves a completed HTTP response unmeasured across multiple reads": "agent/chat",
           "QA HTTP chat keeps the final answer within one choice": "agent/chat",
           "QA HTTP chat requires one valid text/event-stream Content-Type": "agent/chat",
-          "QA HTTP chat checks terminal framing and structured application errors": "agent/chat"
+          "QA HTTP chat checks terminal framing and structured application errors": "agent/chat",
+          "OpenShift QA refuses an inherited model credential override": "tooling/select-tests"
         }
       }
     },
