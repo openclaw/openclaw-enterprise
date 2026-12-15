@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -243,7 +243,16 @@ alone does not guarantee encryption.
 
 ### Verification results
 
-[CI for the implementation at `15dd6a5c6`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49443510503)
+The [required checks on `2a7d1ba08`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49670792419/job/152998686651)
+passed under the revised contract. The next push superseded First Agent Smoke.
+Review then added checks for Plugin authority at handoff, credential renewal
+after a change to cluster exclusions, and withdrawal under the original
+address limits. OpenShell admission at `3330e6c36` checks the combined
+serialized policy, including the Workspace route and filesystem settings.
+Both Harnesses accepted 262,144 bytes and refused 262,145 bytes in controlled
+serialization checks. The Gateway checks the actual policy again at delivery.
+
+[Earlier CI at `15dd6a5c6`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49443510503)
 tested merge commit `8cbe03147`. Static checks, PostgreSQL migrations, four
 k3d fixture lanes, First Agent Smoke and Images and Packaging passed. All 175
 startup preflight cases passed. Seven test lanes and the required aggregate
@@ -295,5 +304,12 @@ activated on its first attempt and completed a real model turn. Both Pods
 became ready within 28 seconds with the default timeouts and no restarts.
 The operator retired the workload and restored Restricted admission.
 
-The [remaining matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
-includes managed model turns and managed repository verification on both Drivers.
+Managed stock Box at `353351650` served a fresh real model challenge
+without operator endpoint entries. The [network scenario](../../docs/testing/sandbox-network-policy.md)
+passed at `353351650` and `d57b28941`. Saving the expanded policy left the
+running revision unchanged. The additional requests reached the controlled
+listeners only after Stop and redeployment. Neither listener received a credential.
+
+See [PR evidence](https://github.com/openclaw/openclaw-enterprise/pull/8805)
+for the tested controllers and remaining [verification matrix](../plans/0057-shared-sandbox-network-policy.md#verification).
+Managed repository delivery requires its own live qualification.

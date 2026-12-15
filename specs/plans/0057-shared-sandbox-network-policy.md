@@ -123,16 +123,13 @@ Retire affected workloads with the original Worker. Preserve history. Block acti
 ## Verification
 
 The [RFC verification results](../rfcs/20261215-shared-sandbox-network-policy.md#verification-results)
-record the completed checks and identify the tested revisions. The API,
-Console, PostgreSQL, native networking and retirement checks cover parts of
-the matrix below. Seven test lanes and the required aggregate failed on
-[implementation head `15dd6a5c6`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49443510503).
+identify the tested revisions, including the managed Box model turn and
+the successful policy change after redeployment. See [PR evidence](https://github.com/openclaw/openclaw-enterprise/pull/8805)
+for subsequent runs. Implementation and live verification have separate status.
 
-A dedicated-key Box Agent completed a real model turn on native Kubernetes
-at `479a336a4`. Repeat the managed deployment, renewal, withdrawal, GitHub
-and Plugin checks against the revised scope with disposable Kubernetes,
-enforcing NetworkPolicies, PostgreSQL, controlled destinations and test
-credentials. Review the [provider limits](../../docs/reference/drivers/credential-proxy.md#limits)
+Complete the remaining matrix with disposable Kubernetes, enforcing
+NetworkPolicies, PostgreSQL, controlled destinations and test credentials.
+Review the [provider limits](../../docs/reference/drivers/credential-proxy.md#limits)
 before assigning a real credential.
 
 | Required outcome           | Proof through the supported workflow                                                                                                                                                                                     |
@@ -163,6 +160,7 @@ application and to preserve cleanup.
 
 ## Changelog
 
+- 2026-12-15 — Recorded the implemented contract and managed stock Box verification.
 - 2026-12-15 — Retained native transport and placeholder checks without requiring universal enforcement. Recorded the dedicated-key Box result.
 - 2026-12-15 — Linked results for `15dd6a5c6` and recorded the Kubernetes exclusion owner.
 - 2026-12-14 16:18 — Removed the network ceiling requirement for repository metadata.
