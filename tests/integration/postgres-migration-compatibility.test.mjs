@@ -1963,6 +1963,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3940,6 +3941,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6916,6 +6918,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7107,6 +7110,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7982,6 +7986,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8056,6 +8061,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [146, "CREATE FUNCTION"],
                 [144, "ALTER TABLE"],
                 [143, "CREATE FUNCTION"],
                 [142, "CREATE TRIGGER"],
@@ -8192,6 +8198,15 @@ test(
             SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
             WHERE cmd.classid = 'pg_proc'::regclass
               AND cmd.objid = 'occ.guard_control_plane_audit_append()'::regprocedure
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preScimMembershipRemoval") {
+          // Abort after replacement so rollback must restore the previous membership trigger function.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.apply_scim_group_membership_delta()'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
           ) THEN RETURN; END IF;`;
         } else if (history === "preRetireProtectedRevisionSettings") {
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.

@@ -306,6 +306,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 145 && completedCount > 145) {
     return "preAdminSelectedMcpRecipients";
   }
+  if (count === 146 && completedCount > 146) {
+    return "preScimMembershipRemoval";
+  }
   if (count === completedCount) {
     return "completed";
   }
