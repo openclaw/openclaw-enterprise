@@ -105,12 +105,13 @@
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start",
           "a member without Agent create sees no list action and gets an explanation at the form URL": "drivers/iam/grant-access"
         }
-      }
+      },
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
       "path": "tests/browser/console-strands-model.test.ts",

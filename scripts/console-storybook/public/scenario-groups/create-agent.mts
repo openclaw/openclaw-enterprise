@@ -534,10 +534,10 @@ export const createAgentFormScenarios = {
     actions: [...provisionableForm, { selector: "#native-admin", click: true }],
     rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
     description:
-      "A Namespace creator without Installation access enables browser chat through ordinary Agent creation. This is simulated UI proof.",
+      "A Namespace creator without Installation access enables browser chat during guided provisioning. This is simulated UI proof.",
     steps: [
       "Confirm Enable browser chat is available after the Namespace capability response.",
-      "Create the Agent. The request log shows ordinary POST agents with nativeAdmin true and expectedConfigurationGeneration 1, not guided provisioning.",
+      "Create the Agent. The request log shows POST agents/provision with nativeAdmin true.",
     ],
   },
   createNativeAdminSelected: {
@@ -2774,7 +2774,23 @@ export const createAgentProvisioningScenarios = {
     ],
     gap: "The member creation browser test uses a member account and the real Installation permission check.",
   },
+  createMemberProvisioning: {
+    group: "Pages/Create Agent",
+    name: "Member provisions a Dedicated Agent",
+    path: create,
+    observabilityDenied: true,
+    provisionedDeploymentStatus: "running",
+    actions: provisionableForm,
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    description:
+      "The Namespace reports guided provisioning to a member who cannot read the Installation.",
+    steps: [
+      "Select Create Agent. The Console submits POST agents/provision and opens the new Agent.",
+    ],
+    gap: "The preview simulates the worker. PostgreSQL integration covers admission and handoff.",
+  },
   createMemberGrantRefused: {
+    unsupportedProvisioning: true,
     group: "Pages/Create Agent",
     name: "Member Agent created, opens its draft",
     path: create,
