@@ -997,7 +997,10 @@ const authoredScenarios = {
     emptyAgents: true,
     namespaceStatus: "provisioning",
     description:
-      "A first run's Namespace is still provisioning: the page names its status and what waits for it, and Create Agent stays available for drafts.",
+      "A first run's Namespace is still provisioning. The status shows an animated progress icon and Create Agent stays available for drafts.",
+    steps: [
+      "Open About Namespace provisioning to read about Kubernetes setup and draft limits. Press Escape to close the help and return to its button.",
+    ],
   } satisfies LocalScenario,
   agentsNamespaceBecomesReady: {
     group: "Pages/Agents",
@@ -1006,9 +1009,9 @@ const authoredScenarios = {
     namespaceRechecks: ["provisioning", "ready"],
     actions: [{ selector: 'input[type="search"]', value: "Research", focus: true }],
     description:
-      "The Agents list rechecks a provisioning Namespace every 10 s while the reader stays on it, without a Refresh. When it reads ready, a success note replaces the warning in place, Create Agent loses its not-ready description, and the search text and focus stay.",
+      "The Agents list checks the simulated Namespace every 10 s and updates the status in place. Search text and focus stay as the progress icon changes to a green checkmark.",
     steps: [
-      'Keep the caret in Search Agents. After the first recheck (about 10 s) the note still begins "Namespace status: Provisioning."; within about 20 s it becomes "Namespace status: Ready. Agents created here can be deployed now."',
+      'Keep the caret in Search Agents. After the first check (about 10 s) the status still reads "Namespace provisioning". Within about 20 s it reads "Namespace ready" and the help button disappears.',
       "Confirm Search Agents keeps its text and focus, Research assistant is still listed, and Create Agent is enabled with no description pointing at the note. No further Namespace reads happen.",
     ],
   } satisfies LocalScenario,
@@ -1023,7 +1026,7 @@ const authoredScenarios = {
     description:
       "The Namespace list the Agents page rereads while its Namespace provisions no longer holds it: it was deleted, or the reader lost access. The wait ends, the note asks for another Namespace, as Create Agent's does, and Create Agent is disabled.",
     steps: [
-      'Within about 10 s the note "Namespace status: Provisioning." becomes "This Namespace is missing or you no longer have access. Choose another Namespace."',
+      'Within about 10 s the status changes from "Namespace provisioning" to "This Namespace is missing or your access does not include it. Choose another Namespace."',
       "Confirm Create Agent is disabled and described by that note, no empty-list message appears, and no further Namespace reads happen.",
     ],
   } satisfies LocalScenario,

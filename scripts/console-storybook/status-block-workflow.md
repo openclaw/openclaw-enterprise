@@ -91,6 +91,19 @@ at 390.
     **Deploy new version** focused, and no deployment is submitted. This is
     simulated UI evidence.
 
+## Check Namespace provisioning on the Agents page
+
+1. Open **Pages / Agents / Empty, Namespace still provisioning** at 1440 and
+   390. Check that the progress icon spins and **Create Agent** is available
+   for drafts. With reduced motion enabled, the progress icon stays still.
+2. Open **About Namespace provisioning** by click, tap, or Enter. Check that
+   setup and draft limits fit in the help panel. Press Escape to close it and
+   return focus to the help button.
+3. Open **Pages / Agents / Namespace becomes ready**. Keep focus in
+   **Search Agents**. After about 20 seconds, the amber progress icon changes
+   to a green checkmark and the help button disappears. Search keeps its text
+   and focus. The story simulates API status updates.
+
 ## Check Console startup recovery
 
 At 1440 and 390, open `/console/index.html` on the built Storybook server
