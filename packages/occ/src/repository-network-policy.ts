@@ -4,7 +4,6 @@ import {
   admitSandboxRepositoryNetworkPolicy,
   RepositoryNetworkPolicyAdmissionError,
   type RepositoryApiMaximum,
-  type IAMDriver,
   type RepositoryCredentialResolution,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -12,7 +11,7 @@ import {
   type SandboxNetworkPolicyScope,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
-import { DependencyUnavailableError, ResourceStateConflictError } from "./errors.ts";
+import { ResourceStateConflictError } from "./errors.ts";
 
 export type RepositoryGrantPolicy = {
   repositoryNetworkPolicyAllows?(input: {
@@ -144,33 +143,9 @@ export function delegatedRepositoryCeiling(
     });
     return owner.unchanged() ? grants : [];
   } catch {
-    // Keep saved grants readable for withdrawal if delegated approvals cannot be checked.
+    // Return no authorized grants if delegated approvals cannot be checked.
     return [];
   }
-}
-
-export function bindRepositoryPolicyAuthorization(current: () => IAMDriver) {
-  const driver = current();
-  try {
-    const authorize = driver.authorize;
-    if (typeof authorize === "function") {
-      return {
-        inputs: [driver, authorize] as const,
-        assertCurrent() {
-          if (!approves(() => current() === driver && driver.authorize === authorize)) {
-            throw new ResourceStateConflictError(
-              "The selected authorization Driver changed during repository network policy admission. Reload before editing.",
-            );
-          }
-        },
-      };
-    }
-  } catch {
-    // A Driver method getter can contain private diagnostics.
-  }
-  throw new DependencyUnavailableError(
-    "The selected authorization Driver could not verify the operation.",
-  );
 }
 
 function selectedRepositoryGrantAllows(

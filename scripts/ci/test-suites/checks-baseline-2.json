@@ -472,7 +472,12 @@
       "path": "tests/integration/ci-prepare-image-cache.test.ts"
     },
     {
-      "path": "tests/integration/migration-source-refusal.test.ts"
+      "path": "tests/integration/migration-source-refusal.test.ts",
+      "ownership": {
+        "cases": {
+          "receipt refusals locate the first difference in each eligible history without printing row data": "installation/upgrade"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-prepare.test.ts",
@@ -568,7 +573,13 @@
       "path": "tests/conformance/plugin-runtime-policy.test.ts"
     },
     {
-      "path": "tests/conformance/plugin-driver.test.ts"
+      "path": "tests/conformance/plugin-driver.test.ts",
+      "ownership": {
+        "cases": {
+          "Google grants only the selected Gmail tool on the reviewed MCP server": "drivers/plugin/use-tool",
+          "only active MCP servers reserve worker names when an Agent combines Google and an import": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
       "path": "tests/conformance/slack-channel-directory.test.ts"

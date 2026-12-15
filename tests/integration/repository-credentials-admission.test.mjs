@@ -915,7 +915,6 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
   await f.prepareDeployment(agent);
   const initial = await f.request("GET", policyPath);
   assert.equal(initial.status, 200, JSON.stringify(initial));
-  assert.equal(initial.data.repositoryNetworkPolicySaveSupported, false);
   assert.deepEqual(initial.data.repositoryNetworkPolicyCeiling, repositoryNetworkPolicyCeiling);
   const repository = f.controller.selectedDriver("repo");
 
@@ -1137,7 +1136,7 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
   }
 
   await t.test(
-    "editing denial conceals whether the saved policy has a repository list",
+    "a saved repository policy cannot enable editing on an unsupported Sandbox Driver",
     async () => {
       const agent = await f.createAgent({ executionMode: "dedicated" });
       const policyPath = `${f.collection}/${agent.id}/sandbox-policy/networking`;
@@ -1154,30 +1153,26 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
       };
       f.controller.registerDriver(unsupported);
       f.controller.selectDriver("sandbox", unsupported.id);
-      const scope = { namespaceId: f.namespace.id, resourceId: initial.data.policy.id };
       const editing = () => f.request("PATCH", `${policyPath}/editing`, { enabled: true });
-      const withoutRead = async () => {
-        const unreadable = restrict(f.iamState, "read", "sandbox_policy", scope);
-        try {
-          const denied = await editing();
-          assert.equal(denied.status, 403, JSON.stringify(denied));
-          assert.equal(denied.error.code, "FORBIDDEN");
-          assert.equal(denied.data, undefined);
-          return denied.error;
-        } finally {
-          liftRestriction(f.iamState, unreadable);
-        }
-      };
       try {
-        const before = await withoutRead();
-        assert.equal((await editing()).status, 409);
+        const before = await editing();
+        assert.equal(before.status, 409);
         // Seed policy that could have been saved before the selected Driver changed.
         await seedRepositoryPolicy(f, agent, repositoryNetworkPolicyCeiling);
         const saved = await f.request("GET", policyPath);
         assert.deepEqual(saved.data.policy.repositoryNetworkPolicy, repositoryNetworkPolicyCeiling);
-        assert.deepEqual(await withoutRead(), before);
+        const unreadable = restrict(f.iamState, "read", "sandbox_policy", {
+          namespaceId: f.namespace.id,
+          resourceId: initial.data.policy.id,
+        });
+        try {
+          const after = await editing();
+          assert.equal(after.status, 409);
+          assert.deepEqual(after.error, before.error);
+        } finally {
+          liftRestriction(f.iamState, unreadable);
+        }
         assert.equal((await f.request("GET", policyPath)).data.editingEnabled, false);
-        assert.equal((await editing()).status, 200);
       } finally {
         f.controller.selectDriver("sandbox", sandbox.id);
       }
@@ -1186,7 +1181,7 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
 });
 
 test("the SandboxPolicy read preserves saved grants when the built-in repository owner fails", async (t) => {
-  const savedGrants = [{ repository: "example/project", access: "read" }];
+  const savedGrants = /** @type {const} */ ([{ repository: "example/project", access: "read" }]);
   for (const ceiling of [savedGrants, []]) {
     await t.test(ceiling.length ? "configured ceiling" : "empty ceiling", async (t) => {
       const f = await fixture(t, {
@@ -1195,22 +1190,12 @@ test("the SandboxPolicy read preserves saved grants when the built-in repository
       });
       const agent = await f.createAgent();
       const policyPath = `${f.collection}/${agent.id}/sandbox-policy/networking`;
-      // This controller can read saved grants from a compatible writer but cannot create them.
-      await f.state.transact(async (unit) => {
-        const policy = await unit.sandboxPolicies.find(f.namespace.id, agent.id);
-        assert.ok(policy);
-        const saved = {
-          ...policy,
-          version: policy.version + 1,
-          repositoryNetworkPolicy: savedGrants,
-        };
-        assert.deepEqual(await unit.sandboxPolicies.save(saved, policy.version), saved);
-      });
+      await seedRepositoryPolicy(f, agent, savedGrants);
       const initial = await f.request("GET", policyPath);
       assert.equal(initial.status, 200, JSON.stringify(initial));
       assert.deepEqual(initial.data.repositoryNetworkPolicyCeiling, ceiling);
       assert.deepEqual(initial.data.policy.repositoryNetworkPolicy, savedGrants);
-      assert.equal(initial.data.repositoryNetworkPolicySaveSupported, true);
+      assert.equal(Object.hasOwn(initial.data, "repositoryNetworkPolicySaveSupported"), false);
 
       const privateDiagnostic = "synthetic private repository owner diagnostic";
       const resolve = t.mock.fn(() => {

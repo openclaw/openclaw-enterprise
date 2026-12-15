@@ -80,7 +80,12 @@
         "OpenShell staged Codex launch carries a placeholder and trusted account context",
         "OpenShell staged native Source aliases reach only their selected model and Plugin projections",
         "managed OpenShell Namespace lifecycle distinguishes identity refusals from retryable failures"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy"
+        }
+      }
     },
     {
       "path": "tests/integration/sandbox-driver-workspace-admission.test.ts",
@@ -101,6 +106,11 @@
     },
     {
       "path": "tests/integration/sandbox-driver-installation-configuration.test.ts",
+      "ownership": {
+        "cases": {
+          "stock Box refuses a projected service account token before deployment": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "guarded stock tenant admission refuses managed Source grants",
         "startup rejects OpenShell network values outside the v0.1 protocol enums",

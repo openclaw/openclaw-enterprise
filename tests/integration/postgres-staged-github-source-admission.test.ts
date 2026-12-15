@@ -2953,13 +2953,20 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(github.issuesOfTokens.length, mintsBeforeDeniedSelection);
     assert.equal(new Set(agents).size, 2);
 
-    const modelOnly = await request("POST", `${base}/agents`, {
+    const modelDraft = {
       name: `Existing model Agent ${randomUUID()}`,
       configurationId: config.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSource.id },
       credentialSources: [{ sourceId: modelSource.id }],
+    };
+    const retiredDraft = await request("POST", `${base}/agents`, {
+      ...modelDraft,
+      repositoryNetworkPolicy: [],
     });
+    assert.equal(retiredDraft.statusCode, 400, retiredDraft.body);
+    assert.equal(retiredDraft.json().error.code, "INVALID_REQUEST");
+    const modelOnly = await request("POST", `${base}/agents`, modelDraft);
     assert.equal(modelOnly.statusCode, 201, modelOnly.body);
     const agentId = modelOnly.json().data.id;
     const agentPath = `${base}/agents/${agentId}`;

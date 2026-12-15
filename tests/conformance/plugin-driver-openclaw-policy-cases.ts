@@ -177,7 +177,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   });
   assert.ok(google);
   assert.ok(slack);
-  assert.equal(google.id, "occ-plugin:google@1.1.2");
+  assert.equal(google.id, "occ-plugin:google@2.0.0");
   assert.equal(slack.id, "occ-plugin:slack@1.0.1");
   // The catalog ID and release digest move together: changed release bytes require a
   // new plugin.json version, or saved selections are refused at their next deploy.
@@ -185,9 +185,11 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   const googleInstall = bundledReleases.find(({ id }) => id === google.id);
   assert.equal(
     googleInstall?.digest,
-    "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
+    "3853b506bf1f86fdc2149bd975048424a6a33f5774e411869ff4d23ef1f8e989",
   );
-  assert.ok(googleInstall?.skills[0]?.bytes);
+  assert.ok(
+    bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1")?.skills[0]?.bytes,
+  );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);
   driver.validatePolicies({ [slack.id]: { enabled: false } });
@@ -197,13 +199,18 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     mcpSelection(slackInstall.digest, {
       account: { sourceId: "cs_slack", tools },
     });
+  const googleSelection = { enabled: true, releaseSha256: googleInstall.digest };
   const selections = {
-    [google.id]: { enabled: true, releaseSha256: googleInstall.digest },
+    [google.id]: googleSelection,
     [slack.id]: select({}),
   };
   driver.validatePolicies(selections);
   assert.throws(
-    () => driver.validatePolicies(selections, undefined, {}, "deployment"),
+    () => driver.validatePolicies({ [google.id]: googleSelection }, undefined, {}, "deployment"),
+    /Select at least one tool for Google Workspace/,
+  );
+  assert.throws(
+    () => driver.validatePolicies({ [slack.id]: select({}) }, undefined, {}, "deployment"),
     /Select at least one tool for Slack/,
   );
   const approval = { slack_send_message: { approval: "all_actions" } };
@@ -299,7 +306,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
 });
 
 test("managed MCP bindings preserve both servers' credentials and require unambiguous runtime names", () => {
-  const [slack] = managedMcpInstalls;
+  const slack = managedMcpInstalls.find(({ server }) => server === "slack");
   assert.ok(slack);
   const digest = "a".repeat(64);
   const id = "occ-plugin:team@1.0.0";
@@ -339,6 +346,44 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
   // The node host disambiguates these aliases. The two routes remain distinct.
   assert.equal(resolve(second, "READ").servers.length, 2);
   assert.throws(() => resolve(slack.server, "write"), /same worker server name/);
+});
+
+test("only active MCP servers reserve worker names when an Agent combines Google and an import", () => {
+  const driver = new OCCPluginDriver();
+  const google = bundledReleases.find(({ id }) => id === "occ-plugin:google@2.0.0");
+  assert.ok(google);
+  const imported = {
+    id: "occ-plugin:team@1.0.0",
+    name: "team",
+    version: "1.0.0",
+    skills: [],
+    digest: "a".repeat(64),
+    mcpServers: [{ name: "drive", url: "https://team.example.test/mcp" }],
+  };
+  const releases = { [imported.id]: imported };
+  const team = mcpSelection(imported.digest, { drive: { sourceId: null, tools: { read: {} } } });
+  const enabled = { enabled: true, releaseSha256: google.digest };
+  const disconnected = { [google.id]: enabled, [imported.id]: team };
+  driver.validatePolicies(disconnected, undefined, releases, "draft");
+  assert.throws(
+    () => driver.validatePolicies(disconnected, undefined, releases, "deployment"),
+    /Select at least one tool/,
+  );
+
+  // Clearing the last Drive tool leaves an account for discovery. Only Gmail
+  // and the imported server need worker names in this deployment.
+  const select = (tools: Record<string, unknown>) => ({
+    ...disconnected,
+    [google.id]: mcpSelection(google.digest, {
+      gmail: { sourceId: "cs_google", tools: { list_messages: {} } },
+      drive: { sourceId: "cs_google", tools },
+    }),
+  });
+  driver.validatePolicies(select({}), undefined, releases, "deployment");
+  assert.throws(
+    () => driver.validatePolicies(select({ list_files: {} }), undefined, releases, "deployment"),
+    /same worker server name: drive/,
+  );
 });
 
 test("OpenClaw plugin startup translation renders native install and enablement", () => {
