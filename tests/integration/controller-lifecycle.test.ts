@@ -49,7 +49,7 @@ import { AuditEventFactory } from "../../packages/audit/src/index.ts";
 import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { permissionsFor } from "../helpers/iam-grants.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
-import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
+import { agentPrincipalDenied, SANDBOX_HARNESS_CONFLICT } from "../helpers/refusal-text.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
@@ -1494,14 +1494,14 @@ test("Sandbox Drivers without an Agent configuration hook preserve the admitted 
   );
 });
 
-for (const { title, implementation, namespaceName, agentName, configureAgent, message } of [
+for (const { title, implementation, namespaceName, agentName, configureAgent, error } of [
   {
     title: "malformed provider configuration",
     implementation: "malformed-containment",
     namespaceName: "Malformed Sandbox configuration",
     agentName: "Rejected dedicated Agent",
     configureAgent: () => null,
-    message: "Configuration values must be a JSON object.",
+    error: { name: "ScopeViolationError", message: "Configuration values must be a JSON object." },
   },
   {
     // Deployment admits the Harness the stored Configuration selects; a Driver view that
@@ -1521,7 +1521,7 @@ for (const { title, implementation, namespaceName, agentName, configureAgent, me
         },
       },
     }),
-    message: "A Sandbox Driver cannot change the selected Harness runtime.",
+    error: { name: "SandboxHarnessConflictError", message: SANDBOX_HARNESS_CONFLICT },
   },
 ]) {
   test(`Sandbox admission rejects ${title} before creating a revision`, async () => {
@@ -1543,7 +1543,7 @@ for (const { title, implementation, namespaceName, agentName, configureAgent, me
         { ...target, development: true },
         resolveApprovedDevelopmentHarness,
       ),
-      { name: "ScopeViolationError", message },
+      error,
     );
     assert.deepEqual(
       await controller.transact((state) =>

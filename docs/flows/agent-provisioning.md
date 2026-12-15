@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/0d04e6a3-38ad-43e1-9c4c-20c032f21211"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/b684aafc-3e5c-4f31-bf91-0fe551d29c01"
 ---
 
 # Agent provisioning flow
@@ -25,8 +25,8 @@ See [worker reconciliation](controller-worker.md) and [Harness topology](harness
 graph TD
   Console["<b>Console</b><br/>Select or create credentials"] --> API["<b>Provision API</b><br/>Inline config and references"]
   API -->|Supported request| Queue["<b>Existing work queue</b><br/>Return job handle"]
-  API -->|Sandbox changes Harness| Switched["<b>Refuse provisioning</b><br/>Return 404 before queueing"]
   API -->|Unsupported model Source| ModelRefused["<b>Refuse provisioning</b><br/>Return 409 before queueing"]
+  API -->|Sandbox changes Harness| ModelRefused
   Queue --> Claim["<b>Worker</b><br/>Claim and authorize"]
   Claim --> Config["<b>Configuration Driver</b><br/>Write or recover Configuration"]
   Config -->|Repository selections still valid| Agent["<b>Create Agent</b><br/>Grant exact credential access"]
@@ -89,8 +89,8 @@ OCC checks the Configuration, workspace, execution mode and Harness authenticati
 It rejects cross-Namespace references and missing or `runtime` authentication. Taken names return `409`.
 
 Before Channel calls and writes, `validateProvisioningModel` checks current routes.
-After Compute resolves Harness settings, `requireConfiguredHarness` rechecks the Sandbox output.
-If the Harness changes, OCC returns `404` without queueing work.
+After Compute resolves settings, `requireConfiguredHarness` rejects a Sandbox that changes the Harness (`409`).
+Retry the same request after an Installation administrator corrects the Sandbox.
 The API and [Worker](../../apps/controller/src/worker.ts) share `agentModelGrant` for Box's whole-Agent route.
 Template edits can block queued work. Status remains readable. Replay rechecks grants.
 [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
@@ -245,7 +245,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
-- 2026-12-14 23:07: Check the configured Harness before queueing. (authoring-run/0d04e6a3-38ad-43e1-9c4c-20c032f21211 - 3cb1036b969f7941f689c6cd85cb015a743f1215)
+- 2026-12-15 10:44: Explain Sandbox conflicts before queueing. (authoring-run/b684aafc-3e5c-4f31-bf91-0fe551d29c01 - 5befc2371d609659dd1d42cc9e07808e908b6a4c)
 - 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 16:38: Clarify when Slack Source creation holds navigation. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)

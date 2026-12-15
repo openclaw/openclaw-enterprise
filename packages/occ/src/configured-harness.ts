@@ -13,7 +13,7 @@ import {
   keyedSettingPath,
   modelProviderMessage,
   quotedSettingKey,
-  ScopeViolationError,
+  SandboxHarnessConflictError,
 } from "./errors.ts";
 import { providerModelsListError } from "./model-provider-settings.ts";
 
@@ -939,7 +939,7 @@ export function requireConfiguredHarness(
   harnessId: string,
 ): void {
   if (resolveConfiguredHarnessId(values) !== harnessId) {
-    throw new ScopeViolationError("A Sandbox Driver cannot change the selected Harness runtime.");
+    throw new SandboxHarnessConflictError();
   }
 }
 

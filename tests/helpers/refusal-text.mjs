@@ -221,6 +221,8 @@ export const KUBERNETES_ALLOW_USERS_REFUSAL =
   "Configuration setting gateway.auth.trustedProxy.allowUsers must include occ-workspace-files and list distinct (case-insensitive for occ-workspace-files and @ identities), nonblank, trimmed, printable ASCII identities that are not object property names.";
 export const KUBERNETES_DEVICE_AUTO_APPROVE_REFUSAL =
   "Configuration setting gateway.auth.trustedProxy.deviceAutoApprove must be an object with only an optional boolean enabled and an optional array of nonblank scope names.";
+export const SANDBOX_HARNESS_CONFLICT =
+  "The Sandbox changed the selected Harness. Ask an Installation administrator to correct the Sandbox, then retry the same request.";
 // Deploy and Agent provisioning of dedicated OpenClaw where the Installation selects no
 // provisioning SandboxDriver with all three containment facets (409 RESOURCE_CONFLICT). It names
 // the next step: codex for the selected models when Codex runs them (`codexRuns`), else a Codex

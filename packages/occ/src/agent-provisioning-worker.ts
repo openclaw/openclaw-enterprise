@@ -60,6 +60,7 @@ import {
   RepositoryDriverNotConfiguredError,
   ResourceConflictError,
   ResourceStateConflictError,
+  SandboxHarnessConflictError,
   SavedRepositorySelectionError,
   ScopeViolationError,
   ServiceAccountBackendBindingError,
@@ -127,7 +128,7 @@ class ProvisioningConfigurationSettlingError extends DependencyUnavailableError 
 
 /**
  * The provisioning status message for a worker failure. Only the shared duplicate-name,
- * Compute refusal, missing ChatGPT Backend, repository,
+ * Compute and Sandbox refusals, missing ChatGPT Backend, repository,
  * plugin-policy, native-support and Configuration Harness refusals pass through. Other error
  * messages stay internal. Those refusals name only Installation configuration, the work's own
  * plugin selection and settings in its own Configuration, and HTTP returns them verbatim. The
@@ -139,6 +140,7 @@ function provisioningFailureMessage(code: string, error: unknown): string {
       (error instanceof ResourceStateConflictError && error.message === AGENT_NAME_CONFLICT) ||
       error instanceof ComputeGatewaySettingError ||
       error instanceof ComputeProvisioningRefusedError ||
+      error instanceof SandboxHarnessConflictError ||
       // Fixed, id-free texts naming the missing or mismatched ChatGPT Backend.
       error instanceof ServiceAccountDriverNotConfiguredError ||
       error instanceof ServiceAccountBackendBindingError ||

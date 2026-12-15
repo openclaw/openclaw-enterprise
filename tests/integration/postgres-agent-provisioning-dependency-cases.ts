@@ -43,6 +43,7 @@ import {
   PROVISIONING_NOT_COMPLETED,
   runtimeIdRequired,
   runtimePoliciesConflict,
+  SANDBOX_HARNESS_CONFLICT,
 } from "../helpers/refusal-text.mjs";
 import {
   CODEX_MODEL_ONLY,
@@ -364,7 +365,8 @@ export function registerProvisioningDependencyCases({
       const body = provisioningBody(await createModelSource(fixture, namespace.id));
       const path = `/namespaces/${namespace.id}/agents/provision`;
       const refused = await fixture.request("POST", path, { body });
-      assertApiError(refused, 404, "NOT_FOUND");
+      assertApiError(refused, 409, "RESOURCE_CONFLICT");
+      assert.equal(provisioningError(refused).message, SANDBOX_HARNESS_CONFLICT);
       assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
         jobs: 0,
         agents: 0,
@@ -376,11 +378,20 @@ export function registerProvisioningDependencyCases({
         body,
       });
       assert.equal(accepted.status, 202);
-      fixture.cancelQueuedWorkAtTeardown(
-        accepted.data.provisioning.workId,
-        "Admission check complete",
-      );
       assert.equal(accepted.data.provisioning.requestId, body.requestId);
+
+      // A switch after queueing must give the operator the same recovery instructions.
+      switchHarness = true;
+      const { url } = accepted.data.provisioning;
+      await fixture.startWorker();
+      const failure = await waitFor("the worker to reject the changed Harness", async () => {
+        const status = await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url);
+        assert.equal(status.status, 200, JSON.stringify(status.body));
+        return status.data.status === "failed" ? status.data.error : undefined;
+      });
+      await fixture.stopWorker();
+      assert.equal(failure.code, "PROVISIONING_REJECTED");
+      assert.equal(failure.message, SANDBOX_HARNESS_CONFLICT);
     },
   );
 
