@@ -319,8 +319,7 @@ automation alone. All five children must still finish. For diagnosis, use
 
 ### Platform Driver
 
-Use the prepared Gateway routing lane with Codex seccomp, a fresh migrated
-database and an authorized model.
+Use the [prepared Gateway routing lane](kubernetes.md#kubernetes-model-turns-and-secrets), a fresh migrated database and an authorized model.
 
 ```sh
 OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_INSTALLATION=kubernetes \
@@ -328,9 +327,7 @@ OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
 node --test tests/integration/qa-matrix-real.test.mjs
 ```
 
-Repeat with `platform-driver-openshell` in the OpenShell lane. Verify model
-turns, Gateway receipts and Harness isolation. Native QA also covers rotation,
-probes, denied routes and Worker recovery. Qualify Kerberos separately.
+Repeat with `platform-driver-openshell` in the OpenShell lane. Verify Gateway receipts and Harness isolation.
 
 ### Measure QA Advisory time
 

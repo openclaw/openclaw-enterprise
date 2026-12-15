@@ -692,8 +692,15 @@ async function verifyStaleCandidate(f, a, api, path, pods) {
   const { PostgresWorkQueue } = await import("../../packages/occ/src/index.ts");
   const { expireWorkLease, deferWork } = await import("./postgres-worker-revision-queue.ts");
   const revision = await api("POST", path(a) + "/deploy", { development: true }, 202);
-  await until("stale candidate placed", async () =>
-    (await pods(a)).some((p) => p.metadata.labels["openclaw.dev/revision"] === revision.id),
+  // Recover an actual stalled daemon. Pod creation can precede process startup.
+  const candidate = await until("stale candidate daemon running", async () =>
+    (await pods(a)).find(
+      (p) =>
+        p.metadata.labels["openclaw.dev/revision"] === revision.id &&
+        p.status.initContainerStatuses?.some(
+          (c) => c.name.startsWith("platform-") && c.state.running && !c.started,
+        ),
+    ),
   );
   await f.stopWorker();
   const key = "agent_revision:" + revision.id + ":reconcile";
@@ -732,6 +739,8 @@ async function verifyStaleCandidate(f, a, api, path, pods) {
           [a.id, revision.id],
         )
       ).rows.length,
+    // Allow the Gateway Pod its configured shutdown grace before checking release.
+    candidate.spec.terminationGracePeriodSeconds + 60,
   );
   assert.equal((await pods(a)).length, 0);
   assert.ok(
