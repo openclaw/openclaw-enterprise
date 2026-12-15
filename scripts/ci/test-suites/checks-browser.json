@@ -944,7 +944,8 @@
           "the administrator can recover a template save if its response is lost": "credentials/manage-template",
           "the administrator can recover a template save if its response omits the version": "credentials/manage-template",
           "the administrator can recover a template save if its response changes the token URL": "credentials/manage-template",
-          "the administrator can recover a template save if its response changes the callback policy": "credentials/manage-template"
+          "the administrator can recover a template save if its response changes the callback policy": "credentials/manage-template",
+          "an administrator publishes a model provider with a matching static template for Agent creators to browse": "agent/switch-model"
         }
       }
     },

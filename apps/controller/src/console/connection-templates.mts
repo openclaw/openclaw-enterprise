@@ -532,6 +532,7 @@ export function openConnectionTemplateEditor(
     examples?: readonly TemplateDraft[];
     initialAvailability?: string | null;
     lockAvailability?: boolean;
+    lockAuthentication?: boolean;
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -1158,6 +1159,8 @@ export function openConnectionTemplateEditor(
         start.value = previous;
         importJson(start, showImported);
       });
+    } else if (options.lockAuthentication) {
+      authentication.disabled = true;
     } else {
       const load = button("Import JSON", () => importJson(load), {
         tone: "link",

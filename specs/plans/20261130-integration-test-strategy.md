@@ -228,9 +228,19 @@ on 13,282 ordinary results, file order, concurrency and cleanup. Both passed
 runner-minutes on PR 10 and 82.57 on PR 9. `CI Required` took 25m 34s on PR 10.
 The image jobs waited 17m 32s for runners. The run missed the target.
 
-The next refresh includes [main at `dfbe49060`](https://github.com/openclaw/openclaw-enterprise/commit/dfbe49060e45028d003b3bb3c64d1045cbb5637f).
-Private model checks stay in Full Integration. Recheck the current results
-against the updated PR 9 before merging.
+After [main at `dfbe49060`](https://github.com/openclaw/openclaw-enterprise/commit/dfbe49060e45028d003b3bb3c64d1045cbb5637f),
+[PR 10 at `3ead2f90a`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49611227467)
+passed all 13,291 ordinary results and 39 Smoke phases on its first attempt.
+[The demo](https://github.com/openclaw/openclaw-enterprise/actions/runs/49611227332) passed 12 results.
+[PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49610656533)
+selected the same tests and scenarios. Its first attempt failed the concurrent
+SCIM group test and its parent. Cleanup passed. PR 10 took 12m 06s through
+`CI Required` and 17m 41s through Smoke. This run alone cannot verify the target.
+
+[Main at `f8ab15707`](https://github.com/openclaw/openclaw-enterprise/commit/f8ab1570774ab84e17df8e67e22353f590d67063)
+adds six model provider cases under `agent/switch-model`. Keep the existing
+browser, baseline and PostgreSQL jobs. Recheck results against PR 9 on the
+same base before merging.
 
 ### Remaining work
 
@@ -244,6 +254,7 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-15 11:09 PST — Recorded the second PR 10 run and the new provider cases.
 - 2026-12-15 10:06 PST — Linked PR 10 and recorded the first hosted comparison.
 - 2026-12-15 10:04 PST — Counted private model checks under the OpenShell caller.
 - 2026-12-15 09:12 PST — Recorded the stack refresh, PR 10 selection and remaining merge checks.

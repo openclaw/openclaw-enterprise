@@ -35,6 +35,33 @@ fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Reuse an Installation provider
+
+Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
+through **Model providers** in the sidebar. In Engineering, check that
+**Research inference** lists `qwen3-8b` as the default and `qwen3-32b` by ID.
+The page has no **Add model provider** or **Edit** buttons. Switch to Research,
+where the member cannot create Agents. The provider list should disappear.
+Switch back to Engineering to restore it. In **Creator Unavailable**,
+retry the request and check that both providers appear.
+
+Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
+that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
+OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
+enter a name and an HTTPS URL ending in `/v1`. Change **API format** and check
+the POST path. Select **Create connection template** and verify the same host,
+port and path. Add a model, choose the default and save. Check that editing the
+provider restores the selected Template.
+
+Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
+choose a Namespace key and switch from Codex to OpenClaw. Change the model.
+Select **Team gateway**. Both providers use port 8443, but only **Research
+inference** uses Responses. Check that only OpenClaw is available for
+**Team gateway** and the previous key clears. Choose
+**Add new credential…** and check the Template before canceling. In **Create
+Saved Provider Missing Key**, confirm the form offers to create a credential.
+These scenarios use simulated responses.
+
 ## Import a template from JSON
 
 Open **Pages/Credentials → Manual OAuth template**. The form opens blank.

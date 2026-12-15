@@ -143,6 +143,9 @@ operation was not authorized.`
   requires `agent:create` in the Namespace, or `agent:update` or
   `configuration:update` on the exact edit target, plus `credential_source:operate`
   on the exact same-Namespace bot Source.
+- Listing or editing the Installation [Model Provider catalog](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) requires
+  `installation:administer`. Listing usable providers requires `agent:create`
+  in the Namespace. Binding a key also requires `credential_source:operate`.
 - Model discovery for Agent creation requires `agent:create` in the exact
   Namespace. The supplied API key or service account token is used transiently; no resource is created.
 - [Checking an Agent create](../api.md#post-namespacesnamespaceidagentsvalidate) before saving
