@@ -2129,7 +2129,7 @@ test("an Installation-wide public MCP-only release deploys on standalone API-key
   assert.equal(revision.credentialDeployment, undefined);
 });
 
-test("Codex upload honors declared paths and refuses unsafe or unreadable skill files", async () => {
+test("Codex upload honors declared paths and isolates invalid skills from other components", async () => {
   const { controller, fixture, namespace } = await readyNamespaceFixture("plugin-codex-paths");
   fixture.controller.installPluginDrivers([new OCCPluginDriver(), new CodexPluginDriver()]);
   const preview = async (overrides, ...extra) => {
@@ -2207,44 +2207,39 @@ test("Codex upload honors declared paths and refuses unsafe or unreadable skill 
   assert.equal(portable.data.format, "agent-plugins");
   assert.deepEqual(portable.data.mcpServers, []);
   // A root skill would give unrelated repository files the same visibility as supporting text.
-  assertApiError(
-    await preview({ skills: "./" }, ["SKILL.md", "---\ndescription: Read the repository.\n---\n"]),
-    422,
-    "INVALID_REQUEST",
-  );
-  assertApiError(await preview({ mcpServers: ["./conf/servers.json"] }), 422, "INVALID_REQUEST");
-  // Codex skills require a nonblank description in the frontmatter.
-  for (const invalidSkill of [
-    "Edit the draft without frontmatter.",
-    "---\nname: missing-desc\n---\nNo description.\n",
-    '---\nname: blank-desc\ndescription: "   "\n---\nBlank description.\n',
-  ]) {
-    assertApiError(
-      await preview({}, ["guides/bad/SKILL.md", invalidSkill]),
-      422,
-      "INVALID_REQUEST",
-    );
+  const root = await preview({ skills: "./" }, [
+    "SKILL.md",
+    "---\ndescription: Read the repository.\n---\n",
+  ]);
+  assert.deepEqual(root.data.skills, []);
+  assert.deepEqual(root.data.mcpServers, inspected.data.mcpServers);
+  for (const mcpServers of [["./conf/servers.json"], "./missing.json"]) {
+    const skillsOnly = await preview({ mcpServers });
+    assert.deepEqual(skillsOnly.data.skills, ["edit"]);
+    assert.deepEqual(skillsOnly.data.mcpServers, []);
+    assert.equal(skillsOnly.data.unsupported[0].component, "mcpServers");
   }
   assertApiError(
     await preview({}, [".claude-plugin/plugin.json", JSON.stringify({ name: "other" })]),
     422,
     "INVALID_REQUEST",
   );
-  for (const entry of [
+  const partial = await preview(
+    {},
+    ["guides/missing/SKILL.md", "Edit the draft without frontmatter."],
+    ["guides/blank/SKILL.md", '---\nname: blank\ndescription: "   "\n---\n'],
+    ["guides/bad/SKILL.md", "---\nname: toolkit/web\ndescription: UI toolkit.\n---\n"],
     ["guides/edit/reference.txt", "é".repeat(128 * 1024) + "x"],
     ["guides/edit/binary", Buffer.from([0xff])],
-    ["guides/edit/embedded-zero.txt", Buffer.from([0])],
     ["guides/edit/run", "#!/bin/sh", { mode: 0o755 }],
-  ]) {
-    const { status, data } = await preview({}, entry);
-    assert.equal(status, 200);
-    assert.deepEqual(data.skills, []);
-    assert.deepEqual(data.mcpServers, inspected.data.mcpServers);
-    assert.deepEqual(
-      data.unsupported.map(({ component }) => component),
-      ["skill:edit"],
-    );
-  }
+  );
+  assert.equal(partial.status, 200, JSON.stringify(partial.body));
+  assert.deepEqual(partial.data.skills, ["edit"]);
+  assert.deepEqual(partial.data.mcpServers, inspected.data.mcpServers);
+  assert.deepEqual(
+    partial.data.unsupported.map(({ component }) => component),
+    ["skill:bad", "skill:blank", "skill:missing"],
+  );
 });
 
 test("plugin preview preserves marketplace precedence and resolves unique entries across coexisting indexes", async () => {
@@ -2355,9 +2350,12 @@ test("plugin preview checks PAX skill directory and file names against the Linux
   const allowed = await preview("é".repeat(127) + "x");
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
   for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt", "nul"]) {
-    const rejected = await preview(invalid);
-    assertApiError(rejected, 422, "INVALID_REQUEST");
-    assert.match(rejected.body.error.message, /path the dedicated worker cannot materialize/u);
+    const excluded = await preview(invalid);
+    assert.deepEqual(excluded.data.skills, []);
+    assert.match(
+      excluded.data.unsupported[0].reason,
+      /path the dedicated worker cannot materialize/u,
+    );
   }
 });
 
@@ -2579,12 +2577,11 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     });
   };
   assert.equal((await create(other.id)).status, 400);
-  // This package includes an executable helper. Only the OpenClaw Agent can use it.
-  const wrongHarness = await create(ns.id, "codex", {
+  // Codex projects the helper as text without granting execution.
+  const codex = await create(ns.id, "codex", {
     [pluginId]: { enabled: true, releaseSha256: reviewed.data.digest },
   });
-  assert.equal(wrongHarness.status, 400, JSON.stringify(wrongHarness.body));
-  assert.match(wrongHarness.body.error.message, /text-only skills/);
+  assert.equal(codex.status, 201, JSON.stringify(codex.body));
   const agent = await create(ns.id);
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
   // A disabled imported selection still belongs to the Namespace catalog. It must not be
@@ -2714,10 +2711,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     assertApiError(await list({}), 403, "FORBIDDEN");
     assert.deepEqual((await list({ catalog: "namespace", q: "no-such-release" })).data.plugins, []);
     const local = await list({ catalog: "namespace" });
-    assert.deepEqual(
-      local.data.plugins.map((plugin) => plugin.id),
-      [id],
-    );
+    assert.deepEqual(local.data.plugins.map((plugin) => plugin.id).sort(), [pluginId, id].sort());
     const slackId = "occ-plugin:slack@1.0.1";
     const combined = await list({ catalog: "combined" });
     for (const pluginId of [id, slackId]) {

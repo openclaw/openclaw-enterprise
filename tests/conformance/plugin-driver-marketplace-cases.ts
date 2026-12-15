@@ -119,6 +119,7 @@ test("marketplace listing isolates broken entries and preserves the selected pac
     }),
     "shared/.claude-plugin/plugin.json": JSON.stringify({ name: "client-overlay" }),
     "shared/skills/plan/SKILL.md": "---\nname: plan\ndescription: Plan the day.\n---\n",
+    "shared/skills/Review/SKILL.md": "---\nname: Review\ndescription: Review plans.\n---\n",
   });
   const { entries: rows, standalone } = await listPluginMarketplaceEntries(archive);
   assert.equal(standalone, true);
@@ -154,6 +155,10 @@ test("marketplace listing isolates broken entries and preserves the selected pac
   assert.equal(shared.format, "agent-plugins");
   assert.equal(shared.name, "shared");
   assert.equal(shared.marketplaceEntry, "portable");
+  assert.deepEqual(
+    shared.skills.map(({ name }) => name),
+    ["plan"],
+  );
 });
 
 test("Claude and portable indexes resolve local sources without following remote entries", async (t) => {
@@ -249,12 +254,14 @@ test("a selected GitHub package has identical review bytes across archive orderi
   );
   assert.deepEqual(reviewed.mcpServers, [{ name: "billing", url: "https://billing.example.org/" }]);
 
-  files.set(instruction, file(skillText, true));
-  const partial = await inspectPluginPackage(await packPluginArchive(files), "billing");
-  assert.deepEqual(partial.skills, []);
-  assert.deepEqual(partial.mcpServers, reviewed.mcpServers);
-  assert.equal(partial.unsupported[0]?.component, "skill:upgrade");
-  assert.match(partial.unsupported[0]!.reason, /non-executable/);
+  files.set("plugins/billing/skills/upgrade/tools/read", file("read\0data", true));
+  const updated = await inspectPluginPackage(await packPluginArchive(files), "billing");
+  assert.notEqual(updated.digest, reviewed.digest);
+  assert.deepEqual(updated.skills[0]?.files[1], {
+    path: "tools/read",
+    contentBase64: Buffer.from("read\0data").toString("base64"),
+    executable: true,
+  });
 });
 
 test("selective archive packing enforces limits even for highly compressible files", async () => {
@@ -288,6 +295,9 @@ test("repeated Claude paths retain one skill and the last server declaration win
       ],
     }),
     "skills/write/SKILL.md": "Write notes.",
+    "skills/bad/SKILL.md": "---\nname: toolkit/web\n---\nInvalid name.",
+    "skills/first/SKILL.md": "---\nname: read\n---\nFirst version.",
+    "skills/second/SKILL.md": "---\nname: read\n---\nSecond version.",
     "servers.json": JSON.stringify({
       description: "CRM and notes",
       mcpServers: {
@@ -308,7 +318,7 @@ test("repeated Claude paths retain one skill and the last server declaration win
   ]);
   assert.deepEqual(
     release.unsupported.map(({ component }) => component),
-    ["mcp:restricted"],
+    ["skill:bad", "skill:read", "mcp:restricted"],
   );
 });
 

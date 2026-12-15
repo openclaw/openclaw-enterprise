@@ -482,11 +482,14 @@ export async function checkCodexImportedSkills(
     inventorySkill("inventory-count", "Quantité disponible — 42\n"),
     {
       name: "notes",
-      files: ["SKILL.md", "agents/openai.yaml"].map((path) => ({
-        path,
-        executable: false,
-        contentBase64: Buffer.from("Read count.\n").toString("base64"),
-      })),
+      files: [
+        ...["SKILL.md", "agents/openai.yaml", "scripts/helper.py"].map((path) => ({
+          path,
+          executable: path.endsWith(".py"),
+          contentBase64: Buffer.from("Read count.\n").toString("base64"),
+        })),
+        { path: "image.png", executable: false, contentBase64: "/wA=" },
+      ],
     },
   ]);
   const fixture = createFixture({
@@ -544,6 +547,8 @@ export async function checkCodexImportedSkills(
   assert.ok(typeof instructions === "string");
   assert.match(instructions, /^---\nname: "notes"\ndescription: .+\n---\nRead count\.\n$/);
   assert.equal(files[root + "skills/notes/agents/openai.yaml"], undefined);
+  assert.equal(files[root + "skills/notes/image.png"], undefined);
+  assert.equal(files[root + "skills/notes/scripts/helper.py"], "Read count.\n");
   assert.equal(files[root + ".mcp.json"], undefined);
   fixture.markWorkloadsReady();
   await fixture.prepare();

@@ -635,18 +635,10 @@ export function planPluginDeployment(
 }
 
 export function supportsCodexPlugin(plugin: string | PluginRelease): boolean {
-  const image = bundledImage(typeof plugin === "string" ? plugin : plugin.id);
-  if (image) {
-    // Bundled skills require a direct HTTP credential binding.
-    return "servers" in image;
-  }
-  // OCC checks ownership by ID before it loads the authorized release.
-  if (typeof plugin === "string") {
-    return isManagedPluginId(plugin);
-  }
-  return plugin.skills.length
-    ? plugin.skills.every((skill) => skill.textOnly !== false)
-    : plugin.mcpServers.length > 0;
+  const id = typeof plugin === "string" ? plugin : plugin.id;
+  const image = bundledImage(id);
+  // Bundled skills require a direct HTTP credential binding.
+  return image ? "servers" in image : isManagedPluginId(id);
 }
 
 export function planCodexPluginDeployment(
@@ -655,9 +647,9 @@ export function planCodexPluginDeployment(
   phase?: "draft" | "deployment",
 ) {
   for (const id of Object.keys(selections)) {
-    if (!supportsCodexPlugin(releases[id] ?? id)) {
+    if (!supportsCodexPlugin(id)) {
       throw new ConfigurationHarnessError(
-        `The local Codex catalog does not include ${id}. Select a release with remote MCP servers or text-only skills.`,
+        `The local Codex catalog does not include ${id}. Select a release with remote MCP servers or skills.`,
       );
     }
   }

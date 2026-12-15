@@ -41,7 +41,7 @@ fs.mkdirSync(skillsRoot, { recursive: true });
 const skillNames = new Set();
 for (const release of releases) {
   for (const skill of release.skills) {
-    if (!/^(?:oce-[0-9a-f]{24}:)?[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || skillNames.has(skill.name)) throw new Error("Invalid or duplicate imported skill name.");
+    if (!/^(?:oce-[0-9a-f]{24}:)?[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(skill.name) || skillNames.has(skill.name)) throw new Error("Invalid or duplicate imported skill name.");
     const directory = path.join(skillsRoot, skill.name);
     fs.mkdirSync(directory);
     for (const file of skill.files) {

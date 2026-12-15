@@ -1810,7 +1810,7 @@ test(
     );
 
     await t.test(
-      "Codex filters releases and routes only selected tools for bundled and imported MCPs",
+      "Codex preserves mixed releases and routes only selected tools for bundled and imported MCPs",
       async () => {
         // Native Codex reads the published skill directly, outside the Gateway read limit.
         const mixed = await publishImport("1.0.4", {
@@ -1818,7 +1818,7 @@ test(
           executable: false,
           referencePages: ["x".repeat(256 * 1024 + 1)],
         });
-        await publishImport("1.0.5", {
+        const binaryCompanion = await publishImport("1.0.5", {
           mcpUrl: importedUrl,
           executable: false,
           referencePages: ["binary\0companion"],
@@ -1892,10 +1892,10 @@ test(
         const entries = listed.json().data.plugins;
         assert.deepEqual(
           entries.map(({ id }: { id: string }) => id).sort(),
-          [mixed.id, oauthImport.id, pair.id].sort(),
+          [custom.id, mixed.id, binaryCompanion.id, oauthImport.id, pair.id].sort(),
         );
         for (const entry of entries) {
-          assert.equal(entry.selectableWithoutTools, entry.id === mixed.id);
+          assert.equal(entry.selectableWithoutTools, ![oauthImport.id, pair.id].includes(entry.id));
         }
 
         const removed = await inject(
