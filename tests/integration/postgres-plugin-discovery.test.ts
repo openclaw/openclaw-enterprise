@@ -675,7 +675,7 @@ test(
     // Bootstrap saved an empty ceiling. Only an authorized owner update can
     // delegate these routes; a later controller's startup seed preserves saved state.
     const ceiling = await native.getInstallationSandboxNetworkPolicyCeiling(principal.id);
-    await native.updateInstallationSandboxNetworkPolicyCeiling(
+    const delegated = await native.updateInstallationSandboxNetworkPolicyCeiling(
       principal.id,
       ceiling.version,
       installation.sandboxNetworkPolicyCeiling,
@@ -1284,6 +1284,23 @@ test(
       app,
     );
     assert.equal(network.statusCode, 200, network.body);
+
+    // The wildcard delegates public storage access. The exact Plugin routes
+    // need independent authority because their names can resolve privately.
+    const wildcardOnly = await inject("POST", `${url}/deploy`, {}, app);
+    assert.equal(wildcardOnly.statusCode, 409, wildcardOnly.body);
+    assert.match(wildcardOnly.json().error.message, /exact Plugin destination/);
+    const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
+    await native.updateInstallationSandboxNetworkPolicyCeiling(principal.id, delegated.version, [
+      ...delegated.rules,
+      ...[new URL(mailUrl).host, new URL(driveUrl).host, discovery.host].map((host, index) => ({
+        id: `google-plugin-${index}`,
+        binary: google.binaryPath,
+        host,
+        ports: modelGrant.ports,
+      })),
+    ]);
+
     // Exercise the same API and admission path with alternative declarations from
     // the trusted Plugin Driver. The caller cannot choose a different header.
     const override = await inject(
@@ -2292,7 +2309,6 @@ test(
 
     // Exercise admission with a public discovery route from a controlled Plugin
     // Driver. Direct credentials must never be injected into this route.
-    const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
     t.mock.method(
       realPluginDriver,
       "describeDeployment",

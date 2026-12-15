@@ -63,6 +63,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   boxCluster,
   selection as stockBoxSelection,
+  stagedStockFixture,
   stockDeploymentCandidate,
 } from "../fixtures/strands-box.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";

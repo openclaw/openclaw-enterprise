@@ -6263,7 +6263,11 @@ test(
               ...snapshot,
               defaults: {
                 ...snapshot.defaults,
-                overlap: { name: "overlap", endpoints: [{ host: crmGrant.host, ports: [443] }] },
+                overlap: {
+                  name: "overlap",
+                  binaries: [{ path: ANY_EXECUTABLE }],
+                  endpoints: [{ host: crmGrant.host, ports: [443] }],
+                },
               },
             },
           });
