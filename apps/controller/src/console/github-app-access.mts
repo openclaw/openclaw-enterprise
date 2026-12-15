@@ -530,14 +530,18 @@ function repositoryEditor(
       );
       level.value = savedAccess?.access ?? "none";
       const hadPublication = savedAccess?.apiLimits?.pull_requests === "write";
-      const publish = element("input", { type: "checkbox", checked: hadPublication });
+      const publish = element("input", {
+        type: "checkbox",
+        checked: hadPublication,
+        "aria-label": "Allow creating and merging pull request for " + name,
+      });
       const canPublish = hadPublication || (canWrite && permissions.pull_requests === "write");
       rows.set(id, { level, publish });
       const publishField = element(
         "label",
         { className: "github-check", hidden: level.value !== "write" },
         publish,
-        "Allow creating pull requests for " + name,
+        "Allow creating and merging pull request",
       );
       assignments.append(
         element(

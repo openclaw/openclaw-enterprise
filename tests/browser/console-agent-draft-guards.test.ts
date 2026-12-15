@@ -2328,7 +2328,12 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await engineering.selectOption("read");
   await assign.selectOption(operations.id);
   await access.getByLabel("Operations", { exact: true }).selectOption("write");
-  await access.getByLabel("Allow creating pull requests for Operations").check();
+  const publish = access.getByRole("checkbox", {
+    name: "Allow creating and merging pull request for Operations",
+    exact: true,
+  });
+  assert.equal(await publish.locator("..").innerText(), "Allow creating and merging pull request");
+  await publish.check();
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
   await engineering.selectOption("none");

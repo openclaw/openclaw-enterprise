@@ -14,8 +14,9 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    choose the file. Select **Verify App**. Check that nothing is selected and the
    suspended account is unavailable. Cancel and repeat. Approve only `acme`.
 2. Register the Client for Engineering. Open `acme/site`. Check that only
-   Engineering appears. Select **Write** to see the pull request option, then
-   choose **Read** and save. Leave `acme/payroll` unassigned.
+   Engineering appears. Select **Write** to see **Allow creating and merging pull request**.
+   Check that its accessible name includes Engineering, then choose **Read** and
+   save. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
    Client. Keep Engineering at **Read**. Check the explanations for read-only
    `handbook` and blocked `payroll`. Use **All installations → Review installations**
