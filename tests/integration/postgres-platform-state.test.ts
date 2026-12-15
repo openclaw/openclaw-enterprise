@@ -65,11 +65,11 @@ test(
   persistPluginState,
 );
 test(
-  "memory State admits both execution modes with repository network policy",
+  "memory State enforces repository policy scope and current execution admission",
   verifyMemoryRepositoryPolicyPersistence,
 );
 test(
-  "PostgreSQL saves repository network policy and binds reader markers for both execution modes",
+  "PostgreSQL binds repository policy markers on current and historical revisions",
   requiresPostgres,
   persistRepositoryNetworkPolicy,
 );

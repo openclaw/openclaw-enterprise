@@ -403,6 +403,7 @@ const PluginCatalogEntrySchema = Type.Object(
     available: Type.Optional(Type.Boolean()),
     unavailableReason: Type.Optional(Type.String()),
     unavailableHelp: Type.Optional(PluginCatalogLinkSchema),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     selectableWithoutTools: Type.Optional(Type.Boolean()),
     policyScope: Type.Optional(Type.Literal("enablement_only")),
     tools: Type.Union([
@@ -827,6 +828,7 @@ export const PluginDesiredSelectionSchema = Type.Object(
     enabled: Type.Boolean(),
     approvers: Type.Optional(Type.Ref("PluginApprovers")),
     toolDefaults: Type.Optional(Type.Ref("PluginToolDefaults")),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     driverPolicy: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
     tools: Type.Optional(PluginToolPolicyMapSchema),
   },
@@ -1178,10 +1180,10 @@ export const NamespaceAgentCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
       {
-        capabilities: Type.Omit(InstallationCapabilitiesSchema, ["agentProvisioning"], {
+        capabilities: Type.Object(InstallationCapabilitiesSchema.properties, {
           additionalProperties: false,
           description:
-            "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration.",
+            "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them, including browser-access availability and guided provisioning.",
         }),
       },
       { additionalProperties: false },

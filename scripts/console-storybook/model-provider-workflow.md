@@ -47,6 +47,12 @@ Check the error and restore the brace. Select **Use JSON** again and inspect
 the Reports settings. Cancel and confirm the list stays empty. Repeat with a
 sample JSON file that contains no credentials.
 
+Open **Import a shared MCP template** and choose **Use JSON**. Check that
+both server URLs and the warning about the full token are visible. Clear
+`reports.write` and `tickets.write`, then choose **Create template**.
+Edit **Team operations** and verify that each server still lists `read`.
+This preview simulates OAuth discovery and storage.
+
 Open **Import Google Workspace**. Choose the
 [Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
 and select **Use JSON**. Check that all three servers and six scopes are selected.

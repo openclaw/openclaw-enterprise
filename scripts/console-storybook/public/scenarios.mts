@@ -1748,6 +1748,7 @@ const authoredScenarios = {
       "The Agent was created with Enable browser chat unchecked. The panel says browser chat is off and links an editor to the draft Configuration and the browser chat settings (finding 3168). API responses are simulated.",
     steps: [
       "Read the panel: it names browser chat, not a version or Compute problem, and does not tell you to ask someone else.",
+      "Check that the panel says to stop the Agent and wait for shutdown before deploying if the current version uses staged managed credentials or the draft adds a staged managed model credential.",
       "Confirm Open draft opens the draft Configuration and Browser chat settings opens the setup guide in a new tab.",
     ],
     gap: "The fixture does not save or deploy the browser chat settings.",
@@ -1761,7 +1762,7 @@ const authoredScenarios = {
     nativeAdminReason: "not-enabled",
     agentPermissionSummary: {
       update: false,
-      deploy: false,
+      deploy: true,
       operate: true,
       delete: false,
       administer: false,
@@ -1774,7 +1775,7 @@ const authoredScenarios = {
       readLogs: false,
     },
     description:
-      "An operator who cannot edit the Configuration is told that browser chat is off and to ask someone who can edit the Configuration. No settings link is shown. API responses are simulated.",
+      "A caller can deploy the draft but cannot edit the Configuration. The panel directs them to an editor and explains when to stop the Agent and wait for shutdown before deployment. No settings link is shown. API responses are simulated.",
   } satisfies LocalScenario,
   nativeDenied: {
     group: "Components/Native admin",

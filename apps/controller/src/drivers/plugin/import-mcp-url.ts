@@ -7,21 +7,37 @@ import {
   type InspectedPluginPackage,
 } from "@openclaw-enterprise/contracts";
 import { exactDnsName } from "../credential-source-endpoint.ts";
+import { validMcpTarget } from "../../connections/mcp-endpoint.ts";
 
 /** Archive declarations and direct entries must identify the same canonical HTTPS endpoints. */
 export function hostedMcpEndpoint(value: string): URL | string {
   const url = URL.parse(value);
+  // Allow URL to normalize host case and the default port, never a different path.
+  const parts = /^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(\/[^?#]*)?(?:\?[^#]*)?$/iu.exec(value);
   if (
     !url ||
-    !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[a-zA-Z0-9/._~-]{0,255})?$/u.test(value) ||
+    !parts ||
+    (parts[1] ?? "/") !== url.pathname ||
+    /[\p{Cc}\\]/u.test(value) ||
     !exactDnsName(url.hostname) ||
     !url.hostname.includes(".") ||
     /(?:^|\.)(?:localhost|localdomain)$/u.test(url.hostname) ||
-    (value !== url.href && value + "/" !== url.href)
+    !validMcpTarget(url)
   ) {
-    return "A fixed HTTPS endpoint without credentials, variables, query or fragment is required.";
+    return "Use a fixed HTTPS endpoint without credentials, variables or a fragment.";
   }
   return url;
+}
+
+// Preserve the publisher's name for review and selection. The runtime uses a
+// separate alias when it cannot represent the name.
+export function validMcpSlot(name: string): boolean {
+  return (
+    name.trim().length > 0 &&
+    name.length <= 128 &&
+    !/[\p{Cc}\p{Cs}]/u.test(name) &&
+    !Object.hasOwn(Object.prototype, name)
+  );
 }
 
 // Use the same resource boundary as OAuth discovery. A parent resource can protect

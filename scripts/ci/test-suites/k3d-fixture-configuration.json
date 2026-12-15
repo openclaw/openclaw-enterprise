@@ -36,7 +36,10 @@
       ]
     },
     {
-      "path": "tests/integration/production-upgrade-command.test.ts"
+      "path": "tests/integration/production-upgrade-command.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/kubernetes-plugin-status-real.test.ts",

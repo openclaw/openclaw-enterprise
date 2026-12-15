@@ -50,7 +50,6 @@
         "a transient failure at the convergence deadline still retires an OAuth bootstrap last seen running",
         "a restarted worker refuses a historical deny-all policy without preparing the revision",
         "a persisted protected execution revision is refused before Compute",
-        "a queued scoped deployment cannot replace an unscoped revision",
         "a prior deferred scoped attempt fences shared predecessor maintenance after refusal",
         "shared predecessor maintenance can repair after a scoped candidate was never started",
         "ordinary exclusive replacement still transfers Repository retirement during predecessor maintenance",

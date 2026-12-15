@@ -9,7 +9,7 @@ import {
 } from "./dom.mjs";
 
 export function templateImport(
-  onUse: (draft: TemplateDraft) => string | undefined,
+  onUse: (draft: TemplateDraft) => void,
   onCancel: () => void,
 ): HTMLElement {
   const file = element("input", { type: "file", accept: ".json,application/json" });
@@ -23,12 +23,10 @@ export function templateImport(
     "Use JSON",
     () => {
       const parsed = jsonObjectDiagnostic(editor.value);
-      let error = parsed.kind === "valid" ? templateDraftProblem(parsed.value) : parsed.message;
+      const error = parsed.kind === "valid" ? templateDraftProblem(parsed.value) : parsed.message;
       if (parsed.kind === "valid" && !error) {
-        error = onUse(parsed.value as TemplateDraft);
-        if (!error) {
-          return;
-        }
+        onUse(parsed.value as TemplateDraft);
+        return;
       }
       setFieldError(editor, error);
       editor.focus();

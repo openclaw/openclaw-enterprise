@@ -40,23 +40,54 @@ async function openQaConsoleLogin(page, f, themed) {
   function pageError() {
     pageErrors += 1;
   }
+  function scriptFailures() {
+    const failed = scripts.filter(
+      (request) => request.failure() || request.existingResponse()?.status() >= 400,
+    );
+    return {
+      failedScripts: failed.length,
+      networkChangedScripts: failed.filter(
+        (request) =>
+          !request.existingResponse() &&
+          request.failure()?.errorText === "net::ERR_NETWORK_CHANGED",
+      ).length,
+    };
+  }
   page.on("request", track);
   page.on("pageerror", pageError);
   try {
-    await page.goto(f.consoleUrl + "/console/");
+    const document = await page.goto(f.consoleUrl + "/console/");
     if (themed) {
       assert.equal(await page.title(), "Example Agents");
     }
-    await page.getByLabel("Email", { exact: true }).fill(f.credentials.email);
+    const email = page.getByLabel("Email", { exact: true });
+    if (f.controlPlane === "compose") {
+      const reload = page.getByRole("button", { name: "Reload page", exact: true });
+      // The Console can show recovery after the load event. Chromium cancels
+      // queued imports when a network interface changes.
+      await email.or(reload).waitFor();
+      if (await reload.isVisible()) {
+        const failures = scriptFailures();
+        assert.ok(
+          document?.ok() &&
+            pageErrors === 0 &&
+            !requests.has("session") &&
+            !requests.has("providers") &&
+            failures.failedScripts > 0 &&
+            failures.failedScripts === failures.networkChangedScripts,
+          "Console startup failed before sign-in",
+        );
+        await f.record("console-login-reload", failures);
+        requests.clear();
+        scripts.length = 0;
+        await reload.click();
+      }
+    }
+    await email.fill(f.credentials.email);
   } catch (error) {
     // Never wait for a stalled request or replace the original Playwright error.
     try {
-      const evidence = {
-        pageErrors,
-        failedScripts: scripts.filter(
-          (request) => request.failure() || request.existingResponse()?.status() >= 400,
-        ).length,
-      };
+      const evidence = { pageErrors, ...scriptFailures() };
       for (const [name, request] of requests) {
         evidence[name] = {
           status: request.existingResponse()?.status() ?? null,
