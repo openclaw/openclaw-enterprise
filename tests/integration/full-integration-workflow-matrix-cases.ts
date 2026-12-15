@@ -9,6 +9,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
 import {
   jobStateProgram,
+  openShellOutputs,
   parseWorkflow,
   workflowCondition,
 } from "./full-integration-workflow-fixture.ts";
@@ -104,6 +105,7 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
         SELECTED_LANE: "all",
         NEEDS_JSON: JSON.stringify({
           ...Object.fromEntries(jobs.map((name) => [name, { result: "success" }])),
+          preflight: { result: "success", outputs: openShellOutputs },
           "pr-safe-same-sha": { result },
         }),
       },
