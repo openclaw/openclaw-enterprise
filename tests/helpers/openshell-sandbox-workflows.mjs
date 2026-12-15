@@ -1666,19 +1666,46 @@ async function prepareProductionInstallation(
     await configureScratch(undefined);
     await resumeWorker();
   }
+  const agentPath = `/namespaces/${namespaceId}/agents/${agent.data.id}`;
+  let deployed;
   if (platform) {
     await platform.prepare(gatewayPlacement, agent.data);
-    const selected = await request("PATCH", `/namespaces/${namespaceId}/agents/${agent.data.id}`, {
-      platformDrivers: platform.ids,
-    });
+    const draft = [...platform.ids].reverse();
+    const selected = await request("PATCH", agentPath, { platformDrivers: draft });
     assert.equal(selected.status, 200, JSON.stringify(selected.error));
+    // Guard the reviewed draft order. Installation order applies only after admission.
+    const intent = {
+      key: randomUUID(),
+      expectedConfigurationId: agentConfiguration.data.id,
+      expectedGeneration: agentConfiguration.data.generation,
+    };
+    const first = agentPath + "/deploy-first";
+    for (const stale of [intent, { ...intent, expectedPlatformDrivers: platform.ids }]) {
+      const refused = await request("POST", first, stale);
+      assert.equal(refused.status, 409, JSON.stringify(refused.error));
+    }
+    const receipt = await request("POST", first, { ...intent, expectedPlatformDrivers: draft });
+    assert.equal(receipt.status, 202, JSON.stringify(receipt.error));
+    const lookup = `${first}/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`;
+    const missed = await request("GET", lookup);
+    assert.equal(missed.status, 200);
+    assert.equal(missed.data, null);
+    const recovered = await request(
+      "GET",
+      lookup + "?expectedPlatformDrivers=" + encodeURIComponent(JSON.stringify(draft)),
+    );
+    assert.equal(recovered.status, 200, JSON.stringify(recovered.error));
+    assert.deepEqual(recovered.data, receipt.data);
+    deployed = await request("GET", agentPath + "/revisions/" + receipt.data.revisionId);
+    assert.equal(deployed.status, 200, JSON.stringify(deployed.error));
+  } else {
+    deployed = await request(
+      "POST",
+      agentPath + "/deploy",
+      privateModel ? privateModelDeployment(privateModel.ipUrl) : undefined,
+    );
+    assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   }
-  const deployed = await request(
-    "POST",
-    `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`,
-    privateModel ? privateModelDeployment(privateModel.ipUrl) : undefined,
-  );
-  assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   if (upstreamGit) {
     // These projections are selected by the two integrations, never by a Source caller.
     const projections = await new PostgresPlatformState(observerPool).read(async (view) => {

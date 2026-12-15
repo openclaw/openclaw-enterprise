@@ -12,6 +12,7 @@ import {
   type AgentStopQuery,
   type FirstDeploymentIntent,
   RepositoryOptionSchema,
+  PlatformIds,
 } from "@openclaw-enterprise/contracts";
 import {
   AuditAppendUnavailableError,
@@ -631,6 +632,16 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         };
       } catch {
         throw failure(400, "INVALID_REQUEST", "Platform expectations must be JSON.");
+      }
+      if (
+        platform.expectedPlatformDrivers !== undefined &&
+        !Check(PlatformIds, platform.expectedPlatformDrivers)
+      ) {
+        throw failure(
+          400,
+          "INVALID_REQUEST",
+          "Expected Platform Drivers must be a list of unique IDs.",
+        );
       }
       const receipt = await controller.recoverAgentFirstDeployment(
         context.actorId,

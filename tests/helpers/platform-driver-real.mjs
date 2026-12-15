@@ -378,6 +378,11 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     );
   await verifyChat();
   const [grant] = await policy();
+  assert.equal(
+    grant.spec.podSelector.matchLabels["openclaw.dev/network-profile"],
+    "broad-egress-v1",
+  );
+  assert.equal(grant.spec.podSelector.matchLabels["openclaw.dev/agent"], agent.id);
   assert.equal(grant.spec.podSelector.matchLabels["openclaw.dev/workload-role"], "gateway");
   assert.deepEqual(
     grant.spec.egress[0].ports.map((p) => p.port),

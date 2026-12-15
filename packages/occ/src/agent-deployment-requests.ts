@@ -19,6 +19,7 @@ import {
 import type { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import {
   authorizeFirstDeploymentReceipt,
+  requireExpectedPlatformDrivers,
   type AuthorizedAgentDeployment,
   type DeployAgentInput,
   type FirstDeploymentIntent,
@@ -87,9 +88,10 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
       development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     };
+    const expectedPlatformDrivers = intent?.expectedPlatformDrivers;
     const capturedIntent = intent && {
-      ...(intent.expectedPlatformDrivers !== undefined && {
-        expectedPlatformDrivers: immutableCopy(intent.expectedPlatformDrivers),
+      ...(expectedPlatformDrivers !== undefined && {
+        expectedPlatformDrivers: immutableCopy(expectedPlatformDrivers),
       }),
       key: intent.key,
       expectedConfigurationId: intent.expectedConfigurationId,
@@ -214,6 +216,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           "The Agent already has revision history. Recover the original first-deployment receipt after an uncertain result; use ordinary deploy only for an intentional later revision.",
         );
       }
+      requireExpectedPlatformDrivers(capturedIntent, agent.platformDrivers);
       if (agent.desiredRuntimeState !== "stopped") {
         throw new ResourceStateConflictError(
           "The Agent is not stopped. Recover the original first-deployment receipt after an uncertain result and inspect deployment status before proceeding.",

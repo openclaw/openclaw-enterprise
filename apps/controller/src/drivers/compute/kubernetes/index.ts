@@ -7641,12 +7641,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
         {
           ...this.manifest("networking.k8s.io/v1", "NetworkPolicy", name, owner, namespace),
           spec: {
-            podSelector: {
-              matchLabels: {
-                ...this.gatewayServiceSelector(revision, deployment.metadata.name),
-                "openclaw.dev/revision": revision.id,
-              },
-            },
+            podSelector: ordinaryNetworkPolicySelector({
+              ...this.gatewayServiceSelector(revision, deployment.metadata.name),
+              "openclaw.dev/revision": revision.id,
+            }),
             policyTypes: ["Egress"],
             egress,
           },

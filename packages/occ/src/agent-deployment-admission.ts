@@ -78,6 +78,7 @@ import {
 } from "./agent-network-proxy.ts";
 import {
   authorizeFirstDeploymentReceipt,
+  requireExpectedPlatformDrivers,
   type AuthorizedAgentDeployment,
   type FirstDeploymentIntent,
   type NormalizedDeploymentInput,
@@ -1568,6 +1569,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             "The Agent already has revision history. Recover the original first-deployment receipt after an uncertain result; use ordinary deploy only for an intentional later revision.",
           );
         }
+        requireExpectedPlatformDrivers(first.intent, lockedAgent.platformDrivers);
         if (lockedAgent.desiredRuntimeState !== "stopped") {
           throw new ResourceStateConflictError(
             "The Agent is not stopped. Recover the original first-deployment receipt after an uncertain result and inspect deployment status before proceeding.",
@@ -2225,15 +2227,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         lockedAgent.id,
         lockedAgent.platformDrivers ?? [],
       );
-      if (
-        first &&
-        !isDeepStrictEqual(
-          first.intent.expectedPlatformDrivers ?? [],
-          lockedAgent.platformDrivers ?? [],
-        )
-      ) {
-        throw new ResourceStateConflictError("Expected Platform selection changed.");
-      }
       if (
         !isDeepStrictEqual(inputs, preparedPlatform?.inputs ?? []) ||
         (preparedPlatform && preparedPlatform.compute !== compute)
