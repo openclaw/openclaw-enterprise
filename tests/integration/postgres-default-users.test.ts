@@ -265,6 +265,10 @@ test(
     );
     assert.equal(ownerAudit.rowCount, 3);
 
+    // The permission summary must predict the grant this deployment actually writes.
+    const permissions = await alice.request("GET", `${base}/agents/${agent.data.id}/permissions`);
+    assert.equal(permissions.status, 200);
+    assert.equal(permissions.data.deployGrantsSources, true);
     const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`, {
       development: true,
     });
