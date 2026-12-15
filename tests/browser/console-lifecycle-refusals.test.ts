@@ -631,7 +631,9 @@ test("an Agents list preserves server reasons and honors the last permission ans
     }
     const recheck = responseTo(page, "GET", permissionsUrl);
     const { icon, alert } = await refuse("Denied Row", action, message, id);
-    assert.equal(alert, `Could not ${action.toLowerCase()} Denied Row. ${message}`);
+    const help =
+      action === "Stop" ? " Ask an Installation administrator to review this request." : "";
+    assert.equal(alert, `Could not ${action.toLowerCase()} Denied Row. ${message}${help}`);
     const result = await recheck;
     assert.equal(result.status(), action === "Stop" ? 200 : 503);
     if (action === "Stop") {

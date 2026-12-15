@@ -165,8 +165,10 @@ uncertain outcome, the requested row’s actions stay disabled until **Refresh**
 After an access-related `403`, `reportFailure` shows the server message and
 request ID, retires the old permission read, and starts a fresh one. The list
 hides the action only if the permission answer denies it. A failed read keeps
-the previous answer. When a focused icon disappears, focus returns to the Agent
-name. The list hides the Actions column when the displayed rows have no controls.
+the previous answer. A generic refusal directs the caller to an Installation
+administrator. When a focused icon disappears, the list focuses the Agent name
+and scrolls it into view. The Actions column disappears when the displayed rows
+have no controls.
 Any other `403`, such as
 retry ownership on a stale row, shows the API's text, the row's note points to it, and the row's
 actions stay unavailable, described by it, until **Refresh**. A window refocus that rebuilds the

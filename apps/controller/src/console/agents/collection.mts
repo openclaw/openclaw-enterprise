@@ -8,7 +8,7 @@ import type {
   NamespaceCallerPermissionsResponse,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import { type RequestOptions, requestFailure } from "../api-client.mjs";
+import { GENERIC_DENIAL, type RequestOptions, requestFailure } from "../api-client.mjs";
 import { resourceActionIcon } from "../resource-actions.mjs";
 import {
   button,
@@ -659,8 +659,11 @@ export function renderAgentList(context: AgentListContext) {
       // reason to read, sends focus to the name.
       controls[kind].focus();
     } else {
-      // At a narrow width the name is scrolled out of view; keep the table where it was.
       controls.name.focus({ preventScroll: true });
+      // A removed action can leave the focused name clipped by the scrolled table.
+      if (!controls[kind]) {
+        controls.name.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
   }
 
@@ -720,7 +723,12 @@ export function renderAgentList(context: AgentListContext) {
     let text;
     let refused;
     if (error.status === 403 && grantRefusal(cause)) {
-      text = `Could not ${kind} ${item.name}. ${error.serverMessage ?? "The server refused the request."}`;
+      const reason = error.serverMessage ?? "The server refused the request.";
+      const help =
+        error.serverMessage === undefined || error.serverMessage === GENERIC_DENIAL
+          ? " Ask an Installation administrator to review this request."
+          : "";
+      text = `Could not ${kind} ${item.name}. ${reason}${help}`;
       // Recheck the exact row. A write can be refused even when the caller's permission still
       // allows the action. Retire the old read so it cannot replace the fresh answer.
       permissionReads.get(item.id)?.retire();

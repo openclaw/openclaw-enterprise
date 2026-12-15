@@ -88,7 +88,7 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    the search, open Stop on **Research assistant**, and cancel. Focus returns
    to Stop. In **Stop refused with permission still granted**, check the
    request ID and reopen Stop. In **Delete refused after access changes**,
-   Delete disappears and focus returns to the Agent name.
+   confirm Delete from the Actions column. The focused Agent name comes into view.
    The issued account
    select (**Components / Credentials / Issued service accounts unavailable**)
    also stays keyboard-reachable (finding 2925). On **Pages / Agents / Stop from the list**,

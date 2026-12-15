@@ -753,12 +753,12 @@ const authoredScenarios = {
         data: { update: true, deploy: true, operate: true, delete: false },
       },
     ],
-    actions: [
-      { selector: '[aria-label="Delete Research assistant"]', click: true },
-      { selector: ".agent-delete-dialog button.danger", click: true },
-    ],
     description:
-      "The server refuses Delete. The permission recheck denies Delete on this Agent, so its Delete icon disappears and focus returns to the Agent name.",
+      "The server refuses Delete. The permission recheck denies Delete on this Agent, so its Delete icon disappears and the focused Agent name comes into view.",
+    steps: [
+      "Use a narrow desktop window and scroll the table to Actions.",
+      "Confirm Delete for Research assistant. Check the alert and the focused Agent name.",
+    ],
   } satisfies LocalScenario,
   agentsRowDeleteRefusedOther: {
     group: "Pages/Agents",

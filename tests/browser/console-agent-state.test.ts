@@ -4437,15 +4437,27 @@ test("Agents list permission advice updates its own row without moving focus els
   await actions.waitFor({ state: "detached" });
   assert.equal(await otherLink.evaluate((node) => node.ownerDocument.activeElement === node), true);
 
-  // If the focused Stop disappears on recheck, focus goes to that Agent's name.
+  // Other Agent can keep the Actions column even when the focused Stop disappears.
+  // On a narrow table, focus must reveal the Guarded Agent link to the left of that column.
+  await bind([{ action: "delete", resourceKind: "agent" }], "agent", other.id);
+  await page.setViewportSize({ width: 800, height: 844 });
   release = await holdGuardedAdvice();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   const guardedStop = guardedRow.getByRole("button", { name: "Stop Guarded Agent" });
+  const name = guardedRow.getByRole("link", { name: "Guarded Agent", exact: true });
+  const linkWithinTable = () =>
+    name.evaluate((node) => {
+      const link = node.getBoundingClientRect();
+      const table = node.closest(".table-scroll")!.getBoundingClientRect();
+      return link.left >= table.left && link.right <= table.right;
+    });
   await guardedStop.focus();
+  await guardedStop.scrollIntoViewIfNeeded();
+  assert.equal(await linkWithinTable(), false, "the table clips the Agent link before the denial");
   release();
   await guardedStop.waitFor({ state: "detached" });
-  const name = guardedRow.getByRole("link", { name: "Guarded Agent" });
   assert.equal(await name.evaluate((node) => node.ownerDocument.activeElement === node), true);
-  assert.equal(await actions.count(), 0);
+  assert.equal(await linkWithinTable(), true, "the focused Agent link is visible");
+  assert.equal(await actions.count(), 1);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
