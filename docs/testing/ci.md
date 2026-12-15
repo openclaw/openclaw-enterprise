@@ -82,7 +82,6 @@ workflows have their own triggers.
   after it finished. A successful schedule check can skip all tests. To run one lane
   or the full suite manually on `main`, the dispatcher must be a member of
   the [required reviewer team](ci/configuration.md#environments) and approve the run.
-- The [Platform Driver cases](#platform-driver) run in the Gateway routing and OpenShell lanes.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
@@ -290,8 +289,8 @@ automation alone. All five children must still finish. For diagnosis, use
 
 ### Platform Driver
 
-Prepare the Gateway routing lane with the Codex seccomp profile, a fresh
-migrated database and an authorized model. Select the native case.
+Use the prepared Gateway routing lane with Codex seccomp, a fresh migrated
+database and an authorized model.
 
 ```sh
 OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_INSTALLATION=kubernetes \
@@ -299,11 +298,9 @@ OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
 node --test tests/integration/qa-matrix-real.test.mjs
 ```
 
-Repeat with `platform-driver-openshell` in the prepared OpenShell lane.
-The two cases verify a model turn, a broker receipt read in the Gateway,
-and Harness isolation. The native case also exercises rotation, probe
-failures, denied routes, replacement and Worker outage recovery. The
-fixtures use synthetic data. Kerberos qualification is separate.
+Repeat with `platform-driver-openshell` in the OpenShell lane. Verify model
+turns, Gateway receipts and Harness isolation. Native QA also covers rotation,
+probes, denied routes and Worker recovery. Qualify Kerberos separately.
 
 ### Measure QA Advisory time
 
