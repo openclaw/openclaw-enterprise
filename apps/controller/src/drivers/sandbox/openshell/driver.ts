@@ -2,6 +2,7 @@ import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
+  assertExecutionAdmission,
   bindingUsesHeader,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
@@ -44,12 +45,14 @@ import {
   verifyManagedMcpPolicy,
 } from "./managed-mcp-policy.ts";
 import {
-  managedSkillCredentialBindings,
-  managedMcpCredentialBinding,
+  deploymentForRevision,
   managedMcpInstalls,
-  managedInstallsForReleases,
+  credentialConsumers,
 } from "../../plugin/managed-catalog.ts";
-import { qualifyOpenShellCodexArtifactRules } from "./codex-artifacts.ts";
+import {
+  OPEN_SHELL_CODEX_BINARIES,
+  qualifyOpenShellCodexArtifactRules,
+} from "./codex-artifacts.ts";
 import {
   assertPublicGitReads,
   hasPublicGitReads,
@@ -110,6 +113,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentRevision,
+  CredentialDeploymentContext,
   CredentialDeploymentTarget,
   CredentialProjection,
   Backend,
@@ -335,7 +339,7 @@ const OPENSHELL_DEFAULT_READ_ONLY_PATHS = Object.freeze([
   "/etc",
   "/var/log",
   "/app",
-  "/opt/devtools",
+  "/opt",
 ]);
 const OPENSHELL_DEFAULT_READ_WRITE_PATHS = Object.freeze(["/tmp", "/dev/null"]);
 const APP_SERVER_PORT_ENVIRONMENT = "APP_SERVER_PORT";
@@ -1991,6 +1995,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   // environment() sets HOME to this for every Sandbox it creates.
   readonly harnessHome: string = OPENSHELL_HOME;
   static readonly configurationContributions = configurationContributions;
+  readonly supportsInlinePluginFiles = true as const;
+  readonly managedMcpBinaries = Object.freeze({ codex: OPEN_SHELL_CODEX_BINARIES });
   readonly networkPolicy = Object.freeze({ wildcards: true, portRanges: true, live: true });
   protected readonly options: OpenShellSandboxDriverOptions;
   private readonly backend: Backend<OpenShellGateway>;
@@ -2259,7 +2265,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">,
   ): Promise<void> {
     this.requireStagedRevision(context);
     const ref = this.sandboxRef(context);
@@ -2275,6 +2282,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         timeoutSeconds: 30,
       },
       context.signal,
+      context.dispatchStagedWrite,
     );
     if (exit !== 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness activation failed.");
@@ -2295,7 +2303,12 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness revision is invalid.");
     }
     if (this.nativeSourceOwner) {
-      compileOpenShellCredentialPolicy(context.revision.credentialDeployment, undefined, true);
+      compileOpenShellCredentialPolicy(
+        context.revision.credentialDeployment,
+        undefined,
+        true,
+        context.revision,
+      );
     }
   }
 
@@ -2303,14 +2316,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     staged: boolean,
   ): Promise<SandboxResourceRef> {
-    if (
-      context.revision.executionAdmission.mode === "protected" ||
-      context.revision.egressPlan !== undefined
-    ) {
-      throw new SandboxRevisionUnsupportedError(
-        "SANDBOX_HARNESS_UNSUPPORTED",
-        "OpenShell no longer supports legacy protected execution. Deploy a new revision.",
-      );
+    try {
+      assertExecutionAdmission(context.revision);
+    } catch {
+      credentialPolicyFailure();
     }
     assertNoRepositoryEnrollment(context);
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
@@ -2368,12 +2377,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (staged && context.requirements.credentialAttachments.length > 0) {
       credentialPolicyFailure();
     }
-    if (!staged && managedSkillCredentialBindings(context.revision.plugins?.plugins).length) {
-      throw new SandboxRevisionUnsupportedError(
-        "SANDBOX_HARNESS_UNSUPPORTED",
-        "A managed skill account requires staged Credential Proxy delivery.",
-      );
-    }
     const mcpPolicies = staged
       ? []
       : openShellManagedMcpPolicies(
@@ -2420,9 +2423,14 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       WORKSPACE_NODE_CA_ENVIRONMENT,
       CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
       managedCredentialAliasesEnvironment,
+      ...(context.revision.credentialDeployment?.bindings.flatMap(({ consumer, projection }) =>
+        consumer.kind === "plugin" ? [projection.environment] : [],
+      ) ?? []),
       ...(!codex
-        ? managedInstallsForReleases(context.revision.plugins?.importedReleases).flatMap(
-            ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),
+        ? credentialConsumers(
+            Object.values(context.revision.plugins?.importedReleases ?? {}),
+          ).flatMap(({ credentials }) =>
+            Object.values(credentials).map((slot) => slot.delivery.env),
           )
         : []),
       ...directBindings.flatMap((binding) => [
@@ -3203,7 +3211,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (managedSkillCredentialBindings(revision.plugins?.plugins).length) {
+      if (deploymentForRevision(revision.plugins).some((p) => p.skillAccounts.length)) {
         throw new SandboxNetworkPolicyConflictError(
           "A managed skill account requires staged Credential Proxy delivery.",
         );
@@ -3301,9 +3309,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     ) {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
-    if (context.revision.executionAdmission.mode === "protected") {
-      throw new Error("Live policy application is unavailable for protected execution.");
-    }
+    assertExecutionAdmission(context.revision);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.updatePolicy === undefined) {
       throw new Error("Live policy application is unsupported.");
@@ -3325,20 +3331,25 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("A required staged model Provider is absent.");
     }
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
-    const baselineRules = asRecord(baseline.network_policies);
-    for (const install of managedMcpInstalls) {
-      const binding = managedMcpCredentialBinding(context.revision.plugins?.plugins, install);
-      const expected = managedMcpNetwork(install, binding?.toolNames ?? []);
-      if (sameOpenShellPolicy(baselineRules?.[expected.name], expected)) {
-        assertNoManagedMcpRouteOverlap(candidate.network_policies, install, [expected.name]);
-      } else if (
-        binding &&
-        Array.isArray(sandbox.spec?.providers) &&
-        sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
-      ) {
-        throw new SandboxNetworkPolicyConflictError(
-          "The managed MCP route differs from the admitted revision.",
-        );
+    // Staged launches use the proxy routes above. Only non-staged launches install worker MCP rules.
+    if (!attached) {
+      const baselineRules = asRecord(baseline.network_policies);
+      const { plugins } = context.revision;
+      const servers = deploymentForRevision(plugins).flatMap((p) => p.servers);
+      for (const install of managedMcpInstalls) {
+        const binding = servers.find((entry) => entry.install === install);
+        const expected = managedMcpNetwork(install, binding?.toolNames ?? []);
+        if (sameOpenShellPolicy(baselineRules?.[expected.name], expected)) {
+          assertNoManagedMcpRouteOverlap(candidate.network_policies, install, [expected.name]);
+        } else if (
+          binding?.sourceId &&
+          Array.isArray(sandbox.spec?.providers) &&
+          sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The managed MCP route differs from the admitted revision.",
+          );
+        }
       }
     }
     await client.updatePolicy(

@@ -701,6 +701,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
             deliveryProvider.name,
             context.signal,
             { expectedResourceVersion: target.sandbox.resourceVersion, requestId: randomUUID() },
+            context.dispatchStagedWrite,
           );
           if (
             !attached ||
@@ -1199,7 +1200,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     try {
       return narrowOpenShellRepositoryRoutes(
         revision,
-        compileOpenShellCredentialPolicy(policy, undefined, this.nativeSourceOwner)
+        compileOpenShellCredentialPolicy(policy, undefined, this.nativeSourceOwner, revision)
           .credentialRoutes,
       );
     } catch {

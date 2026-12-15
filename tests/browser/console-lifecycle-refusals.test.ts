@@ -180,7 +180,7 @@ for (const action of ["Stop", "Delete"] as const) {
 
 // An ordinary permission reread can start before an Agent page Stop or Delete refusal and
 // deliver an older "allowed" answer afterward (finding 2966). Only a read started after
-// the refusal can lift it. Refresh sharing exercises this race without holding the page.
+// the refusal can lift it. Retry exercises this race without holding the page.
 for (const action of ["Stop", "Delete"] as const) {
   test(`an older sharing permission reread keeps an Agent page ${action} refusal`, async (t) => {
     const stopping = action === "Stop";
@@ -200,16 +200,19 @@ for (const action of ["Stop", "Delete"] as const) {
     const row = page.getByRole("region", { name: `${action} Agent`, exact: true });
     const control = row.getByRole("button", { name: `${action} Agent`, exact: true });
     await waitForEnabled(control);
+    await page.route("**/iam/access-bindings?*", (route) => route.fulfill({ status: 503 }), {
+      times: 1,
+    });
     await page.getByRole("tab", { name: "Access", exact: true }).click();
     const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
-    await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+    await sharing.getByRole("alert").waitFor();
     await settlePageRequests(page);
     const reread = await holdRequests(t, page, permissionsUrl, {
       once: true,
       method: "GET",
       afterServer: true,
     });
-    await sharing.getByRole("button", { name: "Refresh sharing", exact: true }).click();
+    await sharing.getByRole("button", { name: "Retry", exact: true }).click();
     const allowed = await reread.requested;
     assert.ok(allowed, "the real API answered the reread");
     assert.equal(allowed.status(), 200);

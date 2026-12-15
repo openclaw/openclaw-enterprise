@@ -11,7 +11,6 @@ import {
   type AgentRuntimeCredentialsBody,
   type AgentStopQuery,
   type FirstDeploymentIntent,
-  type RepositoryNetworkGrant,
   RepositoryOptionSchema,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -135,7 +134,11 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     compute: { id: revision.compute.id, implementation: revision.compute.implementation },
     sandboxDriverId: revision.sandboxDriverId,
     secretBindings: revision.secretBindings,
-    plugins: revision.plugins,
+    // The pinned Namespace releases stay in the stored revision; the response carries the selection.
+    plugins: revision.plugins && {
+      driver: revision.plugins.driver,
+      plugins: revision.plugins.plugins,
+    },
     pluginApprovers: revision.pluginApprovers,
     ...(revision.repositoryCredentials === undefined
       ? {}
@@ -346,12 +349,13 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       reply.status(202).send({ data: result, meta: { requestId: request.id } });
     },
     async createAgent({ controller, context, request, reply, body, namespaceId, mutationEvent }) {
-      const { nativeAdmin, expectedConfigurationGeneration, repositoryNetworkPolicy, ...input } =
-        body as Omit<CreateAgentInput, "namespaceId"> & {
-          repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[];
-          nativeAdmin?: boolean;
-          expectedConfigurationGeneration?: number;
-        };
+      const { nativeAdmin, expectedConfigurationGeneration, ...input } = body as Omit<
+        CreateAgentInput,
+        "namespaceId"
+      > & {
+        nativeAdmin?: boolean;
+        expectedConfigurationGeneration?: number;
+      };
       if (nativeAdmin === true && expectedConfigurationGeneration === undefined) {
         throw failure(
           400,
@@ -368,64 +372,24 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           ? { expectedGeneration: expectedConfigurationGeneration!, prepare: prepareBrowserAccess }
           : undefined,
       );
-      const agent = await controller.transact(
-        async (unit) => {
-          const created = await create();
-          await unit.audit.append(
-            mutationEvent(
-              { kind: "agent", id: created.id, namespaceId },
-              nativeAdmin === true
-                ? {
-                    browserAccess: true,
-                    preparedConfiguration: {
-                      id: input.configurationId,
-                      previousGeneration: expectedConfigurationGeneration,
-                    },
-                  }
-                : undefined,
-            ),
-          );
-          if (repositoryNetworkPolicy === undefined) {
-            return clientAgent(created);
-          }
-          // Use the same editing, admission and policy-read authority as an existing Agent.
-          // No draft becomes deployable before its restrictions and audit commit.
-          const target = [context.actorId, namespaceId, created.id, "networking"] as const;
-          await controller.TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing(
-            ...target,
-            true,
-          );
-          const { policy } = await controller.getAgentSandboxPolicy(
-            ...target,
-            options.resolveHarness,
-          );
-          const saved = await controller.updateAgentSandboxPolicy(
-            ...target,
-            policy.version,
-            policy.additions,
-            repositoryNetworkPolicy,
-            options.resolveHarness,
-          );
-          await unit.audit.append(
-            mutationEvent(
-              { kind: "sandbox_policy", id: saved.id, namespaceId },
-              {
-                agentId: created.id,
-                policyVersion: saved.version,
-                repositoryGrantCount: repositoryNetworkPolicy.length,
-              },
-            ),
-          );
-          // Restore the default editing gate. This request authorizes only the initial save.
-          return clientAgent(
-            await controller.TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing(
-              ...target,
-              false,
-            ),
-          );
-        },
-        { readCommitted: repositoryNetworkPolicy !== undefined },
-      );
+      const agent = await controller.transact(async (unit) => {
+        const created = await create();
+        await unit.audit.append(
+          mutationEvent(
+            { kind: "agent", id: created.id, namespaceId },
+            nativeAdmin === true
+              ? {
+                  browserAccess: true,
+                  preparedConfiguration: {
+                    id: input.configurationId,
+                    previousGeneration: expectedConfigurationGeneration,
+                  },
+                }
+              : undefined,
+          ),
+        );
+        return clientAgent(created);
+      });
       reply.status(201).send({ data: agent, meta: { requestId: request.id } });
     },
     // Writes nothing and records no mutation: a refusal names the same rule createAgent would.

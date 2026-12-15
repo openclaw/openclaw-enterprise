@@ -37,6 +37,12 @@ export function oauthRefresh(
   refreshToken: string,
   secretName?: string,
 ): OpenShellProviderRefreshConfig {
+  if (registration.resources && registration.resources.length !== 1) {
+    throw new ResourceStateConflictError(
+      "Native OpenShell renewal requires separate MCP connections.",
+    );
+  }
+  const resource = registration.resources?.[0] ?? registration.resource;
   const confidential = registration.tokenEndpointAuthMethod !== "none";
   if (confidential !== (secretName !== undefined)) {
     throw new ResourceStateConflictError("The OAuth Client does not match the registered secret.");
@@ -50,7 +56,7 @@ export function oauthRefresh(
       parameters: {
         client_id: registration.clientId,
         token_endpoint_auth_method: registration.tokenEndpointAuthMethod,
-        ...(registration.resource && { resource: registration.resource }),
+        ...(resource && { resource }),
       },
       inlineSecrets: { refresh_token: refreshToken },
       workspaceSecretNames: secretName === undefined ? {} : { client_secret: secretName },

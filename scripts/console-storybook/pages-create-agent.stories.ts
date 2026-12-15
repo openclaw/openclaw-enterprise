@@ -38,7 +38,27 @@ export const CreateInvalidPluginSelections = {
 };
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
-  name: "Plugin discovery needs a service account credential",
+  name: "Imported skills with an API key",
+};
+export const CodexMixed = {
+  ...story("createCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("createCodexMcp"),
+  name: "Remote MCP with an API key",
+};
+export const CodexPublicMcp = {
+  ...story("createCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
+export const CodexPublicMcpRejected = {
+  ...story("createCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
+export const OpenClawPublicMcp = {
+  ...story("createOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
 };
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
@@ -140,6 +160,7 @@ export const InterceptorPlainCredentialSource = story("createInterceptorPlainCre
 export const ExistingSourceDestinationMismatch = story(
   "createExistingSourceUnsupportedDestination",
 );
+export const CreateModelCredentialDialog = story("createModelCredentialDialog");
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
 export const GatewayBindingEmbedded = story("createGatewayBindingEmbedded");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");
@@ -192,6 +213,8 @@ export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharact
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
 export const AssignedGitHubRepositories = story("createAssignedGitHub");
+export const AssignedGitHubReadOnly = story("createAssignedGitHubReadOnly");
+export const AssignedGitHubRefresh = story("createAssignedGitHubRefresh");
 export const AssignedGitHubRecovery = {
   ...story("createAssignedGitHubRecovery"),
   name: "Retry after removing the last GitHub repository",

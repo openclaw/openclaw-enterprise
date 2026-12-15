@@ -9,6 +9,7 @@ import {
 import { PluginDiscoveryError } from "@openclaw-enterprise/occ";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
+import { publicMcpQuery } from "./mcp-endpoint.ts";
 
 interface DiscoveryTransport {
   readonly resolveHost?: (host: string) => Promise<LookupAddress[]>;
@@ -34,7 +35,7 @@ export async function listMcpToolNames(
     url.protocol !== "https:" ||
     url.username ||
     url.password ||
-    url.search ||
+    !publicMcpQuery(url) ||
     url.hash ||
     (accessToken !== null &&
       (typeof accessToken !== "string" || !/^[\x21-\x7e]+$/u.test(accessToken))) ||

@@ -2,11 +2,16 @@ import type { PluginCatalogEntry, PluginCatalogPage } from "@openclaw-enterprise
 
 interface PluginDiscoveryFixture {
   pages: Readonly<Record<string, PluginCatalogPage>> & { initial: PluginCatalogPage };
+  rejectPublicPluginId?: string;
+  combinedPages?: PluginDiscoveryFixture["pages"];
   details: Readonly<Record<string, PluginCatalogEntry>>;
 }
 
 type DiscoveryError =
-  "INVALID_REQUEST" | "PLUGIN_DISCOVERY_INVALID_RESPONSE" | "PLUGIN_DISCOVERY_UNAVAILABLE";
+  | "INVALID_REQUEST"
+  | "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED"
+  | "PLUGIN_DISCOVERY_INVALID_RESPONSE"
+  | "PLUGIN_DISCOVERY_UNAVAILABLE";
 
 const pageSize = 20;
 
@@ -28,6 +33,16 @@ export function servePluginDiscovery(
     if (!("pluginId" in body) || typeof body.pluginId !== "string" || !body.pluginId) {
       return error(400, "INVALID_REQUEST");
     }
+    const connection = "managedConnection" in body ? body.managedConnection : undefined;
+    if (
+      body.pluginId === fixture.rejectPublicPluginId &&
+      typeof connection === "object" &&
+      connection !== null &&
+      "sourceId" in connection &&
+      connection.sourceId === null
+    ) {
+      return error(400, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
+    }
     const entry = ownValue(fixture.details, body.pluginId);
     return entry ? response(entry) : error(503, "PLUGIN_DISCOVERY_UNAVAILABLE");
   }
@@ -40,13 +55,17 @@ export function servePluginDiscovery(
   ) {
     return error(400, "INVALID_REQUEST");
   }
+  const pages =
+    "catalog" in body && body.catalog === "combined" && fixture.combinedPages
+      ? fixture.combinedPages
+      : fixture.pages;
   const query = q?.trim().toLowerCase();
   if (!query) {
-    const page = ownValue(fixture.pages, cursor ?? "initial");
+    const page = ownValue(pages, cursor ?? "initial");
     return page ? response(page) : error(400, "PLUGIN_DISCOVERY_INVALID_RESPONSE");
   }
 
-  const matches = Object.values(fixture.pages)
+  const matches = Object.values(pages)
     .flatMap((page) => page.plugins)
     .filter((entry) =>
       [entry.name, entry.id, entry.description ?? ""].some((value) =>
@@ -65,10 +84,11 @@ export function servePluginDiscovery(
       return error(400, "PLUGIN_DISCOVERY_INVALID_RESPONSE");
     }
   }
-  const { setup } = fixture.pages.initial;
+  const { setup, credentialSlots } = pages.initial;
   return response({
     plugins: matches.slice(offset, offset + pageSize),
     nextCursor: offset + pageSize < matches.length ? `search-${offset + pageSize}` : null,
     ...(setup === undefined ? {} : { setup }),
+    ...(credentialSlots === undefined ? {} : { credentialSlots }),
   });
 }

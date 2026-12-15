@@ -370,11 +370,7 @@ export function renderAgentPlugins(
         return "The account was saved, but the Agent changed. Reload its plugin selections before attaching it.";
       }
       const selection = savedPlugins[slot.pluginId];
-      if (
-        !selection?.enabled ||
-        (selection.driverPolicy?.releaseSha256 !== undefined &&
-          selection.driverPolicy.releaseSha256 !== slot.releaseSha256)
-      ) {
+      if (!selection?.enabled || selection.releaseSha256 !== slot.releaseSha256) {
         return "The account was saved, but the plugin release changed. Reload its plugin selections.";
       }
       if (!matchesSavedPlugin()) {
@@ -439,8 +435,6 @@ export function renderAgentPlugins(
       }
     },
   };
-  // Retire before the picker renders this edit, even if a later edit restores the same account.
-  input.addEventListener("input", () => retireChangedPluginConsent(slotConnection));
   const discovery = createPluginDiscovery({
     context,
     input,
@@ -448,10 +442,33 @@ export function renderAgentPlugins(
     isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
+    onAccountSelectionChange(slot) {
+      if (slot && slotConnection.feedback?.(slot)) {
+        connectionNotice = undefined;
+      }
+      retireChangedPluginConsent(slotConnection);
+    },
     renderAccountConnection: (slot, stage, canStage) =>
       pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
       !updateDenied && !!initialCapabilities && !initialCapabilities.discoveryUnavailableReason,
+    onCatalogPage(page) {
+      if (!initialCapabilities || !page.credentialSlots) {
+        return;
+      }
+      // The OCC catalog refreshes the complete slot set, including newly published servers.
+      // Only the saved Agent's capabilities can attest to an existing binding.
+      const key = ({ pluginId, releaseSha256, id }: SavedAgentPluginCredentialSlot) =>
+        JSON.stringify([pluginId, releaseSha256, id]);
+      const bindings = new Map(
+        initialCapabilities.credentialSlots?.map((slot) => [key(slot), slot.boundSourceId]),
+      );
+      // The catalog render will pick up these slots without resetting an in-progress edit.
+      initialCapabilities.credentialSlots = page.credentialSlots.map((slot) => {
+        const boundSourceId = bindings.get(key(slot));
+        return boundSourceId === undefined ? slot : { ...slot, boundSourceId };
+      });
+    },
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
@@ -793,7 +810,8 @@ export function renderAgentPlugins(
     if (!credentialSlots) {
       return false;
     }
-    discovery.fields.setCapabilities({ ...policy, credentialSlots });
+    initialCapabilities = { ...policy, credentialSlots };
+    discovery.fields.setCapabilities(initialCapabilities);
     return true;
   }
 

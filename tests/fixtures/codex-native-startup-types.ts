@@ -62,14 +62,8 @@ type StartupChecks = {
 };
 
 export type StartupScenario = StartupOptions &
+  StartupChecks &
   (
-    | { protectedInference: "missing"; native: readonly [] }
-    | (StartupChecks & { protectedInference?: "signed" } & (
-          | { native: readonly NativeStep[] }
-          | {
-              native?: undefined;
-              events: readonly JsonValue[];
-              result?: Partial<NativeProcessResult>;
-            }
-        ))
+    | { native: readonly NativeStep[] }
+    | { native?: undefined; events: readonly JsonValue[]; result?: Partial<NativeProcessResult> }
   );

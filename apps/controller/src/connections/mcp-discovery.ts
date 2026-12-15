@@ -21,6 +21,7 @@ import { isIP, type LookupFunction } from "node:net";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
 import { createOAuthRefreshDispatcher } from "./oauth-refresh-transport.ts";
+import { validMcpTarget } from "./mcp-endpoint.ts";
 
 export type ResolveHost = (host: string) => Promise<LookupAddress[]>;
 
@@ -64,19 +65,6 @@ function oauthHttpsEndpoint(value: string | URL, mode: OAuthTransportMode): URL 
 
 function mcpHttpsEndpoint(value: string | URL): URL {
   return oauthHttpsEndpoint(value, "mcp");
-}
-
-/** The MCP transport URL determines where a worker may present a credential. */
-function mcpCredentialEndpoint(serverUrl: string | URL) {
-  const server = mcpHttpsEndpoint(serverUrl);
-  // OpenShell represents the path as a glob without a query. It must match literally.
-  if (server.href.includes("?") || !/^\/[A-Za-z0-9/._~-]{0,255}$/u.test(server.pathname)) {
-    throw new ConnectionTemplateValidationError(
-      "serverUrl",
-      "Use an exact MCP server path without wildcards or a query.",
-    );
-  }
-  return { host: server.hostname, port: Number(server.port || 443), path: server.pathname };
 }
 
 const oauthUnavailable = (mode: OAuthTransportMode) =>
@@ -323,8 +311,13 @@ export async function discoverMcpAuthorization(
 ): Promise<McpAuthorizationMetadata> {
   async function discover(transport: OAuthTransport) {
     const readMetadata = transport.fetch;
-    const server = new URL(serverUrl);
-    mcpCredentialEndpoint(server);
+    const server = mcpHttpsEndpoint(serverUrl);
+    if (server.pathname.length > 512 || !validMcpTarget(server)) {
+      throw new ConnectionTemplateValidationError(
+        "serverUrl",
+        "Use an exact MCP server path of at most 512 characters and keep credentials out of query parameters.",
+      );
+    }
     const initial = await readMetadata(
       server,
       { headers: { Accept: "application/json, text/event-stream" } },
@@ -380,7 +373,11 @@ export async function discoverMcpAuthorization(
     const verified = await discoverMcpIssuer(issuer, transport);
     // The Console must submit the authorization server's exact issuer on save.
     choices.set(location, verified.issuer);
-    return { ...observed, ...verified, issuers: [...choices.values()] };
+    return {
+      ...observed,
+      ...verified,
+      issuers: [...choices.values()],
+    };
   }
   return withOAuthTransport(
     "mcp",
