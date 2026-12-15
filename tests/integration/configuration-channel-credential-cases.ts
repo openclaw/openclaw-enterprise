@@ -5,6 +5,12 @@ import { Check } from "typebox/value";
 import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
+import {
+  teamsDirectoryContext,
+  teamsDirectoryProvider,
+  teamsMemberId,
+  teamsNativeId,
+} from "../helpers/teams-directory.ts";
 import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import {
   type AgentDeploymentBody,
@@ -38,6 +44,7 @@ import {
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { bindRole } from "../helpers/iam-grants.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { channelProxyEnvironmentRefusal } from "../helpers/refusal-text.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -138,6 +145,7 @@ async function channelFixture(
   assert.ok("platformState" in context && context.platformState instanceof InMemoryPlatformState);
   assert.ok("namespace" in context && Check(NamespaceSchema, context.namespace));
   assert.ok("collection" in context && typeof context.collection === "string");
+  assert.ok("bindings" in context && Array.isArray(context.bindings));
   assert.ok("presets" in context && typeof context.presets === "string");
   assert.ok(
     "principal" in context && typeof context.principal === "object" && context.principal !== null,
@@ -149,6 +157,7 @@ async function channelFixture(
     platformState: context.platformState,
     namespace: context.namespace,
     collection: context.collection,
+    bindings: context.bindings,
     presets: context.presets,
     principalId: context.principal.id,
     readyAgent,
@@ -226,6 +235,7 @@ async function deployableAgent(
   await readyAgent(agent.body.data.id, configurationId, secretName);
   return {
     created: created.body.data,
+    servicePrincipalId: agent.body.data.servicePrincipalId,
     configurationId,
     item: `${collection}/${configurationId}`,
     agentPath: `${agentPath}/${agent.body.data.id}`,
@@ -482,7 +492,7 @@ export function registerConfigurationChannelCredentialCases(
     }
   });
 
-  test("Configuration create, update and Agent create's check refuse a channel credential reference without a Credential Source binding (finding 2319)", async () => {
+  test("Configuration create, update and Agent create's check refuse a channel credential reference without a Credential Source binding (finding 2319)", async (t) => {
     // The bundled Kubernetes Compute delivers channel credentials only from Credential Source
     // bindings. Deployment refused an unbound reference; create and update carry values and
     // bindings in one request, so OCC refuses it where it is written, with the setting and the
@@ -495,12 +505,15 @@ export function registerConfigurationChannelCredentialCases(
       computeImplementation: "occ/kubernetes",
     });
     const valid = createHarnessConfiguration("codex", "gpt-5");
-    const { created, configurationId, item, agentPath } = await deployableAgent(context, {
-      values: valid,
-      name: "Channel bindings consumer",
-      secretName: "channel-bindings-key",
-      executionMode: "dedicated",
-    });
+    const { created, configurationId, item, agentPath, servicePrincipalId } = await deployableAgent(
+      context,
+      {
+        values: valid,
+        name: "Channel bindings consumer",
+        secretName: "channel-bindings-key",
+        executionMode: "dedicated",
+      },
+    );
     const bothBindings = {
       SLACK_APP_TOKEN: await createEnvSourceBinding(context, "slack-app"),
       SLACK_BOT_TOKEN: await createEnvSourceBinding(context, "slack-bot"),
@@ -521,15 +534,19 @@ export function registerConfigurationChannelCredentialCases(
     const botRefusal = unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN");
     const appRefusal = unboundReferenceRefusal("channels.slack.appToken", "SLACK_APP_TOKEN");
     // The Teams app password saves with a Credential Source binding.
+    const channelId = "19:engineering@thread.tacv2";
     const teams = {
       ...valid,
       channels: {
         msteams: {
           enabled: true,
-          appId: "11111111-1111-4111-8111-111111111111",
-          tenantId: "22222222-2222-4222-8222-222222222222",
+          appId: teamsDirectoryContext.appId,
+          tenantId: teamsDirectoryContext.tenantId,
           appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
           authType: "secret",
+          allowFrom: [teamsMemberId],
+          groupAllowFrom: ["*"],
+          teams: { [teamsNativeId]: { channels: { [channelId]: {} } } },
         },
       },
     };
@@ -542,6 +559,18 @@ export function registerConfigurationChannelCredentialCases(
       secretBindings: teamsBindings,
     });
     assert.equal(teamsSaved.status, 201, JSON.stringify(teamsSaved.body));
+    // Graph can resolve the same display name to a different channel after a rename.
+    // Check the map beneath a valid Team and both sender lists independently.
+    const namedChannel = { [teamsNativeId]: { channels: { [channelId]: {}, Sales: {} } } };
+    const teamRefusal = setting("channels.msteams.teams", "must use literal IDs");
+    const senderRefusal = setting(
+      "channels.msteams.allowFrom",
+      "must use literal Entra object IDs or *",
+    );
+    const groupRefusal = setting(
+      "channels.msteams.groupAllowFrom",
+      "must use literal Entra object IDs, group conversation IDs or *",
+    );
     // Kubernetes Compute serves only Microsoft's public cloud and literal app and tenant IDs, so
     // Configuration save refuses other values where they are written, before any deployment.
     // The native runtime merges accounts.default over the channel's settings, so an account that
@@ -549,20 +578,13 @@ export function registerConfigurationChannelCredentialCases(
     for (const [msteams, refusal] of [
       [{ cloud: "USGov" }, setting("channels.msteams.cloud", "must be Public")],
       [{ appId: "${TEAMS_APP_ID}" }, setting("channels.msteams.appId", "must be a literal GUID")],
-      [
-        { allowFrom: ["29:personal"] },
-        setting(
-          "channels.msteams.allowFrom",
-          "must use Entra object IDs for people instead of Bot Framework IDs",
-        ),
-      ],
-      [
-        { groupAllowFrom: ["msteams:user:29:channel"] },
-        setting(
-          "channels.msteams.groupAllowFrom",
-          "must use Entra object IDs for people instead of Bot Framework IDs",
-        ),
-      ],
+      [{ teams: { Engineering: { channels: { [channelId]: {} } } } }, teamRefusal],
+      [{ teams: namedChannel }, teamRefusal],
+      [{ allowFrom: [teamsMemberId, "Alice"] }, senderRefusal],
+      [{ allowFrom: [channelId] }, senderRefusal],
+      [{ groupAllowFrom: ["bob@example.com"] }, groupRefusal],
+      [{ allowFrom: ["29:personal"] }, senderRefusal],
+      [{ groupAllowFrom: ["msteams:user:29:channel"] }, groupRefusal],
       [
         { accounts: { default: { dmPolicy: "open", allowFrom: ["*"] } } },
         setting(
@@ -779,6 +801,32 @@ export function registerConfigurationChannelCredentialCases(
       assert.equal(checked.status, 204, JSON.stringify(checked.body));
       assert.equal(checked.body, undefined);
     }
+
+    // Even with a valid credential, admission must refuse a channel name saved by an earlier release.
+    const teamsDraft = await context.request("PATCH", item, {
+      values: teams,
+      secretBindings: teamsBindings,
+    });
+    assert.equal(teamsDraft.status, 200, JSON.stringify(teamsDraft.body));
+    await writePastOcc(configurationDriver, configurationId, {
+      ...teams,
+      channels: { msteams: { ...teams.channels.msteams, teams: namedChannel } },
+    });
+    assert.equal((await context.request("GET", item)).status, 200);
+    const provider = await teamsDirectoryProvider(t);
+    bindRole(context, servicePrincipalId, {
+      id: "teams-password-consumer",
+      roleId: "model-consumer",
+      namespaceId: context.namespace.id,
+      resource: { kind: "credential_source", id: teamsBindings.MSTEAMS_APP_PASSWORD.source.id },
+    });
+    context.controller.installChannelDrivers(
+      createChannelProviders(undefined, { request: provider.request }),
+    );
+    assertRefused(
+      await context.request("POST", `${agentPath}/deploy`, { development: true }),
+      teamRefusal,
+    );
 
     // The legacy row is still readable, but it cannot admit a revision with a policy placeholder.
     const beforeCutover = await context.request("PATCH", item, {

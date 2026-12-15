@@ -6555,6 +6555,16 @@ test("native channel settings require readable Credential Source bindings", asyn
     { webhook: {} },
     { webhook: { path: "/api/messages" } },
     { appId, tenantId: appId.toUpperCase(), cloud: "Public", legacyWebhook: false },
+    // Native access can use wildcards and group conversations, even though the
+    // Console edits one Team and requires Entra IDs for people.
+    {
+      allowFrom: [`msteams:user:${appId}`],
+      groupAllowFrom: ["19:chat@thread.v2", "teams:conversation:19:legacy@thread.skype"],
+      teams: {
+        "*": { channels: { "*": {} } },
+        [appId]: { channels: { "19:general@thread.tacv2": {} } },
+      },
+    },
   ]) {
     driver.validateHarnessAuth(
       revision.harness,
@@ -6592,11 +6602,20 @@ test("native channel settings require readable Credential Source bindings", asyn
       "must be on smba.trafficmanager.net",
     ],
     // A reference in an access list resolves only in the Gateway, where it could admit anyone.
-    [{ allowFrom: ["${TEAMS_USERS}"] }, "allowFrom", "must use literal IDs"],
-    [{ groupAllowFrom: ["$TEAMS_USERS"] }, "groupAllowFrom", "must use literal IDs"],
+    [{ allowFrom: ["${TEAMS_USERS}"] }, "allowFrom", "must use literal Entra object IDs or *"],
+    [
+      { groupAllowFrom: ["$TEAMS_USERS"] },
+      "groupAllowFrom",
+      "must use literal Entra object IDs, group conversation IDs or *",
+    ],
     [{ teams: { "${TEAM}": { channels: {} } } }, "teams", "must use literal IDs"],
     [{ teams: ["${TEAM}"] }, "teams", "must use literal IDs"],
-    [{ teams: { team: { channels: ["${CHANNEL}"] } } }, "teams", "must use literal IDs"],
+    [{ teams: { [appId]: { channels: ["${CHANNEL}"] } } }, "teams", "must use literal IDs"],
+    [
+      { teams: { [appId]: { channels: { "19:${CHANNEL}@thread.tacv2": {} } } } },
+      "teams",
+      "must use literal IDs",
+    ],
   ]) {
     assert.throws(
       () =>

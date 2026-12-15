@@ -61,8 +61,9 @@ reach the Agent.
    Teams**. Enter the app and tenant UUIDs. Select a ready static **Teams app
    password** Credential Source, or add one; OCE binds it to `MSTEAMS_APP_PASSWORD`.
 2. Paste a Team link in **Team ID or link** and search its standard channels
-   and members by name, or enter native Team/channel IDs manually. Name lookup
-   requires the optional [Team-scoped directory consent](#enable-team-scoped-name-lookup).
+   and members by name, or enter native Team and channel IDs manually. Use
+   Entra object IDs for people. You can use names only for lookup, which
+   requires [Team-scoped directory consent](#enable-team-scoped-name-lookup).
    Choose selected people or everyone in those channels, and keep **Require a mention** enabled. Personal messages
    have a separate Disabled, Allowlist, Open, or Pairing policy. Leave both team
    and channel IDs empty for personal messages only. Pairing requires the native

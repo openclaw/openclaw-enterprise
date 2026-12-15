@@ -1,7 +1,7 @@
 ---
 created: "2026-10-06"
-updated: "2026-12-12"
-last_updated_session: "authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/91897e9a-4d68-4a09-81d0-6b5a03a9b4bd"
 ---
 
 # Agent channel callback flow
@@ -54,7 +54,7 @@ graph TD
 
 ### 1. Admit runtime prerequisites and credentials
 
-`packages/occ/src/index.ts:prepareDeploymentChannels` resolves the bound
+`packages/occ/src/deployment-channels.ts:validatePreparedChannels` resolves the bound
 Credential Source and requests credential validation before queuing deployment.
 `apps/controller/src/drivers/channel/teams.ts:validateCredentials` requests a Bot
 Connector token through the managed OCC listener. OCC refuses rejected or
@@ -65,9 +65,10 @@ do not make the OAuth request.
 Teams callback: the `/api/messages` handler on the Gateway's main port. It
 refuses native Teams accounts, a webhook path other than `/api/messages`, a
 legacy webhook listener, a cloud or service URL other than Public, federated
-authentication, and app or tenant IDs or access lists that are not literal.
-It rejects Bot Framework IDs in sender lists because the native plugin
-uses Entra object IDs to match people.
+authentication, and app or tenant IDs that are not literal GUIDs.
+It checks sender lists and Team and channel keys for stable IDs or an explicit
+`*`. This prevents a Gateway restart from resolving a saved name to a
+different person, Team or channel.
 `apps/controller/src/drivers/compute/kubernetes/channel-callbacks.ts:resolveChannelCallbacks`
 calls it for each enabled provider at Configuration save, deployment admission
 and preparation, and refuses an overlapping native hook, included
@@ -159,6 +160,8 @@ by the serving revision.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 14:36: Trace Teams access checks at save and deployment. (authoring-run/91897e9a-4d68-4a09-81d0-6b5a03a9b4bd - 9c113472cb6c6f1f51771001fe1bec2d4817fcab)
 
 - 2026-12-12 18:58: Trace sender ID validation and proxy key normalization. (authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4 - ab549e23ea79d8de1b8cba482a71264cd66cef93)
 

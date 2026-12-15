@@ -15,7 +15,6 @@ import {
   ConfigurationHarnessError,
   configurationSettingMessage,
   secretInputReference,
-  secretInputShorthandName,
 } from "@openclaw-enterprise/occ";
 import { asRecord, deepFreeze, GUID_PATTERN, isGuid } from "@openclaw-enterprise/utils";
 import { match } from "ts-pattern";
@@ -34,7 +33,9 @@ const DIRECTORY_HOSTS = ["login.microsoftonline.com", "graph.microsoft.com"];
 const BOT_HOSTS = ["login.botframework.com", "api.botframework.com", "smba.trafficmanager.net"];
 const STORAGE_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:sharepoint(?:-df)?\.com|1drv\.com|onedrive\.com|blob\.core\.windows\.net)$/;
-const CHANNEL = /^19:[^\s]{1,170}@thread\.(?:tacv2|skype)$/;
+// The native resolver splits Team/channel pairs on "/" and message suffixes on ";".
+const CHANNEL = /^19:[^\s,/$;@]{1,170}@thread\.(?:tacv2|skype)$/i;
+const GROUP_CHAT = /^19:[^\s,/$;@]{1,170}@thread\.v2$/i;
 const MAX_PAGES = 3;
 // The native plugin's handler on the Gateway's main HTTP port.
 const CALLBACK_PATH = "/api/messages";
@@ -53,12 +54,46 @@ const TEAMS_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
   },
 });
 
-function isReference(value: unknown): boolean {
-  return (
-    typeof value !== "string" ||
-    value.includes("${") ||
-    secretInputShorthandName(value) !== undefined
-  );
+function conversationId(value: string): string {
+  return value.replace(/^(?:(?:ms)?teams:)?(?:conversation:)?/i, "");
+}
+
+function isChannelKey(key: string): boolean {
+  return key === "*" || CHANNEL.test(conversationId(key));
+}
+
+// A name can resolve to a different object when the Gateway restarts. Check the
+// IDs before Graph resolution and keep the saved policy exactly as submitted.
+function isSenderId(value: unknown, group: boolean): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value === "*" || isGuid(value.replace(/^(?:(?:ms)?teams:)?(?:user:)?/i, ""))) {
+    return true;
+  }
+  if (!group) {
+    return false;
+  }
+  const id = conversationId(value).replace(/;messageid=\d+$/i, "");
+  return CHANNEL.test(id) || GROUP_CHAT.test(id);
+}
+
+function hasLiteralTeamAndChannelIds(value: unknown): boolean {
+  const teams = asRecord(value);
+  if (!teams) {
+    return false;
+  }
+  return Object.entries(teams).every(([key, entry]) => {
+    const team = asRecord(entry);
+    if (!team || (!isGuid(key) && !isChannelKey(key))) {
+      return false;
+    }
+    if (team.channels === undefined) {
+      return true;
+    }
+    const channels = asRecord(team.channels);
+    return channels !== undefined && Object.keys(channels).every(isChannelKey);
+  });
 }
 
 function publicServiceUrl(value: unknown): boolean {
@@ -202,31 +237,20 @@ export class TeamsChannelDriver implements ChannelDriver {
         throw refuse(`channels.msteams.${key}`, "must be a literal GUID");
       }
     }
-    // Access lists name who reaches the Agent. A reference would resolve only in the Gateway,
-    // where it could widen them to anyone.
-    // A map that is not an object has no keys to check, so it is refused as well.
-    const map = (value: unknown) => (value === undefined ? {} : asRecord(value));
-    const teamsMap = map(teams?.teams);
-    const channelMaps = Object.values(teamsMap ?? {}).map((team) => map(asRecord(team)?.channels));
-    for (const [setting, ids] of [
-      ["allowFrom", teams?.allowFrom],
-      ["groupAllowFrom", teams?.groupAllowFrom],
-      ["teams", teamsMap ? Object.keys(teamsMap) : null],
-      ["teams", channelMaps.flatMap((channels) => (channels ? Object.keys(channels) : [null]))],
-    ] as const) {
-      if (ids !== undefined && (!Array.isArray(ids) || ids.some(isReference))) {
-        throw refuse(`channels.msteams.${setting}`, "must use literal IDs");
-      }
-      // Bot Framework delivery targets do not identify senders in the native allowlists.
-      if (
-        setting !== "teams" &&
-        ids?.some((id: string) => /^(?:(?:ms)?teams:)?(?:user:)?29:/i.test(id.trim()))
-      ) {
+    for (const setting of ["allowFrom", "groupAllowFrom"]) {
+      const ids = teams?.[setting];
+      const group = setting === "groupAllowFrom";
+      if (ids !== undefined && (!Array.isArray(ids) || !ids.every((id) => isSenderId(id, group)))) {
         throw refuse(
           `channels.msteams.${setting}`,
-          "must use Entra object IDs for people instead of Bot Framework IDs",
+          group
+            ? "must use literal Entra object IDs, group conversation IDs or *"
+            : "must use literal Entra object IDs or *",
         );
       }
+    }
+    if (teams?.teams !== undefined && !hasLiteralTeamAndChannelIds(teams.teams)) {
+      throw refuse("channels.msteams.teams", "must use literal IDs");
     }
     return CALLBACK_PATH;
   }

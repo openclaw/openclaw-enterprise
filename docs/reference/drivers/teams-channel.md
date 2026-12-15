@@ -137,9 +137,12 @@ admission and preparation:
   OCC checks only the app password.
 - `appId` and `tenantId` must be literal GUIDs, not `${VAR}` references,
   because the Driver uses them as written.
-- `allowFrom`, `groupAllowFrom` and the Team and channel IDs under `teams` must
-  be literal IDs. Use Entra object IDs for people. The Driver rejects Bot
-  Framework IDs (`29:…`) in both sender lists.
+- Use Entra object IDs for people in `allowFrom` and `groupAllowFrom`.
+  `groupAllowFrom` also accepts channel and group chat conversation IDs.
+  Under `teams`, use the Team's primary channel ID or group GUID as the Team
+  key and native channel IDs as channel keys. Each list and map accepts the
+  explicit wildcard `*`. Save and deployment reject display names, email
+  addresses, references and Bot Framework sender IDs (`29:…`).
 
 Kubernetes Compute also requires a Dedicated Agent, Gateway managed mode and a
 `channels` public domain, and refuses an overlapping native hook. See
