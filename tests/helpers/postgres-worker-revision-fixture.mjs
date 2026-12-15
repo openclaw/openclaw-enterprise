@@ -32,6 +32,7 @@ import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
  * @typedef {Pick<RevisionWork, "idempotencyKey"> & Partial<Pick<RevisionWork, "id">>} WorkLookup
  * @typedef {{
  *   harness?: RevisionHarnessDescriptor,
+ *   configuration?: AgentRevision["configuration"],
  *   sandboxDriverId?: string,
  *   sandboxPolicy?: AgentRevision["sandboxPolicy"],
  *   repositoryCredentials?: RepositoryRevisionState,
@@ -445,6 +446,7 @@ export function createWorkerRevisionFixtures(
       number,
       {
         harness,
+        configuration,
         sandboxDriverId,
         sandboxPolicy,
         repositoryCredentials,
@@ -472,7 +474,7 @@ export function createWorkerRevisionFixtures(
         revision: number,
         gatewayManagedMode: owner.gatewayManagedMode,
         backendId: owner.backendId,
-        configuration: { revision: String(number) },
+        configuration: configuration ?? { revision: String(number) },
         configurationId: owner.configurationId,
         configurationKind: "agent",
         configurationGeneration: 1,

@@ -27,7 +27,12 @@ import {
 } from "../../../gateway/workspace-node-observation.ts";
 
 import { GatewayProjectionError } from "../configuration-failure.ts";
-import { ConfigurationFailure, OwnershipFailure, RevisionSnapshotConflict } from "./failures.ts";
+import {
+  ConfigurationFailure,
+  OwnershipFailure,
+  RevisionGatewayConfigurationError,
+  RevisionSnapshotConflict,
+} from "./failures.ts";
 import { AppliedManifests } from "./applied-manifests.ts";
 import {
   createHarnessRuntime,
@@ -974,6 +979,17 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
       stage: failure.stage,
       errorClass: "TransientDependencyError",
       ...(diagnosticMessage(cause.message) ? { message: cause.message } : {}),
+    };
+  }
+  if (cause instanceof RevisionGatewayConfigurationError) {
+    // The log Collector exports only the code. Keep the deployment's code so
+    // exported prepare-failed events stay distinct from retryable configuration errors.
+    return {
+      code: cause.code,
+      stage: failure.stage,
+      // The same class the worker's completion logs as its cause.
+      errorClass: "RevisionGatewayConfigurationError",
+      message: cause.message,
     };
   }
   if (cause instanceof ConfigurationFailure || cause instanceof ConfigurationHarnessError) {
@@ -7480,6 +7496,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
       revision,
       repositoryConsumer?.role,
     );
+    // Before the prepared sender omitted the gh api skill, Compute rendered it into every
+    // Dedicated Codex revision. Project it ahead of repository material and ingress work so
+    // an already-admitted revision with a malformed skills shape fails before touching cluster objects.
+    const withRestSkill = this.preparedRepositoryIngress
+      ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
+      : undefined;
     const embedded = revision.harness.mode === "embedded";
     if (
       (embedded && revision.harness.id !== "openclaw") ||
@@ -7769,11 +7791,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
       runtimeAuditEnabled,
     );
     const document = data[CONFIGURATION_DOCUMENT];
-    // Before the prepared sender omitted the gh api skill, Compute rendered it into every
-    // Dedicated Codex revision. A revision retained across the upgrade keeps that immutable document.
-    const withRestSkill = this.preparedRepositoryIngress
-      ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
-      : undefined;
     const earlierDocuments: string[] = [];
     // Re-preparing an immutable revision cannot grant new conversation access.
     // Reconstruct the exact prior plugin entry, including any submitted hooks.
@@ -8934,6 +8951,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const repositoryConsumer =
       materialInput === undefined ? undefined : this.repositoryConsumer(revision);
     const { admittedRevision } = this.projectGatewayRevision(revision, repositoryConsumer?.role);
+    if (this.preparedRepositoryIngress) {
+      this.gatewayToolAndSkillConfiguration(revision, repositoryConsumer?.role, true);
+    }
     if (this.options.runtime === undefined) {
       return;
     }
@@ -15287,11 +15307,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return result;
   }
 
-  private projectGatewayRevision(
+  private gatewayToolAndSkillConfiguration(
     revision: AgentRevision,
     repositoryRole: "gateway" | "agent" | undefined,
     includeRestSkill = !this.preparedRepositoryIngress,
-  ): { nativeConfiguration: OpenClawConfigurationDocument; admittedRevision: AgentRevision } {
+  ): OpenClawConfigurationDocument {
     let nativeConfiguration =
       repositoryRole !== "gateway"
         ? revision.configuration
@@ -15349,6 +15369,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       nativeConfiguration = includeDirectCredentialSkill(nativeConfiguration);
     }
+    return nativeConfiguration;
+  }
+
+  private projectGatewayRevision(
+    revision: AgentRevision,
+    repositoryRole: "gateway" | "agent" | undefined,
+    includeRestSkill?: boolean,
+  ): { nativeConfiguration: OpenClawConfigurationDocument; admittedRevision: AgentRevision } {
+    const nativeConfiguration = this.gatewayToolAndSkillConfiguration(
+      revision,
+      repositoryRole,
+      includeRestSkill,
+    );
     const admittedNativeConfiguration = this.gatewayNativeHookRelayConfiguration(
       revision,
       this.gatewaySandboxConfiguration(
@@ -17085,6 +17118,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
       candidate.repositoryCredentials !== undefined && !isNativeStagedRepositoryRevision(candidate)
         ? this.repositoryConsumer(candidate).role
         : undefined;
+    if (this.preparedRepositoryIngress) {
+      // Preparation also compares the legacy REST-skill rendering. Validate its
+      // settings before replacement, but size only the current snapshot.
+      this.gatewayToolAndSkillConfiguration(candidate, role, true);
+    }
     let data: Readonly<Record<string, string>>;
     try {
       const { admittedRevision } = this.projectGatewayRevision(candidate, role);
