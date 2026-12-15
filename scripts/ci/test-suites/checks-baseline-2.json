@@ -914,7 +914,12 @@
       "path": "tests/integration/gateway-workspace-readiness.test.ts"
     },
     {
-      "path": "tests/integration/openshell-full-integration.test.ts"
+      "path": "tests/integration/openshell-full-integration.test.ts",
+      "ownership": {
+        "cases": {
+          "all OpenShell receipts are required by targeted and full aggregation": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/openshell-stock-destination-ca.test.ts",

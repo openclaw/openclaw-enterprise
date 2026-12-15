@@ -4369,9 +4369,16 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
     ),
   ).run;
   const directory = temporaryDirectorySync(t, "full-shared-runtime-gate-");
+  const originalLanes = ["openshell-policy", "openshell-installers"];
+  const lanes = [
+    ...originalLanes,
+    "openshell-private-model-codex",
+    "openshell-private-model-openclaw",
+  ];
   const execute = (
     lane: string,
     updates: Record<string, { result: string; outputs?: Record<string, string> }>,
+    openShellLanes = lanes,
   ) => {
     const needs = Object.fromEntries(
       textArray(present(workflow.jobs["full-aggregate"]).needs).map((name) => [
@@ -4379,6 +4386,11 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
         { result: "success" },
       ]),
     );
+    if (lane === "all" || lane === "openshell") {
+      Object.assign(present(needs.preflight), {
+        outputs: { openshell_lanes: JSON.stringify(openShellLanes) },
+      });
+    }
     Object.assign(needs, updates);
     const result = spawnSync("bash", ["-e", "-c", present(script)], {
       encoding: "utf8",
@@ -4409,12 +4421,13 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   }
   for (const selection of ["all", "openshell"]) {
     const output = execute(selection, { openshell: { result: "failure" } });
-    const lanes = ["openshell-policy", "openshell-installers"];
     assert.deepEqual(output.openshell, { result: "failure", lanes });
     for (const lane of lanes) {
       assert.equal(output[lane], undefined);
     }
   }
+  // Older release sources have no private model suite.
+  assert.deepEqual(execute("all", {}, originalLanes).openshell?.lanes, originalLanes);
   const imageFailure = execute("all", { "image-lanes-same-sha": { result: "failure" } });
   assert.equal(present(imageFailure["image-lanes-same-sha"]).result, "failure");
   assert.equal(present(imageFailure["pr-safe-same-sha"]).result, "success");

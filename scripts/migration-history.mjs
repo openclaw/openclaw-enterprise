@@ -309,6 +309,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 146 && completedCount > 146) {
     return "preScimMembershipRemoval";
   }
+  if (count === 147 && completedCount > 147) {
+    return "preOidcGroupMappingIat";
+  }
   if (count === completedCount) {
     return "completed";
   }
