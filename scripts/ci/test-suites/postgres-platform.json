@@ -352,8 +352,14 @@
     },
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
+      "ownership": {
+        "cases": {
+          "provisioning refuses a Sandbox that switches the Harness after Compute resolves its settings": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "provisioning API queues one job and replays only the exact same request",
+        "provisioning refuses a Sandbox that switches the Harness after Compute resolves its settings",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
         "provisioning worker creates the Configuration and Agent, then hands off one revision",
         "api_key provisioning grants existing Source access and hands off one revision",

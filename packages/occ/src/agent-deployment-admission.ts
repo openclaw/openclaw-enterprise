@@ -97,7 +97,11 @@ import {
   type createAgentPluginValidation,
 } from "./agent-plugin-validation.ts";
 import { refuseUndeployableConfigurationValues } from "./configuration-settings.ts";
-import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-harness.ts";
+import {
+  requireConfiguredHarness,
+  resolveConfiguredHarnessId,
+  type ModelPolicyAgent,
+} from "./configured-harness.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
@@ -587,19 +591,19 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       source && (await resolveModelCredentialAuthority(state, source)),
       subject,
     );
-    validateAgentHarnessAuth(
-      compute,
+    const prepared = agentRuntimeConfiguration(
+      values,
       revisionHarness,
-      auth,
-      agentRuntimeConfiguration(
-        values,
-        revisionHarness,
-        compute,
-        sandbox,
-        dependencies.loggingLevel,
-      ).values,
-      secretBindings,
+      compute,
+      sandbox,
+      dependencies.loggingLevel,
     );
+    // Provisioning also checks the plan without Compute settings. A Sandbox can
+    // return different values once the Harness has its resolved configuration.
+    if (sandbox?.configureAgent !== undefined) {
+      requireConfiguredHarness(prepared.values, harness.id);
+    }
+    validateAgentHarnessAuth(compute, revisionHarness, auth, prepared.values, secretBindings);
     if (stagedModel) {
       admitCredentialPolicy(
         stagedModel,
@@ -1685,11 +1689,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       refuseUndeployableConfigurationValues(configuration.values);
       dependencies.validateComputeConfiguration(configuration.values);
       await configurationDriver.validate({ ...configuration, values: admittedConfiguration });
-      if (resolveConfiguredHarnessId(admittedConfiguration) !== configuredHarnessId) {
-        throw new ScopeViolationError(
-          "A Sandbox Driver cannot change the selected Harness runtime.",
-        );
-      }
+      requireConfiguredHarness(admittedConfiguration, configuredHarnessId);
       validateAgentHarnessAuth(
         compute,
         revisionHarness,

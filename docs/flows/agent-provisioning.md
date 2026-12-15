@@ -1,14 +1,16 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/0d04e6a3-38ad-43e1-9c4c-20c032f21211"
 ---
 
 # Agent provisioning flow
 
 ## Overview
 
-Console selects Slack Credential Sources and model authentication, then submits Configuration, credential references, and retained Preset bindings. OCC queues setup without placeholders. The worker creates Configuration and Agent and submits deployment for admission. Its handle tracks activation or failure; later deployments use separate handles.
+Console submits the Configuration, credential references and retained Preset bindings.
+OCC queues setup without placeholders. The worker creates the Configuration and Agent, then requests deployment.
+Each handle tracks one deployment through activation or failure.
 See [worker reconciliation](controller-worker.md) and [Harness topology](harness-execution-topology.md).
 
 ## Entry Points
@@ -23,6 +25,7 @@ See [worker reconciliation](controller-worker.md) and [Harness topology](harness
 graph TD
   Console["<b>Console</b><br/>Select or create credentials"] --> API["<b>Provision API</b><br/>Inline config and references"]
   API -->|Supported request| Queue["<b>Existing work queue</b><br/>Return job handle"]
+  API -->|Sandbox changes Harness| Switched["<b>Refuse provisioning</b><br/>Return 404 before queueing"]
   API -->|Unsupported model Source| ModelRefused["<b>Refuse provisioning</b><br/>Return 409 before queueing"]
   Queue --> Claim["<b>Worker</b><br/>Claim and authorize"]
   Claim --> Config["<b>Configuration Driver</b><br/>Write or recover Configuration"]
@@ -74,27 +77,26 @@ Draft creation saves the Configuration and Agent. At deployment, admission check
 
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
-[OCC checks](../../packages/occ/src/agent-credential-delivery.ts)
-[the deployment choice](../reference/agents/deployment.md#development-mode). Guided creation saves it in the plan.
-A retry must match. Each new deployment defaults to off. The Worker checks each launch or repair
-before fetching credentials or stopping a predecessor. Stop and cleanup remain available.
+[OCC](../../packages/occ/src/agent-credential-delivery.ts) checks the
+[deployment choice](../reference/agents/deployment.md#development-mode). Retries must match the saved plan.
+New deployments default to off. On launch and repair, the Worker checks before fetching
+credentials or stopping a predecessor. Stop and cleanup remain available.
 
-`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and stages the audit event in the controller transaction.
+`apps/controller/src/http/agents.ts:createAgentHandlers` reads the route Namespace and stages the audit event transactionally.
 
-OCC checks Agent and Configuration `create` and Installation `administer`.
-Status and retry require the same grants. OCC validates the Configuration,
-workspace, execution mode and Harness authentication. It rejects cross-Namespace
-references and missing or `runtime` authentication. A taken Agent name returns
-`409`.
+Requests, status and retries require Agent and Configuration `create` and Installation `administer`.
+OCC checks the Configuration, workspace, execution mode and Harness authentication.
+It rejects cross-Namespace references and missing or `runtime` authentication. Taken names return `409`.
 
 Before Channel calls and writes, `validateProvisioningModel` checks current routes.
-The API and [Worker](../../apps/controller/src/worker.ts) use the same
-`agentModelGrant` callback for Box's whole-Agent model route.
+After Compute resolves Harness settings, `requireConfiguredHarness` rechecks the Sandbox output.
+If the Harness changes, OCC returns `404` without queueing work.
+The API and [Worker](../../apps/controller/src/worker.ts) share `agentModelGrant` for Box's whole-Agent route.
 Template edits can block queued work. Status remains readable. Replay rechecks grants.
 [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
 rechecks the saved Agent before delivery.
 
-OCC applies Configuration rules before Channel credential validation. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks the caller's exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership, and delivery support. The Slack Driver checks token roles and authenticates bot tokens. This does not pin credential versions or revalidate Slack credentials in queued work.
+After Configuration checks, OCC validates Channel credentials. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership and delivery support. The Slack Driver checks roles and authenticates bot tokens. Queued work neither pins versions nor revalidates Slack credentials.
 
 OCC validates Namespace repository selections before queueing. Undeliverable bindings, including Sandbox repositories, retain Agent create's `409` on admission and retry ([Compute admission](../reference/drivers/compute-admission.md)). Initial workspace files require the selected Sandbox's `validateWorkspaceSetup`; Compute delegates validation or refuses unsupported placement before staging. Deployment checks the Harness topology.
 
@@ -243,6 +245,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-14 23:07: Check the configured Harness before queueing. (authoring-run/0d04e6a3-38ad-43e1-9c4c-20c032f21211 - 3cb1036b969f7941f689c6cd85cb015a743f1215)
 - 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 16:38: Clarify when Slack Source creation holds navigation. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)

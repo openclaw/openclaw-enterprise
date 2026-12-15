@@ -13,6 +13,7 @@ import {
   keyedSettingPath,
   modelProviderMessage,
   quotedSettingKey,
+  ScopeViolationError,
 } from "./errors.ts";
 import { providerModelsListError } from "./model-provider-settings.ts";
 
@@ -931,6 +932,15 @@ export function resolveConfiguredHarnessId(
   agent?: ModelPolicyAgent,
 ): string {
   return resolveModelPolicy(values, false, agent)!;
+}
+
+export function requireConfiguredHarness(
+  values: Readonly<OpenClawConfigurationDocument>,
+  harnessId: string,
+): void {
+  if (resolveConfiguredHarnessId(values) !== harnessId) {
+    throw new ScopeViolationError("A Sandbox Driver cannot change the selected Harness runtime.");
+  }
 }
 
 /**

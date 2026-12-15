@@ -16,6 +16,7 @@ import {
   type ConfigurationDriver,
   type OpenClawConfigurationDocument,
   type ProvisionAgentBody,
+  type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import {
   type AgentProvisioningProgress,
@@ -24,6 +25,7 @@ import {
   type ProvisioningPendingEffect,
   type WorkClaim,
 } from "../../packages/occ/src/index.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -331,6 +333,54 @@ export function registerProvisioningDependencyCases({
       assert.deepEqual(work.rows, [
         { state: "failed_permanent", reason_code: "PROVISIONING_REJECTED", attempt_count: 1 },
       ]);
+    },
+  );
+
+  test(
+    "provisioning refuses a Sandbox that switches the Harness after Compute resolves its settings",
+    { ...requiresPostgres, timeout: 60_000 },
+    async (context) => {
+      let switchHarness = true;
+      const sandboxDriver: SandboxDriver = {
+        id: "provisioning-sandbox",
+        implementation: "fixture",
+        capability: "sandbox",
+        facets: ["filesystem"],
+        supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+        configureAgent(values, harness) {
+          // The stored plan still selects Codex. Only the configuration for the actual
+          // model binding switches to OpenClaw.
+          return switchHarness && harness.configuration !== undefined
+            ? createHarnessConfiguration("openclaw", "gpt-5")
+            : values;
+        },
+        async cleanup() {},
+      };
+      const fixture = await createFixture(context, {
+        computeDriver: createRuntimeComputeDriver({ sandboxDriver }),
+        sandboxDriver,
+      });
+      const namespace = await fixture.bootstrapNamespace();
+      const body = provisioningBody(await createModelSource(fixture, namespace.id));
+      const path = `/namespaces/${namespace.id}/agents/provision`;
+      const refused = await fixture.request("POST", path, { body });
+      assertApiError(refused, 404, "NOT_FOUND");
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
+        jobs: 0,
+        agents: 0,
+      });
+
+      // Refusal must leave the same request ID available once the Sandbox keeps Codex.
+      switchHarness = false;
+      const accepted = await fixture.requestChecked(AgentProvisioningResponse, "POST", path, {
+        body,
+      });
+      assert.equal(accepted.status, 202);
+      fixture.cancelQueuedWorkAtTeardown(
+        accepted.data.provisioning.workId,
+        "Admission check complete",
+      );
+      assert.equal(accepted.data.provisioning.requestId, body.requestId);
     },
   );
 
