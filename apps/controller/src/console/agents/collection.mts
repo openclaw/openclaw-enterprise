@@ -31,8 +31,6 @@ import { credentialRejectedAsk } from "./deployment-recovery.mjs";
 import {
   AGENT_DELETE_DENIED,
   AGENT_STOP_DENIED,
-  deleteRefused,
-  stopRefused,
   unreadableCurrentVersion,
 } from "./access-reasons.mjs";
 import {
@@ -54,12 +52,11 @@ import {
 
 type AgentPermissions = Static<typeof AgentCallerPermissionsResponse>["data"];
 type RowAction = "stop" | "delete";
-// A refused row action. `text` is set for a refusal that is not about grants: the alert's text,
-// which the row's note repeats (finding D812).
+// A row refusal that requires Refresh. The row's note repeats the alert's text.
 interface RowRefusal {
   id: string;
   kind: RowAction;
-  text?: string;
+  text: string;
   requestId?: string | undefined;
 }
 
@@ -116,7 +113,7 @@ const REFUSAL_ID = "agent-row-refusal";
 // A refusal not about grants waits for Refresh. A refocus that rebuilds the list, because a
 // recheck read changed or a write made the list one it does not reuse, shows it again; any
 // other load drops it (finding D812).
-let keptRefusal: (RowRefusal & { text: string; namespaceId: string }) | null = null;
+let keptRefusal: (RowRefusal & { namespaceId: string }) | null = null;
 const UNREADABLE = "unreadable";
 const NEWER_UNREADABLE = "newer-unreadable";
 type CurrentVersion = AgentRevisionMetadata | typeof UNREADABLE | typeof NEWER_UNREADABLE | null;
@@ -295,10 +292,6 @@ export function renderAgentList(context: AgentListContext) {
   const unsettled = new Set<string>();
   // The last refused row action and its alert above the table.
   let refusal: RowRefusal | null = null;
-  // Every refused row action ("<id> <kind>"), with the count of permission reads started before
-  // it. The row keeps the action unavailable until a later read allows it (finding 2955).
-  const refusedActions = new Map<string, number>();
-  let permissionReadsStarted = 0;
   // Keep the latest readable outcome for the Stop confirmation copy. It cannot establish
   // whether newer work exists: a queued deployment may be hidden by revision read permissions.
   const latestDeployments = new Map<string, string>();
@@ -616,9 +609,7 @@ export function renderAgentList(context: AgentListContext) {
   }) {
     const previous = refusal;
     refusal = refused ?? null;
-    keptRefusal = refused?.text
-      ? { ...refused, text: refused.text, requestId, namespaceId: context.namespaceId }
-      : null;
+    keptRefusal = refused ? { ...refused, requestId, namespaceId: context.namespaceId } : null;
     feedback.replaceChildren(
       ...(notice ? [statusBlock("info", null, notice)] : []),
       ...(error
@@ -684,7 +675,6 @@ export function renderAgentList(context: AgentListContext) {
     }
     const row = rowReads();
     permissionReads.set(item.id, row);
-    const started = ++permissionReadsStarted;
     const read = context
       .request(`${agentRequestPath(item.id)}/permissions`, { ...rowRead, signal: row.signal })
       .then((result) => result as AgentPermissions);
@@ -695,23 +685,12 @@ export function renderAgentList(context: AgentListContext) {
     );
     void read.then(
       (answer) => {
-        if (!context.isCurrent()) {
+        if (!context.isCurrent() || permissionReads.get(item.id) !== row) {
           return;
         }
         const previous = permissions.get(item.id);
         permissions.set(item.id, answer);
-        let lifted = false;
-        for (const [kind, permission] of [
-          ["stop", "operate"],
-          ["delete", "delete"],
-        ] as const) {
-          const key = `${item.id} ${kind}`;
-          if (answer[permission] === true && (refusedActions.get(key) ?? started) < started) {
-            refusedActions.delete(key);
-            lifted = true;
-          }
-        }
-        if (restricts(answer) || restricts(previous) || lifted) {
+        if (restricts(answer) || restricts(previous)) {
           restrictOpenDialog?.(item.id, answer);
           updateRowActions(item.id);
         }
@@ -741,9 +720,11 @@ export function renderAgentList(context: AgentListContext) {
     let text;
     let refused;
     if (error.status === 403 && grantRefusal(cause)) {
-      text = kind === "stop" ? stopRefused(item.name) : deleteRefused(item.name);
-      refused = { id: item.id, kind };
-      refusedActions.set(`${item.id} ${kind}`, permissionReadsStarted);
+      text = `Could not ${kind} ${item.name}. ${error.serverMessage ?? "The server refused the request."}`;
+      // Recheck the exact row. A write can be refused even when the caller's permission still
+      // allows the action. Retire the old read so it cannot replace the fresh answer.
+      permissionReads.get(item.id)?.retire();
+      permissionReads.delete(item.id);
     } else if (error.status === 400 || error.status === 429) {
       text = `Could not ${kind === "stop" ? "stop" : "delete"} ${item.name}. ${describeFailure(cause, { mutation: true })}`;
     } else {
@@ -926,16 +907,12 @@ export function renderAgentList(context: AgentListContext) {
     // to stop that work, even with no selected version.
     const neverStarted = stopped && !item.activeRevisionId;
     const allowed = permissions.get(item.id);
-    const refusedHere = (kind: RowAction) => refusedActions.has(`${item.id} ${kind}`);
-    const canStop = !neverStarted && allowed?.operate !== false && !refusedHere("stop");
-    const canDelete = allowed?.delete !== false && !refusedHere("delete");
+    const canStop = !neverStarted && allowed?.operate !== false;
+    const canDelete = allowed?.delete !== false;
     // A refusal not about grants leaves the row waiting for Refresh. The alert above the table
     // can be far above the row on a narrow screen, so the row's note points to it and repeats it
     // for assistive technology, and both icons stay reachable, described by it (finding D812).
-    const held =
-      unsettled.has(item.id) && refusal?.id === item.id && refusal.text !== undefined
-        ? refusal
-        : null;
+    const held = unsettled.has(item.id) && refusal?.id === item.id ? refusal : null;
     // Other unsettled rows wait for Refresh with only the alert, natively disabled.
     const waiting = unsettled.has(item.id) && !held;
     const reasonId = `agent-row-reason-${item.id}`;

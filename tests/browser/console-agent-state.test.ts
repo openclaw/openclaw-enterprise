@@ -69,7 +69,6 @@ import {
   MALFORMED_REQUEST,
   RESOURCE_CONFLICT,
   requestedVersionUnavailable,
-  stopRefused,
   STOP_UNKNOWN_DEPLOYMENT_CONFIRMATION,
   VERSION_UNAVAILABLE,
   VERSION_READ_DENIED_HEADING,
@@ -4302,7 +4301,11 @@ test("Agents list row actions explain missing access and still report a refused 
     .getByRole("dialog", { name: "Stop Guarded Agent?" })
     .getByRole("button", { name: "Stop Agent" })
     .click();
-  await page.getByRole("alert").getByText(stopRefused("Guarded Agent")).waitFor();
+  await page
+    .getByRole("alert")
+    .getByText(/Could not stop Guarded Agent/)
+    .waitFor();
+  await stop.waitFor({ state: "detached" });
   assert.equal(agentStopRequests(requests, namespace.id, agent.id).length, 1);
   assert.equal(
     agentState((await fixture.request("GET", agentPath)).data).desiredRuntimeState,

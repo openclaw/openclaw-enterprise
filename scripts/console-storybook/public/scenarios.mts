@@ -715,25 +715,42 @@ const authoredScenarios = {
   } satisfies LocalScenario,
   agentsRowStopDenied: {
     group: "Pages/Agents",
-    name: "Stop from the list denied",
+    name: "Stop refused with permission still granted",
     deployed: true,
-    rules: [{ suffix: "/stop", method: "POST", status: 403 }],
+    rules: [
+      {
+        suffix: "/stop",
+        method: "POST",
+        status: 403,
+        code: "FORBIDDEN",
+        message: "The exact platform operation was not authorized.",
+      },
+    ],
     actions: [
       { selector: '[aria-label="Stop Research assistant"]', click: true },
       { selector: ".agent-stop-dialog button.danger", click: true },
     ],
     description:
-      "Permission advice allowed Stop, but the controller refuses the confirmed write, as after a removed grant. The alert names the missing Agent operate access. The row stays running, its Stop icon disappears, and focus returns to the Agent name.",
+      "The server refuses Stop. The permission recheck still allows it, so the row keeps Stop available and the alert shows the server's message and request ID.",
+    steps: ["Open Stop again to check it is available, then cancel the confirmation."],
   } satisfies LocalScenario,
   agentsRowDeleteDenied: {
     group: "Pages/Agents",
-    name: "Delete from the list denied",
+    name: "Delete refused after access changes",
     deployed: true,
     rules: [
       {
         path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
         method: "DELETE",
         status: 403,
+        code: "FORBIDDEN",
+        message: "The exact platform operation was not authorized.",
+      },
+      {
+        suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
+        method: "GET",
+        skip: 1,
+        data: { update: true, deploy: true, operate: true, delete: false },
       },
     ],
     actions: [
@@ -741,7 +758,7 @@ const authoredScenarios = {
       { selector: ".agent-delete-dialog button.danger", click: true },
     ],
     description:
-      "Permission advice allowed Delete, but the controller refuses the confirmed write. The alert names the missing Agent delete access. The row stays visible, its Delete icon disappears, and focus returns to the Agent name.",
+      "The server refuses Delete. The permission recheck denies Delete on this Agent, so its Delete icon disappears and focus returns to the Agent name.",
   } satisfies LocalScenario,
   agentsRowDeleteRefusedOther: {
     group: "Pages/Agents",

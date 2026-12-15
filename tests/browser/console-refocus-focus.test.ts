@@ -51,7 +51,7 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { waitForResult, within } from "../helpers/wait-for.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
-import { deleteRefused, VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
+import { VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
 import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 
 // Every test opens its own context in one Chromium per file.
@@ -1271,7 +1271,7 @@ test("refocusing an Agents list after a grant restores Delete and keeps focus on
   await waitForEnabled(remove);
   await remove.click();
   await confirmAgentAction(page, "Delete Regranted Row?", "Delete");
-  const alert = page.getByRole("alert").filter({ hasText: deleteRefused("Regranted Row") });
+  const alert = page.getByRole("alert").filter({ hasText: /Could not delete Regranted Row/ });
   await alert.waitFor();
   await remove.waitFor({ state: "detached" });
   await page.waitForFunction(

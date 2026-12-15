@@ -86,7 +86,9 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    In **Pages / Agents / Stop access without Create or Delete**, search for
    **Documentation** and check that the Actions column disappears. Clear
    the search, open Stop on **Research assistant**, and cancel. Focus returns
-   to the Stop icon.
+   to Stop. In **Stop refused with permission still granted**, check the
+   request ID and reopen Stop. In **Delete refused after access changes**,
+   Delete disappears and focus returns to the Agent name.
    The issued account
    select (**Components / Credentials / Issued service accounts unavailable**)
    also stays keyboard-reachable (finding 2925). On **Pages / Agents / Stop from the list**,

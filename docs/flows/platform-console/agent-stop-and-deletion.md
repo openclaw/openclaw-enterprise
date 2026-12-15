@@ -162,10 +162,12 @@ version has no Stop action. A response that confirms the action for the requeste
 updates its row without polling. If the response names a different Agent, the list reports an
 unknown outcome and keeps the last observed state of both Agents. After `404`, `409`, or an
 uncertain outcome, the requested row’s actions stay disabled until **Refresh** rereads it.
-After a `403` about grants, the list reports the refusal above the table and
-hides the action until a later read allows it. When a focused icon disappears,
-focus returns to the Agent name. The list hides the Actions column when the
-displayed rows have no controls. Any other `403`, such as
+After an access-related `403`, `reportFailure` shows the server message and
+request ID, retires the old permission read, and starts a fresh one. The list
+hides the action only if the permission answer denies it. A failed read keeps
+the previous answer. When a focused icon disappears, focus returns to the Agent
+name. The list hides the Actions column when the displayed rows have no controls.
+Any other `403`, such as
 retry ownership on a stale row, shows the API's text, the row's note points to it, and the row's
 actions stay unavailable, described by it, until **Refresh**. A window refocus that rebuilds the
 list shows that refusal again while the Agent is listed, and keeps focus on the same row control,
@@ -216,7 +218,7 @@ checks that a failed notice leaves the JSON output intact and sends no second PO
 
 ## Changelog
 
-- 2026-12-14 17:24: Hide denied row actions, return focus to the Agent link, and hide the Actions column when empty. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
+- 2026-12-14 17:24: Hide denied row actions and empty Actions columns. Recheck Agent permissions after an access-related refusal. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 
 - 2026-12-06 16:35: Trace the single CLI stop request and its acknowledgment. (authoring-run/33285a47-ebe7-402c-8f14-d371c94c6629 - e052b9a9e62976afb9433fad0d77e8c575a479e4)
 - 2026-11-24 17:24: Describe the deletion status notice in the accompanying change. (authoring-run/d736e424-120c-47a9-baef-3f33977053ac - 6666de78b66ff4b1d7d5fea1021b8cd115a2d1be)
