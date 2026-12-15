@@ -101,7 +101,10 @@
       }
     },
     {
-      "path": "tests/integration/production-image-upgrade-startup-preflight.test.ts"
+      "path": "tests/integration/production-image-upgrade-startup-preflight.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/production-upgrade-migration-preflight.test.ts",

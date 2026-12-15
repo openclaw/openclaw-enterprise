@@ -510,6 +510,7 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
     assert.notEqual(retry.attempt.nonce, original.attempt.nonce);
     const predecessor = await f.state();
     assert.equal(predecessor.version, 2);
+    assert.equal(predecessor.helmStatus, "failed");
     const events = await f.events();
     // The retained values belong only to the exact predecessor revision.
     await writeFile(
