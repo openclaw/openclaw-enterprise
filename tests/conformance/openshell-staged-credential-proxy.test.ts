@@ -6905,8 +6905,8 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
       .sort(),
   );
 
-  // Numeric model hosts follow the same address rules as the approved Template.
-  for (const address of ["127.0.0.1", "192.0.2.1", "10.0.0.01"]) {
+  // A network grant can use a wildcard, but credential injection needs an exact Template host.
+  for (const address of ["*.example.com", "127.0.0.1", "192.0.2.1", "10.0.0.01"]) {
     refused(policyWith([anyRoute(address, "/v1/responses")]), address);
   }
   // A private Template model route on a cluster-local host renders for every process too, and
