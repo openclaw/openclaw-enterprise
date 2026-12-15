@@ -416,7 +416,13 @@
       "path": "tests/integration/ci-runner-first-agent-startup.test.ts"
     },
     {
-      "path": "tests/integration/k3d-quickstart-diagnostics.test.ts"
+      "path": "tests/integration/k3d-quickstart-diagnostics.test.ts",
+      "ownership": {
+        "targetWorkflow": "end2end",
+        "cases": {
+          "quickstart requires successful lookups before cleanup, Pod use or deployment confirmation": "bootstrap/k3d"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-impact-gate.test.ts"

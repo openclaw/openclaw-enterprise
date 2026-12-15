@@ -1389,6 +1389,7 @@
               "flows/docker-compose-development/keycloak",
               "flows/docker-compose-development/agent-execution",
               "flows/local-k3d-launcher",
+              "flows/quickstart-operator-session",
               "flows/common-logging",
               "flows/audit-ledger",
               "flows/audit-otlp-export",

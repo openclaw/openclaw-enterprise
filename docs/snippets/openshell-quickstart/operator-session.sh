@@ -10,9 +10,15 @@ api_pod() {
       any(.status.containerStatuses[]?;.name=="api" and .ready))] |
       select(length==1) | first | [.metadata.name,.status.podIP] | @tsv'
 }
+_read_api_pod() {
+  local row
+  # Check the whole lookup before reading its output. The caller may need stdin for a request.
+  row=$(set -o pipefail; api_pod </dev/null) || return 1
+  [[ -n "$row" ]] && read -r "$1" "$2" <<<"$row"
+}
 _request() {
   local pod ip
-  read -r pod ip < <(api_pod) || return 1
+  _read_api_pod pod ip || return 1
   _request_at_pod "$pod" "$ip" "$@"
 }
 _request_at_pod() {
@@ -39,7 +45,7 @@ request_status() { _request status "$@"; }
 turn() {
   local pod ip prompt
   prompt=$(cat "$1") || return 1
-  read -r pod ip < <(api_pod) || return 1
+  _read_api_pod pod ip || return 1
   kube -n "$PLATFORM_NS" exec -i "$pod" -c api -- \
     env OCE_TEST_NAMESPACE_ID="$namespace" OCE_TEST_AGENT_ID="$agent" OCE_TEST_PROMPT="$prompt" \
     node --input-type=module-typescript < "$RUN_DIR/chat.mts"
@@ -72,14 +78,16 @@ report_model_probe_failure() {
   ' >&2
 }
 wait_deployment() {
-  local revision=$1 result status attempt
+  local revision=$1 result status attempt active
   deployment_network || return 1
   for ((attempt=0;attempt<120;attempt++)); do
     result=$(request GET "$base/agents/$agent/deployments/$revision") || return 1
     status=$(jq -er .data.status <<<"$result") || return 1
     case "$status" in
       succeeded)
-        test "$(request GET "$base/agents/$agent" | jq -er .data.activeRevisionId)" = "$revision"
+        result=$(request GET "$base/agents/$agent") || return 1
+        active=$(jq -er .data.activeRevisionId <<<"$result") || return 1
+        test "$active" = "$revision"
         return $? ;;
       failed|cancelled)
         printf '%s\n' "$result" > "$RUN_DIR/failed-deployment.json"
@@ -120,7 +128,7 @@ upgrade_installation() {
     printf 'Saved values do not match the installed Installation Secret binding.\n' >&2
     return 1
   }
-  read -r pod ip < <(api_pod) || return 1
+  _read_api_pod pod ip || return 1
   kube -n "$PLATFORM_NS" get pod "$pod" -o json > "$evidence/api-pod.json" || return 1
   jq -e --arg secret "$secret" --arg key "$key" '
     any(.spec.volumes[]?; .name == "installation-startup" and
