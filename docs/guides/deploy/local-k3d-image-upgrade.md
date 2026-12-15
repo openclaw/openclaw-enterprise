@@ -287,10 +287,11 @@ repository credentials. Keep a fresh private `UPGRADE_EVIDENCE` directory per
 release through resume. The helper backs up protected inputs there before
 updating them or the cluster.
 
-Legacy `dev-up` copies omit only `agentNativeAdmin.sharedCookieDomain`.
-Record any `$candidate` path. Keep that private file unchanged. On `--resume`,
-skip this block even if `VALUES` changed. Reuse the exact `--candidate-values` path
-only if originally supplied.
+For stock legacy `dev-up` values, this block removes `agentNativeAdmin.sharedCookieDomain`.
+If you added `images.gateway` or `images.agent`, skip the block. Set `candidate` to your
+[reviewed copy](production-upgrade.md#include-reviewed-settings) without those keys or the cookie override.
+Set `CANDIDATE_ARGS=(--candidate-values "$candidate")`.
+Keep the file unchanged. On `--resume`, skip this block and reuse the original arguments.
 
 ```bash
 CANDIDATE_ARGS=()

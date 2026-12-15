@@ -236,6 +236,9 @@ true
 {{- /* TODO: Remove the unused exporter templates when the OpenShell audit receiver and bindings are removed. */ -}}
 {{- if .Values.controlPlaneAudit.openShellExporterSecret -}}{{- fail "controlPlaneAudit.openShellExporterSecret is retired; remove it from the Helm values. Gateway runtime audit remains supported" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
+{{- if or (eq $name "gateway") (eq $name "agent") -}}
+{{- fail (printf "Remove images.%s from Helm values. The Installation selects this image at drivers.compute.configuration.images.%s. For an OCE upgrade, keep the saved baseline and omit the key from a reviewed --candidate-values copy." $name $name) -}}
+{{- end -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}
 {{- if not .Values.auth.baseUrl -}}{{- fail "auth.baseUrl must identify the public Better Auth base URL" -}}{{- end -}}

@@ -225,6 +225,10 @@ restore exports.
 
 ### Advanced: copy manual YAML examples
 
+Set `images.controller` in Helm values. The chart rejects `images.gateway` and
+`images.agent`. Select Gateway and Agent images only in the Installation under
+`drivers.compute.configuration.images`.
+
 The command refuses to overwrite existing files. Both the manual example and
 Codex profiles use hosted discovery. The API needs network access to search
 for plugins. The refresh Worker needs network access to renew OAuth tokens.

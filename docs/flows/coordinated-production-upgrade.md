@@ -110,11 +110,13 @@ Uncertain creation retains evidence and lock.
 and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
 before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
-An `openai-curated` registration requires a `hosted` candidate. Other exceptions
-cover registration wrapping and retired `agentNativeAdmin.sharedCookieDomain`.
-Immutable switches require string keys.
+checks both files for equivalent routing. The helper compares copies and
+preserves originals for recovery. After baseline verification, `prepare_upgrade`
+permits omitting retired `agentNativeAdmin.sharedCookieDomain` and previously
+ignored Helm keys `images.gateway` and `images.agent`. An `openai-curated`
+registration requires a `hosted` candidate. One registration can be wrapped.
+`prepare_yaml_edits` expands aliases on copies, including migration checks,
+but rejects aliased keys and `<<`, even quoted. Immutable switches require string keys.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime
 selection on the local baseline; `check_stock_box_images` checks before evidence
@@ -414,6 +416,14 @@ requires no Agents or Secrets.
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
+- 2026-12-05 00:46: Check routing and image removals together. (authoring-run/66a3f7ae-e23b-4dbd-8241-26b95a80b8fc - f09e9c25298d581c630a8714c35451080623ccff)
+- 2026-12-04 17:17: Refuse ambiguous merge spellings. (authoring-run/102e5f7c-e34b-4ea6-9922-87eb352e2d28 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
+- 2026-12-04 17:05: Refuse merge keys before YAML expansion. (authoring-run/d03882cc-59e0-4561-b892-4c97f0f0fdbe - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
+
+- 2026-12-04 16:52: Detach YAML aliases before managed edits. (authoring-run/fd9e8e3e-7007-4b8f-8fda-b7a3db56498b - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
+
+- 2026-12-04 16:36: Allow reviewed removal of ignored Helm runtime image keys. (authoring-run/13969813-27a0-45df-9b35-1eda9f70e05a - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
+
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
@@ -421,35 +431,5 @@ requires no Agents or Secrets.
 - 2026-12-03 16:46: Check routing equivalence before stopping writers. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 
 - 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)
-
-- 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
-
-- 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
-
-- 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
-
-- 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
-
-- 2026-12-02 01:18: Trace fleet read timeouts and recovery. (authoring-run/312190b3-82c8-42d6-9e6b-9e7787bbc921 - a72d6803853e6dc7467d279a24b375de99486914)
-
-- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
-
-- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a748-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
-
-- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
-
-- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
-
-- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
-
-- 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
-
-- 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-24 03:54: Preserve writer stop evidence. (authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4 - 7f069277c2659c8f2fc5f46b702e6062a852c3b0)
-
-- 2026-11-24 03:23: Guard separate apply. (authoring-run/12c5a182-c126-478a-a686-f210351f21be - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
 
 [History](coordinated-production-upgrade/history.md)

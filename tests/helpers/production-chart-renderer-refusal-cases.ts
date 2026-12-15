@@ -43,6 +43,16 @@ export function productionChartRendererRefusalCases({
 }): readonly RendererRefusalCase[] {
   return [
     ["mutable controller", { "images.controller": "registry.example/controller:latest" }],
+    [
+      "Gateway image belongs to the Installation",
+      { "images.gateway": `registry.example/gateway@sha256:${"a".repeat(64)}` },
+      /images\.gateway.*drivers\.compute\.configuration\.images\.gateway/,
+    ],
+    [
+      "Agent image belongs to the Installation",
+      { "images.agent": `registry.example/agent@sha256:${"b".repeat(64)}` },
+      /images\.agent.*drivers\.compute\.configuration\.images\.agent/,
+    ],
     ["missing Better Auth secret", { "auth.secretName": "" }],
     ["missing bootstrap admin email", { "bootstrap.adminEmail": "" }],
     ["missing bootstrap credential Secret", { "bootstrap.credentials.secretName": "" }],

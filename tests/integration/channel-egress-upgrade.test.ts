@@ -82,6 +82,11 @@ test("one-off preparation patches actual files and preserves unrelated settings"
   // migration must produce one usable pair without losing the forwarded port.
   const sourceValues = {
     ...f.values,
+    images: {
+      ...f.values.images,
+      gateway: f.values.images.controller,
+      agent: f.values.images.controller,
+    },
     gatewayRouting: {
       ...f.values.gatewayRouting,
       apiKeySecretName: "private-key",
@@ -148,6 +153,7 @@ test("one-off preparation patches actual files and preserves unrelated settings"
     JSON.parse(await readFile(join(f.directory, "installation.yaml"), "utf8")),
     original,
   );
+  assert.deepEqual(values.images, f.values.images);
   values.database.upgradeMigration = "hook";
   await writeFile(join(output, "values.yaml"), JSON.stringify(values));
   const validate = () =>
@@ -175,6 +181,12 @@ test("one-off preparation patches actual files and preserves unrelated settings"
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /unrelated settings/);
   values.database.upgradeMigration = f.values.database.upgradeMigration;
+  values.images.agent = sourceValues.images.agent;
+  await writeFile(join(output, "values.yaml"), JSON.stringify(values));
+  const retained = validate();
+  assert.equal(retained.status, 1);
+  assert.match(retained.stderr, /images\.agent/);
+  delete values.images.agent;
   values.metrics.enabled = 1;
   await writeFile(join(output, "values.yaml"), JSON.stringify(values));
   const changedType = validate();
