@@ -657,6 +657,7 @@
       "path": "tests/integration/occ-api.test.mjs",
       "ownership": {
         "cases": {
+          "Codex upload honors declared paths and isolates invalid skills from other components": "drivers/plugin/use-tool",
           "bundled plugins check Agent mode, MCP tool selection and Compute support before deployment": "agent/deploy"
         }
       }
