@@ -303,7 +303,7 @@ Repeat with `platform-driver-openshell` in the prepared OpenShell lane.
 The two cases verify a model turn, a broker receipt read in the Gateway,
 and Harness isolation. The native case also exercises rotation, probe
 failures, denied routes, replacement and Worker outage recovery. The
-fixtures use synthetic data. They do not qualify Kerberos or a mesh.
+fixtures use synthetic data. Kerberos qualification is separate.
 
 ### Measure QA Advisory time
 

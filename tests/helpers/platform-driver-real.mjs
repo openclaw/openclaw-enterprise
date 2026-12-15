@@ -150,8 +150,7 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     volumes: [config],
     gateway: { volumeMounts: [mount("config", "/etc/test-data")] },
   };
-  const label = "mesh.example.org/enroll";
-  const ids = ["test-credentials", "data", "observer", "enrollment"];
+  const ids = ["test-credentials", "data", "observer"];
   const observer = {
     name: "observe",
     image,
@@ -161,11 +160,6 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     "test-credentials": credentials,
     data,
     observer: { version: 1, sidecars: [observer] },
-    enrollment: { version: 1, podLabels: { [label]: "enabled" } },
-    alternate: { version: 1, podLabels: { [label]: "disabled" } },
-    badvalue: { version: 1, podLabels: { [label]: "unknown" } },
-    badkey: { version: 1, podLabels: { "mesh.example.org/other": "enabled" } },
-    reserved: { version: 1, podLabels: { "openclaw.dev/agent": "other" } },
     blocked: { version: 1, sidecars: [{ ...observer, startupProbe: probe("exit 1", 120) }] },
     "conflicting-env": { version: 1, gateway: { env: [{ name: "LOG_FORMAT", value: "debug" }] } },
     "conflicting-mount": {
@@ -193,7 +187,6 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
       images: [image],
       configMaps: ["platform-test"],
       destinations,
-      podLabels: { [label]: ["enabled", "disabled"], "openclaw.dev/agent": ["other"] },
       apiServerAudiences: ["https://kubernetes.default.svc.cluster.local", "k3s"],
       tokenAudiences: ["test-platform-broker"],
     },
@@ -241,7 +234,6 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     );
   const consume = `node -e 'fetch("http://${ip}:8080/",{headers:{Authorization:"Bearer "+require("fs").readFileSync(process.env.SERVICE_FILE,"utf8")}}).then(r=>r.text()).then(console.log)'`;
   const verifyGateway = async (pod, harness) => {
-    assert.equal(pod.metadata.labels[label], "enabled");
     assert.equal(pod.spec.serviceAccountName, "gateway-" + kubernetesHash(agent.id));
     assert.equal(pod.spec.automountServiceAccountToken, false);
     const companions = pod.spec.initContainers.filter((c) => c.restartPolicy === "Always");
@@ -269,7 +261,6 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     const receipt = (await shell(pod, "gateway", consume)).trim();
     const last = (await status()).last;
     assert.deepEqual(last, { agent: agent.id, uid: pod.metadata.uid, receipt });
-    assert.equal(harness.metadata.labels[label], undefined);
     assert.ok(!harness.spec.volumes.some((v) => v.name.startsWith("platform-")));
     assert.ok(!(harness.spec.initContainers ?? []).some((c) => c.name.startsWith("platform-")));
     assert.ok(!harness.spec.containers.some((c) => c.env?.some((e) => e.name === "SERVICE_FILE")));
@@ -445,26 +436,13 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   await shell(pod, "gateway", 'test ! -e "$SERVICE_FILE"');
   await setMode("allow");
   await until("identity restored", async () => ready(await running()));
-  for (const id of [
-    "forbidden",
-    "dns",
-    "conflicting-env",
-    "conflicting-mount",
-    "badvalue",
-    "badkey",
-    "reserved",
-    "alternate",
-  ]) {
-    await select(agent, id === "alternate" ? ["enrollment", id] : [id]);
+  for (const id of ["forbidden", "dns", "conflicting-env", "conflicting-mount"]) {
+    await select(agent, [id]);
     const rejected = await f.request("POST", path(agent) + "/deploy", { development: true });
     assert.equal(rejected.status, 400, id);
     assert.equal((await f.getAgent(agent.id)).activeRevisionId, deployed.revision.id);
   }
   assert.equal((await running()).metadata.uid, pod.metadata.uid);
-  const deployment = await f.resource("deployment", pod.spec.serviceAccountName, tenant);
-  assert.ok(!Object.hasOwn(deployment.spec.selector.matchLabels, label));
-  assert.ok(!Object.hasOwn(deployment.metadata.labels, label));
-  assert.ok(!Object.hasOwn((await f.resource("namespace", tenant)).metadata.labels, label));
   await select(agent, ["data"]);
   await api("POST", path(agent) + "/deploy", {}, 409);
   await select(agent, []);
@@ -555,10 +533,9 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   assert.deepEqual(
     audit.rows.map((e) => [e.details.cleanupSequence, e.details.driverId]),
     [
-      [1, "enrollment"],
-      [2, "observer"],
-      [3, "data"],
-      [4, "test-credentials"],
+      [1, "observer"],
+      [2, "data"],
+      [3, "test-credentials"],
     ],
   );
   assert.ok(audit.rows.every((e) => e.actor_id));

@@ -19,8 +19,8 @@ kind: reference/driver
 
 ## Overview
 
-Use a Platform Driver to add a daemon, setup step, read-only files or
-approved labels to an Agent's Kubernetes Gateway Pod. The Agent must have a
+Use a Platform Driver to add a daemon, setup step or read-only files
+to an Agent's Kubernetes Gateway Pod. The Agent must have a
 dedicated Harness. Kubernetes Compute owns the Gateway even when OpenShell
 owns the Harness. No Platform input reaches the Harness Pod.
 
@@ -125,17 +125,6 @@ from the Gateway. A revision reports IDs in Installation order.
 For `deploy-first`, send `expectedPlatformDrivers` in draft order. Supply
 the same list as a JSON query parameter for receipt recovery.
 
-### Pod labels
-
-List exact key and value pairs under `platformPolicy.podLabels` in the
-Installation. For example, set `mesh.example.org/enroll: ["enabled"]`.
-A manifest can then set `podLabels: { mesh.example.org/enroll: enabled }`.
-The default permits no labels. Conflicting values and reserved selectors,
-including OCE, Kubernetes and OpenShell identities, fail admission even
-if listed. Compute leaves Deployment selectors and Namespace labels intact.
-Check the admission webhooks and network rules each label selects before
-you approve it. Operators manage the mesh.
-
 ### Processes and access
 
 - List digest-pinned images in `platformPolicy.images`. Each process needs a
@@ -196,7 +185,7 @@ Credential expiry remains independent.
 
 | Symptom             | Check                                                         | Recovery and expected result                                             |
 | ------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Deployment refused  | Readiness, allowlists, ConfigMap identity and label conflicts | Correct the input and deploy a new revision.                             |
+| Deployment refused  | Readiness, allowlists, ConfigMap identity and mount conflicts | Correct the input and deploy a new revision.                             |
 | Replacement pending | Worker health and IAM availability                            | Restore authority checks. Redeploy after confirmed withdrawal.           |
 | Sidecar unready     | Broker status and probes                                      | Restore issuance and check Pod readiness. Never print the token or file. |
 

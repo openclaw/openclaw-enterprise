@@ -15,10 +15,9 @@ author: kevinlin-openai
 
 ## Summary
 
-Platform Drivers let Installation operators add sidecars, init containers,
-volumes and approved labels to the Kubernetes Pod of an Agent's OpenClaw
-Gateway. Agents select registrations by ID. Kubernetes Compute applies them
-when it deploys the Gateway.
+Platform Drivers let Installation operators add sidecars, init containers
+and volumes to an Agent's OpenClaw Gateway Pod. Agents select registrations
+by ID. Kubernetes Compute applies them when it deploys the Gateway.
 
 ## Motivation
 
@@ -35,7 +34,7 @@ in a dedicated Harness.
 
 - Compose multiple registrations on a dedicated Agent's OCE-managed Kubernetes
   Gateway. Support native and OpenShell-managed Harnesses.
-- Allow a daemon, one-time setup, data mounts or Pod labels independently.
+- Support daemons, one-time setup and data mounts independently.
 - Apply edits through normal Agent redeployment. Isolate each revision's
   configuration, credentials and network grants.
 
@@ -43,8 +42,8 @@ in a dedicated Harness.
 
 Exclude embedded execution, which shares the Gateway runtime with the Harness.
 Do not patch Harness workloads, install Gateway extensions, transfer files
-between Pods or configure a service mesh. Exclude arbitrary Pod patches,
-live mutations, external Deployments, tenant code and cross-Namespace references.
+between Pods or accept arbitrary Pod patches. Exclude live mutations,
+external Deployments, tenant code and cross-Namespace references.
 Customers own the broker, directory accounts and Key Distribution Center (KDC).
 
 <a id="design"></a>
@@ -140,7 +139,6 @@ templates or send raw YAML to Kubernetes.
 | `initContainers` | One-time setup without probes. Finish before dependent sidecars start.                                                                                                                                                       |
 | `volumes`        | Size-limited memory volumes, approved immutable ConfigMaps in the Gateway namespace and projected ServiceAccount tokens.                                                                                                     |
 | `gateway`        | Read-only data mounts and non-secret environment values for the Gateway container.                                                                                                                                           |
-| `podLabels`      | Approved key and value pairs on the Gateway Pod template only.                                                                                                                                                               |
 
 Keep token automount disabled. Isolate sidecars from Gateway state, credentials,
 plugins and node bindings. Reject undeclared volumes, overlapping paths,
@@ -151,24 +149,6 @@ Set `restartPolicy: Always` on sidecars. A startup probe can delay Gateway
 startup. A readiness failure removes the Pod from ready Service endpoints
 while the Gateway keeps running. A liveness failure restarts the sidecar.
 Never wait for Harness enrollment or file delivery in a Gateway startup probe.
-
-### Select Pod labels
-
-The Installation operator sets `platformPolicy.podLabels` to a map of keys
-to allowed values, for example `{ "mesh.example.org/enroll": ["enabled"] }`.
-By default no labels are allowed. A manifest selects one value per key.
-
-```yaml
-version: 1
-podLabels:
-  mesh.example.org/enroll: enabled
-```
-
-Reject conflicting values and reserved Kubernetes or OCE keys, including
-ownership, selectors and network policy labels, even if listed. Never change
-Deployment selectors, Namespace labels or Harness metadata. Review any
-admission or network policy a label triggers before approving it.
-Cluster operators own admission webhooks and mesh infrastructure.
 
 ### Project a ServiceAccount token
 
@@ -327,7 +307,7 @@ Keep [Agent authorization](../../docs/reference/authorization.md) and existing
 Unsandboxed Kubernetes Agents still require `development: true`, even for
 data-only mounts. A Gateway-only registration adds no such requirement to
 an otherwise eligible sandboxed Agent. Operators control registrations, approved
-labels, images, destinations and audiences. Agent editors select only IDs.
+images, destinations and audiences. Agent editors select only IDs.
 Selection grants no Secret access. Audit actor, registration, scope, decision
 and cleanup. Exclude credentials and raw errors from reads, logs and audit.
 
@@ -397,12 +377,10 @@ workflow on Kubernetes. Use a dummy daemon, broker and synthetic data.
   outage. Recover and drain only the affected revision. Test interrupted
   cleanup, reverse order, redacted audit and successor survival. Deploy
   `[]` to remove all contributions.
-- **AC-6. Labels.** Verify approved labels on the Gateway Pod only. Reject
-  unapproved keys or values, reserved keys and conflicting registrations.
-- **AC-7. Routing.** Reach the broker. Deny forbidden or unenforceable
+- **AC-6. Routing.** Reach the broker. Deny forbidden or unenforceable
   routes. Preserve channel restrictions and unchanged access for the
   Harness and unselected Agents.
-- **AC-8. Portability.** Use the same registration with native and
+- **AC-7. Portability.** Use the same registration with native and
   OpenShell-managed Harnesses. Verify the Gateway contribution, an
   operational Agent and unchanged Harness workload in each topology.
 
@@ -410,7 +388,7 @@ workflow on Kubernetes. Use a dummy daemon, broker and synthetic data.
 
 Deliver the Driver and its Kubernetes scenario in [PR #8536](https://github.com/openclaw/openclaw-enterprise/pull/8536).
 Register it in the [QA matrix](../../docs/testing/ci.md#qa-matrix).
-Require AC-1 through AC-8 without a KDC, directory credentials or a mesh.
+Require AC-1 through AC-7 without a KDC or directory credentials.
 Record the tested revision and evidence for each topology. Earlier
 Harness-based results do not qualify this design. Stop affected Agents
 to halt rollout. Retain registrations for cleanup.
@@ -437,6 +415,8 @@ delivery path. Record customer broker and Active Directory results separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 13:03 PST — Defer custom Pod labels until a concrete use case requires them. (e2c1fe4ef)
 
 - 2026-12-15 11:39 PST — Target Agent Gateways, restrict Pod labels and use broker-issued credentials in the Kerberos example. Remove private imports. (96c21c162)
 

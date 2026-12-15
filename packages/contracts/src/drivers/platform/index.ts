@@ -104,7 +104,6 @@ export interface PlatformManifest {
   readonly initContainers?: readonly PlatformContainer[];
   readonly sidecars?: readonly PlatformContainer[];
   readonly gateway?: PlatformConsumer;
-  readonly podLabels?: Readonly<Record<string, string>>;
 }
 
 export interface GatewayContribution {

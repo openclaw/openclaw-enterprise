@@ -103,7 +103,6 @@ const schema = object({
   ),
   initContainers: list(object(container), 8),
   gateway: Type.Optional(object(consumer)),
-  podLabels: Type.Optional(Type.Record(Type.String(), Type.String({ maxLength: 63 }))),
 });
 
 function requireValid(condition: unknown): asserts condition {

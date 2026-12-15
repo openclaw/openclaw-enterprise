@@ -232,37 +232,19 @@ test("Compute refuses reserved Gateway variables before replacement", () => {
   });
 });
 
-test("only explicitly approved Gateway Pod labels compose, even when the policy lists selectors", () => {
-  const key = "sidecar.istio.io/inject";
-  const policy = new GatewayPlatformPolicy({
-    podLabels: {
-      [key]: ["true", "false"],
-      "openshell.ai/workload": ["bad"],
-      "supervisor.openshell.ai/name": ["bad"],
-      "openclaw.dev/revision": ["bad"],
-      "app.kubernetes.io/name": ["bad"],
-      "pod-template-hash": ["bad"],
-    },
-  });
-  const labels = (name: string, value: string) =>
-    validateManifest({ version: 1, podLabels: { [name]: value } });
-  const ok = labels(key, "true");
-  policy.validate(dedicated, [ok, ok]);
-  for (const denied of [
-    labels(key, "false"),
-    labels("openshell.ai/workload", "bad"),
-    labels("supervisor.openshell.ai/name", "bad"),
-    labels(key, "other"),
-    labels("other", "yes"),
-    labels("openclaw.dev/revision", "bad"),
-    labels("app.kubernetes.io/name", "bad"),
-    labels("pod-template-hash", "bad"),
-  ]) {
-    assert.throws(() => policy.validate(dedicated, [ok, denied]), /exceeds Installation policy/);
-  }
+test("Platform manifests and Installation policy reject custom Pod labels", () => {
+  const key = "example.org/feature";
+  assert.throws(
+    () => validateManifest({ ...valid, podLabels: { [key]: "enabled" } }),
+    /Invalid Platform manifest/,
+  );
+  assert.throws(
+    () => new GatewayPlatformPolicy({ podLabels: { [key]: ["enabled"] } }),
+    /exceeds Installation policy/,
+  );
 });
 
-test("Gateway channel protection takes precedence over approved Platform routes and labels", () => {
+test("Gateway channel protection takes precedence over approved Platform routes", () => {
   const options = createInstallationDriverConfiguration().drivers.compute.configuration;
   const listener = channelEgressOptions.listenerPortStart;
   const route = (address: string, port: number) => ({
@@ -278,15 +260,13 @@ test("Gateway channel protection takes precedence over approved Platform routes 
       channelDrivers: slackChannelDrivers,
       platformPolicy: {
         destinations: [internal, external, protectedPort],
-        podLabels: { "k8s-app": ["kube-dns"] },
       },
     },
   );
-  const validate = (destination: ReturnType<typeof route>, podLabels?: Record<string, string>) => {
+  const validate = (destination: ReturnType<typeof route>) => {
     const manifest = validateManifest({
       version: 1,
       destinations: [destination],
-      ...(podLabels && { podLabels }),
     });
     driver.validatePlatform({
       ...dedicated,
@@ -309,7 +289,6 @@ test("Gateway channel protection takes precedence over approved Platform routes 
   validate(internal);
   assert.throws(() => validate(external), /direct public egress/);
   assert.throws(() => validate(protectedPort), /protected channel listener/);
-  assert.throws(() => validate(internal, { "k8s-app": "kube-dns" }), /network selector/);
 });
 
 test("a withdrawal during Gateway ownership discovery prevents the Deployment write", async () => {

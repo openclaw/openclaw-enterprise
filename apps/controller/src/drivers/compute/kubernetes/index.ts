@@ -7429,23 +7429,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       throw new ConfigurationFailure("Platform Drivers require a dedicated Kubernetes Gateway.");
     }
     const bindings = normalizeSecretBindings(revision.secretBindings ?? {});
-    const network = this.options.network;
-    const peers = [
-      network.dns,
-      ...(network.gatewayClients ?? []),
-      network.repositoryCredentials,
-      network.publicGithubRead,
-      network.providerHarness?.mode === "namespace" ? undefined : network.providerHarness,
-      this.gatewayRuntimeAuditTarget?.peer,
-    ];
     for (const { manifest } of inputs) {
-      // An approved mesh label must not also identify an OCE network peer.
-      for (const key of Object.keys(manifest.podLabels ?? {})) {
-        if (peers.some((peer) => peer && Object.hasOwn(peer.podLabels, key))) {
-          throw new ConfigurationFailure("Platform label conflicts with a network selector.");
-        }
-      }
-      validateKubernetesLabels(manifest.podLabels ?? {}, "Platform Gateway Pod");
       if (
         manifest.gateway?.env?.some(
           (e) => RESERVED_ENVIRONMENT_NAME.test(e.name) || Object.hasOwn(bindings, e.name),

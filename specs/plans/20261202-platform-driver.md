@@ -20,7 +20,7 @@ owns the supported inputs, security boundaries and execution limits.
 
 1. Bind one Driver per file and track Namespace readiness.
 2. Freeze selected manifests, ConfigMap identities and routes before
-   replacement. Reject conflicts with Gateway inputs and protected labels.
+   replacement. Reject conflicts with Gateway inputs.
 3. Prepare the Gateway Pod, check authority and route only the selected
    revision. Stop consumers before deleting copies and grants.
 
@@ -30,10 +30,10 @@ owns the supported inputs, security boundaries and execution limits.
 ## Verification
 
 [Implementation PR #8536](https://github.com/openclaw/openclaw-enterprise/pull/8536)
-records Kubernetes evidence for AC-1 through AC-8. Run the native case
+records Kubernetes evidence for AC-1 through AC-7. Run the native case
 with development mode for its readable model credential. Run the OpenShell
 case with a protected Harness. Verify Gateway-only consumption and isolation.
-Kerberos, file delivery to the Harness and mesh qualification remain separate.
+Kerberos qualification and file delivery to the Harness remain separate.
 
 ## Manual Notes
 

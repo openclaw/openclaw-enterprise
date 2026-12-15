@@ -162,7 +162,7 @@ and invokes each saved registration.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:writeGatewayDeployment`
 uses `preparePlatform` during preparation, activation and repair.
 `apps/controller/src/drivers/platform/gateway-policy.ts:GatewayPlatformPolicy.confine`
-adds labels, native sidecars, init containers, variables and mounts only to the
+adds native sidecars, init containers, variables and mounts only to the
 Gateway template. Compute stages immutable copies and revision grants in
 the Gateway namespace. Kubernetes probes and restarts continue during Worker
 outages. An unavailable IAM decision defers deployment. A confirmed denial
@@ -225,6 +225,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 13:11: Limit Gateway composition to processes, mounts, variables and routes. (01a2585b-a432-7670-aa3f-b280ae628f9e - 36440f7ee)
 
 - 2026-12-09 10:23: Preserve approved execution during outages and recover failed candidate cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - db97706c8)
 

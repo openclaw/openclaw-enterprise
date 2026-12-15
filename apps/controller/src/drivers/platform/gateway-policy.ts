@@ -16,12 +16,6 @@ const strings = Type.Optional(Type.Array(Type.String({ minLength: 1 }), { unique
 const schema = Type.Object(
   {
     images: strings,
-    podLabels: Type.Optional(
-      Type.Record(
-        Type.String(),
-        Type.Array(Type.String({ maxLength: 63 }), { minItems: 1, uniqueItems: true }),
-      ),
-    ),
     configMaps: strings,
     apiServerAudiences: strings,
     tokenAudiences: strings,
@@ -54,19 +48,6 @@ type Pod = {
   hostNetwork?: boolean;
 };
 
-// Operator labels must never influence resource ownership or OCE policy selectors.
-function reservedLabel(key: string) {
-  const [prefix] = key.split("/");
-  return (
-    /(^|\.)(kubernetes\.io|k8s\.io|openclaw\.dev|openclaw-enterprise\.io|openclaw\.ai|openshell\.ai|envoyproxy\.io|openshift\.io)$/.test(
-      prefix!,
-    ) ||
-    /^(pod-template-hash|controller-revision-hash|controller-uid|job-name|statefulset\.kubernetes\.io|app|role|component|tier|release|heritage|__proto__|constructor|prototype)$/.test(
-      key,
-    )
-  );
-}
-
 export class GatewayPlatformPolicy {
   readonly policy: Type.Static<typeof schema>;
 
@@ -94,7 +75,6 @@ export class GatewayPlatformPolicy {
     if (revision.harness.mode !== "dedicated") {
       denied();
     }
-    const labels = new Map<string, string>();
     const approved = normalizeNetworkDestinationRules(this.policy.destinations ?? []);
     const routes = new Map<string, Set<number>>();
     checkConsumer({
@@ -103,19 +83,6 @@ export class GatewayPlatformPolicy {
     });
     for (const input of manifests) {
       const m = validateManifest(input);
-      for (const [key, value] of Object.entries(m.podLabels ?? {})) {
-        const allowed = this.policy.podLabels;
-        if (
-          reservedLabel(key) ||
-          !allowed ||
-          !Object.hasOwn(allowed, key) ||
-          !allowed[key]?.includes(value) ||
-          (labels.has(key) && labels.get(key) !== value)
-        ) {
-          denied();
-        }
-        labels.set(key, value);
-      }
       for (const c of [...(m.sidecars ?? []), ...(m.initContainers ?? [])]) {
         if (!this.policy.images?.includes(c.image)) {
           denied();
@@ -172,20 +139,7 @@ export class GatewayPlatformPolicy {
     contributions: readonly GatewayContribution[],
     template: unknown,
   ) {
-    const { spec: pod, metadata } = template as {
-      spec: Pod;
-      metadata: { labels: Record<string, string> };
-    };
-    const labels = { ...metadata.labels };
-    for (const { manifest } of contributions) {
-      for (const [key, value] of Object.entries(manifest.podLabels ?? {})) {
-        if (Object.hasOwn(metadata.labels, key)) {
-          denied();
-        }
-        labels[key] = value;
-      }
-    }
-    metadata.labels = labels;
+    const { spec: pod } = template as { spec: Pod };
     const gateway = pod.containers.find((c) => c.name === "gateway");
     if (
       !gateway ||
