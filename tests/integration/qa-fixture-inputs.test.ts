@@ -586,6 +586,33 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   );
 });
 
+test("agent/chat reports a missing model key before starting either Preset", async (t) => {
+  const directory = await temporaryDirectory(t, "qa-chat-input-");
+  for (const preset of ["Codex", "OpenClaw"]) {
+    const result = spawnSync(
+      process.execPath,
+      ["--test", "tests/integration/qa-matrix-real.test.mjs"],
+      {
+        cwd: new URL("../../", import.meta.url),
+        encoding: "utf8",
+        timeout: 15_000,
+        // Start the actual matrix without inheriting credentials or cluster settings.
+        env: {
+          OCC_TEST_QA_MATRIX: "1",
+          OCC_TEST_QA_ARTIFACTS: directory,
+          OCC_TEST_QA_INSTALLATION: "kubernetes",
+          OCC_TEST_QA_PRESET: preset,
+          OCC_TEST_QA_SCENARIOS: "http-chat",
+        },
+      },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout + result.stderr, /OCC_TEST_QA_OPENAI_KEY_FILE is required/);
+    assert.deepEqual(await readdir(directory), []);
+  }
+});
+
 test("hosted QA materializes only selected credentials and rejects missing selected inputs", async (t) => {
   await runQaCredentialMaterializationCase(t, rm);
 });

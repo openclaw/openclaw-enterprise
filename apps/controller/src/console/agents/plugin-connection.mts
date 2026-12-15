@@ -115,7 +115,7 @@ export function pluginConnectionControl(
   const createAllowed = context.installationAdmin === true;
   const server =
     slot.recipient?.mode === "mcp_discovery" ? slot.recipient.serverUrl : slot.serverUrl;
-  const pluginExamples = pluginTemplateExamples(slot.pluginId);
+  const pluginExamples = pluginTemplateExamples(slot.pluginId, server);
   function createTemplate(example?: TemplateDraft, pickerDialog?: HTMLDialogElement) {
     if (context.installationAdmin !== true) {
       return;
@@ -132,7 +132,7 @@ export function pluginConnectionControl(
       currentNamespace: context.namespaceId,
       examples: pluginExamples,
       example,
-      ...(server && { prefill: { mcpServerUrl: server } }),
+      ...(server && !example && { prefill: { mcpServerUrl: server } }),
       onSaved: (saved) => refresh(saved.id),
       onUnconfirmed: () => refresh(),
     });

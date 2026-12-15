@@ -332,6 +332,12 @@ def workload_changes(submission, candidate, namespace):
     return changes
 
 
+def env_var(entry):
+    # Kubernetes omits EnvVar.value when empty. Keep the entry: even an empty
+    # variable overrides envFrom. None here means the whole entry is absent.
+    return {"value": "", **entry} if entry is not None else None
+
+
 def verify_workload_changes(changes, kubeconfig, context, namespace, retired_only=False):
     for resource, field, container_name, selections in changes:
         selected = None if selections is None else {
@@ -348,7 +354,7 @@ def verify_workload_changes(changes, kubeconfig, context, namespace, retired_onl
         entries = matches[0].get("env", [])
         actual = {item["name"]: item for item in entries}
         require(len(actual) == len(entries), "duplicate live environment selections")
-        require(all(actual.get(name) == value for name, value in selected.items()),
+        require(all(env_var(actual.get(name)) == env_var(value) for name, value in selected.items()),
                 "live environment differs from a changed candidate selection; reconcile before recovery")
 
 
@@ -384,9 +390,15 @@ def pod_matches(actual, expected):
             if not same_security_context(live, candidate):
                 return False
             candidate.pop("securityContext", None)
+            if "env" in live or "env" in candidate:
+                observed, desired = live.get("env"), candidate.pop("env", None)
+                if not isinstance(observed, list) or not isinstance(desired, list):
+                    return False
+                if [env_var(item) for item in observed] != [env_var(item) for item in desired]:
+                    return False
             # These fields are not harmless API defaults: additions change
             # executed code, its inputs, filesystem or execution location.
-            for key in ("command", "args", "env", "envFrom", "volumeMounts", "volumeDevices",
+            for key in ("command", "args", "envFrom", "volumeMounts", "volumeDevices",
                         "workingDir", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe"):
                 if live.get(key) != candidate.get(key):
                     return False
@@ -633,6 +645,11 @@ def registry_projection(spec, component, broker):
                   for item in spec.get(field, []) if item["name"] in (component, "repository-credentials")]
     require(sorted(item["name"] for _, item in containers) == sorted(consumers),
             f"unexpected {component} repository registry consumers")
+    # Only a broker-enabled Worker may run as a native sidecar.
+    for field, item in containers:
+        require(field == "containers" or
+                (broker and item["name"] == "worker" and item.get("restartPolicy") == "Always"),
+                f"invalid {item['name']} repository registry consumer placement")
     volumes = [item for item in spec.get("volumes", []) if item["name"] == name]
     failure = f"{component} repository registry projection is missing or ambiguous"
     if not volumes:
@@ -656,9 +673,7 @@ def registry_projection(spec, component, broker):
     items = source.get("items", [])
     require(source.get("name") and not source.get("optional") and len(items) == 1
             and items[0].get("path") == "registry.json" and items[0].get("key"), failure)
-    for field, item in containers:
-        require(field == "containers" or (item["name"] == "worker" and item.get("restartPolicy") == "Always"),
-                failure)
+    for _, item in containers:
         require(covering_mounts(item, path) == [mount], failure)
     return source["name"], items[0]["key"]
 

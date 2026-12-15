@@ -11,6 +11,8 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
   namespacePluginPicker,
   slackPlugin,
   importedSkillCapabilities,
@@ -819,6 +821,7 @@ export const createAgentFormScenarios = {
       "A details request uses the selected catalog entry's remote ID. Website, privacy policy, and terms links describe the plugin; they do not confirm account access or invocation readiness.",
     steps: [
       "Review Calendar's website and policy links without following the external destinations during fixture review.",
+      "Choose Add Calendar, then Enable all. Filter by delete and choose Disable matching. Clear the filter. Only Delete event should be off.",
       "On the next page, choose Documents: only its provided website link appears. Missing privacy and terms links are omitted.",
     ],
     gap: pluginDiscoveryGap,
@@ -964,10 +967,8 @@ export const createAgentFormScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [
-            { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
-            slackPlugin.entry,
-          ],
+          plugins: [googleWorkspaceEntry, slackPlugin.entry],
+          credentialSlots: [...googleWorkspaceSlots, slackPlugin.slot],
           nextCursor: null,
         },
       },
@@ -1966,7 +1967,62 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...provisionableForm, ...selectAssignedSite],
     description:
-      "Switch the selected repository between Read-only Git and Read/write Git. Its description follows the selection.",
+      "One Git access choice applies to every selected repository. Add acme/docs, then switch both repositories between Read-only Git and Read/write Git.",
+    steps: [
+      "Add acme/docs. Check that there is one Git access selector and no selectors on the repository rows.",
+      "Choose Read-only Git. Both descriptions should say clone and fetch without pushing. Remove Website and Undo; the shared choice stays Read-only Git.",
+      "Choose Read/write Git. Both descriptions should include pushing and PR access. Save the draft and inspect the per-repository access fields in the Agent POST.",
+    ],
+  },
+  createAssignedGitHubReadOnly: {
+    group: "Pages/Create Agent",
+    name: "Assigned GitHub repositories with different PR permissions",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    oauthCatalog: "discovery-agent",
+    repositoryOptions: ["site", "docs"].map((name, index) => ({
+      repositoryRef: String(7101 + index),
+      displayName: `acme/${name}`,
+      allowedProfiles: ["github-repository"],
+      githubSelection: {
+        repository: `acme/${name}`,
+        access: "write",
+        issueCreation: true,
+        ...(name === "site" && { apiLimits: { pull_requests: "write" } }),
+        review: (name === "site" ? "a" : "b").repeat(64),
+      },
+    })),
+    actions: [
+      ...provisionableForm,
+      ...selectAssignedSite,
+      { selector: 'input[data-repository-ref="7102"]', click: true },
+    ],
+    description:
+      "Only Read-only Git is available because the selected repositories have different pull request creation permissions. Removing acme/docs enables Write without selecting it.",
+  },
+  createAssignedGitHubRefresh: {
+    group: "Pages/Create Agent",
+    name: "Shared Git access after Refresh",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    oauthCatalog: "discovery-agent",
+    repositoryOptions: ["site", "docs", "tools"].map((name, index) => ({
+      repositoryRef: String(7101 + index),
+      displayName: `acme/${name}`,
+      allowedProfiles: ["github-repository"],
+      githubSelection: {
+        repository: `acme/${name}`,
+        access: "write",
+        issueCreation: true,
+        apiLimits: { pull_requests: "write" },
+        review: "abc"[index]!.repeat(64),
+      },
+    })),
+    actions: [...provisionableForm, ...selectAssignedSite],
+    description:
+      "An explicit Write choice survives Refresh even when a removed repository remembers Read. Rechecking that repository still restores its narrower Read choice.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
@@ -2264,7 +2320,7 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...useRepositoryPreset,
       ...selectAssignedSite,
-      { selector: 'select[aria-label="GitHub access for acme/site"]', value: "read" },
+      { selector: "#repository-git-access", value: "read" },
       click("Save Agent draft"),
       click("Reload repository choices"),
       { selector: 'button[aria-label="Remove acme/site"]', click: true },

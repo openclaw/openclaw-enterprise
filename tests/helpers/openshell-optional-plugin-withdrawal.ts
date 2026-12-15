@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 import pg from "pg";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
@@ -12,9 +13,11 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  bundledReleases,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { VaultHTTP } from "../../apps/controller/src/drivers/secret/vault-http.ts";
@@ -56,13 +59,13 @@ function networkEntries(policy: unknown) {
       ? rule.endpoints
           .map(asRecord)
           .filter((entry) => entry !== undefined)
-          .map((endpoint) => ({ binaries: rule.binaries, endpoint }))
+          .map((endpoint) => ({
+            binaries: rule.binaries,
+            endpoint,
+            provider: asRecord(endpoint.credential_binding)?.provider,
+          }))
       : [];
   });
-}
-
-function endpoints(policy: unknown) {
-  return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
 export async function verifyOpenShellOptionalPluginWithdrawal(
@@ -160,14 +163,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   // external service should ever receive this package's fabricated account or calls.
   const peer = await startImportedMcpEndpoint(t, fixture.kubectl, gatewayImage);
   const peerUrl = new URL(peer.url);
-  const { controller, createApp, inject, state, principal, pool } = await createPostgresAgentApp(
-    t,
-    {
-      label: "native-optional-plugin",
-      authSecret: "native-optional-plugin-postgres-session-secret",
-      appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
-    },
-  );
+  const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph);
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
   const ports = [{ from: 443, to: 443 }];
@@ -179,10 +176,27 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   };
   const independent = {
     id: "independent",
-    binary: google.binaryPath,
+    binary: modelGrant.binary,
     host: "storage.googleapis.com",
     ports,
   };
+  // The first controller seeds the saved ceiling. Later startup cannot replace it.
+  const sandboxNetworkPolicyCeiling = [
+    modelGrant,
+    independent,
+    { id: "graph", binary: "/**", host: "graph.microsoft.com", ports },
+    { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
+    { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
+  ];
+  const { controller, createApp, inject, state, principal, pool } = await createPostgresAgentApp(
+    t,
+    {
+      label: "native-optional-plugin",
+      authSecret: "native-optional-plugin-postgres-session-secret",
+      controllerOptions: { sandboxNetworkPolicyCeiling },
+      appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
+    },
+  );
   const configuration = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
     platformNamespace,
@@ -225,13 +239,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   configuration.drivers.configuration.id = controller.selectedDriver("configuration").id;
   Object.assign(startup, {
     runtime: { nativeWorkerSupport: "custom-image" },
-    sandboxNetworkPolicyCeiling: [
-      modelGrant,
-      independent,
-      { id: "google", binary: google.binaryPath, host: "*.googleapis.com", ports },
-      { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
-      { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
-    ],
+    sandboxNetworkPolicyCeiling,
   });
   Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");
   Object.assign(configuration.drivers.compute.configuration, { gatewayRouting: gateway.routing });
@@ -305,9 +313,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     // supports the public test client used with the synthetic grant below.
     oauthIssuer: fixtureOAuthIssuer(
       {
-        issuer: "https://accounts.google.com",
-        authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-        tokenUrl: "https://oauth2.googleapis.com/token",
+        issuer: "https://login.microsoftonline.com/consumers/v2.0",
+        authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+        tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
       },
       ["none"],
     ),
@@ -351,7 +359,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     201,
   );
   // Use the ordinary upload and Credential Source APIs. Only the hosted receiver and
-  // the Google account's exchange are fixtures. The new package is absent from the image.
+  // the Graph account's exchange are fixtures. The new package is absent from the image.
   const skillMarker = `IMPORTED_SKILL_${randomUUID()}`;
   const archiveBase64 = await importedPluginPackage(t, skillMarker, { mcpUrl: peer.url });
   const preview = await request("POST", `${base}/plugin-releases/preview`, { archiveBase64 });
@@ -412,18 +420,23 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
     201,
   );
-  const scopes = ["https://www.googleapis.com/auth/gmail.modify"];
-  const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
-  const templateSettings = {
-    displayName: "Google account",
-    mode: "manual",
-    issuer: "https://accounts.google.com",
-    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-    tokenUrl: "https://oauth2.googleapis.com/token",
-    scopes,
-    destinations: [gmail],
+  const scopes = ["https://graph.microsoft.com/Mail.Read"];
+  const inbox = {
+    host: "graph.microsoft.com",
+    port: 443,
+    path: "/v1.0/me/mailFolders/inbox/messages",
+    methods: ["GET"],
   };
-  const googleTemplate = await request(
+  const templateSettings = {
+    displayName: "Graph account",
+    mode: "manual",
+    issuer: "https://login.microsoftonline.com/consumers/v2.0",
+    authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+    tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+    scopes,
+    destinations: [inbox],
+  };
+  const graphTemplate = await request(
     "POST",
     "/connection-templates",
     {
@@ -439,24 +452,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       kind: "oauth2",
       namespaceId: namespace.id,
       issuer: templateSettings.issuer,
-      displayName: "Google fixture client",
+      displayName: "Graph fixture client",
       clientId: randomUUID(),
       allowedTokenUrls: [templateSettings.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
     201,
   );
-  const googleSource = await owner.createSource(
+  const graphSource = await owner.createSource(
     {
       type: "oauth2-refresh-token",
       namespaceId: namespace.id,
-      name: "Google",
-      connectionTemplateId: googleTemplate.id,
+      name: "Graph",
+      connectionTemplateId: graphTemplate.id,
       credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         ownerPrincipalId: principal.id,
-        version: googleTemplate.current.version,
+        version: graphTemplate.current.version,
       },
       grant: {
         accessToken: randomUUID(),
@@ -498,26 +511,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     plugins: {
       [customPluginId]: {
         enabled: true,
+        releaseSha256: release.digest,
         driverPolicy: {
-          releaseSha256: release.digest,
-          servers: { probe: { sourceId: customSource.id, toolNames: ["get_allowed"] } },
+          servers: { probe: { sourceId: customSource.id, tools: { get_allowed: {} } } },
         },
       },
-      [google.id]: {
+      [graph.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: googleSource.id },
-        },
+        releaseSha256: graph.digest,
+        driverPolicy: { credentials: { account: graphSource.id } },
       },
       [slack.id]: {
         enabled: true,
+        releaseSha256: slack.digest,
         driverPolicy: {
-          releaseSha256: slack.digest,
           servers: {
             [slack.slotId]: {
               sourceId: slackSource.id,
-              toolNames: [slackToken ? "slack_read_channel" : "slack_search_public"],
+              tools: { [slackToken ? "slack_read_channel" : "slack_search_public"]: {} },
             },
           },
         },
@@ -534,10 +545,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     view.revisions.findRevision(namespace.id, agent.id, revision.id),
   );
   assert.ok(admitted?.credentialDeployment);
-  assert.equal(admitted.credentialDeployment.bindings.length, 4);
-  const customBinding = admitted.credentialDeployment.bindings.find(
-    (binding) => binding.sourceRef.id === customSource.id,
+  const bindings = admitted.credentialDeployment.bindings;
+  assert.equal(bindings.length, 4);
+  const providersBySource = new Map(
+    bindings.map((binding) => [binding.sourceRef.id, openShellCredentialProviderName(binding)]),
   );
+  const slackProvider = providersBySource.get(slackSource.id);
+  assert.ok(slackProvider);
+  assert.ok(providersBySource.has(model.id) && providersBySource.has(graphSource.id));
+  const customBinding = bindings.find((binding) => binding.sourceRef.id === customSource.id);
   assert.ok(customBinding);
   const credentialEnvironment = customBinding.projection.environment;
   assert.ok(
@@ -997,15 +1013,46 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       inject: submit,
     });
   });
-  const check = async (withdrawn: boolean) => {
-    const sandbox = await service.getSandbox(
-      { workspace: tenantNamespace, name: target.resourceName },
-      t.signal,
+  type Entries = ReturnType<typeof networkEntries>;
+  const admittedProviders = new Set(providersBySource.values());
+  const isIndependent = (endpoint: Record<string, unknown>) =>
+    endpoint.host === independent.host && !endpoint.credential_binding;
+  const hostname = (host: unknown) =>
+    typeof host === "string" ? host.toLowerCase().replace(/\.$/, "") : undefined;
+  const assertNoHost = (entries: Entries, host: string) => {
+    assert.ok(
+      !entries.some(({ endpoint }) => hostname(endpoint.host) === hostname(host)),
+      "A withdrawn endpoint remains in policy.",
     );
+  };
+  const grants = (entries: Entries) =>
+    new Set(
+      entries.filter(
+        ({ endpoint, provider }) =>
+          (typeof provider === "string" && admittedProviders.has(provider)) ||
+          isIndependent(endpoint),
+      ),
+    );
+  // Compare complete grants without depending on policy entry order or printing their contents.
+  const retainsGrants = (before: Entries, after: Entries, withdrawnProvider: string) => {
+    const expected = grants(before.filter(({ provider }) => provider !== withdrawnProvider));
+    return isDeepStrictEqual(grants(after), expected);
+  };
+  const readLoadedEntries = async () => {
     const loaded = await service.getPolicyStatus(
       { workspace: tenantNamespace, sandbox: target.resourceName },
       t.signal,
     );
+    assert.ok(loaded.state === "POLICY_STATUS_LOADED", "Policy was not loaded.");
+    assert.ok(loaded.activeVersion === loaded.version, "Loaded policy was not current.");
+    return networkEntries(loaded.policy);
+  };
+  const checkSlack = async (withdrawn: boolean) => {
+    const sandbox = await service.getSandbox(
+      { workspace: tenantNamespace, name: target.resourceName },
+      t.signal,
+    );
+    const loadedEntries = await readLoadedEntries();
     const configured = await service.getSandboxConfig(
       tenantNamespace,
       target.resourceName,
@@ -1013,39 +1060,27 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     );
     const providers = sandbox?.spec?.providers;
     assert.ok(Array.isArray(providers));
-    assert.equal(loaded.state, "POLICY_STATUS_LOADED");
-    assert.equal(loaded.activeVersion, loaded.version);
     assert.ok(configured.policy);
-    const policies: readonly unknown[] = [loaded.policy, configured.policy];
-    for (const binding of admitted.credentialDeployment!.bindings) {
-      const wanted = binding.sourceRef.id !== slackSource.id || !withdrawn;
-      const provider = openShellCredentialProviderName(binding);
+    const policies = [loadedEntries, networkEntries(configured.policy)] as const;
+    for (const [sourceId, provider] of providersBySource) {
+      const wanted = sourceId !== slackSource.id || !withdrawn;
       assert.equal(providers.includes(provider), wanted);
       assert.equal(Boolean(await service.getProvider(tenantNamespace, provider, t.signal)), wanted);
       assert.equal(
         Boolean(await service.getProviderProfile(tenantNamespace, provider, t.signal)),
         wanted,
       );
-      for (const policy of policies) {
+      for (const entries of policies) {
         assert.equal(
-          endpoints(policy).some(
-            (entry) => asRecord(entry.credential_binding)?.provider === provider,
-          ),
+          entries.some((entry) => entry.provider === provider),
           wanted,
         );
       }
     }
-    for (const policy of policies) {
-      assert.ok(
-        endpoints(policy).some(
-          (entry) => entry.host === independent.host && !entry.credential_binding,
-        ),
-      );
+    for (const entries of policies) {
+      assert.ok(entries.some(({ endpoint }) => isIndependent(endpoint)));
       if (withdrawn) {
-        assert.equal(
-          endpoints(policy).some((entry) => entry.host === slack.endpoint.host),
-          false,
-        );
+        assertNoHost(entries, slack.endpoint.host);
       }
     }
     assert.equal(
@@ -1060,69 +1095,42 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       t.signal,
     );
     assert.equal(retained.version, custody.version);
-    const retainedProviders = new Set(
-      admitted
-        .credentialDeployment!.bindings.filter((binding) => binding.sourceRef.id !== slackSource.id)
-        .map(openShellCredentialProviderName),
-    );
-    return policies.map((policy) =>
-      networkEntries(policy)
-        .filter(({ endpoint }) => {
-          const provider = asRecord(endpoint.credential_binding)?.provider;
-          return (
-            (typeof provider === "string" && retainedProviders.has(provider)) ||
-            (endpoint.host === independent.host && !endpoint.credential_binding)
-          );
-        })
-        .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+    return policies;
+  };
+  const withdraw = async (sourceId: string, description: string) => {
+    const path = `${agentPath}/credential-sources/${sourceId}`;
+    await request("POST", `${path}/withdraw`, undefined, 202);
+    await waitFor(
+      description,
+      async () => {
+        const withdrawal = await request("GET", `${path}/withdrawal`);
+        return withdrawal.state === "revoked" ? true : undefined;
+      },
+      { timeoutMs: 120_000, intervalMs: 500 },
     );
   };
-  const retainedBefore = await check(false);
-  await request(
-    "POST",
-    `${agentPath}/credential-sources/${slackSource.id}/withdraw`,
-    undefined,
-    202,
+  const [loadedBefore, configuredBefore] = await checkSlack(false);
+  await withdraw(slackSource.id, "optional Slack withdrawal to be revoked");
+  const [loadedAfter, configuredAfter] = await checkSlack(true);
+  assert.ok(
+    retainsGrants(loadedBefore, loadedAfter, slackProvider),
+    "Loaded grants changed beyond Slack withdrawal.",
   );
-  await waitFor(
-    "optional Slack withdrawal to be revoked",
-    async () =>
-      (await request("GET", `${agentPath}/credential-sources/${slackSource.id}/withdrawal`))
-        .state === "revoked"
-        ? true
-        : undefined,
-    { timeoutMs: 120_000, intervalMs: 500 },
+  assert.ok(
+    retainsGrants(configuredBefore, configuredAfter, slackProvider),
+    "Configured grants changed beyond Slack withdrawal.",
   );
-  const retainedAfter = await check(true);
-  assert.deepEqual(retainedAfter, retainedBefore);
   // Withdrawing the imported slot must remove its provider and HTTP endpoint while
   // preserving custody and the current revision (including the unrelated model).
-  await request(
-    "POST",
-    `${agentPath}/credential-sources/${customSource.id}/withdraw`,
-    undefined,
-    202,
-  );
-  await waitFor(
-    "imported server withdrawal",
-    async () =>
-      (await request("GET", `${agentPath}/credential-sources/${customSource.id}/withdrawal`))
-        .state === "revoked"
-        ? true
-        : undefined,
-    { timeoutMs: 120_000, intervalMs: 500 },
-  );
-  const loaded = await service.getPolicyStatus(
-    { workspace: tenantNamespace, sandbox: target.resourceName },
-    t.signal,
-  );
-  assert.equal(loaded.state, "POLICY_STATUS_LOADED");
-  assert.equal(loaded.activeVersion, loaded.version);
-  assert.equal(
-    endpoints(loaded.policy).some((entry) => entry.host === peerUrl.hostname),
-    false,
-  );
+  await withdraw(customSource.id, "imported server withdrawal");
+  const finalEntries = await readLoadedEntries();
+  assertNoHost(finalEntries, peerUrl.hostname);
+  assertNoHost(finalEntries, slack.endpoint.host);
   const importedProvider = openShellCredentialProviderName(customBinding);
+  assert.ok(
+    retainsGrants(loadedAfter, finalEntries, importedProvider),
+    "Loaded grants changed beyond imported server withdrawal.",
+  );
   assert.equal(
     Boolean(await service.getProvider(tenantNamespace, importedProvider, t.signal)),
     false,

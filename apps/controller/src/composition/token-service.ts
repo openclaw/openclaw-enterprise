@@ -18,6 +18,7 @@ import {
 import {
   CredentialWithdrawalRefusedError,
   ResourceStateConflictError,
+  SecretBackendMissingError,
   DependencyUnavailableError,
   repositoryAccessAuthorizesStagedRevision,
   type OpenClawController,
@@ -55,6 +56,7 @@ import {
 } from "./staged-recipient-authority.ts";
 
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
+import { MissingTokenServiceMarkerError } from "../startup-failure.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STATIC_UPDATE_PROBE_TIMEOUT_MS = 15_000;
@@ -90,6 +92,9 @@ async function credentialStoreIdentity(
     value = await read();
   } catch (error) {
     if (role === "worker") {
+      if (error instanceof SecretBackendMissingError) {
+        throw new MissingTokenServiceMarkerError("The TokenService store marker is missing.");
+      }
       throw error;
     }
     try {

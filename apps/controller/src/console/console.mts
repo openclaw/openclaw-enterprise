@@ -8,6 +8,7 @@ import type { ConsolePageContext, LeaveGuard, TabNavigation } from "./page-conte
 import { renderCredentialClients } from "./credential-clients.mjs";
 import { renderPluginDirectory } from "./plugin-directory.mjs";
 import { renderConnectionTemplates } from "./connection-templates.mjs";
+import { renderNetworkPolicyCeiling } from "./network-policy-ceiling.mjs";
 import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
 import { renderScimSettings } from "./scim-settings.mjs";
@@ -546,8 +547,8 @@ function settleNotAdministrator() {
   }
 }
 
-// Refresh sharing asks again whether a caller this tab settled as no administrator administers
-// the Installation. Administration granted again with the Agent page open left Refresh sharing
+// Retry asks again whether a caller this tab settled as no administrator administers
+// the Installation. Administration granted again with the Agent page open left Retry
 // refused unsent, the Access tab hidden and the page read-only until Refresh (finding 2943). The
 // Namespace permission answer audits nothing; when it confirms administration, the settled answer
 // is dropped, as Refresh drops it, and the policy reads are sent again. Any other answer, or none,
@@ -3218,6 +3219,28 @@ async function loadPage({
       viewState.reusable = false;
       shell.view.append(settingsView(session.user));
       if (installationAdmin) {
+        const ceiling = renderNetworkPolicyCeiling({
+          request: viewRequest,
+          isCurrent: viewIsCurrent,
+          onAdministrationEnded: (handler) => viewState.administrationEnded.add(handler),
+        });
+        shell.view.querySelector(".settings-page")!.append(ceiling.section);
+        const guard: LeaveGuard = (options) => {
+          if (ceiling.writing()) {
+            return true;
+          }
+          if (options && ("pendingOnly" in options || "refresh" in options)) {
+            return false;
+          }
+          return (
+            ceiling.dirty() && !window.confirm("Discard the unsaved network policy ceiling draft?")
+          );
+        };
+        viewState.leaveGuard = guard;
+        leaveGuard = guard;
+        const unsavedCeiling = () => ceiling.writing() || ceiling.dirty();
+        viewState.writeInFlight = unsavedCeiling;
+        writeInFlight = unsavedCeiling;
         shell.view.append(
           renderScimSettings({
             request: viewRequest,

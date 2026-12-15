@@ -5,6 +5,19 @@ import { AGENT_AUDIT_PROJECTION_VERSION } from "../packages/contracts/src/api/ag
 const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
+const ceilingGrant = {
+  id: "approved-service",
+  binary: "/usr/bin/python3.11",
+  host: "service.example.com",
+  ports: [{ from: 443, to: 443 }],
+};
+const installationCeiling = {
+  installationId: id("ins"),
+  version: 1,
+  rules: [],
+  updatedAt: time,
+  updatedBy: "principal-administrator",
+};
 const namespaceId = id("ns");
 const installation = {
   installationId: "123",
@@ -415,6 +428,9 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  ids: role.id,
+  resourceKind: binding.resourceKind,
+  resourceId: binding.resourceId,
   digest: publishedPluginRelease.digest,
   scope: "installation",
   pluginId: "occ-plugin:microsoft-graph@1.0.1",
@@ -483,6 +499,11 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditRetentionPolicy: {
+    retentionDays: 365,
+    expectedVersion: null,
+    confirmHistoryExpiry: true,
+  },
   updateInstallationAuditCapturePolicy: {
     enabled: true,
     allowNamespaceOverride: true,
@@ -633,7 +654,9 @@ export const requestExamples = {
   pollAgentDeviceAuthorization: {},
   pollSavedAgentDeviceAuthorization: {},
   provisionAgentRuntimeCredentials: {},
+  updateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
   updateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  validateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
   validateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
@@ -678,6 +701,15 @@ export const requestExamples = {
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
+
+const idleCleanup = {
+  state: "idle",
+  lastSuccessAt: time,
+  lastFailureAt: null,
+  consecutiveFailures: 0,
+  removedRows: 0,
+};
+const available = (remainingBytes: number) => ({ state: "available", remainingBytes });
 
 // Values below are data members. The generator adds the common meta envelope.
 export const responseExamples = {
@@ -742,12 +774,19 @@ export const responseExamples = {
   },
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
+  getInstallationSandboxNetworkPolicyCeiling: installationCeiling,
+  updateInstallationSandboxNetworkPolicyCeiling: {
+    ...installationCeiling,
+    version: 2,
+    rules: [ceilingGrant],
+  },
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationAuditDeliveryHealth: {
     scope: "controller_process",
     writer: {
       state: "healthy",
       queuedEvents: 0,
+      oldestQueuedAgeMs: null,
       queuedBytes: 0,
       failedDeliveries: 0,
       lostEvents: 0,
@@ -755,9 +794,11 @@ export const responseExamples = {
       lostContentItems: 0,
       unconfirmedContentItems: 0,
     },
+    cleanup: { expiry: idleCleanup, purge: idleCleanup },
   },
   getInstallationAuditStorageStatus: {
     scope: "installation_database",
+    measuredAt: time,
     metadata: {
       auditEventsRelationBytes: 1048576,
       descriptorsRelationBytes: 65536,
@@ -768,11 +809,20 @@ export const responseExamples = {
         openShell: 75,
         gatewayRuntime: 90,
         descriptors: 90,
+        ordinaryEvents: 99,
         allEvents: 100,
+      },
+      writerThresholdStatus: {
+        openShell: available(804192256),
+        gatewayRuntime: available(965253529),
+        descriptors: available(965253529),
+        ordinaryEvents: available(1061890293),
+        allEvents: available(1072627712),
       },
     },
     protectedContent: {
       usedBytes: 0,
+      remainingBytes: null,
       policyCapacityBytes: null,
       capacityState: "disabled",
       capturePolicyVersion: "off",
@@ -780,6 +830,10 @@ export const responseExamples = {
   },
   getInstallationAuditRetentionPolicy: {
     metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  updateInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: 365, version: uuid, updatedBy: id("prn"), updatedAt: time },
     protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
   },
   getInstallationAuditCapturePolicy: {
@@ -1098,7 +1152,6 @@ export const responseExamples = {
     protectedExecution: false,
     ceiling: [],
     repositoryNetworkPolicyCeiling: [],
-    repositoryNetworkPolicySaveSupported: false,
     defaults: null,
     capability: null,
   },
@@ -1115,7 +1168,11 @@ export const responseExamples = {
     },
   },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: agent,
-  validateAgentSandboxPolicy: { success: true, data: [] },
+  validateInstallationSandboxNetworkPolicyCeiling: {
+    success: true,
+    data: { rules: [ceilingGrant] },
+  },
+  validateAgentSandboxPolicy: { success: true, data: { additions: [] } },
   getAgentSandboxRecommendations: { recommendations: [], truncated: false },
   withdrawAgentCredentialSource: withdrawal,
   pushAgentCredentials: { results: [{ sourceId: source.id, outcome: "succeeded" }] },
@@ -1209,6 +1266,9 @@ export const responseExamples = {
     principalId: authAccount.principalId,
   },
   getAuthAccount: authAccount,
+  listAgentAccountDisplayNames: [
+    { principalId: authAccount.principalId, displayName: "Morgan Chen" },
+  ],
   disableAuthAccount: { userId },
   enableAuthAccount: { userId },
   detachAuthMethod: { userId },

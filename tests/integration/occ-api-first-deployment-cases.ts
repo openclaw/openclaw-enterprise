@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import type { Server } from "node:http";
@@ -328,6 +329,16 @@ export async function runSlackLoopback(t: TestContext) {
           session: app.defaultSession,
           ...options,
         });
+      // Setup audit may still be queued when the loopback listener becomes ready.
+      assert.ok(controller.fixture.platformState);
+      const committed = await controller.fixture.platformState.transact((view) =>
+        view.audit.list(),
+      );
+      await waitUntil("setup audit delivery before loopback deployment", async () =>
+        committed.every(({ id }) =>
+          controller.fixture.auditSink.events.some((event) => event.id === id),
+        ),
+      );
       const before = controller.fixture.auditSink.events.length;
       const result = await send("POST", route, {
         body: route === "deploy-first" ? intent : { development: true },
@@ -566,11 +577,15 @@ export async function runOrdinaryChannelAdmission(t: TestContext) {
         } else if (change === "second-channel-validator") {
           other.validateCredentials = async () => assert.fail("Unexpected validation");
         }
-        const successes = () =>
-          fixture.auditSink.events.filter(
+        // Compare committed deployment evidence; external delivery can lag an earlier request.
+        const successes = async () => {
+          assert.ok(fixture.platformState);
+          const events = await fixture.platformState.transact((view) => view.audit.list());
+          return events.filter(
             (event) => event.action === "openclaw.agents.deploy" && event.outcome === "success",
           ).length;
-        const beforeAudit = successes();
+        };
+        const beforeAudit = await successes();
         const beforeWork = work().length;
         release();
         const result = await pending;
@@ -583,7 +598,7 @@ export async function runOrdinaryChannelAdmission(t: TestContext) {
         // Each attempt ran the other provider's captured validator as well.
         assert.equal(otherValidations, 2);
         assert.equal(work().length - beforeWork, change === "unchanged" ? 1 : 0);
-        assert.equal(successes() - beforeAudit, change === "unchanged" ? 1 : 0);
+        assert.equal((await successes()) - beforeAudit, change === "unchanged" ? 1 : 0);
         const revisions = await deployment.listRevisionMetadata();
         assert.equal(revisions.length, change === "unchanged" ? 2 : 1);
         if (change === "unchanged") {

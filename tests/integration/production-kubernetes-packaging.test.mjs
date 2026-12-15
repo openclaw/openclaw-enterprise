@@ -1051,13 +1051,24 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
     await writeFile(rendered, manifest);
     await verify("false");
     const deployment = findResource(objects, "Deployment", "openclaw-enterprise-worker");
-    const containers = deployment.spec.template.spec.containers;
-    containers.find(({ name }) => name === "worker").name = "other";
+    const live = deployment.spec.template.spec;
+    const writer = live.containers.find(({ name }) => name === "worker");
+    writer.name = "other";
     await writeFile(observedWorker, JSON.stringify(deployment));
     await assert.rejects(verify("false"), {
       code: 1,
       stderr: /unexpected worker repository registry consumers/,
     });
+
+    // Neither a one-shot initializer nor a sidecar without a broker is a supported Worker.
+    for (const restartPolicy of [undefined, "Always"]) {
+      live.initContainers = [{ ...writer, name: "worker", restartPolicy }];
+      await writeFile(observedWorker, JSON.stringify(deployment));
+      await assert.rejects(verify("false"), {
+        code: 1,
+        stderr: /invalid worker repository registry consumer placement/,
+      });
+    }
   });
 });
 

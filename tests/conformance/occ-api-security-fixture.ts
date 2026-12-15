@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import type { TSchema, Static } from "typebox";
 import { Check } from "typebox/value";
@@ -67,6 +68,10 @@ export async function bootstrap(fixture: SecurityFixture) {
     body: { name: "Security test installation" },
   });
   assert.equal(result.response.status, 201);
+  // Setup is ready only after its asynchronous bootstrap evidence reaches the sink.
+  await waitUntil("security fixture bootstrap audit delivery", async () =>
+    fixture.auditSink.events.some((event) => event.kind === "bootstrap"),
+  );
   const installation = responseData(InstallationSchema, result.payload);
   assert.equal(installation.id, installationId);
   return installation;
