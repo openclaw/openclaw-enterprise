@@ -244,6 +244,10 @@ attempt before preflight and both application identities before rollback. Repeat
 admission before exclusive intent/dispatch; accepted or uncertain recovery allows
 readback only.
 
+Kubernetes can omit an empty `value` on an environment entry. `pod_matches` and
+`verify_workload_changes` treat that omission as `""`. Removing the entry can
+expose a value from `envFrom`. The initializer also requires the original order.
+
 `require_absent` rejects predecessor-only resources through rollback and resume.
 `verify_workload_changes` checks retired entries/placements before rollback and
 changed selections afterward without mutating resources, matching changed
@@ -418,6 +422,8 @@ requires no Agents or Secrets.
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
+- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
+
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
@@ -439,13 +445,5 @@ requires no Agents or Secrets.
 - 2026-12-02 01:18: Trace fleet read timeouts and recovery. (authoring-run/312190b3-82c8-42d6-9e6b-9e7787bbc921 - a72d6803853e6dc7467d279a24b375de99486914)
 
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
-
-- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a748-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
-
-- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
-
-- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
-
-- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
 
 [History](coordinated-production-upgrade/history.md)
