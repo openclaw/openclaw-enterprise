@@ -45,6 +45,7 @@ type NamespaceScenario = {
   gap?: string;
   mobile?: true;
   emptyAgents?: true;
+  pluginImport?: "admin";
   emptyNamespaces?: true;
   additionalNamespaceNames?: readonly string[];
   namespaceRechecks?: readonly NamespaceStatus[];
@@ -63,9 +64,11 @@ export const namespacesScenarios = {
     group: "Pages/Namespaces",
     name: "Ready and provisioning",
     path: "/console/namespaces",
+    pluginImport: "admin",
     description:
       "Installation-wide Namespace cards and Create Namespace, without a Namespace selector. Each card opens that Namespace's Agents; status badges read Ready or Provisioning.",
     steps: [
+      "Check that Namespace rows have no Import plugin action. Open Plugins to import into the selected Namespace or the Installation.",
       "Select Create Namespace, enter a unique name, and submit. The success dialog explains provisioning; Open Agents selects the created Namespace.",
       "Reset, then cancel a new form with Escape. No Namespace is created and focus returns to Create Namespace.",
     ],

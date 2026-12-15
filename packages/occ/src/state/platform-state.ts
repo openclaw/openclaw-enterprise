@@ -5,9 +5,7 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
-  type PluginRelease,
   type PluginCatalogRelease,
-  pluginReleaseSummary,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "@openclaw-enterprise/contracts";
@@ -53,6 +51,9 @@ import {
   PLUGIN_ARCHIVE_CONFLICT,
   PLUGIN_ID_CONFLICT,
   catalogRelease,
+  type StoredPluginPackage,
+  storePluginPackage,
+  readPluginPackage,
   type PluginReleaseRepository,
 } from "../ports/plugin-releases.ts";
 import { cancelledDeviceAuthorization } from "../device-authorization.ts";
@@ -72,19 +73,13 @@ import {
 import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
 import { isDeepStrictEqual } from "node:util";
-import type {
-  GitHubRepositoryChange,
-  GitHubRepositoryLimit,
-  EgressInstallation,
-  EgressMaterialEvidence,
-} from "@openclaw-enterprise/contracts";
+import type { GitHubRepositoryChange, GitHubRepositoryLimit } from "@openclaw-enterprise/contracts";
 import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   CredentialClientRepository,
   StoredCredentialClient,
 } from "../ports/credential-clients.ts";
 import type { TokenServiceInstance } from "../ports/token-service.ts";
-import type { CredentialPolicyReductionState } from "../ports/credential-policy-reduction.ts";
 import { validateSandboxNetworkGrants } from "@openclaw-enterprise/contracts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
@@ -119,10 +114,10 @@ import type {
   Identity,
   Installation,
   PluginDesiredState,
+  PluginDriver,
   PluginDriverIdentity,
   PluginApprovers,
   Preset,
-  InspectedPluginPackage,
   SecretBindings,
   ServiceAccount,
   ServicePrincipal,
@@ -151,8 +146,6 @@ import {
   CREDENTIAL_SOURCE_NAME_CONFLICT,
   DELETED_NAMESPACE_NAME_CONFLICT,
   DependencyUnavailableError,
-  EGRESS_REVISION_INSTALLED_CONFLICT,
-  EGRESS_SANDBOX_INSTALLED_CONFLICT,
   IAMPolicyValidationError,
   IAMRoleInUseError,
   NAMESPACE_NAME_CONFLICT,
@@ -484,6 +477,7 @@ export function credentialSourcesMatch(
   owner: Readonly<Agent>,
   revision: Readonly<AgentRevision>,
   selected: readonly SelectedPluginBinding[] = [],
+  revisionSelections?: PluginDriver["revisionSelections"],
 ): boolean {
   const explicit = (owner.credentialSources ?? []).map(({ sourceId }) => sourceId);
   const frozen = (revision.credentialSources ?? []).map(({ sourceId }) => sourceId);
@@ -521,12 +515,15 @@ export function credentialSourcesMatch(
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );
-  if (
-    (selected.length > 0 || bindings.length > 0) &&
-    (!isDeepStrictEqual(revision.plugins?.plugins, owner.plugins) ||
-      !isDeepStrictEqual(revision.plugins?.driver, owner.pluginDriver))
-  ) {
-    return false;
+  if (selected.length > 0 || bindings.length > 0) {
+    if (!owner.plugins || !isDeepStrictEqual(revision.plugins?.driver, owner.pluginDriver)) {
+      return false;
+    }
+    // The locked draft may include accounts kept only for discovery.
+    const expected = revisionSelections?.(owner.plugins) ?? owner.plugins;
+    if (!isDeepStrictEqual(revision.plugins?.plugins, expected)) {
+      return false;
+    }
   }
   const expectedBindings = new Map<string, string>();
   const expectedSources = new Set(explicit);
@@ -707,7 +704,6 @@ export function validStandaloneCredentialDeployment(
     | "harnessAuth"
     | "credentialSources"
     | "plugins"
-    | "egressPlan"
     | "harness"
     | "sandboxDriverId"
     | "sandboxPolicy"
@@ -814,7 +810,13 @@ export function validStandaloneCredentialDeployment(
 }
 
 function assertAdmittedAgentRevision(revision: AgentRevision): void {
-  assertExecutionAdmission(revision);
+  try {
+    assertExecutionAdmission(revision);
+  } catch {
+    throw new ScopeViolationError(
+      "The AgentRevision execution admission is missing or inconsistent.",
+    );
+  }
   const gatewaySourceSelected = Object.keys(revision.secretBindings ?? {}).length > 0;
   if (
     (revision.backendId !== null && !isBackendId(revision.backendId)) ||
@@ -952,18 +954,13 @@ interface PlatformSnapshot {
       namespaceId: string | null;
       actorId: string;
       published: boolean;
-      release: Readonly<InspectedPluginPackage>;
-      summary: PluginRelease;
+      document: StoredPluginPackage;
     }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly gitCleanup: Map<string, number>;
   readonly credentialSources: Map<string, Readonly<CredentialSource>>;
-  readonly credentialPolicyReductions: Map<string, CredentialPolicyReductionState>;
   readonly credentialWithdrawals: Map<string, Readonly<StoredCredentialWithdrawal>>;
-  readonly egressInstallations: Map<string, Readonly<EgressInstallation>>;
-  readonly retiredEgressInstallations: Set<string>;
-  readonly egressRejected: Set<string>;
   readonly serviceAccounts: Map<string, Readonly<ServiceAccount>>;
   readonly agents: Map<string, Readonly<Agent>>;
   readonly predecessorReplacements: Map<string, Readonly<PredecessorReplacement>>;
@@ -1107,11 +1104,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     presets: copyStoredMap(snapshot.presets),
     pluginReleases: new Map(snapshot.pluginReleases),
     authenticationStates: new Map(snapshot.authenticationStates),
-    egressRejected: new Set(snapshot.egressRejected),
     egressSendReceipts: new Map(snapshot.egressSendReceipts),
-    retiredEgressInstallations: new Set(snapshot.retiredEgressInstallations),
-    egressInstallations: copyStoredMap(snapshot.egressInstallations),
-    credentialPolicyReductions: new Map(snapshot.credentialPolicyReductions),
     credentialWithdrawals: copyStoredMap(snapshot.credentialWithdrawals),
     gitCleanup: new Map(snapshot.gitCleanup),
     credentialSources: copyStoredMap(snapshot.credentialSources),
@@ -1681,17 +1674,21 @@ function repositories(
     snapshot.pluginReleases.get(releaseKey(namespaceId, digest));
   const pluginReleases: PluginReleaseRepository = {
     findPinned: async (namespaceId, digest) => {
-      const release = (storedRelease(namespaceId, digest) ?? storedRelease(null, digest))?.release;
-      if (!release?.presentation) {
-        return release;
+      const stored = storedRelease(namespaceId, digest) ?? storedRelease(null, digest);
+      if (!stored) {
+        return undefined;
       }
-      const { presentation: _presentation, ...content } = release;
-      return content;
+      const { presentation: _presentation, ...document } = stored.document;
+      return readPluginPackage(document);
     },
     findPublished: async (namespaceId, pluginId) => {
       for (const item of snapshot.pluginReleases.values()) {
-        if (item.published && item.namespaceId === namespaceId && item.summary.id === pluginId) {
-          return item.release;
+        if (
+          item.published &&
+          item.namespaceId === namespaceId &&
+          item.document.summary.id === pluginId
+        ) {
+          return readPluginPackage(item.document);
         }
       }
     },
@@ -1700,8 +1697,7 @@ function repositories(
       for (const {
         published,
         namespaceId: scope,
-        release,
-        summary,
+        document: { summary, format, presentation },
       } of snapshot.pluginReleases.values()) {
         if (!published || (ids && !ids.includes(summary.id))) {
           continue;
@@ -1710,9 +1706,7 @@ function repositories(
         if (scope === namespaceId || (scope === null && !releases.has(summary.id))) {
           releases.set(
             summary.id,
-            includeSource
-              ? catalogRelease(summary, release.format, release.presentation?.sourceUrl)
-              : summary,
+            includeSource ? catalogRelease(summary, format, presentation?.sourceUrl) : summary,
           );
         }
       }
@@ -1721,7 +1715,7 @@ function repositories(
     listScope: async (namespaceId) =>
       [...snapshot.pluginReleases.values()]
         .filter((item) => item.published && item.namespaceId === namespaceId)
-        .map(({ release: { format, presentation }, summary }) =>
+        .map(({ document: { format, presentation, summary } }) =>
           catalogRelease(
             summary,
             format,
@@ -1730,20 +1724,23 @@ function repositories(
           ),
         ),
     publish: async (namespaceId, actorId, release) => {
-      const summary = pluginReleaseSummary(release);
+      const document = storePluginPackage(release);
+      const { summary } = document;
       for (const item of snapshot.pluginReleases.values()) {
+        const sameScope = item.namespaceId === namespaceId;
+        const overlaps = namespaceId === null || item.namespaceId === null || sameScope;
         if (
-          item.published &&
-          item.summary.id === summary.id &&
-          item.summary.digest !== release.digest &&
-          (namespaceId === null || item.namespaceId === null || item.namespaceId === namespaceId)
+          item.document.summary.id === summary.id &&
+          item.document.summary.digest !== release.digest &&
+          ((item.published && overlaps) ||
+            (sameScope && item.document.summary.version !== undefined))
         ) {
           throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
         }
       }
       const key = releaseKey(namespaceId, release.digest);
       const previous = snapshot.pluginReleases.get(key);
-      if (previous && previous.release.archiveSha256 !== release.archiveSha256) {
+      if (previous && previous.document.archiveSha256 !== release.archiveSha256) {
         throw new ResourceStateConflictError(PLUGIN_ARCHIVE_CONFLICT);
       }
       if (previous?.published) {
@@ -1752,8 +1749,7 @@ function repositories(
       const entry = previous ?? {
         namespaceId,
         actorId,
-        release: immutableCopy(release),
-        summary,
+        document: immutableCopy(document),
       };
       snapshot.pluginReleases.set(key, { ...entry, published: true });
       return true;
@@ -2673,23 +2669,6 @@ function repositories(
     return found === undefined || !liveWithdrawal(found) ? undefined : immutableCopy(found);
   };
 
-  const materialKey = (evidence: EgressMaterialEvidence) =>
-    JSON.stringify([
-      evidence.source.namespaceId,
-      evidence.kind === "static" ? evidence.secretDriver.id : evidence.source.provider.id,
-      evidence.materialId,
-      evidence.materialVersion,
-    ]);
-  const currentInstallation = (original: EgressInstallation): EgressInstallation =>
-    [...snapshot.credentialPolicyReductions.values()].reduce(
-      (current, { request, observed }) =>
-        observed &&
-        request.expected.plan.execution.revisionId === original.plan.execution.revisionId &&
-        observed.plan.generation > current.plan.generation
-          ? observed
-          : current,
-      original,
-    );
   const credentialSources: CredentialSourceRepository = {
     requestOAuthRevocation: async (namespaceId, sourceId, principalId) => {
       const key = agentKey(namespaceId, sourceId);
@@ -2720,97 +2699,7 @@ function repositories(
         );
       }
     },
-    listCredentialPolicyReductions: async (namespaceId, revisionId) =>
-      [...snapshot.credentialPolicyReductions.values()].filter(
-        ({ request }) =>
-          request.expected.plan.execution.namespaceId === namespaceId &&
-          request.expected.plan.execution.revisionId === revisionId,
-      ),
-    isEgressMaterialRejected: async (evidence) =>
-      snapshot.egressRejected.has(materialKey(evidence)),
-    rejectEgressMaterial: async (evidence) => {
-      snapshot.egressRejected.add(materialKey(evidence));
-    },
-    findEgressInstallation: async (senderId, sandboxId) => {
-      const found = [...snapshot.egressInstallations.values()].find(
-        (installation) =>
-          installation.sender.id === senderId &&
-          installation.sandboxId === sandboxId &&
-          !snapshot.retiredEgressInstallations.has(
-            agentKey(
-              installation.plan.execution.namespaceId,
-              installation.plan.execution.revisionId,
-            ),
-          ),
-      );
-      return found === undefined ||
-        !(
-          snapshot.revisions.get(
-            agentKey(found.plan.execution.namespaceId, found.plan.execution.agentId),
-          ) ?? []
-        ).some((revision) => revision.id === found.plan.execution.revisionId)
-        ? undefined
-        : currentInstallation(found);
-    },
-    findRevisionEgressInstallation: async (namespaceId, revisionId) => {
-      const found = [...snapshot.egressInstallations.values()].find(
-        ({ plan: { execution } }) =>
-          execution.namespaceId === namespaceId && execution.revisionId === revisionId,
-      );
-      return found && currentInstallation(found);
-    },
-    saveCredentialPolicyReduction: async (namespaceId, revisionId, bindingId, expected, next) => {
-      const key = JSON.stringify([namespaceId, revisionId, bindingId]);
-      if (!isDeepStrictEqual(snapshot.credentialPolicyReductions.get(key), expected)) {
-        return false;
-      }
-      snapshot.credentialPolicyReductions.set(key, immutableCopy(next));
-      return true;
-    },
-    recordEgressInstallation: async (installation) => {
-      const execution = installation.plan.execution;
-      const revision = (
-        snapshot.revisions.get(agentKey(execution.namespaceId, execution.agentId)) ?? []
-      ).find((item) => item.id === execution.revisionId);
-      if (!revision || !isDeepStrictEqual(revision.egressPlan, installation.plan)) {
-        throw new ScopeViolationError("Egress installation does not match an admitted revision.");
-      }
-      const key = agentKey(execution.namespaceId, execution.revisionId);
-      const prior = snapshot.egressInstallations.get(key);
-      if (
-        prior !== undefined &&
-        (prior.sender.id !== installation.sender.id || prior.sandboxId !== installation.sandboxId)
-      ) {
-        throw new ResourceStateConflictError(EGRESS_REVISION_INSTALLED_CONFLICT);
-      }
-      if (
-        snapshot.retiredEgressInstallations.has(key) ||
-        (prior !== undefined &&
-          (!isDeepStrictEqual(prior.plan, installation.plan) ||
-            !isDeepStrictEqual(prior.sender, installation.sender) ||
-            !isDeepStrictEqual(prior.enforcement, installation.enforcement)))
-      ) {
-        throw new ResourceStateConflictError("Egress execution identity is already bound.");
-      }
-      if (
-        Array.from(snapshot.egressInstallations.entries()).some(
-          ([otherKey, other]) =>
-            otherKey !== key &&
-            !snapshot.retiredEgressInstallations.has(otherKey) &&
-            other.sender.id === installation.sender.id &&
-            other.sandboxId === installation.sandboxId,
-        )
-      ) {
-        throw new ResourceStateConflictError(EGRESS_SANDBOX_INSTALLED_CONFLICT);
-      }
-      snapshot.egressInstallations.set(key, prior ?? immutableCopy(installation));
-    },
-    retireEgressInstallation: async (namespaceId, revisionId) => {
-      const key = agentKey(namespaceId, revisionId);
-      if (snapshot.egressInstallations.has(key)) {
-        snapshot.retiredEgressInstallations.add(key);
-      }
-    },
+    // In-memory stores cannot contain historical installations.
     findCredentialSource,
     findCredentialWithdrawal,
     listCredentialWithdrawals: async (namespaceId, revisionId) =>
@@ -3446,7 +3335,6 @@ function repositories(
   };
 
   const sandboxPolicies: SandboxPolicyRepository = {
-    supportsRepositoryNetworkPolicy: true,
     find: async (namespaceId, agentId) => {
       const value = snapshot.sandboxPolicies.get(agentKey(namespaceId, agentId));
       return value === undefined ? undefined : immutableCopy(value);
@@ -3470,20 +3358,8 @@ function repositories(
         throw new ScopeViolationError("Invalid SandboxPolicy ownership or version.");
       }
       const grants = policy.repositoryNetworkPolicy;
-      const reset = existing.repositoryNetworkPolicy !== undefined && grants === undefined;
-      if (reset) {
-        const agent = snapshot.agents.get(key);
-        if (
-          existing.repositoryNetworkPolicy?.length !== 0 ||
-          policy.version !== expectedVersion + 1 ||
-          !isDeepStrictEqual(policy.additions, existing.additions) ||
-          agent?.status !== "active" ||
-          agent.desiredRuntimeState !== "stopped" ||
-          agent.activeRevisionId !== undefined ||
-          (agent.repositoryAccess?.repositories.length ?? 0) > 0
-        ) {
-          throw new ScopeViolationError("Invalid repository network policy transition.");
-        }
+      if (existing.repositoryNetworkPolicy !== undefined && grants === undefined) {
+        return undefined;
       }
       if (grants !== undefined && !isCanonicalRepositoryGrantList(grants)) {
         throw new ScopeViolationError("Repository network policy grants must be canonical.");
@@ -4157,7 +4033,7 @@ function repositories(
         ...(older.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),
       });
     },
-    createRevision: async (input, firstDeploymentDigest, selectedPluginBindings) => {
+    createRevision: async (input, firstDeploymentDigest, selected, revisionSelections) => {
       const revision = immutableCopy(input);
       const admission = revision.compute?.networkProxyAdmission;
       if (
@@ -4176,7 +4052,7 @@ function repositories(
         revision.gatewayManagedMode !== owner.gatewayManagedMode ||
         !isDeepStrictEqual(revision.networkProxy, owner.networkProxy) ||
         !harnessAuthMatches(owner.harnessAuth, revision.harnessAuth) ||
-        !credentialSourcesMatch(owner, revision, selectedPluginBindings)
+        !credentialSourcesMatch(owner, revision, selected, revisionSelections)
       ) {
         throw new ScopeViolationError("The AgentRevision belongs to an unavailable Agent.");
       }
@@ -5015,11 +4891,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     authenticationStates: new Map(),
     gitCleanup: new Map(),
     credentialSources: new Map(),
-    credentialPolicyReductions: new Map(),
     credentialWithdrawals: new Map(),
-    egressInstallations: new Map(),
-    retiredEgressInstallations: new Set(),
-    egressRejected: new Set(),
     egressSendReceipts: new Map(),
     serviceAccounts: new Map(),
     agents: new Map(),

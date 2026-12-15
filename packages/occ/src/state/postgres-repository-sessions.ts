@@ -276,7 +276,10 @@ export function postgresRepositorySessions(
         `INSERT INTO occ.repository_session_attempts
          (namespace_id, agent_id, revision_id, repository_ref, admission_id,
           duration_seconds, deadline_wall_ms, phase, session_id, created_at, updated_at, broker_protocol, predecessor_admission_id, execution_fingerprint)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'opening', NULL, $8, $8, $9, $10, $11)
+         SELECT $1, $2, $3, $4, $5, $6, $7, 'opening', NULL, $8, $8, $9, $10, $11
+         FROM occ.agent_revisions
+         WHERE namespace_id = $1 AND agent_id = $2 AND id = $3
+           AND admitted_spec #>> '{execution_admission,mode}' = 'unprotected'
          RETURNING ${columns}`,
         [
           input.namespaceId,
@@ -292,6 +295,11 @@ export function postgresRepositorySessions(
           input.executionFingerprint ?? null,
         ],
       );
+      if (!result.rows.length) {
+        throw new ScopeViolationError(
+          "The repository session does not match its admitted revision.",
+        );
+      }
       return attemptFromRow(result.rows[0]);
     },
     advanceAttempt: async (input) => {

@@ -1519,7 +1519,7 @@ async function setDesiredRepositoryPolicy(
   agentId: string,
   repositoryNetworkPolicy: readonly RepositoryNetworkGrant[],
 ) {
-  // Use persisted policy to exercise deployment independently of first-save admission.
+  // Model a separately saved policy from an earlier controller.
   return controller.transact(async (unit) => {
     await unit.namespaces.lockNamespace(namespaceId);
     await unit.agents.lockAgent(namespaceId, agentId);
@@ -1767,6 +1767,17 @@ test("Console hides foreign Repository delegation and checks saved policy author
   invalidApproval.mock.restore();
 
   const desired = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, []);
+  // The former reset request cannot remove a deny-all list even on a never-deployed draft.
+  const reset = await fixture.request("PUT", policyPath, {
+    body: {
+      expectedVersion: desired.version,
+      additions: desired.additions,
+      repositoryNetworkPolicy: [],
+      resetLegacyRepositoryPolicy: true,
+    },
+  });
+  checkedRefusal(fixture, reset, 400, "INVALID_REQUEST");
+  assert.deepEqual((await readPolicy(policyPath)).policy, desired);
   const intent = {
     key: "saved-repository-policy",
     expectedConfigurationId: agent.configurationId,

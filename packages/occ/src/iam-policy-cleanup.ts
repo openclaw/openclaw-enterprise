@@ -102,7 +102,7 @@ async function agentRevisionIds(
   state: Pick<PlatformReadView, "revisions">,
   agent: Pick<Agent, "namespaceId" | "id">,
 ): Promise<readonly string[]> {
-  return (await state.revisions.listRevisions(agent.namespaceId, agent.id)).map(
+  return (await state.revisions.listRevisionMetadata(agent.namespaceId, agent.id)).map(
     (revision) => revision.id,
   );
 }

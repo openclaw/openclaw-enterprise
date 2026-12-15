@@ -47,7 +47,7 @@ const RepositoryNetworkGrantSchema = Type.Object(
           additionalProperties: false,
           minProperties: 1,
           description:
-            "Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply.",
+            "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
         },
       ),
     ),
@@ -78,7 +78,7 @@ export const SandboxPolicySchema = Type.Object(
     repositoryNetworkPolicy: Type.Optional(
       Type.Array(RepositoryNetworkGrantSchema, {
         description:
-          "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
+          "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
         maxItems: maxRepositoryNetworkGrants,
       }),
     ),
@@ -110,34 +110,13 @@ export const SandboxPolicyViewResponse = Type.Object(
         editingEnabled: Type.Boolean(),
         protectedExecution: Type.Union([Type.Boolean(), Type.Null()], {
           description:
-            "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision or the next deploy uses protected or standalone credential execution. The selected Drivers must admit the proposed repository grants and network additions.",
+            "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses standalone credentials.",
         }),
         ceiling: SandboxNetworkGrantsSchema,
         repositoryNetworkPolicyCeiling: Type.Array(RepositoryNetworkLimitSchema, {
           description:
-            "Repository access levels the current policy owner approved for this Namespace when the view was generated. PUT checks each exact requested access level independently.",
+            "Repository access levels the current policy owner approved for this Namespace when the view was generated.",
           maxItems: maxRepositoryNetworkGrants,
-        }),
-        repositoryApiMaxima: Type.Optional(
-          Type.Array(
-            Type.Object(
-              {
-                ...RepositoryNetworkLimitSchema.properties,
-                issues: RepositoryApiLevelSchema,
-                pull_requests: RepositoryApiLevelSchema,
-              },
-              { additionalProperties: false },
-            ),
-            {
-              maxItems: maxRepositoryNetworkGrants,
-              description:
-                "Selected repositories eligible for API limits and the maximum Git and API levels permitted by the current bindings and ceilings before applying the Agent's grants. Save and deployment validate the complete policy.",
-            },
-          ),
-        ),
-        repositoryNetworkPolicySaveSupported: Type.Boolean({
-          description:
-            "Whether an authorized editor can withdraw or reset a saved legacy Repository network policy.",
         }),
         defaults: Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())]),
         defaultsRevisionId: Type.Optional(RevisionId),
@@ -158,8 +137,7 @@ export const SandboxPolicyViewResponse = Type.Object(
         ]),
         unavailableReason: Type.Optional(
           Type.String({
-            description:
-              "Why per-Agent network policy is unavailable when capability is null. An authorized administrator can still enable editing to withdraw an existing repository list.",
+            description: "Why per-Agent network policy is unavailable when capability is null.",
           }),
         ),
       },
@@ -175,19 +153,6 @@ export const SandboxPolicyUpdateBody = Type.Object(
   {
     expectedVersion: SandboxPolicyVersion,
     additions: SandboxNetworkGrantsSchema,
-    repositoryNetworkPolicy: Type.Optional(
-      Type.Array(RepositoryNetworkGrantSchema, {
-        description:
-          "Omit this field to keep the saved legacy grants. To withdraw them, send empty arrays for additions and repositoryNetworkPolicy. Withdrawal requires SandboxPolicy read permission and saves an empty list.",
-        maxItems: maxRepositoryNetworkGrants,
-      }),
-    ),
-    resetLegacyRepositoryPolicy: Type.Optional(
-      Type.Literal(true, {
-        description:
-          "Remove the saved empty legacy list. Send an empty repositoryNetworkPolicy and keep additions unchanged. Reset requires SandboxPolicy read permission. The Agent must be stopped with no selected revision, unfinished deployment, pending Stop or saved repository selections. If a Stop was requested, the latest one must have succeeded.",
-      }),
-    ),
   },
   { additionalProperties: false },
 );

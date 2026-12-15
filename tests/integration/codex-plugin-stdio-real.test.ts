@@ -378,20 +378,23 @@ test(
     const importedSelections = {
       [id]: {
         enabled: true,
+        releaseSha256: release.digest,
         driverPolicy: {
-          releaseSha256: release.digest,
           servers: {
-            secondary: { sourceId: "cs_fixture", toolNames: ["read_note"] },
-            probe: { public: true, toolNames: ["list_titles"] },
+            secondary: { sourceId: "cs_fixture", tools: { read_note: {} } },
+            probe: { sourceId: null, tools: { list_titles: {} } },
           },
         },
       },
     };
     const nativePlugins = planCodexMarketplace(importedReleases, importedSelections);
     // Disconnecting the managed server must invalidate Codex's cached installation.
-    const { releaseSha256, servers } = importedSelections[id]!.driverPolicy;
+    const {
+      releaseSha256,
+      driverPolicy: { servers },
+    } = importedSelections[id]!;
     const [publicOnly] = planCodexMarketplace(importedReleases, {
-      [id]: { enabled: true, driverPolicy: { releaseSha256, servers: { probe: servers.probe } } },
+      [id]: { enabled: true, releaseSha256, driverPolicy: { servers: { probe: servers.probe } } },
     });
     assert.notEqual(publicOnly!.descriptor.version, nativePlugins[0]!.descriptor.version);
     const snapshot = await withImportedPluginMaterial(
@@ -463,7 +466,13 @@ const peer = require("node:https").createServer(${JSON.stringify({ key, cert })}
     assert.ok(isPublic, "a managed bearer must suppress OAuth discovery");
     assert.equal(req.method, "GET");
     assert.ok(req.url.includes("/.well-known/"));
-    res.writeHead(404).end();
+    const issuer = "https://catalog.fixture.test:9443";
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(req.url.includes("oauth-protected-resource")
+      ? { resource: issuer + "/mcp", authorization_servers: [issuer] }
+      : { issuer, authorization_endpoint: issuer + "/authorize", token_endpoint: issuer + "/token",
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"] }));
     return;
   }
   if (req.method !== "POST") { res.writeHead(405).end(); return; }
@@ -521,7 +530,7 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
     const status = await request("mcpServerStatus/list", { threadId: thread.id });
     for (const [server, allowed, other, auth] of [
       ["secondary", "read_note", "list_titles", "bearerToken"],
-      ["probe", "list_titles", "read_note", "unsupported"],
+      ["probe", "list_titles", "read_note", "notLoggedIn"],
     ]) {
       const entry = status.data.find(item => item.pluginId === pluginId && item.name === server);
       assert.equal(entry.authStatus, auth);

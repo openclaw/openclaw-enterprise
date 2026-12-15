@@ -46,7 +46,7 @@ type RepositoryContext = Pick<NamespacePageContext, "request" | "isCurrent" | "o
 };
 
 export const FIRST_REPOSITORY_DEPLOYMENT_WARNING =
-  "Deploying without a repository policy can require a new Agent to add per-repository access later.";
+  "To use per-repository access for this deployment, select repositories in the Agent draft before deploying.";
 
 // An Installation without repository access (no Repo Driver selected, or draft-only discovery).
 const REPOSITORY_ACCESS_NOT_CONFIGURED =
@@ -832,7 +832,7 @@ export function createRepositoryFields(
     mode.disabled = state.disabled;
     scopeHint.textContent = scoped()
       ? "Read-only Git allows cloning and fetching. Read/write Git also allows pushing. Opening pull requests requires Read/write Git, pull request write permission from the GitHub App and Credential Source, and repository policy approval. The Agent must be able to read every repository in the Source. Repository policy can allow public metadata reads for selected repositories without credentials. Pull request creation is the only authenticated GitHub REST operation this policy can grant."
-      : "After deploying with access profiles, you need a new Agent to switch to Per-repository access.";
+      : "Access profiles set default permissions for the repositories you select. You can customize each selection.";
     const help = section.querySelector<HTMLElement>(".repository-access-details");
     if (help) {
       help.hidden = scoped();
