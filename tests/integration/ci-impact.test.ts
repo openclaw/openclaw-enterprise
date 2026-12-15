@@ -2086,7 +2086,6 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
     "bash scripts/ci/setup-tools.sh workflows",
     "actionlint .github/workflows/*.yml",
     "node scripts/ci/run-tests.ts audit",
-    ownershipCommand,
     ...skipped.flatMap(({ run }) =>
       run === "pnpm lint" ? ["pnpm lint --concurrency 2"] : present(run).split(" && "),
     ),
@@ -2106,7 +2105,30 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
   assert.ok(present(present(workflow.jobs["ci-required"]).needs).includes("static-checks"));
   // A synchronize event also has a "before" SHA. It names the previous PR
   // head, so using it would skip additions in earlier commits of this PR.
-  const audit = present(checks.find((step) => step.run === ownershipCommand));
+  const impact = present(workflow.jobs.impact);
+  const audit = present(impact.steps.find((step) => step.run === ownershipCommand));
+  assert.equal(audit.if, undefined, "ownership applies in every selection mode");
+  assert.equal(audit["continue-on-error"], undefined);
+  assert.equal(impact["continue-on-error"], undefined);
+  assert.equal(
+    staticChecks.steps.some((step) => step.run === ownershipCommand),
+    false,
+  );
+  const install = present(
+    impact.steps.find((step) => step.name === "Install ownership check dependencies"),
+  );
+  assert.equal(install.run, "pnpm install --frozen-lockfile --ignore-scripts");
+  assert.ok(impact.steps.indexOf(install) < impact.steps.indexOf(audit));
+  for (const name of [
+    "pr-safe",
+    "runtime-artifact",
+    "image-lanes",
+    "runtime-image-fixture",
+    "first-agent-smoke",
+  ]) {
+    const needs = present(present(workflow.jobs[name]).needs);
+    assert.ok([needs].flat().includes("impact"), `${name} waits for ownership validation`);
+  }
   const base = present(audit.env.BASE).replace(/^\$\{\{\s*|\s*\}\}$/g, "");
   const event = { before: "earlier", merge_group: { base_sha: "queue-base" } };
   for (const [event_name, expected] of [

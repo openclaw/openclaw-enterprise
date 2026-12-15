@@ -281,6 +281,28 @@ jobs:
             printf 'This PR-controlled workflow is not trusted enforcement.\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Finish ownership validation before this job releases the test matrix.
+      # Reuse the pinned workspace install; the test lanes own cache writes.
+      - uses: ./.github/actions/setup-pnpm-store-cache
+        with:
+          node-version: ${{ env.GATE_NODE_VERSION }}
+          cache-mode: restore
+      - name: Install ownership check dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      # Use the tested merge's first parent for PRs. A group or push can span
+      # several commits. Fetch only its starting commit if it is not present.
+      - name: Fetch the start of a multi-commit range
+        if: github.event_name == 'merge_group' || github.event_name == 'push'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
+      - name: Check test scenarios and shared setup
+        env:
+          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: node scripts/ci/check-test-ownership.ts "$BASE"
+
   native-images:
     name: Native Container Verification
     if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -323,19 +345,6 @@ jobs:
           cache-mode: restore
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
-      # Use the tested merge's first parent for PRs. A group or push can span
-      # several commits. Fetch only its starting commit if it is not present.
-      - name: Fetch the start of a multi-commit range
-        if: github.event_name == 'merge_group' || github.event_name == 'push'
-        env:
-          BASE: ${{ github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
-          git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
-      - name: Check test scenarios and shared setup
-        env:
-          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && github.event.before || 'HEAD^1' }}
-        run: node scripts/ci/check-test-ownership.ts "$BASE"
       - name: Run workspace boundary check
         run: pnpm check:workspace
       - name: Run lint check

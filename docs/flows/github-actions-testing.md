@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-14 14:17"
-last_updated_session: "authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5"
+updated: "2026-12-15 09:00"
+last_updated_session: "authoring-run/35cb689b-fcc1-4c15-8358-6a621b67a822"
 ---
 
 # GitHub Actions testing flow
@@ -24,8 +24,10 @@ graph TD
   A --> AQ["Select advisory scope"]
   AQ -->|eligible; focused source verified| AJ["Selected advisory jobs: setup, tests, cleanup, results"]
   A --> N["Suite Audit and Static Checks: every mode"]
-  S -->|full PR| Q["Report affected packages (advisory)"]
-  S -->|full or tests| B["All ordinary or selected CI lanes"]
+  S --> O["Check test scenarios and shared setup"]
+  O -->|valid full PR| Q["Report affected packages (advisory)"]
+  O -->|valid full or tests| B["All ordinary or selected CI lanes"]
+  O -->|invalid| G
   B --> F["Prepare owned resources"]
   F -->|prepared| H["Run tests and validate cases"]
   F -->|preparation fails| J["Owned-resource cleanup"]
@@ -61,10 +63,12 @@ graph TD
 `parseArgs` rejects unknown options and repeated `--test-name`.
 `selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
-`scripts/ci/check-test-ownership.ts:checkRegistrations` compares [new tests](../testing/ci.md#register-a-test-under-a-scenario)
-with the first parent, push base or group base. Static checks also verify all
-[baseline owners](../testing/ci.md#when-baseline-tests-run).
-[Ordinary CI](../testing/ci/required-checks.md#scenarios) uses the event checkout without external service credentials.
+After selection, `CI Impact` installs pinned dependencies.
+`scripts/ci/check-test-ownership.ts:checkRegistrations` checks
+[new tests](../testing/ci.md#register-a-test-under-a-scenario) against the first parent, push base or group base.
+It verifies all [baseline owners](../testing/ci.md#when-baseline-tests-run).
+Failure blocks the matrix. Static checks run independently.
+[Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external service credentials.
 Kubernetes runners require kernel NetworkPolicy enforcement.
 
 `CI Impact` uses the merge's first-parent policy and diff for PRs. The second
@@ -302,6 +306,10 @@ awaits an approved resource ledger.
 
 ## Changelog
 
+- 2026-12-15 09:00: Check baseline owners before matrix jobs start. (authoring-run/35cb689b-fcc1-4c15-8358-6a621b67a822 - 838c7293dd19c9dfb957ccb369b59db4cc145207)
+
+- 2026-12-15 05:29: Validate test ownership before starting the ordinary CI matrix. (authoring-run/2dc2ca28-b48e-4236-ab5b-c11e202eb547 - 11a3661e61c16a2929f62c7bf065d9b9b67fbc54)
+
 - 2026-12-14 14:17: Check baseline ownership and require fresh Full Integration results. (authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5 - d41b1ba0a142ae967045ecc4f581b57bda7f5710)
 
 - 2026-12-14 10:13: Check scenario registration and shared installations. (authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640 - d825db029830d42101dc39b699bfd759c2341a5c)
@@ -419,21 +427,5 @@ awaits an approved resource ledger.
 - 2026-11-10 19:00: Classify RFC PNG illustrations as documentation. (authoring-run/320d719f-dd4a-44fd-968c-59c377d1a5bc - b3f542cdf738ffcbc4c351e7c9123228ae76a415)
 
 - 2026-11-10 18:32: Preserve safe Installed Skipper operation details for asynchronous failures. (authoring-run/0336b456-2d89-4535-9e04-eeb36c2970d9 - b4528e53458339a1df59473f068142675b1982a5)
-
-- 2026-11-10 17:37: Admit eligible Full Integration work before acquiring its execution lock. (authoring-run/9f72faf1-4740-48d3-8519-5d38e749b961 - c6541831756ae40d0485d16d8f0ffeab9851372d)
-
-- 2026-11-10 16:48: Consolidate native proof diagnostics and clarify observation limits. (authoring-run/62ff26b1-e2b9-4035-a938-e86a07a423b7 - faf4426fba16f164353970c5eaebd4b6b41b60f4)
-
-- 2026-11-10 16:26: Reconcile installation receipts and cleanup coverage. (authoring-run/b99ad0c3-5ba1-40a6-8719-e0216a7c49a8 - 9641a352044b81f1f00afc40870ba54cccdefa75)
-
-- 2026-11-10 16:05: Preserve cleanup failures across missing-state retries. (authoring-run/9259c9bd-8e96-4172-ba73-d945dedd0c0e - ef14f2ab13e47d703fd4bddac3c1862de65b0092)
-
-- 2026-11-10 16:02: Document installation receipt retention. (authoring-run/a06db5de-e6ec-40b7-811e-7f04ff14b7e2 - 242eed4481d16c13227383acd8b58c4d8757ae1f)
-
-- 2026-11-10 15:47: Require final lane cleanup evidence for execution coverage. (authoring-run/8af45432-2706-4ed9-aafd-7750cfea1905 - 60dba17cf36b796aee257e61499803b5dacc5a8c)
-
-- 2026-11-10 13:06: Admit navigation in docs-only CI. (authoring-run/3fcf2723-e440-4ce4-8994-00066241bc2b - 554857e441d9348adfac651bd382c17ffef67c8d)
-
-- 2026-11-10 12:53: Trace cache observations. (authoring-run/9ff30b3c-1145-4acb-9fa3-8a4eb3a5e594 - dd7a47c0e1d7428068bdc79d311ceb07fbea767f)
 
 [GitHub Actions testing documentation history](github-actions-testing/history.md) preserves the older dated entries.

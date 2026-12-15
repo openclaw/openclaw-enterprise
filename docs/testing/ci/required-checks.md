@@ -65,8 +65,10 @@ shown in GitHub Actions and links to their test manifests. Runtime image metadat
 tests use real Docker containers with lightweight fixture images; they do not
 run a complete Agent or call a model provider.
 
-CI Impact selects coverage. Suite Audit and Static Checks is one job that runs
-in every mode: it lints workflows, audits suite ownership, and runs workspace,
+CI Impact selects coverage and checks test scenarios and shared setup before
+the test matrix starts. An ownership failure prevents those test jobs from starting.
+Suite Audit and Static Checks runs in parallel in every mode: it lints workflows,
+audits the suite manifest, and runs workspace,
 lint, format, OpenAPI, documentation checks, and the documentation build.
 Affected Packages reports impact; `CI Required` aggregates required results. Manual Native Container Verification calls the
 [native image workflow](../../../.github/workflows/container-check.yml). The [CI flow](../../flows/github-actions-testing.md)

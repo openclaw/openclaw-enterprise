@@ -67,6 +67,7 @@ import {
   addLocalGroupMemberships,
   insertNativeIAMPrincipal,
   readNativeIAMState,
+  removeLocalGroupMemberships,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
 } from "./postgres-native-iam.ts";
@@ -502,6 +503,18 @@ export class PostgresPlatformState implements PlatformStateStore {
       throw new DependencyUnavailableError("The platform transaction is unavailable.");
     }
     return addLocalGroupMemberships(context.client, principalId, groupIds);
+  }
+
+  async removeLocalGroupMemberships(
+    unit: PlatformUnitOfWork,
+    principalId: string,
+    groupIds: readonly string[],
+  ): Promise<readonly string[]> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    return removeLocalGroupMemberships(context.client, principalId, groupIds);
   }
 
   async close(): Promise<void> {

@@ -5003,6 +5003,7 @@ export function createAgentDetailRepositoryScenarios(
       "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
     steps: [
       "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Check that one Git access selector applies to all selected repositories. Removing a repository keeps Read-only Git selected.",
       "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
       "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
     ],

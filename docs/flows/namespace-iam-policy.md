@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
 updated: "2026-12-14"
-last_updated_session: "authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98"
+last_updated_session: "authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed"
 ---
 
 # Namespace IAM Policy Flow
@@ -228,32 +228,26 @@ See [Default users](../reference/authorization/default-users.md).
   override, `createOCCBinding` writes `binding_owner_<resource-id>`.
   `auditBinding` records `reason: "creator"`. Namespace ownership precedes
   and authorizes default Preset creation.
-- **Guided provisioning.** `apps/controller/src/worker.ts` passes Installation IAM
-  settings to the provisioning controller. In `packages/occ/src/agent-provisioning-worker.ts`,
-  `processAgentProvisioningConfiguration` calls `bindCreator` for the job requester
-  on both the new Configuration and Agent.
+- **Guided provisioning.** `apps/controller/src/worker.ts` passes Installation IAM settings.
+  In `packages/occ/src/agent-provisioning-worker.ts`, `processAgentProvisioningConfiguration`
+  calls `bindCreator` for the requester's Agent and Configuration. `auditAgentOperateGrant`
+  records each new Source grant with the requester as actor and reason `agent_deploy`.
 - **Parent checks.** `authorizationDecision` passes `parentAgentId` with each
   `agent_revision` and `sandbox_policy` check. Revision reads name the Agent
   they loaded, or the route's Agent in `getRevision`. A sandbox policy's parent
   derives from its ID, which migration 0058 ties to the Agent ID. The native
   Driver's `sameResource` then matches an exact binding on that Agent.
 - **Deployment.** `packages/occ/src/agent-credential-access.ts:grantDeployedAgentSources`
-  checks the deployer's and Agent's access to each bound Credential Source.
-  With managed transactional Native IAM, `ensureAgentOperateGrants` can add
-  a missing exact Agent grant. OCC audits the grant with
-  `reason: "agent_deploy"`. A failed deployment rolls it back. Other IAM
-  configurations must already authorize the Agent.
+  checks deployer and Agent access to each bound Source. With transactional Native IAM,
+  `ensureAgentOperateGrants` adds missing exact grants. OCC audits them as `agent_deploy`
+  and rolls them back on failure. Other IAM configurations must already authorize the Agent.
 
 ## Debugging and Verification
 
-- `node --test tests/integration/occ-api-namespace-iam-policy.test.ts` checks the
-  Namespace IAM HTTP contract and API admission, including refusal of all five
-  writes without declared transaction participation.
-- The Agent Backend case in `tests/integration/occ-api.test.mjs` checks equal
-  create denials for configured and unknown valid Backend IDs,
-  request-correlated authorization audit, unchanged process-local Agent,
-  Configuration, IAM policy, ServicePrincipal, and operation State, and creation
-  by a non-administrator with the required grants.
+- `node --test tests/integration/occ-api-namespace-iam-policy.test.ts` checks HTTP admission,
+  including refusal of all five writes without transaction support.
+- `tests/integration/occ-api.test.mjs` checks identical denials for known and unknown
+  Backend IDs, request audit, unchanged State and successful creation by an authorized member.
 - `tests/integration/postgres-default-users.test.ts` checks configured policy,
   membership, ownership, isolation, deployment grants, restarts and authority fences.
   `tests/integration/postgres-agent-provisioning-ownership.test.ts` checks both
@@ -294,6 +288,7 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-14 18:49: Trace provisioning grant audits. (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 2045b64290ef1b771bd5530ed88b718d414086b0)
 - 2026-12-14 23:41: Trace filtered AccessBinding and Role lists. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
 - 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
