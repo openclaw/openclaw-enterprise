@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** In progress. PR 1 is under review.
+- **Delivery status** PRs 1–6 merged. PR 7 is in progress. See the [delivery record](#delivery-record) for outstanding verification.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Source baseline** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -135,11 +135,34 @@ results. Repeat the affected checks before switching again.
 
 ## Delivery record
 
-PR 1 proposes [52 QA paths and 11 End2End paths](../rfcs/20261130-integration-test-strategy/capabilities.md)
-and names the feature owner and result for each. The [inventory](../rfcs/20261130-integration-test-strategy/routing.md)
-covers 56 lanes and direct callers. [Advisory](../rfcs/20261130-integration-test-strategy/advisory.md)
-supplies checks for 28 paths. Review the remaining gaps and [measured timing](../rfcs/20261130-integration-test-strategy/merge.md#what-the-timing-data-shows)
-before changing selection. PR 2 has not started.
+### Merged through 2026-12-14
+
+| Plan PR | Merged change | What shipped |
+| --- | --- | --- |
+| 1 | [#8620](https://github.com/openclaw/openclaw-enterprise/pull/8620) | Recorded the initial taxonomy, inventory and migration plan. |
+| 2 | [#8624](https://github.com/openclaw/openclaw-enterprise/pull/8624) | Assigned QA Advisory cases to scenarios in the existing manifests. |
+| 3 | [#8628](https://github.com/openclaw/openclaw-enterprise/pull/8628) | Combined topic and scenario selections in existing jobs. |
+| 4 | [#8638](https://github.com/openclaw/openclaw-enterprise/pull/8638) | Verified `agent/chat` and both Agent cleanups together. |
+| 5 | [#8648](https://github.com/openclaw/openclaw-enterprise/pull/8648) | Reported separate feature results from shared Advisory jobs. |
+| 6 | [#8650](https://github.com/openclaw/openclaw-enterprise/pull/8650) | Shared the runtime build and recorded timing for parallel jobs. |
+
+Three follow-ups added [scenario paths to job names](https://github.com/openclaw/openclaw-enterprise/pull/8666),
+[checks for test ownership and shared setup](https://github.com/openclaw/openclaw-enterprise/pull/8780)
+and a [catalog check for the living taxonomy](https://github.com/openclaw/openclaw-enterprise/pull/8790).
+Use the [scenario taxonomy](../../docs/testing/scenario-taxonomy.md) to choose a path
+and the [CI guide](../../docs/testing/ci.md) to find its current caller.
+
+### Remaining work
+
+The maintainer waived the matched timing comparisons for the first six PRs.
+The merges do not establish the 20-minute target. Before PR 10 enables all
+paths, measure cold setup, queue time and final cleanup for seven overlapping
+pushes. Include local k3d coverage, which Advisory omits on push.
+
+PR 7 starts stage 4 with baseline ownership and fresh Full Integration results.
+Keep each caller's shared setup and teardown. PRs 8–10 still cover installed
+features, remaining callers and the merge switch. PRs 11–14 cover End2End
+and the release switch.
 
 ## Manual Notes
 
