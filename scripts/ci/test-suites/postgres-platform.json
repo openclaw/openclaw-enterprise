@@ -93,7 +93,10 @@
         "the pool survives PostgreSQL terminating an idle backend",
         "verify-full checks the server certificate against an IP database host",
         "the IP host identity check leaves other connection configurations unchanged"
-      ]
+      ],
+      "ownership": {
+        "scenario": "identity/connect-database"
+      }
     },
     {
       "path": "tests/integration/postgres-pool-options.test.ts",
@@ -102,7 +105,10 @@
         "explicit PostgreSQL statement deadline overrides the database URL",
         "explicit PostgreSQL query deadline overrides the database URL",
         "worker metrics collection preserves caller limits and unspecified URL settings"
-      ]
+      ],
+      "ownership": {
+        "scenario": "identity/connect-database"
+      }
     },
     {
       "path": "tests/integration/postgres-bootstrap-failures.test.ts",
@@ -115,20 +121,29 @@
         "production and development bootstrap refuse an Installation name outside the Name rule before creating anything",
         "API and worker startup refuse a stored Installation name outside the Name rule",
         "development bootstrap preserves credentials when COMMIT acknowledgement is lost"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
       "path": "tests/integration/postgres-device-authorization.test.ts",
       "expectedTests": [
         "shared authentication state isolates browser consent from device login across API replicas",
         "completed Codex login admits the direct Agent model binding and refuses referenced Source deletion"
-      ]
+      ],
+      "ownership": {
+        "scenario": "credentials/manage-source"
+      }
     },
     {
       "path": "tests/integration/postgres-codex-pat-source.test.ts",
       "expectedTests": [
         "Dedicated Codex admits selected hosted plugin requests on the PAT or device login model binding"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     },
     {
       "path": "tests/integration/postgres-plugin-discovery.test.ts",
@@ -137,27 +152,45 @@
         "a dedicated Agent saves HTTP skill and multi-server MCP selections and admits them with its required model"
       ],
       "ownership": {
-        "cases": {
-          "a dedicated Agent saves HTTP skill and multi-server MCP selections and admits them with its required model": "drivers/plugin/use-tool"
-        }
+        "scenario": "drivers/plugin/use-tool"
       }
     },
     {
       "path": "tests/integration/postgres-deployment-inventory.test.ts",
       "expectedTests": [
         "deployment inventory bounds PostgreSQL queries across retained revision history"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
       "path": "tests/integration/postgres-permission-advice.test.ts",
-      "expectedTests": ["Agent permission advice loads the IAM policy once for all its probes"]
+      "expectedTests": ["Agent permission advice loads the IAM policy once for all its probes"],
+      "ownership": {
+        "scenario": "drivers/iam/grant-access"
+      }
     },
     {
       "path": "tests/integration/postgres-platform-state.test.ts",
       "ownership": {
         "cases": {
+          "PostgreSQL rejects platform writes until the singleton Installation is bootstrapped": "installation/initialize",
+          "real OCC Namespace lifecycle persists provisioning, readiness, deletion, and its tombstone": "installation/create-namespace",
+          "PostgreSQL platform state satisfies memory adapter ownership, immutability, and atomicity": "storage/commit-transaction",
           "memory State enforces repository policy scope and current execution admission": "agent/deploy",
-          "PostgreSQL binds repository policy markers on current and historical revisions": "agent/deploy"
+          "PostgreSQL binds repository policy markers on current and historical revisions": "agent/deploy",
+          "the PostgreSQL worker reloads exact Namespace restrictions and never dispatches revoked provisioning": "installation/create-namespace",
+          "API SIGTERM finishes an in-flight keep-alive request and exits within the Pod grace": "installation/initialize",
+          "PostgreSQL guarded first deployment persists one private receipt and one reconcile work": "agent/first-start",
+          "PostgreSQL Agent provisioning persistence replays requests and fences checkpoints": "agent/first-start",
+          "PostgreSQL Agent provisioning success completes its queue row atomically": "agent/first-start",
+          "PostgreSQL Agent provisioning direct checkpoint still moves ordinary progress": "agent/first-start",
+          "PostgreSQL persists Agent plugin desired state and immutable revision snapshots atomically": "agent/edit-draft",
+          "PostgreSQL browsing isolates unreadable saved Agent and revision configuration": "agent/edit-draft",
+          "PostgreSQL native admin ignores unreadable older revisions when checking for a successor": "agent/open-native-admin",
+          "PostgreSQL deployment refuses with 503 and creates nothing when an earlier revision is unreadable": "agent/deploy",
+          "PostgreSQL pins managed sources to a durable TokenService instance": "credentials/manage-source"
         }
       },
       "expectedTests": [
@@ -185,14 +218,32 @@
         "create AccessBinding: policy first",
         "delete AccessBinding: configuration first",
         "delete AccessBinding: policy first"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "production bootstrap registers supplied administrator credentials that can authenticate": "installation/initialize",
+          "configured read grants fence Namespace IAM mutations through COMMIT": "drivers/iam/grant-access",
+          "plugin publication holds its configured Namespace grant through COMMIT": "drivers/plugin/publish",
+          "create Role: configuration first": "drivers/iam/grant-access",
+          "create Role: policy first": "drivers/iam/grant-access",
+          "delete Role: configuration first": "drivers/iam/grant-access",
+          "delete Role: policy first": "drivers/iam/grant-access",
+          "create AccessBinding: configuration first": "drivers/iam/grant-access",
+          "create AccessBinding: policy first": "drivers/iam/grant-access",
+          "delete AccessBinding: configuration first": "drivers/iam/grant-access",
+          "delete AccessBinding: policy first": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-backend-ownership.test.ts",
       "expectedTests": [
         "development API starts with stale Backend references and permits repair through Agent update",
         "PostgreSQL persists an Agent draft Backend selection and explicit clearing"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/edit-draft"
+      }
     },
     {
       "path": "tests/integration/postgres-restart-recovery.test.ts",
@@ -209,29 +260,97 @@
         "Agent deletion retains exact cleanup obligations on retry",
         "Agent deletion retains exact cleanup obligations on expired claim",
         "Agent deletion retains exact cleanup obligations on exhausted queued"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Namespace creation and deletion retain distinct durable work targets": "storage/commit-transaction",
+          "durable work deduplicates exact ownership and rejects actor or owner collisions": "storage/commit-transaction",
+          "Namespace convergence and admitted revision work share one durable queue with exact resource ownership": "storage/commit-transaction",
+          "stale and exhausted recovery includes admitted revisions and Namespace lifecycle work": "storage/commit-transaction",
+          "transaction-scoped queue fencing rolls back Namespace mutation, completion, and audit together": "storage/commit-transaction",
+          "concurrent claims exclude one Namespace lifecycle and one Agent while distinct Agents progress": "storage/commit-transaction",
+          "a restarted queue recovers expired claims, fences old tokens, and persists exhausted failures": "storage/commit-transaction",
+          "batch stale recovery reports each expired claim once and writes one audit event per item": "observability/trace-audit",
+          "Agent deletion retains exact cleanup obligations on fail": "agent/deploy",
+          "Agent deletion retains exact cleanup obligations on retry": "agent/deploy",
+          "Agent deletion retains exact cleanup obligations on expired claim": "agent/deploy",
+          "Agent deletion retains exact cleanup obligations on exhausted queued": "agent/deploy",
+          "terminal revision work stores safe outcome data and plugin warnings": "agent/deploy",
+          "terminal metadata is allowlisted and retry exhaustion preserves a safe reason": "agent/deploy",
+          "claimable work waiting matches what a worker could claim now": "storage/commit-transaction",
+          "exhausted claimed recovery fails provisioning Namespaces atomically with work and audit": "installation/create-namespace",
+          "exhausted queued recovery fails provisioning Namespaces atomically with work and audit": "installation/create-namespace",
+          "exhausted claimed recovery preserves ready and deleting Namespaces": "installation/remove-namespace",
+          "exhausted queued recovery preserves ready and deleting Namespaces": "installation/remove-namespace",
+          "an expired last claim of a deployment whose predecessor stop yielded gets one more attempt, once": "agent/deploy",
+          "queued exhaustion of a deployment whose predecessor stop yielded gets one more attempt, once": "agent/deploy",
+          "failed Agent stop protects later admissions while Agent is stopped": "agent/deploy",
+          "failed Agent stop protects later admissions while Agent is running": "agent/deploy",
+          "Namespace ensure failure cannot sweep an Agent and deletion registers only closing obligations": "installation/remove-namespace",
+          "internal cleanup registration accepts only closing owned predecessors and stored source identity": "drivers/repo/manage-session",
+          "internal cleanup registration cannot close an open attempt or act for Namespace provisioning": "drivers/repo/manage-session",
+          "maintenance continuation and successor enqueue commit together or preserve existing sessions on rollback": "drivers/repo/manage-session",
+          "maintenance continuation rejects another revision's deployment without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects leading zero without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects suffix without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects cleanup without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects stop without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects namespace without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects stopped without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects inactive without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects namespace unavailable without abandoning obligations": "drivers/repo/manage-session",
+          "maintenance continuation rejects expired deadline without abandoning obligations": "drivers/repo/manage-session",
+          "a still-current Namespace deletion claim requeues completed cleanup for a later closing obligation": "installation/remove-namespace",
+          "stop cleanup uses the Agent state obtained after waiting for its row lock": "drivers/repo/manage-session",
+          "repeated and concurrent cleanup registration coalesces by revision and purpose": "drivers/repo/manage-session",
+          "batch recovery coalesces multiple failed Agent stops without losing audit attribution": "agent/deploy",
+          "ordinary retry and stale claim tokens cannot close repository authority": "drivers/repo/manage-session",
+          "cleanup transfer rollback and a conflicting cleanup owner preserve the source claim": "drivers/repo/manage-session",
+          "deleted Agent repository cleanup audit retains the exact revision target": "observability/trace-audit",
+          "repository cleanup transfers exact revision obligations atomically on fail with mixed sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on fail with settled sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on fail with unstarted sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on retry with mixed sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on retry with settled sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on retry with unstarted sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on expired claim with mixed sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on expired claim with settled sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on expired claim with unstarted sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on exhausted queued with mixed sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on exhausted queued with settled sessions": "drivers/repo/manage-session",
+          "repository cleanup transfers exact revision obligations atomically on exhausted queued with unstarted sessions": "drivers/repo/manage-session",
+          "sessions cleanup retries and worker crashes cannot exhaust or recursively fan out": "drivers/repo/manage-session",
+          "terminal-runtime cleanup retries and worker crashes cannot exhaust or recursively fan out": "agent/deploy",
+          "sessions cleanup key validation agrees with SQL claim exemptions and reserves the entire family": "drivers/repo/manage-session",
+          "terminal-runtime cleanup key validation agrees with SQL claim exemptions and reserves the entire family": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-controller-work-targets.test.ts",
-      "expectedTests": ["PostgreSQL controller work requires exactly one complete target shape"]
+      "expectedTests": ["PostgreSQL controller work requires exactly one complete target shape"],
+      "ownership": {
+        "scenario": "storage/commit-transaction"
+      }
     },
     {
       "path": "tests/integration/postgres-static-token-service-lifecycle.test.ts",
       "expectedTests": [
         "staged TokenService lifecycle keeps private custody, audit, and exact update authority"
-      ]
+      ],
+      "ownership": {
+        "scenario": "credentials/manage-source"
+      }
     },
     {
       "path": "tests/integration/postgres-credential-proxy-selection.test.ts",
-      "expectedTests": ["PostgreSQL pins the Credential Proxy while staged revisions remain"]
+      "expectedTests": ["PostgreSQL pins the Credential Proxy while staged revisions remain"],
+      "ownership": {
+        "scenario": "drivers/credential-proxy/authorize"
+      }
     },
     {
       "path": "tests/integration/postgres-staged-agent-credential-binding.test.ts",
-      "ownership": {
-        "cases": {
-          "named providers resolve a Namespace key into a frozen model route": "agent/switch-model"
-        }
-      },
       "expectedTests": [
         "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
         "public managed Source enrollment and active staged Agent withdrawal preserve custody",
@@ -239,7 +358,17 @@
         "Worker honors each withdrawal requester's authority at dispatch",
         "named providers resolve a Namespace key into a frozen model route",
         "direct template-associated Credential Sources enforce AC-1 admission and isolation"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal": "credentials/manage-source",
+          "public managed Source enrollment and active staged Agent withdrawal preserve custody": "credentials/manage-source",
+          "successor admission preserves a Source's Proxy policy after removing its Gateway binding": "drivers/credential-proxy/authorize",
+          "Worker honors each withdrawal requester's authority at dispatch": "credentials/manage-source",
+          "direct template-associated Credential Sources enforce AC-1 admission and isolation": "credentials/manage-template",
+          "named providers resolve a Namespace key into a frozen model route": "agent/switch-model"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
@@ -249,7 +378,16 @@
         "the ARM64 receiver delivers the selected model only with development enabled",
         "the stock interceptor receives the selected model with development off",
         "two Agents share a protected Source and retain independent deployment and withdrawal"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Strands Box admitted credentials preserve exact Agent and Source authority": "drivers/sandbox/strands-box/enforce-policy",
+          "managed Box deploys a guided Agent with its model grant and retires delivery on Stop": "drivers/sandbox/strands-box/serve-model",
+          "the ARM64 receiver delivers the selected model only with development enabled": "drivers/sandbox/strands-box/serve-model",
+          "the stock interceptor receives the selected model with development off": "drivers/sandbox/strands-box/serve-model",
+          "two Agents share a protected Source and retain independent deployment and withdrawal": "drivers/sandbox/strands-box/enforce-policy"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-staged-github-source-admission.test.ts",
@@ -262,13 +400,78 @@
         "GitHub Actions deployment grants: Strands Box pinned endpoints",
         "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade",
         "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants": "drivers/repo/git-access",
+          "GitHub Actions deployment grants: OpenShell admission and saved-policy recovery": "drivers/sandbox/openshell/enforce-policy",
+          "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery": "drivers/sandbox/strands-box/enforce-policy",
+          "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions": "drivers/sandbox/strands-box/enforce-policy",
+          "GitHub Actions deployment grants: Strands Box admission opt-out": "drivers/sandbox/strands-box/enforce-policy",
+          "GitHub Actions deployment grants: Strands Box pinned endpoints": "drivers/sandbox/strands-box/enforce-policy",
+          "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade": "drivers/sandbox/openshell/enforce-policy",
+          "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade": "drivers/sandbox/strands-box/enforce-policy",
+          "Live GitHub policy keeps a two-repository reader and detaches its OpenShell Provider on removal": "drivers/sandbox/openshell/git-access",
+          "refuses and revokes out-of-ceiling GitHub App Sources without persisting ready custody": "credentials/manage-source",
+          "renews migration-narrowed GitHub App Sources and refuses ConfigMap-withheld pull_requests scopes until replacement": "drivers/token-service/renew"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-staged-strands-github-admission.test.ts",
       "expectedTests": [
         "Strands Box refuses activation when Stop commits after material preparation"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Strands Box refuses activation when Stop commits after material preparation": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses activation when a new deploy supersedes the prepared revision": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses material when repository access narrows during a custody read": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses the material POST when model authority is lost during SDK authentication": "drivers/sandbox/strands-box/serve-model",
+          "Strands Box refuses the release POST when model authority is lost during SDK authentication": "drivers/sandbox/strands-box/serve-model",
+          "Strands Box refuses the material POST when its prepare transaction rolls back": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses the release POST when its prepare transaction rolls back": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses the material POST when its Compute preparation dispatch rolls back": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses the material POST when its enclosing Worker handoff rolls back": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses the release POST when its enclosing Worker handoff rolls back": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box sends one authenticated release POST when model authority is retained": "drivers/sandbox/strands-box/serve-model",
+          "Strands Box refuses activation when model authority is lost after the authenticated material POST": "drivers/sandbox/strands-box/serve-model",
+          "Strands Box recovers stored material after losing the SDK reply": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses material delivery when repository access is downgraded after admission": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses material delivery when repository access narrows before resolution": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box refuses activation when model Source is withdrawn after preparation": "drivers/sandbox/strands-box/serve-model",
+          "Strands Box refuses activation when direct Source withdrawal is pending after preparation": "credentials/manage-source",
+          "Strands Box refuses material delivery and audits authorization_denial when deployer loses model Source IAM": "drivers/iam/grant-access",
+          "Strands Box refuses activation and audits authorization_denial when Agent loses repository Source IAM": "drivers/iam/grant-access",
+          "Strands Box grants issue and pull request reads by name and ID until repository withdrawal": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box grants commit checks and statuses reads with guardRepositoryFamily until revoked": "drivers/sandbox/strands-box/enforce-policy",
+          "Box omits issue creation without the API host": "drivers/repo/write",
+          "Strands Box discovers GitHub after startup and withdraws serving access when PR permission narrows": "drivers/sandbox/strands-box/enforce-policy",
+          "A local Read grant preserves another Client's Box writer until an Installation cap withdraws it": "drivers/repo/write",
+          "Strands Box deploys the model after an editor removes the last repository but keeps the account": "drivers/sandbox/strands-box/serve-model",
+          "Restoring a GitHub grant cannot activate an already withdrawn queued Box deployment": "drivers/sandbox/strands-box/enforce-policy",
+          "The Worker checks GitHub again before releasing an admitted Box revision": "drivers/sandbox/strands-box/enforce-policy",
+          "A GitHub withdrawal committed during Box publication wins on a Repeatable Read pool": "drivers/sandbox/strands-box/enforce-policy",
+          "A GitHub withdrawal committed after Box publication prevents activation dispatch": "drivers/sandbox/strands-box/enforce-policy",
+          "The Worker skips GitHub discovery signing when Stop commits while waiting on the Namespace lock": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box queues retirement with credential failure during finite Git removal": "drivers/repo/git-access",
+          "Active staged revision rethrows bindAgent IAM denial and persists authorization_denial": "drivers/iam/grant-access",
+          "Strands Box whole-Agent deployment releases Git without a GitHub API endpoint": "drivers/repo/git-access",
+          "Strands Box whole-Agent deployment refuses Git without its HTTPS endpoint": "drivers/repo/git-access",
+          "Strands Box whole-Agent deployment admits GitHub Git + PR publication and offline renewal authorization": "drivers/repo/write",
+          "Strands Box whole-Agent deployment releases just before Git expiry and recovers the same release": "drivers/repo/git-access",
+          "Strands Box whole-Agent deployment refuses first release at effective Git expiry": "drivers/repo/git-access",
+          "Strands Box refuses first release once custody shortens the held Git token": "drivers/repo/git-access",
+          "Strands Box refuses first release once custody closes the held Git token": "drivers/repo/git-access",
+          "Strands Box keeps a released revision active when Git rotation overlaps maintenance": "drivers/token-service/renew",
+          "Strands Box keeps a released revision active when Git rotation starts after maintenance preparation": "drivers/token-service/renew",
+          "Strands Box with Repository access reads only the OAuth delivery status behind a pending withdrawal": "credentials/manage-source",
+          "Strands Box with Repository access retires a revision whose activation a pending withdrawal stopped": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box with Repository access retires an activation-blocked revision after a second lost lease": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box with Repository access retires an activation-blocked revision on exhausted queued recovery": "drivers/sandbox/strands-box/enforce-policy",
+          "Strands Box stale-lease recovery sees a withdrawal committed during its Namespace and Agent lock wait": "drivers/sandbox/strands-box/enforce-policy"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-connection-templates.test.ts",
@@ -292,8 +495,23 @@
       ],
       "ownership": {
         "cases": {
-          "Agent creators see shared model providers only while the current static template approves the route": "agent/switch-model",
-          "an administrator creates a manual OAuth template and preserves saved destination versions": "credentials/manage-source"
+          "GitHub discovery publishes only reviewed accounts and enforces shared limits across Clients": "credentials/register-client",
+          "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions": "credentials/manage-template",
+          "manual callbacks identify the exact issuer and endpoints across immutable versions": "credentials/manage-template",
+          "OAuth consent publishes a reserved Source with owner access and audit unless retirement has started": "credentials/manage-source",
+          "an administrator registers independent OAuth clients and Namespace consent discovers compatible choices": "credentials/register-client",
+          "PostgreSQL publishes a private Client receipt atomically and retains it through retirement": "credentials/register-client",
+          "Namespace teardown can claim a failed registration but cannot bypass ownership confirmation": "credentials/register-client",
+          "losing the first reservation commit response permits retry without a private write": "credentials/register-client",
+          "an interrupted registration releases its reservation if the private write never started": "credentials/register-client",
+          "OAuth client secret mutations refuse an enclosing controller transaction": "credentials/register-client",
+          "OAuth client rotation updates its stable private reference across an unknown commit": "credentials/register-client",
+          "the worker removes an unpublished OAuth client after interrupted creation": "credentials/register-client",
+          "MCP discovery selects one advertised issuer and saves the scopes the administrator chose": "credentials/manage-template",
+          "revoking a browser session while rotation waits prevents the secret from reaching its Driver": "credentials/register-client",
+          "manual OAuth Connection Templates persist normalized HTTP methods, enforce canonical paths, and version method changes": "credentials/manage-template",
+          "an administrator creates a manual OAuth template and preserves saved destination versions": "credentials/manage-source",
+          "Agent creators see shared model providers only while the current static template approves the route": "agent/switch-model"
         }
       }
     },
@@ -301,7 +519,10 @@
       "path": "tests/integration/postgres-agent-update-authority.test.ts",
       "expectedTests": [
         "Agent update refuses an exact grant withdrawn while waiting for its Namespace lock"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/edit-draft"
+      }
     },
     {
       "path": "tests/integration/postgres-namespace-locking.test.ts",
@@ -311,7 +532,10 @@
         "PostgresWorkQueue.recoverStale with stagedRetirementDriver uses FOR NO KEY UPDATE on occ.namespaces without stalling FK writes",
         "repository session attempt insert under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert",
         "Agent deletion finalization neither waits for nor blocks a concurrent Namespace child insert"
-      ]
+      ],
+      "ownership": {
+        "scenario": "storage/commit-transaction"
+      }
     },
     {
       "path": "tests/integration/postgres-namespace-iam-policy.test.ts",
@@ -332,7 +556,10 @@
         "PostgreSQL IAM policy writes keep the actor's authority current through COMMIT",
         "native IAM reads the policy once per unit of work and never across units",
         "listing 2000 Agents reads the policy once for the whole list"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/iam/grant-access"
+      }
     },
     {
       "path": "tests/integration/postgres-presets.test.ts",
@@ -340,13 +567,19 @@
         "in-memory Presets preserve template copies, Namespace isolation, and deletion boundaries",
         "shipped Preset API preserves contract-sized templates through PostgreSQL",
         "PostgreSQL Presets survive reopening and enforce names, ownership, and Namespace deletion"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/manage-preset"
+      }
     },
     {
       "path": "tests/integration/postgres-preset-update-authority.test.ts",
       "expectedTests": [
         "Preset PATCH refuses an exact grant withdrawn while waiting for its Namespace lock"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/manage-preset"
+      }
     },
     {
       "path": "tests/integration/postgres-secret-state.test.ts",
@@ -355,19 +588,28 @@
         "PostgreSQL provisioning plans retain their Gateway Source until cancellation",
         "PostgreSQL Source deletion waits for a published replacement to retire its predecessor",
         "PostgreSQL enforces Namespace ownership of Configuration Sources and their grants"
-      ]
+      ],
+      "ownership": {
+        "scenario": "credentials/manage-source"
+      }
     },
     {
       "path": "tests/integration/postgres-service-account-deletion.test.ts",
       "expectedTests": [
         "a forced ServiceAccount delete without a Driver returns the issuer receipt and preserves its Source"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/service-account/connect"
+      }
     },
     {
       "path": "tests/integration/postgres-service-account-compensation.test.ts",
       "expectedTests": [
         "fresh issued ServiceAccount PAT uses TokenService custody and preserves independent Source lifecycle"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/service-account/connect"
+      }
     },
     {
       "path": "tests/integration/postgres-agent-provisioning-member.test.ts",
@@ -384,15 +626,13 @@
       "path": "tests/integration/postgres-agent-provisioning-ownership.test.ts",
       "expectedTests": [
         "guided provisioning grants the requester ownership of the Agent and Configuration"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/first-start"
+      }
     },
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
-      "ownership": {
-        "cases": {
-          "disabling gatewayManagedMode during provisioning requires Installation administer": "drivers/iam/grant-access"
-        }
-      },
       "expectedTests": [
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
@@ -406,7 +646,42 @@
         "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover",
         "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
         "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "provisioning API queues one job and replays only the exact same request": "agent/first-start",
+          "provisioning status judges claim liveness by the database clock, not the controller clock": "agent/first-start",
+          "provisioning worker creates the Configuration and Agent, then hands off one revision": "agent/first-start",
+          "a provisioning job whose saved repository access can no longer be delivered fails before its Agent": "agent/first-start",
+          "provisioning refuses retired installation-wide Repository access before creating resources": "agent/first-start",
+          "provisioning with the independent Repository broker rejects a disabled Codex proxy": "agent/first-start",
+          "api_key provisioning grants existing Source access and hands off one revision": "agent/first-start",
+          "codex_pat provisioning grants existing Source access and hands off one revision": "agent/first-start",
+          "a provisioning status past handoff names its deployment's wait only to a reader of that deployment": "agent/first-start",
+          "initial provisioning settles when a stop interrupts its first deployment": "agent/first-start",
+          "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs": "agent/first-start",
+          "provisioning status never pairs a job with a queue row from a later commit": "agent/first-start",
+          "a provisioning failure takes the Namespace lock before its claimed work row": "agent/first-start",
+          "provisioning takes the IAM configuration lock before the Namespace lock": "agent/first-start",
+          "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover": "agent/first-start",
+          "provisioning worker reauthorizes after admission and revoked authority creates no backend effects": "agent/first-start",
+          "disabling gatewayManagedMode during provisioning requires Installation administer": "drivers/iam/grant-access",
+          "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan": "agent/first-start",
+          "a Plugin Driver switch before the worker runs rejects the provisioning work without retrying": "agent/first-start",
+          "a new dedicated OpenClaw request without a provisioning Sandbox Driver is refused with a 409 naming it": "agent/first-start",
+          "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work": "agent/first-start",
+          "losing the selected Sandbox before the worker runs leaves provisioning retryable without effects": "agent/first-start",
+          "a permanent refusal after an unfinished Configuration write settles the write and rejects the work": "agent/first-start",
+          "a refusal whose Configuration delete fails names the orphaned Configuration, and its retry deletes it": "agent/first-start",
+          "the Configuration a refusal could not delete before losing its claim is deleted by the next refusing attempt": "agent/first-start",
+          "a lost authority after an unfinished transport write settles the write and rejects the work": "agent/first-start",
+          "a Compute gateway change before the worker runs rejects the provisioning work without retrying": "agent/first-start",
+          "a Harness authentication refusal of the caller's Configuration is named on create, replay, handoff, in the failed work and on retry": "agent/first-start",
+          "existing Agent provisioning status survives repository policy refusal while retry and IAM remain enforced": "agent/first-start",
+          "overlong retained native domain refuses opt-in before durable provisioning": "agent/first-start",
+          "native admin opt-in provisions the exact origin in the first version and preserves retry identity": "agent/first-start"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-agent-provisioning-handoff.test.ts",
@@ -420,20 +695,42 @@
         "a provisioning handoff that takes the Namespace lock before Stop admits its deployment, which Stop then ends",
         "Stop that takes the Namespace lock before a waiting provisioning handoff rolls the whole handoff back",
         "Delete before admission cancels provisioning while a worker holds its claim, and finishes without a deployment"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
       "path": "tests/integration/postgres-agent-provisioning-retry.test.ts",
       "expectedTests": [
         "failed provisioning can retry through the API and resume without duplicating the Agent",
         "failed provisioning keeps the accepted plan reserved until retry or deletion"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "failed provisioning can retry through the API and resume without duplicating the Agent": "agent/first-start",
+          "failed provisioning keeps the accepted plan reserved until retry or deletion": "agent/first-start",
+          "a Configuration create that never reached the API server is sent again after its settle window": "agent/first-start",
+          "a resent Configuration create that meets a late original settles only an exact match": "agent/first-start",
+          "a Configuration resend follows a fresh authority check and sends nothing once authority is revoked": "agent/first-start",
+          "provisioning refuses a taken Agent name at admission; a same-name job admitted alongside fails permanently, says the name is taken and deletes the Configuration it wrote": "agent/first-start",
+          "retry refuses a failed provisioning request after its model Source is deleted": "agent/first-start",
+          "guided provisioning requires the issued Source instead of a ServiceAccount reference": "agent/first-start",
+          "a provisioned Agent's first Configuration is deletable after the Agent switches away": "drivers/configuration/apply",
+          "a provisioned Agent's first Configuration stays held while the Agent selects it, including after switching back": "drivers/configuration/apply",
+          "a provisioned Configuration another Agent selects stays held after its own Agent switches away": "drivers/configuration/apply",
+          "a Namespace is deletable after a refused provisioning wrote and deleted its Configuration": "installation/remove-namespace"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-agent-deletion-audit.test.ts",
       "expectedTests": [
         "Agent deletion request does not predict finalizer removals or wait for audit enrichment"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/trace-audit"
+      }
     },
     {
       "path": "tests/integration/postgres-api-request-audit.test.ts",
@@ -446,7 +743,10 @@
         "PostgreSQL audit shutdown expires a blocked writer without waiting for the ledger lock",
         "protected writes reserve capacity once across lost replies, competing writers and concurrent expiry",
         "policy changes after a lost COMMIT reply preserve the original disabled descriptor"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/trace-audit"
+      }
     },
     {
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
@@ -456,20 +756,29 @@
         "Metadata retention requires authority, a current version and a committed receipt",
         "A restarted controller resumes expiry and warns before the OpenShell writer reaches its tier",
         "Only a committed retention change can use the reserved audit budget"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/trace-audit"
+      }
     },
     {
       "path": "tests/integration/postgres-http-chat-final-check.test.ts",
       "expectedTests": [
         "PostgreSQL HTTP chat final check enforces real AccessBinding revocation on non-streamed and streamed replies",
         "PostgreSQL HTTP chat final check times out cleanly after 5 seconds under database pool saturation"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/chat"
+      }
     },
     {
       "path": "tests/integration/postgres-agent-gateway-managed-mode.test.ts",
       "expectedTests": [
         "an Installation admin controls Gateway managed mode and a deployer applies the saved setting"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
       "path": "tests/integration/postgres-default-users.test.ts",
@@ -479,13 +788,19 @@
         "a session revoked while a Default user's deploy waits commits no Agent grant",
         "an iam configuration change and a member's create commit one after the other",
         "an Agent Owner binding deleted while its owner's deploy waits commits no Agent grant"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/iam/grant-access"
+      }
     },
     {
       "path": "tests/integration/postgres-agent-runtime-logs.test.ts",
       "expectedTests": [
         "permitted runtime log reads and downloads survive writer failure without repeating the read"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/diagnose"
+      }
     },
     {
       "path": "tests/integration/postgres-worker-stale-claim.test.ts",
@@ -498,7 +813,21 @@
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
         "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "a worker stopped while claiming a Namespace leaves its only attempt for the next worker": "installation/create-namespace",
+          "a stopping worker cannot return a Namespace claim after another worker takes it": "installation/create-namespace",
+          "a stopping worker leaves capped repository cleanup to lease recovery": "drivers/repo/manage-session",
+          "a stopping worker returns the new attempt for repository cleanup below the cap": "drivers/repo/manage-session",
+          "a worker that loses its claim during Compute cannot publish Namespace status, lifecycle audit, or completion": "installation/create-namespace",
+          "a worker whose lease renewal answers after the lease drops the claim before its Compute effect": "installation/create-namespace",
+          "a stale worker whose held renewal succeeds after a takeover starts no Compute effect": "installation/create-namespace",
+          "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first": "installation/create-namespace",
+          "a worker whose lease renewal is never answered stops its Compute effect once the lease runs out": "installation/create-namespace",
+          "a worker that loses its claim before committing plugin warnings cannot write them": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-audit-otlp.test.ts",
@@ -516,7 +845,10 @@
         "Pre-write shutdown and peer TLS disconnect preserve the final retry attempt",
         "Bearer token file hot-reloads on rotation without restarting the worker",
         "Concurrent slot reservations and outbox overload preserve the ledger without backfill"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/trace-audit"
+      }
     },
     {
       "path": "tests/integration/postgres-worker-audit.test.ts",
@@ -524,7 +856,10 @@
         "Milestone 4 runs authorized worker effects once per business attempt while the audit writer fails",
         "a healthy worker eventually records unique claims and links each retry to its settlement",
         "Agent provisioning hands off once despite a rejecting audit writer"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/trace-audit"
+      }
     },
     {
       "path": "tests/integration/compute-singleton-worker-postgres.test.ts",
@@ -537,34 +872,66 @@
         "an opted-in active runtime continuously repairs under its original authorized actor",
         "active maintenance recovers from observation failures beyond its retry budget and stops when its actor is denied",
         "active maintenance recovers from binding failures beyond its retry budget and stops when its actor is denied"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "production worker emits Compute preflight warnings before worker.started and continues startup": "observability/read-controller-logs",
+          "a worker binds persisted Namespace, Agent, and service principal before provider effects": "agent/deploy",
+          "a production singleton driver activates under its claim heartbeat before CAS and retires only after CAS": "agent/deploy",
+          "failed singleton activation retries without publishing or retiring the previous revision": "agent/deploy",
+          "production Drivers without an activation preference retain after-commit Kubernetes ordering": "agent/deploy",
+          "an opted-in active runtime continuously repairs under its original authorized actor": "agent/deploy",
+          "active maintenance recovers from observation failures beyond its retry budget and stops when its actor is denied": "agent/deploy",
+          "active maintenance recovers from binding failures beyond its retry budget and stops when its actor is denied": "agent/deploy",
+          "development after-commit Drivers activate after CAS and retry before retiring the previous revision": "agent/deploy",
+          "a Sandbox schedules active maintenance without granting that pass permission to create a Harness": "agent/deploy",
+          "startup refuses a Sandbox maintenance interval for a Compute-owned Harness": "agent/deploy",
+          "Sandbox maintenance keeps a durable cadence across restart from 60000 to 60000 ms": "agent/deploy",
+          "Sandbox maintenance keeps a durable cadence across restart from 30000 to 60000 ms": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-repository-transactions.test.ts",
-      "expectedTests": ["PostgreSQL repository ownership, lifetime, and atomicity"]
+      "expectedTests": ["PostgreSQL repository ownership, lifetime, and atomicity"],
+      "ownership": {
+        "scenario": "storage/commit-transaction"
+      }
     },
     {
       "path": "tests/integration/postgres-transaction-commit.test.ts",
       "expectedTests": [
         "a lost real COMMIT response preserves the unknown outcome and committed resource"
-      ]
+      ],
+      "ownership": {
+        "scenario": "storage/commit-transaction"
+      }
     },
     {
       "path": "tests/integration/postgres-workspace-setup.test.ts",
       "expectedTests": [
         "OCC stages workspace input atomically, isolates it, and clears bytes on completion or deletion",
         "PostgreSQL workspace setup survives reopen and enforces immutable input and completed state"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/edit-workspace"
+      }
     },
     {
       "path": "tests/integration/workspace-setup-worker.test.ts",
       "expectedTests": [
         "worker retains exact-Agent workspace input through activation failure and purges it only after success",
         "worker rejects unsupported workspace setup before Compute preparation and retains pending files"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/edit-workspace"
+      }
     },
     {
-      "path": "tests/integration/postgres-repository-sessions.test.ts"
+      "path": "tests/integration/postgres-repository-sessions.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/postgres-repository-broker-receipts.test.ts",
@@ -577,28 +944,64 @@
         "delayed-commit",
         "unavailable",
         "abrupt-death"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/postgres-password-sign-in-limit.test.ts",
       "expectedTests": [
         "password-only sign-in limits failures per client and email with a reserved administrator lane"
-      ]
+      ],
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
       "path": "tests/integration/postgres-oidc-recovery-replacement.test.ts",
       "expectedTests": [
         "online recovery replacement moves the reserved lane and survives a restart with the original seed"
-      ]
+      ],
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/postgres-prepared-repository-git-broker.test.ts"
+      "path": "tests/integration/postgres-prepared-repository-git-broker.test.ts",
+      "ownership": {
+        "cases": {
+          "prepared broker uses committed Git material for native clone, exact-ref push and independent fetch; withdrawal denies a fetch already admitted on the same TLS connection": "drivers/repo/git-access",
+          "finite native Git binding removal: settled": "drivers/repo/git-access",
+          "finite native Git binding removal: unconfirmed revocation": "drivers/repo/git-access",
+          "finite native Git binding removal: runtime observation is unavailable": "drivers/repo/git-access",
+          "finite native Git binding removal: runtime remains unready": "drivers/repo/git-access",
+          "finite native Git binding removal: runtime observer is missing": "drivers/repo/git-access",
+          "finite native Git binding removal: custody read recovers": "drivers/repo/git-access",
+          "finite native Git binding removal: unexpected custody family": "drivers/repo/git-access",
+          "finite native Git binding removal: settled draft-capable transport": "drivers/repo/git-access",
+          "finite native Git binding removal: unsettled draft receipt": "drivers/repo/git-access",
+          "finite native Git binding removal: draft provider reply lost": "drivers/repo/git-access",
+          "finite native Git binding removal: unissued draft-capable transport": "drivers/repo/git-access",
+          "finite native Git binding removal: model Source grant revoked": "drivers/repo/git-access",
+          "prepared draft pull: Git only": "drivers/repo/write",
+          "prepared draft pull: audit unavailable": "drivers/repo/write",
+          "prepared draft pull: connection failed before any write": "drivers/repo/write",
+          "prepared draft pull: created": "drivers/repo/write",
+          "prepared draft pull: created in GitHub's spelling": "drivers/repo/write",
+          "prepared draft pull: lost provider reply": "drivers/repo/write",
+          "prepared draft pull: mismatched provider 201": "drivers/repo/write"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-prepared-receipt-restart.test.ts",
       "expectedTests": [
         "original prepared exchange preserves expiry and committed disposal across receipt authority restart"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/postgres-prepared-standing-expiry.test.ts",
@@ -609,7 +1012,10 @@
         "prepared standing Git retirement preserves the other issuer boundary",
         "prepared standing Git retirement preserves the finite boundary",
         "a lost standing Git issuance remains unresolved without a verified expiry"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/postgres-prepared-standing-removal.test.ts",
@@ -617,12 +1023,27 @@
         "standing removal orders native request authorization (removal first)",
         "standing removal orders native request authorization (use first)",
         "an admitted standing prepared broker uses an already-issued send permit and denies the next request"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/integration/postgres-prepared-github-git-use.test.mjs",
       "ownership": {
         "cases": {
+          "prepared Git use binds durable admission, exact ref, session and one exchange before retirement": "drivers/repo/git-access",
+          "a native revision's token state stays pending until GitHub issues it and quarantined after a refusal": "drivers/token-service/renew",
+          "discovery retires a replaced version's family from an earlier issuer authority without revoking it elsewhere": "drivers/repo/manage-session",
+          "a worker whose App key goes bad after startup names the refusal in its maintenance report": "observability/read-controller-logs",
+          "the worker's prepared owner measures a token's remaining validity by the system clock": "drivers/token-service/renew",
+          "prepared Git retirement with a refused response never restores use or repeats": "drivers/repo/git-access",
+          "prepared Git retirement with a lost response never restores use or repeats": "drivers/repo/git-access",
+          "prepared Git refuses the same open broker session after repository binding withdrawn": "drivers/repo/git-access",
+          "prepared Git refuses the same open broker session after revision superseded": "drivers/repo/git-access",
+          "prepared Git refuses the same open broker session after session expired": "drivers/repo/git-access",
+          "native draft authorization spends one allowance and preserves recorded replay": "drivers/repo/write",
+          "native draft authorization spends one allowance and preserves recorded replay with draftPullLimit none": "drivers/repo/write",
           "prepared Git waits for unsettled tokens from an earlier sender before issuing or authorizing use": "drivers/repo/git-access"
         }
       },
@@ -636,13 +1057,29 @@
       "path": "tests/integration/postgres-prepared-git-route-selection.test.ts",
       "expectedTests": [
         "prepared Git keeps the reserved route and rechecks a withdrawn grant before origin I/O"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/integration/postgres-agent-sandbox-policy.test.mjs",
       "ownership": {
         "cases": {
           "a saved empty repository policy cannot deploy without a native Repository Source": "agent/deploy",
+          "policy admission cannot acquire grants from a Driver snapshot": "network/enforce-egress",
+          "deployment cannot acquire grants from an empty Driver request": "network/enforce-egress",
+          "Channel credential handoff respects a concurrent Source permission revocation": "drivers/channel/deliver",
+          "scoped deployment channel observes IAM revocation after the writer lock": "drivers/iam/grant-access",
+          "scoped deployment admission observes IAM revocation after the writer lock": "drivers/iam/grant-access",
+          "Agent policy HTTP admission persists bounded grants without changing an admitted revision": "network/enforce-egress",
+          "live apply saves edits and enqueues their exact snapshot atomically": "network/enforce-egress",
+          "interrupted terminal policy recovery rolls back queue failure and a restarted worker finalizes it": "network/enforce-egress",
+          "worker rechecks saved ceiling after admission and fails closed on lost state": "network/enforce-egress",
+          "a looser Driver contribution cannot widen the shared grant rules or the ceiling": "network/enforce-egress",
+          "restarted controller rechecks a reduced ceiling before saving, applying, or deploying": "network/enforce-egress",
+          "PostgreSQL policy writes persist 16,384 additions and atomically reject excess or invalid grants": "network/enforce-egress",
+          "ControllerWorker emits closed diagnostics when live policy application fails with a gateway policy refusal": "observability/read-controller-logs",
           "Agent policy HTTP preserves stored repository grants and rejects retired edits": "agent/deploy"
         }
       },
@@ -664,20 +1101,29 @@
       "path": "tests/integration/postgres-standing-approval-api.test.ts",
       "expectedTests": [
         "registered standing approval persists exact scope and fences removed generations"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/integration/postgres-standing-repository-boundary.test.ts",
       "expectedTests": [
         "expired finite admission cannot become standing through replacement or owner restart"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/postgres-standing-execution.test.ts",
       "expectedTests": [
         "standing execution survives a State restart but stop cannot be undone by run intent",
         "standing execution record under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/postgres-standing-session-worker.test.ts",
@@ -685,7 +1131,10 @@
         "standing maintenance supervises missing Git evidence across restart",
         "standing maintenance refuses withdrawn eligibility with unchanged scope",
         "bound worker reconciliation retains the original repository admission policy"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/postgres-standing-expiry-authority.test.ts",
@@ -718,13 +1167,50 @@
         "ordinary revision authorization distinguishes State unavailable",
         "ordinary revision authorization distinguishes IAM unavailable",
         "ordinary revision authorization distinguishes backend unavailable"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "standing expiry worker distinguishes IAM denied": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes unsupported": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes replacement revision": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes unknown reply": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes transport unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes actor absent": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes principal absent": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes State unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes IAM unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes actor absent IAM unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes unsupported IAM unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes IAM invalid": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff actor absent": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff State unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff healthy": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff admitted exclusive successor": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff admitted nonexclusive successor": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff replacement revision": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff actor absent IAM unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff actor absent backend unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff healthy backend unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff admitted exclusive successor backend unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes handoff admitted nonexclusive successor backend unavailable": "drivers/repo/manage-session",
+          "ordinary revision authorization distinguishes actor absent": "agent/deploy",
+          "ordinary revision authorization distinguishes actor absent IAM unavailable": "agent/deploy",
+          "ordinary revision authorization distinguishes State unavailable": "agent/deploy",
+          "ordinary revision authorization distinguishes IAM unavailable": "agent/deploy",
+          "ordinary revision authorization distinguishes backend unavailable": "agent/deploy",
+          "standing expiry worker distinguishes execution admission unavailable": "drivers/repo/manage-session",
+          "standing expiry worker distinguishes execution admission unavailable IAM unavailable": "drivers/repo/manage-session"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-worker-process-shutdown.test.ts",
       "expectedTests": [
         "worker.mjs exits cleanly on SIGTERM after stopping the worker and its metrics listener"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
       "path": "tests/integration/postgres-preset-template-validation.test.ts",
@@ -733,15 +1219,31 @@
         "shipped Preset API preserves gateway password reference placeholders through PostgreSQL",
         "filesystem Configuration Driver validates gateway password reference placeholders",
         "Kubernetes Configuration Driver validates gateway password reference placeholders"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "shipped Preset API distinguishes literal launch text from variable tokens through PostgreSQL": "agent/manage-preset",
+          "shipped Preset API preserves gateway password reference placeholders through PostgreSQL": "agent/manage-preset",
+          "filesystem Configuration Driver validates gateway password reference placeholders": "drivers/configuration/apply",
+          "Kubernetes Configuration Driver validates gateway password reference placeholders": "drivers/configuration/apply"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-readiness-capacity.test.ts",
-      "expectedTests": ["PostgreSQL readiness shares only in-flight application-pool work"]
+      "expectedTests": ["PostgreSQL readiness shares only in-flight application-pool work"],
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
       "path": "tests/integration/postgres-metrics-listener-capacity.test.ts",
-      "expectedTests": ["metrics listener bounds PostgreSQL scrape waiters and pipelined responses"]
+      "expectedTests": [
+        "metrics listener bounds PostgreSQL scrape waiters and pipelined responses"
+      ],
+      "ownership": {
+        "scenario": "observability/dashboard"
+      }
     },
     {
       "path": "tests/integration/postgres-private-secret-create.test.ts",
@@ -750,25 +1252,37 @@
         "Installation-private refused-create compensation preserves replacements and unknown outcomes",
         "OAuth registration and cleanup retain custody across unknown PostgreSQL commits",
         "ordinary Installation-private OAuth registration, rotation and retirement remain usable"
-      ]
+      ],
+      "ownership": {
+        "scenario": "credentials/register-client"
+      }
     },
     {
       "path": "tests/integration/postgres-iam-durable-authority.test.ts",
       "expectedTests": [
         "durable authority writes order configured-policy withdrawal at the real callers"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/iam/grant-access"
+      }
     },
     {
       "path": "tests/integration/postgres-timeout-caps.test.ts",
       "expectedTests": [
         "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
-      ]
+      ],
+      "ownership": {
+        "scenario": "identity/connect-database"
+      }
     },
     {
       "path": "tests/integration/installation-network-policy-ceiling.test.ts",
       "expectedTests": [
         "Installation ceiling owner API preserves empty state and rejects stale saves"
-      ]
+      ],
+      "ownership": {
+        "scenario": "network/enforce-egress"
+      }
     }
   ]
 }
