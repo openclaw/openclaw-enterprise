@@ -65,7 +65,9 @@
           "Agent creation preserves unrelated edited JSON across model changes and resets to the selected template": "agent/switch-model",
           "Agent creation blocks an incompatible fallback after changing provider until the configuration is corrected": "agent/switch-model",
           "Agent creation saves native models for dedicated and embedded harnesses": "agent/switch-model",
-          "Create Agent offers browser chat only on an enabled installation and submits an explicit opt-in": "agent/open-native-admin"
+          "Create Agent offers browser chat only on an enabled installation and submits an explicit opt-in": "agent/open-native-admin",
+          "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
+          "Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443": "agent/switch-model"
         }
       }
     },

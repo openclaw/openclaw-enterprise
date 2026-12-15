@@ -1,6 +1,7 @@
 import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   InitialWorkspaceFiles,
+  ModelProvider,
   InspectedPluginPackage,
   AgentDesiredRuntimeState,
   AgentStatus,
@@ -51,6 +52,7 @@ const collatedText = customType<{ data: string; driverData: string }>({
 
 const identifierPatterns = {
   installation: "^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+  modelProvider: "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   namespace: "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   preset: "^pre_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   configuration: "^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -311,6 +313,10 @@ export const agents = occSchema.table(
       .references(() => namespaces.id, { onDelete: "restrict", onUpdate: "restrict" }),
     name: collatedText("name").notNull(),
     configurationId: text("configuration_id").notNull(),
+    modelProviderId: text("model_provider_id").references(() => modelProviders.id, {
+      onDelete: "restrict",
+      onUpdate: "restrict",
+    }),
     backendId: text("backend_id"),
     executionMode: text("execution_mode").$type<HarnessExecutionMode>().notNull(),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
@@ -863,7 +869,10 @@ export const agentRevisions = occSchema.table(
           AND (${table.admittedSpec}->>'configuration_kind') = 'agent'
           AND jsonb_typeof(${table.admittedSpec}->'draft_spec') = 'object'
           AND ((${table.admittedSpec}->'harness') ?& ARRAY['overrides', 'configuration'])
-          AND ((${table.admittedSpec}->'harness') - 'id' - 'version' - 'mode' - 'overrides' - 'configuration') = '{}'::jsonb
+          AND ((${table.admittedSpec}->'harness') - 'id' - 'version' - 'mode' - 'overrides' - 'configuration' - 'modelProviderId') = '{}'::jsonb
+          AND (NOT ((${table.admittedSpec}->'harness') ? 'modelProviderId')
+            OR (jsonb_typeof(${table.admittedSpec} #> '{harness,modelProviderId}') = 'string'
+              AND (${table.admittedSpec} #>> '{harness,modelProviderId}') ~ ${identifierPatterns.modelProvider}))
           AND jsonb_typeof(${table.admittedSpec} #> '{harness,overrides}') = 'object'
           AND jsonb_typeof(${table.admittedSpec} #> '{harness,configuration}') = 'object'
           AND jsonb_typeof(${table.admittedSpec}->'compute') = 'object'
@@ -3190,6 +3199,9 @@ export const connectionTemplates = occSchema.table(
     displayName: collatedText("display_name").notNull(),
     currentVersion: integer("current_version").notNull(),
     staticKey: boolean("static_key").notNull().default(false),
+    installationStaticTemplateId: text("installation_static_template_id")
+      .generatedAlwaysAs(sql`CASE WHEN namespace_id IS NULL AND static_key THEN id END`)
+      .unique(),
     currentOAuthVersion: integer("current_oauth_version").generatedAlwaysAs(
       sql`CASE WHEN NOT static_key THEN current_version END`,
     ),
@@ -3223,6 +3235,44 @@ export const connectionTemplates = occSchema.table(
     AND ${table.displayName} !~ '[[:cntrl:]]'`,
     ),
     check("connection_templates_current_version_positive", sql`${table.currentVersion} >= 1`),
+  ],
+);
+
+export const modelProviders = occSchema.table(
+  "model_providers",
+  {
+    id: text("id").primaryKey(),
+    displayName: text("display_name").notNull(),
+    baseUrl: text("base_url").notNull(),
+    protocol: text("protocol").$type<ModelProvider["protocol"]>().notNull(),
+    models: jsonb("models").$type<ModelProvider["models"]>().notNull(),
+    defaultModelId: text("default_model_id"),
+    connectionTemplateId: text("connection_template_id")
+      .notNull()
+      .references(() => connectionTemplates.installationStaticTemplateId, { onDelete: "restrict" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    check("model_providers_id_check", sql`${table.id} ~ ${identifierPatterns.modelProvider}`),
+    check(
+      "model_providers_display_name_check",
+      sql`length(${table.displayName}) BETWEEN 1 AND 200 AND ${table.displayName} = btrim(${table.displayName})`,
+    ),
+    check(
+      "model_providers_base_url_check",
+      sql`length(${table.baseUrl}) <= 2048 AND ${table.baseUrl} ~ '^https://[^/?#@[:space:]]+(/[^?#[:space:]]+)?/v1$'`,
+    ),
+    check(
+      "model_providers_protocol_check",
+      sql`${table.protocol} IN ('openai-responses', 'openai-completions')`,
+    ),
+    check(
+      "model_providers_models_check",
+      sql`jsonb_typeof(${table.models}) = 'array' AND jsonb_array_length(${table.models}) BETWEEN 1 AND 256`,
+    ),
+    check(
+      "model_providers_check",
+      sql`${table.defaultModelId} IS NULL OR ${table.models} @> jsonb_build_array(jsonb_build_object('id', ${table.defaultModelId}))`,
+    ),
   ],
 );
 

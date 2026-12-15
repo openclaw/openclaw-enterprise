@@ -1188,6 +1188,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           configurationId: metadata.id,
           backendId,
           harnessAuth: plan.harnessAuth,
+          ...(plan.modelProviderId === undefined ? {} : { modelProviderId: plan.modelProviderId }),
           // Guided provisioning has one model source; store it in the canonical
           // list so the same binding and withdrawal invariants govern deployment.
           ...(plan.harnessAuth.method === "credential_source"
