@@ -2698,11 +2698,10 @@ test("the danger zone keeps both rows when the permission answer fails", async (
 });
 
 // A denied Create Agent never appears during a fresh list load on desktop or mobile.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
-  test(`a member without Agent create sees no Create Agent action at ${viewport.width}x${viewport.height}`, async (t) => {
+for (const screen of ["desktop", "phone"]) {
+  test(`a member without Agent create sees no Create Agent action on ${screen}`, async (t) => {
+    const viewport =
+      screen === "desktop" ? { width: 1440, height: 900 } : { width: 390, height: 844 };
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
     const listed = await fixture.createNamespace("Member list", { ready: true });

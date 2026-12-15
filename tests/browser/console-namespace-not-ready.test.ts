@@ -743,10 +743,12 @@ for (const reader of [false, true]) {
       await search.fill("");
       assert.equal(await page.getByRole("heading", { name: /No .*Agents/ }).count(), 0);
       assert.equal(await page.getByText(agent.id, { exact: true }).count(), 0);
-      assert.equal(
-        await page.getByRole("button", { name: "Create Agent", exact: true }).isDisabled(),
-        true,
-      );
+      const create = page.getByRole("button", { name: "Create Agent", exact: true });
+      if (reader) {
+        assert.equal(await create.count(), 0);
+      } else {
+        assert.equal(await create.isDisabled(), true);
+      }
     });
   }
 }

@@ -138,7 +138,12 @@
     },
     {
       "path": "tests/browser/console-refocus-focus.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "refocusing an Agents list after a grant restores Delete and keeps focus on the Agent link": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/browser/console-focus-ring.test.ts",
@@ -166,7 +171,12 @@
     },
     {
       "path": "tests/browser/console-disabled-reasons.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a reader sees an Agents list without actions and can reach disabled Slack token controls": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/browser/console-namespace-delete.test.ts",

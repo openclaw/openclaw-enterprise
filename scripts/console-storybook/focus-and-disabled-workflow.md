@@ -111,10 +111,9 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    confirmation is open**). Delete Agent after an unknown outcome
    (**Components / Deletion / Outcome unknown**) or a refusal (**Components /
    Deletion / Permission denied**, finding 2951) is described by its alert, as
-   is a refused Stop Agent (**Components / Stop Agent / Permission denied**)
-   and a refused list row icon, whose row note names the grant (**Pages /
-   Agents / Stop from the list denied**, finding 2955). So are the header's
-   Namespace selector with no readable Namespace (**Pages / Agents / No
+   is a refused Stop Agent (**Components / Stop Agent / Permission denied**).
+   The header's Namespace selector also has a description when the caller has
+   no readable Namespace (**Pages / Agents / No
    readable Namespaces**, finding 2936). Without a default Preset (**Pages /
    Create Agent / No Presets**, finding 2937), the form opens with **No
    Preset** and the status under **Preset** says why. With other Presets

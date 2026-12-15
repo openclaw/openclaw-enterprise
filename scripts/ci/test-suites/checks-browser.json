@@ -44,7 +44,13 @@
     },
     {
       "path": "tests/browser/console-agent-detail.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a member without Agent create sees no Create Agent action on desktop": "drivers/iam/grant-access",
+          "a member without Agent create sees no Create Agent action on phone": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-deploy-again.test.ts",
@@ -99,7 +105,12 @@
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a member without Agent create sees no list action and gets an explanation at the form URL": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/browser/console-strands-model.test.ts",
@@ -175,7 +186,14 @@
     },
     {
       "path": "tests/browser/console-lifecycle-refusals.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "an Agents list rechecks permissions after a refusal and focuses the Agent link on denial": "drivers/iam/grant-access",
+          "an Agents list ignores a stale permission answer after a denied Delete": "drivers/iam/grant-access",
+          "an Agents list preserves server reasons and honors the last permission answer": "drivers/iam/grant-access"
+        }
+      }
     }
   ]
 }
