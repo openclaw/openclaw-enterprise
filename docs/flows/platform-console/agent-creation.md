@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-10
-last_updated_session: authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3
+updated: 2026-12-15
+last_updated_session: authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588
 ---
 
 # Console Agent creation
@@ -124,13 +124,16 @@ Compute supplies gateway authentication; Presets replace the starter unchanged.
 
 ### 3. Load repository options
 
-`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`,
-authorized by Agent create, after permission allows create or Installation read succeeds
-without an answer. A known refusal prevents the read and retry. Discovery requests optional
-visible-ref descriptions. [Repository admission](../agent-repository-credentials.md) resolves
-`repositoryAccess`. Failed discovery retains selections; retry rechecks policy. Only `503
-REPOSITORY_OPTIONS_UNAVAILABLE` or `meta.notConfigured` (no `repository` settings), with no
-retained selections, allows creation without bindings. Other failures block submission.
+`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`
+after Agent create permission is confirmed or Installation read succeeds without an answer.
+A known refusal blocks discovery and retry. Requests can include visible-ref descriptions.
+[Repository admission](../agent-repository-credentials.md) resolves `repositoryAccess`.
+Discovery failure retains selections; retry rechecks policy. Only `503 REPOSITORY_OPTIONS_UNAVAILABLE`
+or `meta.notConfigured`, with no selections, allows creation without bindings.
+Other failures block submission.
+
+`create.mts:captureDraft` retains the shared Git choice separately from removed
+repositories' Read history. Refresh restores both.
 
 Native Git uses its GitHub App Client and repository grants independently of
 [model Source admission](../credential-source-lifecycle.md).
@@ -140,9 +143,10 @@ Native Git uses its GitHub App Client and repository grants independently of
 `apps/controller/src/console/agents/create.mts:renderAgentForm`
 
 [Per-repository access](../../guides/topics/agent-sandbox-policy.md#set-github-access-before-the-first-deployment)
-defaults to delegated limits. Add a repository to **Save Agent draft**. If you skip
-available repositories, **Create Agent** warns that adding access later can require
-a new Agent. Deployment rejects stale policy versions with `409`.
+defaults to delegated limits. Add a repository to **Save Agent draft**.
+**Create Agent** warns when you skip available repositories. Select them
+in the draft before deployment to request access. Agent creation accepts
+`repositoryAccess` and rejects a separate `repositoryNetworkPolicy`.
 
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
 a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
@@ -226,8 +230,8 @@ rereads only that answer. A retry that refuses create shows the refusal a fresh 
 without the form. Failed Agent writes retain Configuration ID
 and lock JSON/Harness for explicit reuse. First legacy GitHub drafts with saved grants
 require **Review saved GitHub access**; failed or unconfirmed review blocks deployment
-until review succeeds or the draft is reloaded and checked. Automatic GitHub App access
-skips this legacy review. Writes never retry automatically; drafts save no version and start no runtime.
+until review succeeds or the draft is reloaded and checked. Deployment rejects
+a stale policy version with `409`. Automatic GitHub App access skips this review. Writes never retry automatically; drafts save no version and start no runtime.
 
 `agents/harness-auth.mjs` edits bindings and shows
 [Credential Source identities](credential-sources.md),
@@ -255,6 +259,9 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
+
+- 2026-12-14 14:48: Clarify repository selection and the first deployment warning. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)
 - 2026-12-10 16:38: Trace separate Source creation and selection before the Agent save. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-07 22:26: Trace development opt-in during guided creation and recovery. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-04 16:47: Trace Configuration Source selection and preserve guided Preset provisioning. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)

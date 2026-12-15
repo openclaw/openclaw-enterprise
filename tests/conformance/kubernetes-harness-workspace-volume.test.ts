@@ -46,7 +46,6 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     workspaceSetup: initialSetup ? setup : undefined,
     codexLaunch: {
       providerOwned: scratch !== undefined,
-      protected: false,
       withNode: node === "setup-file",
       workspaceSetup: initialSetup,
     },

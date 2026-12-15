@@ -736,15 +736,6 @@ export class ResourceStateConflictError extends ResourceConflictError {
   }
 }
 
-export class LegacyRepositoryPolicyResetNotReadyError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "Stop the Agent and wait for its workload to stop, then remove all saved Repository selections before resetting the legacy policy.",
-    );
-    this.name = "LegacyRepositoryPolicyResetNotReadyError";
-  }
-}
-
 /** Installation-wide repository delivery relied on the retired protected Proxy. */
 export class InstallationRepositoryAccessRetiredError extends ResourceStateConflictError {
   constructor() {
@@ -757,17 +748,11 @@ export class InstallationRepositoryAccessRetiredError extends ResourceStateConfl
 
 /** The Channel preview can relay these fixed deployment recovery instructions. */
 export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictError {
-  constructor(reason: "unscoped_history" | "incompatible_compute") {
-    if (reason === "unscoped_history") {
-      super(
-        "This Agent has a deployment without a repository policy. Create a new Agent and save its repository policy before its first deployment.",
-      );
-    } else {
-      super(
-        "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
-        [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
-      );
-    }
+  constructor() {
+    super(
+      "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
+      [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
+    );
   }
 }
 
@@ -782,24 +767,12 @@ export class SandboxNetworkPolicyConflictError extends ResourceStateConflictErro
   }
 }
 
-const PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES = {
-  save: "Protected execution applies to this Agent: the Credential Proxy routes alone govern its egress, so network policy additions are refused; only an empty policy can be saved.",
-  saveRepository:
-    "Protected execution applies to this Agent. The Credential Proxy governs its egress. To withdraw an existing repository list, send empty arrays for additions and repositoryNetworkPolicy.",
-  apply:
-    "This Agent's active revision runs under protected execution: the Credential Proxy routes alone govern its egress, so live network policy application is refused.",
-  deploy:
-    "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
-} as const;
-
-/**
- * Finding 2053: a protected execution runs under its exact Credential Proxy egress policy, so
- * an Agent's network policy additions are refused when saved, applied live or deployed, never
- * dropped from the protected profile. HTTP returns 409 SANDBOX_POLICY_PROTECTED_EXECUTION.
- */
+/** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */
 export class ProtectedExecutionNetworkPolicyError extends ResourceStateConflictError {
-  constructor(operation: keyof typeof PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES) {
-    super(PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES[operation]);
+  constructor() {
+    super(
+      "The active version has a fixed network policy. Clear the saved additions before deploying again.",
+    );
     this.name = "ProtectedExecutionNetworkPolicyError";
   }
 }

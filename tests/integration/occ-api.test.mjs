@@ -670,7 +670,7 @@ registerCodexPluginPolicyCases(configuredController);
 
 registerPluginHarnessCase(configuredController);
 
-test("a saved Google package refuses an incompatible Agent mode, Harness or Compute", async (t) => {
+test("bundled plugins check Agent mode, MCP tool selection and Compute support before deployment", async (t) => {
   const model = await modelAdmission(t);
   const kubernetes = createTestKubernetesComputeDriver("compute-google-placement", {
     ...model.selection,
@@ -690,7 +690,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   );
   const driver = new OCCPluginDriver();
   controller.fixture.controller.installPluginDrivers([driver, new CodexPluginDriver()]);
-  const packageId = "occ-plugin:google@1.1.2";
+  const packageId = "occ-plugin:google@2.0.0";
   const plugins = {
     [packageId]: {
       enabled: true,
@@ -710,7 +710,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   const path = `${agentsPath}/${created.data.id}`;
   const capabilities = await controller.request("GET", `${path}/plugins/capabilities`);
   assert.equal(capabilities.status, 200);
-  assert.equal(capabilities.data.policyScopeByPlugin[packageId], "enablement_only");
+  assert.equal(capabilities.data.policyScopeByPlugin[packageId], "tool_human_approval");
   assert.deepEqual(capabilities.data.managedMcp.approval, ["all_actions", "none"]);
   for (const unsupportedPolicy of [
     { toolDefaults: { approval: "all_actions" } },
@@ -754,9 +754,9 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   const deploy = await controller.request("POST", `${path}/deploy`, {
     body: { development: true },
   });
-  assert.equal(deploy.status, 400, JSON.stringify(deploy.body));
-  assert.match(deploy.body.error.message, /Clear the Agent's existing plugin selections/);
-  // Clearing the old selection uses its saved Driver, even after the Configuration names a new Harness.
+  assertApiError(deploy, 409, "RESOURCE_CONFLICT");
+  assert.match(deploy.body.error.message, /Select at least one tool for Google Workspace/);
+  // Clearing the empty OpenClaw selection lets the Agent choose tools from the Codex catalog.
   const cleared = await controller.request("PATCH", path, {
     body: { configurationId: configuration.id, plugins: {} },
   });
@@ -807,10 +807,15 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   assert.equal(codexRevision.status, 202, JSON.stringify(codexRevision.body));
   assert.equal(codexRevision.data.plugins.driver.id, "codex-plugin");
 
-  // The Sandbox can provision native workers. The replacement Compute cannot deliver the package.
+  // Graph has a skill, so the Agent can deploy it without an account or tools.
+  // Only the replacement Compute prevents delivery of this selection.
   await changeHarness("openclaw");
+  const graphId = "occ-plugin:microsoft-graph@1.0.1";
+  const graphPlugins = {
+    [graphId]: { enabled: true, releaseSha256: managedRelease(graphId).digest },
+  };
   const restored = await controller.request("PATCH", path, {
-    body: { configurationId: configuration.id, plugins },
+    body: { configurationId: configuration.id, plugins: graphPlugins },
   });
   assert.equal(restored.status, 200, JSON.stringify(restored.body));
   const unsupportedCompute = createReadyComputeDriver("compute-without-packages", {
@@ -824,7 +829,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
     body: { development: true },
   });
   assert.equal(unsupported.status, 400, JSON.stringify(unsupported.body));
-  assert.equal(unsupported.body.error.message, "Google Workspace requires Kubernetes Compute.");
+  assert.equal(unsupported.body.error.message, "Microsoft Graph requires Kubernetes Compute.");
   assert.deepEqual((await controller.request("GET", `${path}/revisions`)).data, []);
 
   controller.fixture.controller.selectDriver("compute", kubernetes.id);
@@ -834,7 +839,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
   assert.deepEqual(admitted.data.plugins, {
     driver: { id: driver.id, implementation: driver.implementation },
-    plugins,
+    plugins: graphPlugins,
   });
 
   // A credential-free selection must remain removable when its old Driver is unavailable.
@@ -2335,7 +2340,9 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     controller.request("POST", `${path}/plugin-releases`, {
       body: { archiveBase64, digest: review.digest, archiveSha256: review.archiveSha256 },
     });
-  const v1 = await importedPluginPackage(t, "marker-before-upgrade", { skillName: "oce-google" });
+  const v1 = await importedPluginPackage(t, "marker-before-upgrade", {
+    skillName: "oce-microsoft-graph",
+  });
   // The worker can transfer 8 MiB of imported skills alongside a bundled skill.
   // Fill the allowance with 32 pages, including the instructions and release marker.
   const marker = "marker-after-upgrade";
@@ -2414,7 +2421,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assert.match(empty.body.error.message, /no supported skills or hosted MCP servers/u);
   const reviewed = await preview(nsPath, v1);
   assert.equal(reviewed.status, 200, JSON.stringify(reviewed.body));
-  assert.deepEqual(reviewed.data.skills, ["oce-google"]);
+  assert.deepEqual(reviewed.data.skills, ["oce-microsoft-graph"]);
   assert.deepEqual(reviewed.data.mcpServers, []);
   assert.equal((await publish(otherPath, v1, reviewed.data)).status, 403);
   // A source that changes after inspection cannot publish under the reviewed digest.
@@ -2437,10 +2444,10 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assert.equal(republished.status, 409, JSON.stringify(republished.body));
   assert.match(republished.body.error.message, /different package archive/);
   const pluginId = "occ-plugin:import-probe@1.0.0";
-  const googleId = "occ-plugin:google@1.1.2";
+  const graphId = "occ-plugin:microsoft-graph@1.0.1";
   const plugins = {
     [pluginId]: { enabled: true, releaseSha256: reviewed.data.digest },
-    [googleId]: { enabled: false },
+    [graphId]: { enabled: false },
   };
   const visibility = [
     [nsPath, true],
@@ -2559,22 +2566,25 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     ).status,
     200,
   );
-  // The selected import supplies oce-google. Enabling the bundled Google Workspace skill
+  // The selected import supplies oce-microsoft-graph. Enabling the bundled Microsoft Graph skill
   // would make its source ambiguous, so the save must fail before changing deployment state.
   const conflict = await controller.request("PATCH", nsPath + "/agents/" + agent.data.id, {
     body: {
       configurationId: agent.data.configurationId,
       plugins: {
         ...plugins,
-        [googleId]: {
+        [graphId]: {
           enabled: true,
-          releaseSha256: managedRelease(googleId).digest,
+          releaseSha256: managedRelease(graphId).digest,
         },
       },
     },
   });
   assertApiError(conflict, 400, "INVALID_REQUEST");
-  assert.match(conflict.body.error.message, /Two enabled plugins provide the skill "oce-google"/);
+  assert.match(
+    conflict.body.error.message,
+    /Two enabled plugins provide the skill "oce-microsoft-graph"/,
+  );
   await bindHarnessKey(controller.fixture, ns.id, agent.data);
   // Deployment records only the selected release identity. The worker loads the reviewed files
   // from the Namespace-owned archive, even if another release with the same name is published.
@@ -2666,7 +2676,6 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     admin.permissions = permissions;
   }
   // A second import would exceed the transfer limit only while enabled.
-  const graphId = "occ-plugin:microsoft-graph@1.0.1";
   const saveSkills = (extra) =>
     controller.request("PATCH", `${nsPath}/agents/${agent.data.id}`, {
       body: {
@@ -2679,7 +2688,11 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       },
     });
   assert.equal((await saveSkills({})).status, 200);
-  const tooLarge = await saveSkills({ [pluginId]: plugins[pluginId] });
+  // Disable the bundled namesake so this exercises the byte limit, not the skill conflict.
+  const tooLarge = await saveSkills({
+    [graphId]: { enabled: false },
+    [pluginId]: plugins[pluginId],
+  });
   assertApiError(tooLarge, 400, "INVALID_REQUEST");
   assert.match(tooLarge.body.error.message, /combined 8 MiB/);
   assert.equal((await saveSkills({ [pluginId]: { enabled: false } })).status, 200);
@@ -2889,14 +2902,16 @@ test("Agent provisioning validates a Configuration Source and a separate Harness
   };
   await assertPlanRefusalsDenied("without Agent create");
   fixture.state.restrictions.pop();
-  // Installation administer used to be checked only after the plan was validated and stored.
+  // Configuration create, the other Namespace grant provisioning needs, also precedes the plan.
   fixture.state.restrictions.push({
-    id: "deny-provisioning-installation-administer",
-    resourceKind: "installation",
-    action: "administer",
+    id: "deny-provisioning-configuration-create",
+    namespaceId: namespace.id,
+    resourceKind: "configuration",
+    resourceId: namespace.id,
+    action: "create",
     effect: "deny",
   });
-  await assertPlanRefusalsDenied("without Installation administer");
+  await assertPlanRefusalsDenied("without Configuration create");
   fixture.state.restrictions.pop();
   for (const { description, body, message } of planRefusals) {
     const refused = await provision(body);
@@ -3424,7 +3439,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   assert.equal(offered.catalog.status, 200);
   assert.deepEqual(
     offered.catalog.data.plugins.map((entry) => entry.id),
-    ["occ-plugin:google@1.1.2", packageId, "occ-plugin:microsoft-graph@1.0.1"],
+    ["occ-plugin:google@2.0.0", packageId, "occ-plugin:microsoft-graph@1.0.1"],
   );
   assert.equal(offered.details.status, 200, JSON.stringify(offered.details.body));
   assert.equal(offered.details.data.id, packageId);
@@ -3432,7 +3447,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   // Finding 2790: an ID the catalog does not offer is the caller's error, not a catalog
   // failure to retry. The unversioned package ID names its versioned one.
   for (const [pluginId, advice] of [
-    ["occ-plugin:google", "Use occ-plugin:google@1.1.2."],
+    ["occ-plugin:google", "Use occ-plugin:google@2.0.0."],
     [
       "occ-plugin:nope@1.0.0",
       "Check each plugin ID and its Driver prefix against the catalog for the Agent's Harness.",

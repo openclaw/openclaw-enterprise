@@ -91,7 +91,7 @@ import {
   newPage,
   nonAuthWriteRequests,
   pathRequests,
-  publishNamespacePlugin,
+  publishPluginRelease,
   revokeMemberGrant,
   settlePageRequests,
   waitForEnabled,
@@ -244,6 +244,8 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
       },
     },
   );
+  // These Source enrollment scenarios exercise ordinary draft creation.
+  Object.assign(computeDriver, { agentProvisioning: undefined });
   const placements = new Map<string, string>();
   computeDriver.resolveSandboxNamespace = async (namespace) => {
     let name = placements.get(namespace.id);
@@ -1125,7 +1127,7 @@ function assertCodexCatalog(
 test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
   const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
   const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  const digest = await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  const digest = await publishPluginRelease(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1184,7 +1186,7 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
     publicMcp: true,
     skillName: null,
   });
-  const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
+  const digest = await publishPluginRelease(fixture, namespace.id, archive);
   const pluginId = "occ-plugin:import-probe@1.0.0";
   const title = "import-probe";
   const { page } = await newPage(t, fixture);
@@ -1268,7 +1270,7 @@ for (const [kind, fixedPreset] of [
       publicMcp: !fixedPreset,
       executable: false,
     });
-    const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
+    const digest = await publishPluginRelease(fixture, namespace.id, archive);
     const pluginId = "occ-plugin:import-probe@1.0.0";
     const title = "import-probe";
     const template = await fixture.request("POST", "/connection-templates", {
@@ -1446,9 +1448,9 @@ test("Create Agent switches catalogs without a model credential and clears selec
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.1.2": {
+    "occ-plugin:google@2.0.0": {
       enabled: true,
-      releaseSha256: managedRelease("occ-plugin:google@1.1.2")?.digest,
+      releaseSha256: managedRelease("occ-plugin:google@2.0.0")?.digest,
     },
   });
 });
