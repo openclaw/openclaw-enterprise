@@ -737,6 +737,55 @@ function selectGitHubRepositoryDelivery(
 const RETIRED_CREDENTIAL_DRIVERS_ADVICE =
   "Select TokenService, Sandbox, and a compatible Credential Proxy. See docs/guides/deploy/production-upgrade-credentials.md.";
 
+// Helm's installation check has the mount layout but no access to either Secret.
+function requireChartOpenShellFiles(
+  { auth, rootCertificatePath }: OpenShellBackendDefinition["configuration"],
+  index: number,
+  clientDir: string | undefined,
+  operatorDir: string | undefined,
+): void {
+  function check(field: string, file: string, filename?: string) {
+    const path = normalize(file);
+    const inside = (dir: string) => path === dir || path.startsWith(`${dir}/`);
+    const setting = `backend.${index}.configuration.${field}`;
+    const label = `backend[${index}].configuration.${field}`;
+    if (operatorDir && inside(operatorDir)) {
+      throw new ChartListenerMismatchError(
+        `${label} must be outside the OpenShell operator mount. Use separate management credentials.`,
+        setting,
+      );
+    }
+    if (!clientDir || !inside(clientDir)) {
+      return;
+    }
+    if (!filename) {
+      throw new ChartListenerMismatchError(
+        `${label} must be outside the OpenShell client TLS mount. Mount this credential separately.`,
+        setting,
+      );
+    }
+    const expected = `${clientDir}/${filename}`;
+    if (file !== expected) {
+      throw new ChartListenerMismatchError(
+        `${label} must use ${expected} when mounted by backend.openshell.clientSecretName.`,
+        setting,
+      );
+    }
+  }
+
+  if (auth?.mode === "mtls") {
+    check("auth.certificatePath", auth.certificatePath, "tls.crt");
+    check("auth.privateKeyPath", auth.privateKeyPath, "tls.key");
+  } else if (auth?.mode === "bearerTokenFile") {
+    check("auth.path", auth.path);
+  } else if (auth?.mode === "oidcClientCredentials") {
+    check("auth.clientSecretPath", auth.clientSecretPath);
+  }
+  if (rootCertificatePath !== undefined) {
+    check("rootCertificatePath", rootCertificatePath, "ca.crt");
+  }
+}
+
 function backendConfiguration(
   value: unknown,
   serviceAccount: InstallationStartupConfiguration["drivers"]["service_account"],
@@ -1179,6 +1228,15 @@ async function composeInstallationConfiguration(
         },
       ]);
     }
+  }
+
+  if (openShellBackend) {
+    requireChartOpenShellFiles(
+      openShellBackend.configuration,
+      backends.indexOf(openShellBackend),
+      environment.OCC_CHART_OPENSHELL_CLIENT_DIR,
+      operatorDir,
+    );
   }
 
   const configurationSelection = object(drivers.configuration, "drivers.configuration");

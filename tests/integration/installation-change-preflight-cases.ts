@@ -16,7 +16,11 @@ import { startupDiagnostic } from "./configuration-startup-resolution-cases.ts";
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
-import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
+import {
+  createCredentialProxyInstallationConfiguration,
+  createInstallationDriverConfiguration as installation,
+} from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   parseProductionChart,
   renderProductionChart,
@@ -319,7 +323,7 @@ export async function acceptedStartupCase(t: TestContext, runCheck: RunCheck) {
   assert.equal(result.stderr, "");
 }
 
-function routingEnvironment(objects: readonly unknown[], component: "api" | "worker") {
+function controllerEnvironment(objects: readonly unknown[], component: "api" | "worker") {
   const container = objects
     .filter((entry) => Check(controllerDeployment, entry))
     .flatMap((deployment) => deployment.spec.template.spec.containers)
@@ -327,6 +331,9 @@ function routingEnvironment(objects: readonly unknown[], component: "api" | "wor
   assert.ok(container?.env);
   const settings = new Set([
     "OCC_CHART_GATEWAY_ROUTING",
+    "OCC_CHART_OPENSHELL_CLIENT_DIR",
+    "OCC_CHART_OPENSHELL_OPERATOR_DIR",
+    "OCC_CHART_OPENSHELL_OPERATOR_MOUNTED",
     "OCC_AUTH_BASE_URL",
     "OCC_AGENT_NATIVE_ADMIN_DOMAIN",
     "OCC_AGENT_NATIVE_ADMIN_SESSION_MODE",
@@ -334,12 +341,115 @@ function routingEnvironment(objects: readonly unknown[], component: "api" | "wor
   const environment: Record<string, string> = {};
   for (const { name, value } of container.env) {
     if (settings.has(name)) {
-      assert.ok(value);
+      assert.ok(value || (name === "OCC_CHART_OPENSHELL_OPERATOR_DIR" && value === ""));
       assert.ok(!Object.hasOwn(environment, name), `Duplicate ${name} on ${component}`);
       environment[name] = value;
     }
   }
   return environment;
+}
+
+export async function openShellClientCase(t: TestContext, runCheck: RunCheck) {
+  const objects = await parseProductionChart(
+    (
+      await renderProductionChart(
+        {
+          "backend.openshell.clientSecretName": "management-client",
+          "backend.openshell.operatorSecretName": "operator-client",
+          "backend.openshell.operatorWorkerOnly": true,
+        },
+        { isUpgrade: true },
+      )
+    ).stdout,
+  );
+  const check = findCheck(findInitializationJob(objects));
+  const hook = Object.fromEntries(
+    check.env
+      .filter(({ name }) => name.startsWith("OCC_CHART_"))
+      .map(({ name, value }) => [name, value]),
+  );
+  const dir = "/etc/openclaw/openshell";
+  const operator = "/etc/openclaw/openshell-operator";
+  const base = createCredentialProxyInstallationConfiguration();
+  const [gateway] = base.backend;
+  const auth = {
+    mode: "mtls",
+    certificatePath: `${dir}/tls.crt`,
+    privateKeyPath: `${dir}/tls.key`,
+  };
+  const candidate = (changes: object) => ({
+    ...base,
+    backend: [
+      {
+        ...gateway,
+        configuration: {
+          endpoint: gateway.configuration.endpoint,
+          operatorTls: {
+            certificatePath: `${operator}/tls.crt`,
+            privateKeyPath: `${operator}/tls.key`,
+          },
+          auth,
+          rootCertificatePath: `${dir}/ca.crt`,
+          ...changes,
+        },
+      },
+    ],
+  });
+
+  const oidc = (clientSecretPath: string) =>
+    candidate({
+      auth: {
+        mode: "oidcClientCredentials",
+        tokenUrl: "https://issuer.example.test/token",
+        clientId: "management",
+        clientSecretPath,
+      },
+    });
+  const badKey = candidate({ auth: { ...auth, privateKeyPath: `${dir}/tls.crt` } });
+  const refused = await runCheck(t, badKey, {}, () => hook);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /CHART_LISTENER_MISMATCH.*auth\.privateKeyPath.*tls\.key/);
+  const split = candidate({ auth: { ...auth, certificatePath: `${dir}-external/client.pem` } });
+  const accepted = await runCheck(t, split, {}, () => hook);
+  assert.equal(accepted.status, 0, accepted.stderr);
+
+  for (const role of ["installation-check", "api", "worker"] as const) {
+    const environment = role === "installation-check" ? hook : controllerEnvironment(objects, role);
+    assert.equal(environment.OCC_CHART_OPENSHELL_CLIENT_DIR, dir);
+    assert.equal(environment.OCC_CHART_OPENSHELL_OPERATOR_DIR, operator);
+    assert.equal(
+      environment.OCC_CHART_OPENSHELL_OPERATOR_MOUNTED,
+      role === "api" ? "false" : undefined,
+    );
+    const load = (configuration: object) =>
+      loadInstallationFile(t, configuration, {
+        environment,
+        ...(role === "installation-check" ? {} : { processRole: role }),
+      });
+    await load(candidate({}));
+    await load(split);
+    await load(oidc("/etc/openclaw/issuer/client-secret"));
+    for (const [config, field] of [
+      [badKey, "auth/privateKeyPath"],
+      [candidate({ auth: { ...auth, privateKeyPath: `${dir}/./tls.key` } }), "auth/privateKeyPath"],
+      [oidc(`${dir}/client-secret`), "auth/clientSecretPath"],
+      [oidc(`${operator}/client-secret`), "auth/clientSecretPath"],
+      [
+        candidate({ auth: { ...auth, certificatePath: `${dir}/missing.crt` } }),
+        "auth/certificatePath",
+      ],
+      [candidate({ rootCertificatePath: `${dir}/tls.crt` }), "rootCertificatePath"],
+      [candidate({ auth: { mode: "bearerTokenFile", path: `${dir}/token` } }), "auth/path"],
+    ] as const) {
+      await assert.rejects(load(config), {
+        code: "CHART_LISTENER_MISMATCH",
+        path: `/backend/0/configuration/${field}`,
+      });
+    }
+  }
+
+  // Custom layouts without a chart mount may choose their own filenames.
+  await loadInstallationFile(t, badKey);
 }
 
 export async function gatewayRoutingCase(
@@ -414,7 +524,7 @@ export async function gatewayRoutingCase(
       const environment =
         component === "installation-check"
           ? hookEnvironment
-          : routingEnvironment(objects, component);
+          : controllerEnvironment(objects, component);
       const runtime = await loadInstallationConfiguration({
         mode: "production",
         environment,

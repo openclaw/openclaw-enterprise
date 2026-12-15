@@ -583,7 +583,7 @@ spec:
             {{- end }}
             {{- if $.Values.backend.openshell.clientSecretName }}
             - name: openshell-client
-              mountPath: /etc/openclaw/openshell
+              mountPath: {{ include "openclaw.openShellClientDir" $ }}
               readOnly: true
             {{- end }}
             {{- if $mountOperator }}

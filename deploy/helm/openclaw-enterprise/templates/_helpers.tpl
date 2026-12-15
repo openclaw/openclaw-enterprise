@@ -621,7 +621,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- end -}}
 {{- if .Values.backend.openshell.clientSecretName -}}
-{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell" -}}
+{{- $reservedCaMounts = append $reservedCaMounts (include "openclaw.openShellClientDir" .) -}}
 {{- end -}}
 {{- if .Values.backend.openshell.operatorSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts (include "openclaw.openShellOperatorDir" .) -}}
@@ -1020,6 +1020,7 @@ capabilities:
 {{- end -}}
 {{- end -}}
 
+{{- define "openclaw.openShellClientDir" -}}/etc/openclaw/openshell{{- end -}}
 {{- define "openclaw.openShellOperatorDir" -}}/etc/openclaw/openshell-operator{{- end -}}
 
 {{/* Public routing must exclude the actual browser session scope on every startup path.
@@ -1041,6 +1042,10 @@ capabilities:
 {{- if not .Values.installation.provisionSecretStore }}
 - name: OCC_CHART_SECRET_STORE
   value: "false"
+{{- end }}
+{{- if .Values.backend.openshell.clientSecretName }}
+- name: OCC_CHART_OPENSHELL_CLIENT_DIR
+  value: {{ include "openclaw.openShellClientDir" . | quote }}
 {{- end }}
 - name: OCC_CHART_OPENSHELL_OPERATOR_DIR
   value: {{ if .Values.backend.openshell.operatorSecretName }}{{ include "openclaw.openShellOperatorDir" . | quote }}{{ else }}""{{ end }}

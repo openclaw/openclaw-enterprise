@@ -19,6 +19,7 @@ import {
   gatewayRoutingCase,
   leftoverBrokerPeerCase,
   malformedComputeCase,
+  openShellClientCase,
   refusalDetailsCase,
   refusedThemeCase,
   renderPreflightChart as render,
@@ -37,6 +38,14 @@ test(
   "Argo sync retains bootstrap evidence and verifies the incumbent before rollout",
   tooling,
   argoReconciliationCase,
+);
+
+test(
+  "the upgrade check, API and worker verify OpenShell client paths before opening TLS files",
+  tooling,
+  async (t) => {
+    await openShellClientCase(t, runCheck);
+  },
 );
 
 const repositoryCredentialValues = {

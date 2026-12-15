@@ -632,7 +632,12 @@
       ]
     },
     {
-      "path": "tests/integration/installation-change-preflight.test.mjs"
+      "path": "tests/integration/installation-change-preflight.test.mjs",
+      "ownership": {
+        "cases": {
+          "the upgrade check, API and worker verify OpenShell client paths before opening TLS files": "installation/upgrade"
+        }
+      }
     },
     {
       "path": "tests/integration/argocd-values-promotion.test.ts"

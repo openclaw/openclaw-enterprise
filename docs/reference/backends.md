@@ -166,6 +166,13 @@ below, set the Helm value `backend.openshell.clientSecretName` to an existing
 Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 `/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
 
+The installation check, API and worker require the exact projected paths for
+a certificate, private key or CA in the client mount. Even `./tls.key` in place
+of `tls.key` fails the check. Custom packaging can supply the matching certificate
+or key outside the chart mounts. Mount the OIDC client secret separately. Keep
+all management files outside the operator mount. The Gateway client checks the
+files when it connects.
+
 For [operator reads](credential-sources/openshell.md#supply-the-gateway-credentials),
 set `backend.openshell.operatorSecretName` to a separate Secret in the release
 namespace. Set `backend.openshell.operatorWorkerOnly: true` for Worker access
