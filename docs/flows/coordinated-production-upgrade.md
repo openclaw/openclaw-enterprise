@@ -230,9 +230,10 @@ recorded predecessor and revision; switches recheck Secret UIDs and data.
 checks leave stopped writers down; a verified candidate or recovery successor
 skips Helm submission.
 
-For pending mutable Installation Secret writes, preparation and resume call
-`check_installation_update_access` before stopping Agents or writers (denials
-block; inconclusive reviews warn).
+Unchanged Installations permit equivalent YAML. A new checksum binds candidate
+bytes. Only the original bytes permit replacement before Helm intent. For a
+pending write, preparation and resume call `check_installation_update_access`
+before stopping Agents or writers. Denials block. Inconclusive reviews warn.
 
 Before retry preparation or preflight, verify the submitted migration mode. At
 the original separate revision, check handoff identities, ownership labels, zero
@@ -293,6 +294,8 @@ After drain, run `verify_pair_nodes`. Helm status drift blocks writes except liv
 Helm v4 `.info.resources`. Replace settings atomically; resource-version checks
 preserve unrelated Secret data, and switches retain both Secrets while selecting
 the successor and checksum in both writer templates.
+`verify_changed_installation` rereads the selected bytes before Helm, after
+rollout and before completion.
 
 `upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values, passing
 `installation.upgradeAttemptId` to hooks and initializers; `record_submission`
@@ -420,6 +423,8 @@ requires no Agents or Secrets.
 
 - 2026-12-07 16:30: Keep YAML comparisons case-sensitive. (authoring-run/609cc6fe-5cb3-40af-bcde-ad38f0836523 - cdf084cd9894a6ee37da411de13b249b88014dd1)
 
+- 2026-12-07 11:08: Verify changed Installation bytes. (authoring-run/cf626f33-37da-4cc2-bd5e-11a3fa91bcd1 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
+
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
 
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
@@ -435,13 +440,5 @@ requires no Agents or Secrets.
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
-
-- 2026-12-03 16:46: Check routing equivalence before stopping writers. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
-
-- 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)
-
-- 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
-
-- 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
 
 [History](coordinated-production-upgrade/history.md)
