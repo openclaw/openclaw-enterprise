@@ -361,6 +361,8 @@ export function renderAgentList(context: AgentListContext) {
       type: "button",
       className: "agent-namespace-help-button",
       "aria-label": "About Namespace provisioning",
+      "data-refocus-key": "namespace-provisioning-help",
+      "data-refocus-fallback": "agent-search",
       popovertarget: namespaceHelp.id,
       hidden: true,
     },

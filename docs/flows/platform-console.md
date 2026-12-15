@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-14"
-last_updated_session: "authoring-run/820af983-3f67-46a2-a052-c4e90cd3c884"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c"
 ---
 
 # Platform console request flow
@@ -245,8 +245,8 @@ Agents, Credentials and Create Agent read Namespace permissions. False `agents.c
 or a blocking [Namespace status](../reference/namespaces.md#lifecycle) shows the reason.
 Failed reads keep creation open. Refused `GET /installation` limits creation to drafts.
 `agents/collection.mts:renderAgentList` polls `GET /namespaces` until provisioning ends.
-Readiness updates the live region, removes the help button, and moves focus from that
-button to Search Agents. Failed reads retry. Omission stops polling, disables Create,
+Readiness updates the live region. Rebuilds restore help focus while help is available.
+If help disappears, Search Agents receives its focus. Failed reads retry. Omission disables Create,
 clears rows and feedback, and closes confirmations. Late outcomes show generic feedback.
 A 401 expires the session.
 
@@ -384,7 +384,7 @@ gateway startup and file availability.
 
 ## Changelog
 
-- 2026-12-14 20:04: Trace the Agents list status and help through Namespace readiness. (authoring-run/820af983-3f67-46a2-a052-c4e90cd3c884 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
+- 2026-12-15 13:20: Trace Namespace readiness, help, and focus on the Agents list. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)

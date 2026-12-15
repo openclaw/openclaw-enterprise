@@ -1015,6 +1015,19 @@ const authoredScenarios = {
       "Confirm Search Agents keeps its text and focus, Research assistant is still listed, and Create Agent is enabled with no description pointing at the note. No further Namespace reads happen.",
     ],
   } satisfies LocalScenario,
+  agentsNamespaceReadyOnReturn: {
+    group: "Pages/Agents",
+    name: "Namespace becomes ready on return",
+    emptyAgents: true,
+    namespaceStatus: "provisioning",
+    namespaceRechecks: ["ready"],
+    actions: [{ selector: 'button[aria-label="About Namespace provisioning"]', focus: true }],
+    description:
+      "The Namespace becomes ready when the Agents page rechecks access on return. Search Agents receives focus when the rebuilt list has no provisioning help.",
+    steps: [
+      "With focus on About Namespace provisioning, switch away and return before the 10-second poll. The page rebuilds. Search Agents receives focus and the help button disappears.",
+    ],
+  } satisfies LocalScenario,
   agentsNamespaceMissing: {
     group: "Pages/Agents",
     name: "Namespace leaves the list while provisioning",

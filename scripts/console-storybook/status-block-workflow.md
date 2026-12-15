@@ -103,6 +103,9 @@ at 390.
    **Search Agents**. After about 20 seconds, the amber progress icon changes
    to a green checkmark and the help button disappears. Search keeps its text
    and focus. The story simulates API status updates.
+4. Open **Pages / Agents / Namespace becomes ready on return**. With focus
+   on the help button, switch away and return before the first poll. The
+   foreground recheck rebuilds the list and focuses **Search Agents**.
 
 ## Check Console startup recovery
 

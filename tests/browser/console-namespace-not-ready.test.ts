@@ -41,7 +41,7 @@ import {
   directModelOptions,
   routeInstallationProvisioning,
 } from "./console-agents-test-support.ts";
-import { refocus } from "./console-refocus-helpers.ts";
+import { refocus, refocusHeld, waitForFocusedLabel } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 
 // On a first run the only Namespace is still provisioning. The Agents page and Create Agent never
@@ -452,6 +452,37 @@ test("the Agents list sees its Namespace become ready without a Refresh", async 
   const settled = await reads();
   await page.clock.runFor(30_000);
   assert.equal(await reads(), settled);
+});
+
+test("a foreground rebuild returns focus from Namespace help to the matching control", async (t) => {
+  const { fixture, namespaceNamed } = await firstRun(t, ["team"]);
+  const namespace = namespaceNamed("team");
+  const { page } = await newPage(t, fixture, { browser });
+  await page.clock.install();
+  await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
+  const view = page.locator(settledView);
+  const help = view.getByRole("button", { name: PROVISIONING_HELP });
+  await help.focus();
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 1000));
+
+  // Another operator saves a draft. The foreground read must rebuild the still-provisioning list.
+  await fixture.createAgent(namespace.id, "New draft", nativeValues("new-draft"));
+  await refocusHeld(t, page);
+  await view.getByRole("link", { name: "New draft", exact: true }).waitFor();
+  await waitForFocusedLabel(page, PROVISIONING_HELP);
+
+  // Once setup completes, the rebuilt list has no help control and must focus Search Agents.
+  assert.ok(fixture.controller instanceof OpenClawController);
+  const ready = await fixture.controller.handleNamespaceLifecycle(
+    fixture.principal.id,
+    namespace.id,
+    "ready",
+  );
+  assert.equal(ready?.status, "ready");
+  await refocusHeld(t, page);
+  await help.waitFor({ state: "hidden" });
+  await waitForFocusedLabel(page, "Search Agents");
 });
 
 // The Agents list waiting on a provisioning Namespace, with the page clock held: `poll()` runs one
