@@ -331,7 +331,13 @@ export function installationControllerOptions(
         return false;
       }
       return pair.kind === "openshell"
-        ? supportsOpenShellCredentialDeployment({ ...pair, policy, explain, revision })
+        ? supportsOpenShellCredentialDeployment({
+            ...pair,
+            policy,
+            explain,
+            revision,
+            gatewayEndpoint: revision && drivers?.computeDriver.getGatewayEndpoint?.(revision),
+          })
         : supportsStrandsBoxPair({ ...pair, policy, explain, deploymentGrants });
     },
     driverConfigurations: installationDriverConfigurations(installation),

@@ -1419,15 +1419,11 @@ function encodePolicy(policy: RecordValue): Buffer {
   return serializePolicy(policy);
 }
 
-export function requireOpenShellNetworkCapacity(
-  networks: RecordValue,
+export function requireOpenShellPolicyCapacity(
+  policy: Readonly<RecordValue>,
   addresses: NonNullable<OpenShellGatewayClientOptions["sandboxAddresses"]>,
 ): void {
-  sandboxPolicyAddresses(
-    { policy: { version: 1, network_policies: networks } },
-    addresses,
-    "write",
-  );
+  sandboxPolicyAddresses({ policy }, addresses, "write");
 }
 
 // Keep the cluster inventory out of user-visible defaults. Verify each generated

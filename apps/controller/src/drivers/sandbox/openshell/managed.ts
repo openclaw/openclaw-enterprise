@@ -199,7 +199,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
       limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
     };
-    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -215,21 +214,26 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         environment,
         command,
         resources,
-        filesystem: {
-          ...filesystem,
-          read_only: [
-            ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
-            BOOTSTRAP,
-          ],
-          read_write: [
-            ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
-            "/sandbox",
-            RUNTIME_PARENT,
-          ],
-        },
+        filesystem: this.workspaceFilesystemPolicy(),
       },
       mcpPolicies,
     );
+  }
+
+  protected override workspaceFilesystemPolicy() {
+    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+    return {
+      ...filesystem,
+      read_only: [
+        ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
+        BOOTSTRAP,
+      ],
+      read_write: [
+        ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
+        "/sandbox",
+        RUNTIME_PARENT,
+      ],
+    };
   }
 
   protected override async ensureRuntimeProvider(

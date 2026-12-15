@@ -159,7 +159,7 @@ import {
   gatewayIdentityRefusal,
   openShellSandboxLogReader,
   openShellSandboxObserver,
-  requireOpenShellNetworkCapacity,
+  requireOpenShellPolicyCapacity,
   type OpenShellGatewayClient,
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
@@ -1430,6 +1430,21 @@ interface OpenShellHarnessLayout {
   readonly command: readonly string[];
 }
 
+function sandboxPolicySettings(
+  options: OpenShellSandboxDriverOptions,
+  filesystem: OpenShellHarnessLayout["filesystem"],
+) {
+  return {
+    version: 1,
+    filesystem,
+    landlock: { compatibility: "hard_requirement" },
+    process: {
+      run_as_user: options.policy.process.runAsUser,
+      run_as_group: options.policy.process.runAsGroup,
+    },
+  };
+}
+
 function sandboxLaunchSpec(
   options: OpenShellSandboxDriverOptions,
   revision: Readonly<AgentRevision>,
@@ -1471,13 +1486,7 @@ function sandboxLaunchSpec(
         : { user_namespaces: options.kubernetes.userNamespaces }),
     },
     policy: {
-      version: 1,
-      filesystem: layout.filesystem,
-      landlock: { compatibility: "hard_requirement" },
-      process: {
-        run_as_user: options.policy.process.runAsUser,
-        run_as_group: options.policy.process.runAsGroup,
-      },
+      ...sandboxPolicySettings(options, layout.filesystem),
       network_policies: {
         ...defaults,
         ...additions,
@@ -2562,6 +2571,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     return filesystemPolicy(this.options, { mount_path: workspacePath, read_only: false }, mounts);
   }
 
+  protected abstract workspaceFilesystemPolicy(): OpenShellHarnessLayout["filesystem"];
+
   protected abstract gitScopeAnnotations(revision: Readonly<AgentRevision>): Record<string, string>;
 
   protected abstract reconcileHarness(
@@ -3040,7 +3051,13 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     const combined = { ...rules, ...agentRules };
     assertPublicGitReads(rules, combined);
     try {
-      requireOpenShellNetworkCapacity(combined, this.addresses);
+      requireOpenShellPolicyCapacity(
+        {
+          ...sandboxPolicySettings(this.options, this.workspaceFilesystemPolicy()),
+          network_policies: combined,
+        },
+        this.addresses,
+      );
     } catch {
       throw new ConfigurationValidationError([
         {
@@ -3071,12 +3088,31 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   credentialPolicyRefusal(
     revision: Readonly<AgentRevision>,
     routes: readonly OpenShellCredentialRoute[],
+    gatewayEndpoint: string | undefined,
   ): string | undefined {
     const snapshot = revision.sandboxPolicy;
     if (!snapshot) {
       credentialPolicyFailure();
     }
-    const baseline = { version: 1, network_policies: snapshot.defaults };
+    const inspected = snapshot.repositoryNetworkPolicy !== undefined;
+    if (inspected && !gatewayEndpoint) {
+      return "An inspected Workspace requires a Gateway route.";
+    }
+    const gateway = gatewayEndpoint && new URL(gatewayEndpoint);
+    const workspace = gateway
+      ? workspaceNodeNetworkPolicy({
+          host: gateway.hostname,
+          port: Number(gateway.port || 443),
+          path: workspaceNodePathFor(revision.namespaceId, revision.agentId),
+          tls: gateway.protocol === "wss:",
+          ...(inspected && { inspected: true }),
+          ...(revision.harness.id === "openclaw" && { nativeWorker: true }),
+        })
+      : {};
+    const baseline = {
+      ...sandboxPolicySettings(this.options, this.workspaceFilesystemPolicy()),
+      network_policies: { ...snapshot.defaults, ...workspace },
+    };
     const policy = routes.some(({ binding }) => binding.consumer.kind === "repository")
       ? openShellRepositoryDeploymentPolicy(
           revision,
@@ -3086,12 +3122,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         ).combined
       : stagedCredentialPolicies(baseline, revision, snapshot, undefined, this.nativeSourceOwner)
           .admitted;
-    const networks = asRecord(policy.network_policies);
-    if (!networks) {
-      credentialPolicyFailure();
-    }
     try {
-      requireOpenShellNetworkCapacity(networks, this.addresses);
+      requireOpenShellPolicyCapacity(policy, this.addresses);
       return undefined;
     } catch (error) {
       if (error instanceof OpenShellSandboxConfigurationFailure) {

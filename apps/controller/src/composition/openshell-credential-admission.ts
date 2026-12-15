@@ -19,11 +19,13 @@ export function supportsOpenShellCredentialDeployment({
   policy,
   explain,
   revision,
+  gatewayEndpoint,
 }: {
   sandbox: OpenShellSandboxDriver;
   proxy: OpenShellCredentialProxyDriver;
   policy: DeploymentPolicy;
   revision?: Readonly<AgentRevision> | undefined;
+  gatewayEndpoint?: string | undefined;
   explain?: ((reason: string) => void) | undefined;
 }): boolean {
   try {
@@ -55,7 +57,7 @@ export function supportsOpenShellCredentialDeployment({
       }
     }
     if (revision) {
-      const refusal = sandbox.credentialPolicyRefusal(revision, credentialRoutes);
+      const refusal = sandbox.credentialPolicyRefusal(revision, credentialRoutes, gatewayEndpoint);
       if (refusal) {
         explain?.(refusal);
         return false;
