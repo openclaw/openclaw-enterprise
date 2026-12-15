@@ -363,6 +363,9 @@
     },
     {
       "path": "tests/integration/postgres-agent-provisioning-member.test.ts",
+      "ownership": {
+        "scenario": "drivers/iam/grant-access"
+      },
       "expectedTests": [
         "a Default user provisions an Agent and owns what the worker creates",
         "provisioning stops when its requester's account is disabled before the worker runs",
@@ -377,6 +380,11 @@
     },
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
+      "ownership": {
+        "cases": {
+          "disabling gatewayManagedMode during provisioning requires Installation administer": "drivers/iam/grant-access"
+        }
+      },
       "expectedTests": [
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",

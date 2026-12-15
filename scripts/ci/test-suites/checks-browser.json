@@ -99,6 +99,11 @@
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
+      "ownership": {
+        "cases": {
+          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
