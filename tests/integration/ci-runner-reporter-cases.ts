@@ -4,6 +4,7 @@ import { readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
+import { readFileEvidence, type FileEvidence } from "../../scripts/ci/runner-reporter-output.ts";
 import { finiteConversationScenarios } from "../fixtures/ci-runner-finite-conversation.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import {
@@ -42,6 +43,107 @@ function readDiagnosticFailure(text: string) {
 }
 
 export function registerReporterCases() {
+  test("installed results follow the calling test across shared setup, suites and generated titles", async (t) => {
+    const root = await fixture(t);
+    const path = "tests/integration/installed.test.mjs";
+    const { statePath, resultsPath } = runnerArtifactPaths(root, "postgres");
+    // Publishing runs inside the same setup as issuance but has its own owner.
+    // Each repeated audit must follow the nearest assigned caller.
+    await writeFile(
+      join(root, path),
+      `
+      import { describe, test } from "node:test";
+      describe("shared database", {concurrency: true}, () => {
+        for (const name of ["issue", "revoke"]) {
+          test(name, async (t) => {
+            await t.test("audit", () => {});
+            if (name === "issue") {
+              await t.test("publish", async (child) => {
+                await child.test("audit", () => {});
+              });
+            }
+          });
+        }
+      });
+    `,
+    );
+    const run = async (cases: Record<string, string>) => {
+      await writeRunnerManifest(root, {
+        lanes: { postgres: { files: [{ path, ownership: { cases } }] } },
+      });
+      return runRunnerSync(laneArgs(root, "postgres", statePath, resultsPath));
+    };
+    const cases = {
+      issue: "identity/manage-service-key",
+      publish: "drivers/plugin/publish",
+      revoke: "drivers/iam/grant-access",
+    };
+    const result = await run(cases);
+    assert.equal(result.status, 0, result.stderr);
+    const rows = readReportedTests(await readFile(resultsPath, "utf8"));
+    assert.deepEqual(
+      rows.map(({ name, scenario }) => [name, scenario]),
+      [
+        ["audit", "identity/manage-service-key"],
+        ["audit", "drivers/plugin/publish"],
+        ["publish", "drivers/plugin/publish"],
+        ["issue", "identity/manage-service-key"],
+        ["audit", "drivers/iam/grant-access"],
+        ["revoke", "drivers/iam/grant-access"],
+      ],
+    );
+    // A missing generated row cannot use the previous sibling's result.
+    const incomplete = await run({ issue: cases.issue, publish: cases.publish });
+    assert.equal(incomplete.status, 1);
+    assert.match(await readFile(resultsPath, "utf8"), /missing-scenario-owner/);
+
+    // The reporter accepts flat events without IDs. Each must resolve on its own.
+    const absolutePath = join(root, path);
+    const stdout = ["issue", "unknown", "revoke"]
+      .map((name) =>
+        JSON.stringify({
+          type: "test:pass",
+          data: { file: absolutePath, line: 1, name, nesting: 0, testType: "test" },
+        }),
+      )
+      .join("\n");
+    const evidence: FileEvidence = {
+      measurements: [],
+      tests: [],
+      skippedSuites: [],
+      testRunExercised: false,
+    };
+    const issues: Parameters<typeof readFileEvidence>[3] = [];
+    readFileEvidence(
+      { stdout, status: 0, signal: null },
+      {
+        root,
+        absolutePath,
+        relativePath: path,
+        laneName: "postgres",
+        expectedTests: [],
+        env: {},
+        focused: false,
+        ownership: { cases },
+      },
+      evidence,
+      issues,
+    );
+    assert.deepEqual(
+      evidence.tests.map((row) => row.scenario),
+      [cases.issue, undefined, cases.revoke],
+    );
+    assert.deepEqual(
+      issues.map((issue) => issue.code),
+      ["missing-scenario-owner"],
+    );
+
+    await writeRunnerManifest(root, { lanes: { postgres: { files: [{ path }] } } });
+    const unassigned = runRunnerSync(laneArgs(root, "postgres", statePath, resultsPath));
+    assert.equal(unassigned.status, 1);
+    assert.match(await readFile(resultsPath, "utf8"), /missing scenario ownership/);
+  });
+
   test("failure text is bounded and redacts env values and credential shapes", async () => {
     const { default: reporter } = await import("../../scripts/ci/reporter.ts");
     const { failureSecrets, redactFailure } = await import("../../scripts/ci/failure-redaction.ts");

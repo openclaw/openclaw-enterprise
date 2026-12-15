@@ -19,18 +19,28 @@
   "files": [
     {
       "path": "tests/integration/postgres-openshell-codex-device.test.ts",
+      "ownership": { "scenario": "credentials/manage-source" },
       "expectedTests": [
         "OpenShell enrolls the built-in Codex account through device authorization without a Client Secret"
       ]
     },
     {
       "path": "tests/integration/postgres-openshell-mcp-oauth.test.ts",
+      "ownership": { "scenario": "drivers/plugin/use-tool" },
       "expectedTests": [
         "OpenShell enrolls public and confidential MCP accounts and limits authenticated tool discovery to operator reads"
       ]
     },
     {
       "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell renews public OAuth grants in each Namespace without operator access or a Client Secret": "drivers/token-service/renew",
+          "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret": "drivers/token-service/renew",
+          "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant": "drivers/token-service/renew",
+          "OpenShell retires an OAuth Source while its Workspace is terminating": "credentials/manage-source"
+        }
+      },
       "expectedTests": [
         "OpenShell renews public OAuth grants in each Namespace without operator access or a Client Secret",
         "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
@@ -40,6 +50,18 @@
     },
     {
       "path": "tests/integration/postgres-openshell-github-app.test.ts",
+      "ownership": {
+        "cases": {
+          "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs": "credentials/register-client",
+          "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key": "drivers/token-service/renew",
+          "OpenShell registers a GitHub App before the Namespace has repository access": "credentials/register-client",
+          "GitHub registration pins the configured installation through rotation and registry changes": "credentials/register-client",
+          "OCC retries automatic retirement, preserving manual Sources and the shared signing key": "credentials/manage-source",
+          "OpenShell waits for retryable GitHub renewal and fails deployment when the installation needs repair": "drivers/token-service/renew",
+          "OCC recovers an interrupted initial mint without publishing the Source": "drivers/token-service/renew",
+          "OpenShell rejects unverified and replaced GitHub signing keys before publishing a Source": "credentials/register-client"
+        }
+      },
       "expectedTests": [
         "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs",
         "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",

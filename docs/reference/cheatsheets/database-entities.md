@@ -1,17 +1,11 @@
 # Database entities cheat sheet
 
-Look up the SQL table and column names stored by OpenClaw Control Plane (OCC).
-The tables below are in the `occ` PostgreSQL schema; use `occ."user"` when
-querying the `user` table.
-
-The [database schema](../../../packages/occ/src/state/postgres-schema.ts) and SQL migrations define
-columns and constraints. The
-[repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
-adds the repository binding and session-attempt storage below. The
-[Drizzle migration-history table](../../../drizzle.config.ts),
-`drizzle.__drizzle_migrations`, is excluded. See [migration history](../settings/operations.md#migration-history)
-for supported database states and [platform repositories](../platform-repositories.md)
-for how OCC reads and writes its data.
+Tables use the `occ` schema, including `occ."user"`. See the
+[database schema](../../../packages/occ/src/state/postgres-schema.ts),
+[repository credentials](../../../migrations/0025_repository_credentials.sql)
+and [platform repositories](../platform-repositories.md).
+For Drizzle's separate `drizzle.__drizzle_migrations` table, see
+[migration history](../settings/operations.md#migration-history).
 
 ## Platform resources
 
@@ -55,6 +49,7 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `namespace_id`
 - `name`
 - `configuration_id`
+- `model_provider_id` (optional Installation provider for the next deployment)
 - `backend_id`
 - `execution_mode`
 - `gateway_managed_mode`
@@ -114,7 +109,7 @@ For new revisions, `admitted_spec` records the v2 or v8
   binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
   Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
   metadata, separate from `admitted_spec` and public revision responses.
-- `admitted_spec` (current revisions include requested `harness.overrides` and resolved `harness.configuration`)
+- `admitted_spec` (current revisions include optional `harness.modelProviderId`, requested `harness.overrides` and resolved `harness.configuration`)
 - `admitted_at`
 
 ### `workspace_setups`
@@ -169,8 +164,16 @@ Stores the scope, authentication method, and current version of each Connection 
 - `namespace_id`
 - `display_name`
 - `current_version`, `static_key`
+- `installation_static_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
+
+### `model_providers`
+
+Stores the Installation catalog and the Template that approves each inference request.
+
+- `id`, `display_name`, `base_url`, `protocol`
+- `models`, `default_model_id`, `connection_template_id`
 
 ### `static_key_template_versions`
 

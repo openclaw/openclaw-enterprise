@@ -6765,6 +6765,234 @@ test(
         requestPolicy: { type: "http", method: "POST", path },
       });
 
+      await t.test(
+        "named providers resolve a Namespace key into a frozen model route",
+        async () => {
+          const host = "inference.models.svc.cluster.local";
+          const nextHost = "10.42.0.12";
+          const destinations = [post(host, 443, "/v1/**"), post(nextHost, 8443, "/v1/**")];
+          const template = await createTemplate("Inference", undefined, destinations);
+          const source = await createStaticSource("Inference key", {
+            connectionTemplateId: template.id,
+          });
+          const settings = {
+            displayName: "Internal inference",
+            baseUrl: `https://${host}/v1`,
+            protocol: "openai-responses",
+            connectionTemplateId: template.id,
+            models: [
+              {
+                id: "custom-chat",
+                name: "Custom chat",
+                contextWindow: 32768,
+                maxTokens: 4096,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              },
+            ],
+          };
+          const provider = await request("POST", "/model-providers", settings, 201);
+          const selection = {
+            modelProviderId: provider.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+          };
+          // The draft need not copy the admin's endpoint or model limits.
+          const configuration = (harness: string) => {
+            const values = createHarnessConfiguration(harness, "custom-chat");
+            return {
+              kind: "agent",
+              values: {
+                ...values,
+                // Neither a disabled utility model nor a policy selector is a catalog entry.
+                agents: {
+                  ...values.agents,
+                  defaults: {
+                    ...values.agents.defaults,
+                    utilityModel: "",
+                    ...(harness === "codex" ? { modelPolicy: { allow: ["codex/*"] } } : {}),
+                  },
+                },
+                models: {
+                  providers: {
+                    [harness === "codex" ? "codex" : "openai"]: {
+                      models: [{ id: "custom-chat", name: "custom-chat" }],
+                    },
+                  },
+                },
+              },
+            };
+          };
+          await request(
+            "POST",
+            `${base}/agents/validate`,
+            {
+              ...selection,
+              configuration: configuration("codex"),
+              harnessAuth: { method: "api_key" },
+            },
+            204,
+          );
+          // Guided provisioning must remember the provider as part of the request identity.
+          // Retrying the same request without it would otherwise use the Installation default.
+          nativeController.selectDriver("configuration", guidedConfigurationDriver.id);
+          try {
+            const guided = {
+              ...selection,
+              requestId: `req_${randomUUID()}`,
+              name: `Guided provider ${randomUUID()}`,
+              configuration: configuration("codex"),
+            };
+            const job = await request("POST", `${base}/agents/provision`, guided, 202);
+            const replay = await request("POST", `${base}/agents/provision`, guided, 202);
+            assert.equal(job.provisioning.workId, replay.provisioning.workId);
+            await request(
+              "POST",
+              `${base}/agents/provision`,
+              { ...guided, modelProviderId: undefined },
+              409,
+            );
+          } finally {
+            nativeController.selectDriver("configuration", originalConfigurationDriver.id);
+          }
+          const codex = await request(
+            "POST",
+            `${base}/configurations`,
+            configuration("codex"),
+            201,
+          );
+          const input = {
+            ...selection,
+            name: `Named Codex ${randomUUID()}`,
+            configurationId: codex.id,
+            credentialSources: [{ sourceId: source.id }],
+          };
+          const first = await request("POST", `${base}/agents`, input, 201);
+          assert.equal(first.modelProviderId, provider.id);
+          const path = `${base}/agents/${first.id}`;
+          // The same URL on another template cannot authorize this provider.
+          const other = await createTemplate("Different authority", undefined, destinations);
+          const wrong = await createStaticSource("Other key", { connectionTemplateId: other.id });
+          await request(
+            "PATCH",
+            path,
+            {
+              configurationId: codex.id,
+              harnessAuth: { method: "credential_source", sourceId: wrong.id },
+              credentialSources: [{ sourceId: wrong.id }],
+            },
+            409,
+          );
+          await assertRefused(
+            first.id,
+            responses(settings.baseUrl),
+            "A named Model Provider cannot be combined with a Harness override.",
+          );
+          const original = await deploy(first.id);
+          assert.equal(original.harness.modelProviderId, provider.id);
+          assert.deepEqual(original.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
+          assert.deepEqual(original.credentialDeployment?.bindings, [
+            modelBinding(source.id, "codex"),
+          ]);
+          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/v1/responses");
+          assert.deepEqual(original.credentialDeployment?.networkAccessPolicy.allowed, [route]);
+          assert.deepEqual(original.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
+            },
+          ]);
+
+          // An Agent saved before a catalog edit cannot deploy a model the admin has removed.
+          const changed = await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...settings,
+              models: [{ id: "replacement" }],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          const refused = remember(await inject("POST", `${path}/deploy`, {}, nativeApp));
+          assert.equal(refused.statusCode, 400, refused.body);
+          assert.match(refused.json().error.message, /must be offered by the named Model Provider/);
+
+          // A later deployment gets the new route. Recovery of the old one keeps the original.
+          const replacement = {
+            ...settings,
+            baseUrl: `https://${nextHost}:8443/v1`,
+            protocol: "openai-completions",
+          };
+          await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...replacement,
+              expectedSettingsFingerprint: changed.settingsFingerprint,
+            },
+            200,
+          );
+          const previous = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, first.id, original.id),
+          );
+          assert.deepEqual(previous?.harness.configuration, {
+            modelProvider: {
+              protocol: settings.protocol,
+              baseUrl: settings.baseUrl,
+              supportsStandaloneWebSearch: false,
+            },
+          });
+          const native = await request(
+            "POST",
+            `${base}/configurations`,
+            configuration("openclaw"),
+            201,
+          );
+          const second = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              ...input,
+              name: `Named OpenClaw ${randomUUID()}`,
+              configurationId: native.id,
+            },
+            201,
+          );
+          const revision = await deploy(second.id);
+          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, "/v1/chat/completions");
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [nextRoute]);
+          assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...nextRoute, presentation: { header: "authorization" } }],
+            },
+          ]);
+          assert.partialDeepStrictEqual(revision.configuration, {
+            models: {
+              providers: {
+                openai: {
+                  models: settings.models,
+                  baseUrl: replacement.baseUrl,
+                  api: replacement.protocol,
+                },
+              },
+            },
+          });
+          await request(
+            "PATCH",
+            `/connection-templates/${template.id}`,
+            {
+              mode: "static",
+              destinations: [destinations[0]],
+            },
+            200,
+          );
+          await assertRefused(second.id, {});
+          const cleared = await request("PATCH", path, { modelProviderId: null }, 200);
+          assert.equal(cleared.modelProviderId, undefined);
+        },
+      );
+
       const codexRoute = responses("https://llm.example.test:8443/v1");
       const createTemplateCodex = async (name: string) => {
         const template = await createTemplate(name, namespaceId, [
@@ -6903,6 +7131,7 @@ test(
           const privateHost = "model.tenant.svc.cluster.local";
           const privateTemplate = await createTemplate("Private Codex", namespaceId, [
             post(privateHost, 443, "/v1/responses"),
+            post("10.42.0.12", 8443, "/v1/responses"),
           ]);
           const privateSource = await createStaticSource("Private Codex key", {
             connectionTemplateId: privateTemplate.id,
@@ -6925,6 +7154,19 @@ test(
           assert.deepEqual(privateRevision.credentialDeployment?.networkAccessPolicy.allowed, [
             privateRoute,
           ]);
+
+          // A numeric destination must match the Template as precisely as a Service name.
+          const ipRevision = await deploy(privateAgent.id, responses("https://10.42.0.12:8443/v1"));
+          const ipRoute = modelRequest(ANY_EXECUTABLE, "10.42.0.12", 8443, "/v1/responses");
+          assert.deepEqual(ipRevision.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...ipRoute, presentation: { header: "authorization" } }],
+            },
+          ]);
+          assert.deepEqual(ipRevision.credentialDeployment?.networkAccessPolicy.allowed, [ipRoute]);
+          await assertRefused(privateAgent.id, responses("https://10.42.0.13:8443/v1"));
+          await assertRefused(privateAgent.id, responses("https://10.42.0.12/v1"));
         },
       );
 
@@ -7034,8 +7276,8 @@ test(
             "Shared custom OpenAI-compatible inference",
             undefined,
             [
-              post("llm.example.test", 443, "/v1/responses"),
-              post("llm.example.test", 443, "/v1/chat/completions"),
+              post("172.20.0.8", 9443, "/v1/responses"),
+              post("model.tenant.svc.cluster.local", 8443, "/v1/chat/completions"),
             ],
           );
           const source = await createStaticSource("Shared custom LLM key", {
@@ -7059,7 +7301,7 @@ test(
                   providers: {
                     openai: {
                       api: "openai-completions",
-                      baseUrl: "https://llm.example.test/v1",
+                      baseUrl: "https://model.tenant.svc.cluster.local:8443/v1",
                       models: [
                         {
                           id: "custom-chat",
@@ -7092,7 +7334,12 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/chat/completions"),
+                  ...modelRequest(
+                    ANY_EXECUTABLE,
+                    "model.tenant.svc.cluster.local",
+                    8443,
+                    "/v1/chat/completions",
+                  ),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7101,14 +7348,15 @@ test(
 
           const agentPath = `${base}/agents/${agent.id}`;
           await request("PATCH", agentPath, { configurationId }, 200);
-          const override = responses("https://llm.example.test/v1");
+          const override = responses("https://172.20.0.8:9443/v1");
+          await assertRefused(agent.id, responses("https://172.20.0.8:8443/v1"));
           const overridden = await deploy(agent.id, override);
           assert.deepEqual(overridden.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/responses"),
+                  ...modelRequest(ANY_EXECUTABLE, "172.20.0.8", 9443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7116,7 +7364,7 @@ test(
           ]);
 
           const completionsOnly = await createTemplate("Completions only", namespaceId, [
-            post("llm.example.test", 443, "/v1/chat/completions"),
+            post("172.20.0.8", 9443, "/v1/chat/completions"),
           ]);
           const restricted = await createStaticSource("Completions only key", {
             connectionTemplateId: completionsOnly.id,

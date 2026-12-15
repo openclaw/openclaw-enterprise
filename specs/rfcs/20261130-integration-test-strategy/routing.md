@@ -49,38 +49,54 @@ call the same cases as hosted files. Count each alias once. The remaining
 Map each independent outcome once. Until the runner can separate assertions,
 combine paths for the same invocation and configuration. Preserve shared setup.
 Keep prepared use cases on their current authorized entry points until End2End
-can run them. Never add them to a label or scheduled selection.
+can run them. Preserve existing eligibility. A move alone cannot add a caller.
 
 ## Other test lanes
 
-The [registry](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/scripts/ci/test-suites.json) has **56 lanes and 664 unique files**.
+The original [registry](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/scripts/ci/test-suites.json) had **56 lanes and 664 unique files**.
 The 21 `ci` lanes contain 603 files. The 34 `full` lanes include all 21
 plus 13 with 32 more files. The other 22 lanes contain 29 files.
-The following table lists each lane once. It groups migration work only.
-Open each manifest and classify each runnable case by result. Some lanes span
-several features. QA Matrix owns feature checks unless marked End2End below.
+The [registry at `2045b6429`](https://github.com/openclaw/openclaw-enterprise/blob/2045b64290ef1b771bd5530ed88b718d414086b0/scripts/ci/test-suites.json)
+has the same lane groups. File counts above describe the earlier commit only.
+Use these [proposed tags](merge.md#selection-tags) for the cases and configurations
+each group runs. A whole lane can include different scenarios. QA Advisory owns
+feature cases. End2End owns the use cases marked below.
 
-| Source | Lanes | Where to start |
+| Source | Proposed tags | Lanes | Where to start |
+| --- | --- | --- | --- |
+| Ordinary | `require-on-every-merge`, `full-integ` | `checks-baseline-1`, `checks-baseline-2` | Split by feature. Keep CLI, API, unit and conformance checks beside their caller. Route contributor tools under `tooling`. |
+| Ordinary | `require-on-every-merge`, `full-integ` | `checks-browser`, `checks-browser-2` | Map each Console action to its feature. A browser is a client. |
+| Ordinary | `require-on-every-merge`, `full-integ` | `postgres`, `postgres-application`, `postgres-auth`, `postgres-platform` | Attach storage and recovery to the client operation. Include [multi-provider OIDC](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/tests/integration/postgres-oidc-multi-provider.test.ts) under `identity/sign-in`. |
+| Ordinary | `require-on-every-merge`, `full-integ` | `images-packaging`, `images-runtime-startup`, `images-runtime-startup-2`, `images-runtime-startup-3`, `runtime-image-fixture` | Use `delivery/start-images` for startup. Preserve each architecture and image identity. Assign packaging to `delivery/verify-artifact`. |
+| Ordinary | `require-on-every-merge`, `full-integ` | `k3d-fixture-configuration`, `k3d-fixture-state`, `k3d-fixture-network`, `k3d-fixture-plugins` | Route by configuration, deployment, egress or plugin result. Keep fixture evidence explicit. |
+| Ordinary | `require-on-every-merge`, `full-integ` | `logging-collector`, `k3d-observability`, `repository-credentials-container`, `keycloak-oidc` | Split monitoring, repository, identity and access checks by caller. |
+| Full adds | `full-integ` | `docker-model`, `k3d-model`, `gateway-routing`, `production-tui`, `slack` | Split chat, routing, access, proxy and channel cases. Keep real turns distinct from simulations. |
+| Full adds | `full-integ` | `openshell`, `qa-matrix`, `dev-up-k3d`, `helper-timeout` | Resolve matrix aliases above. Preserve both OpenShell partitions. Keep installer refusal, readiness and cleanup in `installation/initialize`. |
+| Full adds | `full-integ` | `k3d-otel`, `k3d-observability-demo` | Use `observability/trace-turn` and `observability/dashboard` respectively. |
+| Full adds | `full-integ` | `keycloak-oidc-k3d` | `identity/sign-in` and `installation/upgrade`. [Full checks the selected commit](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/.github/workflows/full-integration-execution.yml#L95-L107) before requiring this lane. |
+| Full adds | `full-integ` | `skipper-prepared-git-installed` | End2End `repository/withdraw-during-fetch`. One installed Agent keeps chatting through Git withdrawal. |
+| Other | `[]` | `dev-up-podman`, `provider-cutover`, `channel-egress-upgrade`, `plugin-model` | Split installation, routing, upgrade and plugin results. |
+| Other | `[]` | `strands-listener-replacement`, `strands-stock-model`, `strands-stock-workspaces` | Use the three [Strands Box paths](capabilities.md#drivers). |
+| Other | `[]` | `openshell-linear`, `openshell-token-service`, `openshell-token-service-renewable`, `openshell-token-service-agent`, `openshell-token-service-pat-agent` | Split plugin calls, TokenService lifecycle and Agent credential use. |
+| Other | `[]` | `openshell-token-service-git-agent`, `openshell-token-service-openclaw-git-agent`, `openshell-token-service-pull-request-agent` | Separate Git role checks from repository API writes. |
+| Other | `[]` | `openshell-token-service-git-renewal-agent` | End2End `repository/renew-and-withdraw`. Wait for actual issuer expiry on a prepared private repository. |
+| Other | `[]` | `postgres-azure-workload-identity`, `ssh-host` | Exercise the real database identity and SSH host lifecycle under `identity/connect-database` and `drivers/compute/manage-host`. |
+| Other | `[]` | `vault-token-service` | [Prepared Vault custody](../../../docs/testing/vault.md) supports `drivers/secret/rotate` and `drivers/token-service/renew`. It exercises no Agent. |
+| Other | `[]` | `image-pair-qualification`, `k3d-two-cluster`, `sandbox-github-actions` | End2End `delivery/qualify-image-pair`, `installation/operate-two-clusters` and `repository/compare-downloads`. Preserve release or explicit dispatch restrictions. |
+
+### Callers outside the lane list
+
+The [direct caller list](../../../scripts/ci/direct-test-callers.json) records
+the configurations below. An empty list requires an explicit caller. Keep the current permissions and consequences for each result.
+
+| Test or configuration | Proposed tags | Caller to preserve |
 | --- | --- | --- |
-| Ordinary | `checks-baseline-1`, `checks-baseline-2` | Split by feature. Keep CLI, API, unit and conformance checks beside their caller. Route contributor tools under `tooling`. |
-| Ordinary | `checks-browser`, `checks-browser-2` | Map each Console action to its feature. A browser is a client. |
-| Ordinary | `postgres`, `postgres-application`, `postgres-auth`, `postgres-platform` | Attach storage and recovery to the client operation. Include [multi-provider OIDC](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/tests/integration/postgres-oidc-multi-provider.test.ts) under `identity/sign-in`. |
-| Ordinary | `images-packaging`, `images-runtime-startup`, `images-runtime-startup-2`, `images-runtime-startup-3`, `runtime-image-fixture` | Use `delivery/start-images` for startup. Preserve each architecture and image identity. Assign packaging to `delivery/verify-artifact`. |
-| Ordinary | `k3d-fixture-configuration`, `k3d-fixture-state`, `k3d-fixture-network`, `k3d-fixture-plugins` | Route by configuration, deployment, egress or plugin result. Keep fixture evidence explicit. |
-| Ordinary | `logging-collector`, `k3d-observability`, `repository-credentials-container`, `keycloak-oidc` | Split monitoring, repository, identity and access checks by caller. |
-| Full adds | `docker-model`, `k3d-model`, `gateway-routing`, `production-tui`, `slack` | Split chat, routing, access, proxy and channel cases. Keep real turns distinct from simulations. |
-| Full adds | `openshell`, `qa-matrix`, `dev-up-k3d`, `helper-timeout` | Resolve matrix aliases above. Preserve both OpenShell partitions. Keep installer refusal, readiness and cleanup in `installation/initialize`. |
-| Full adds | `k3d-otel`, `k3d-observability-demo` | Use `observability/trace-turn` and `observability/dashboard` respectively. |
-| Full adds | `keycloak-oidc-k3d` | `identity/sign-in` and `installation/upgrade`. [Full checks the selected commit](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/.github/workflows/full-integration-execution.yml#L95-L107) before requiring this lane. |
-| Full adds | `skipper-prepared-git-installed` | End2End `repository/withdraw-during-fetch`. One installed Agent keeps chatting through Git withdrawal. |
-| Other | `dev-up-podman`, `provider-cutover`, `channel-egress-upgrade`, `plugin-model` | Split installation, routing, upgrade and plugin results. |
-| Other | `strands-listener-replacement`, `strands-stock-model`, `strands-stock-workspaces` | Use the three [Strands Box paths](capabilities.md#drivers). |
-| Other | `openshell-linear`, `openshell-token-service`, `openshell-token-service-renewable`, `openshell-token-service-agent`, `openshell-token-service-pat-agent` | Split plugin calls, TokenService lifecycle and Agent credential use. |
-| Other | `openshell-token-service-git-agent`, `openshell-token-service-openclaw-git-agent`, `openshell-token-service-pull-request-agent` | Separate Git role checks from repository API writes. |
-| Other | `openshell-token-service-git-renewal-agent` | End2End `repository/renew-and-withdraw`. Wait for actual issuer expiry on a prepared private repository. |
-| Other | `postgres-azure-workload-identity`, `ssh-host` | Exercise the real database identity and SSH host lifecycle under `identity/connect-database` and `drivers/compute/manage-host`. |
-| Other | `vault-token-service` | [Prepared Vault custody](../../../docs/testing/vault.md) supports `drivers/secret/rotate` and `drivers/token-service/renew`. It exercises no Agent. |
-| Other | `image-pair-qualification`, `k3d-two-cluster`, `sandbox-github-actions` | End2End `delivery/qualify-image-pair`, `installation/operate-two-clusters` and `repository/compare-downloads`. Preserve release or explicit dispatch restrictions. |
+| Go cases selected by `checks-baseline-1` | `require-on-every-merge`, `full-integ` | Keep the [lane command](https://github.com/openclaw/openclaw-enterprise/blob/d8f2e2000477f30152bd38c605a88c1344bb2aca/.github/actions/run-ci-lane/action.yml#L316-L322) and its build constraints. |
+| Interface sketches | `[]` | Keep the [existing path filters](https://github.com/openclaw/openclaw-enterprise/blob/d8f2e2000477f30152bd38c605a88c1344bb2aca/.github/workflows/interface-sketches.yml#L1-L16). |
+| First Agent Smoke | `[]` | Keep [full CI mode](https://github.com/openclaw/openclaw-enterprise/blob/d8f2e2000477f30152bd38c605a88c1344bb2aca/.github/workflows/ci.yml#L525-L531), outside `CI Required`. Preserve its publication check. Full CI mode and Full Integration are separate requests. |
+| Standalone observability demo | `[]` | Keep path filters, merge group and manual dispatch. The `k3d-observability-demo` lane in Full Integration has `full-integ`. |
+| Local k3d quickstart and demo commands | `[]` | Keep the [reviewed SHA and protected manual restrictions](https://github.com/openclaw/openclaw-enterprise/blob/d8f2e2000477f30152bd38c605a88c1344bb2aca/.github/workflows/k3d-quickstart-e2e.yml#L3-L20) for quickstart. Keep local commands explicit. |
+| Native image checks, bridge verification, CLI checks and staging variants outside Full Integration | `[]` | Keep each build, release or staging caller. Verify each architecture, digest and target separately. |
 
 ### What a merge can prove about renewal
 
@@ -129,7 +145,9 @@ or unexplained removal.
 At the source commit above, compare the first table's selectors with the keys
 of `scenarioPresets` plus `scim-staging`. Compare the lane table with `groups.ci`,
 the additional members of `groups.full` and the remaining `lanes` keys.
-Require each name once in its set. Check the [catalog](capabilities.md#proposed-scenario-catalog)
+Require each name once with the indicated tags. Repeat at the migration SHA,
+including direct calls. Compare actual event selections before switching.
+Check the [catalog](capabilities.md#proposed-scenario-catalog)
 for 52 QA paths and 11 End2End paths. Match the eleven Driver keys in
 [the contract](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/packages/contracts/src/drivers/index.ts#L18-L30)
 after converting underscores to hyphens. Follow the [Advisory case check](advisory-checks.md#repeat-the-inventory-review).

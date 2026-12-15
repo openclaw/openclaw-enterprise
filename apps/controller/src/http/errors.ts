@@ -37,6 +37,7 @@ import {
   ModelCredentialValueError,
   ModelDiscoveryError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   PluginDiscoveryError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
@@ -821,7 +822,10 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       pointerDetail(`/${error.group}`, error.field),
     );
   }
-  if (error instanceof ConnectionTemplateValidationError) {
+  if (
+    error instanceof ConnectionTemplateValidationError ||
+    error instanceof ModelProviderValidationError
+  ) {
     return failure(400, "INVALID_REQUEST", error.message, [
       { path: `/${error.field}`, code: "INVALID_VALUE" },
     ]);

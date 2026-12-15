@@ -322,6 +322,137 @@ test(
 );
 
 test(
+  "Agent creators see shared model providers only while the current static template approves the route",
+  requiresPostgres,
+  async (t) => {
+    const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(
+      t,
+      options,
+    );
+    const created = await inject("POST", "/namespaces", { name: `Inference ${randomUUID()}` });
+    assert.equal(created.statusCode, 201, created.body);
+    const namespaceId: string = created.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+
+    const settings = {
+      mode: "static",
+      displayName: "Team inference",
+      destinations: [
+        { method: "POST", host: "models.example.test", port: 443, path: "/api/v1/responses" },
+      ],
+    };
+    const shared = await inject("POST", "/connection-templates", settings);
+    assert.equal(shared.statusCode, 201, shared.body);
+    const scoped = await inject("POST", "/connection-templates", { ...settings, namespaceId });
+    assert.equal(scoped.statusCode, 201, scoped.body);
+    const provider = {
+      displayName: "Team provider",
+      baseUrl: "https://models.example.test/api/v1",
+      protocol: "openai-responses",
+      models: [
+        { id: "chat", name: "Chat" },
+        { id: "code", maxTokens: 1024 },
+      ],
+      defaultModelId: "chat",
+      connectionTemplateId: shared.json().data.id,
+    };
+    // A matching Namespace template cannot authorize an Installation-wide provider.
+    for (const change of [
+      { connectionTemplateId: scoped.json().data.id },
+      { protocol: "openai-completions" },
+    ]) {
+      const denied = await inject("POST", "/model-providers", { ...provider, ...change });
+      assert.equal(denied.statusCode, 409, denied.body);
+    }
+    for (const change of [
+      { models: [{ id: "chat" }, { id: "chat" }] },
+      { defaultModelId: "unknown" },
+    ]) {
+      const invalid = await inject("POST", "/model-providers", { ...provider, ...change });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+    }
+    const saved = await inject("POST", "/model-providers", {
+      ...provider,
+      baseUrl: provider.baseUrl + "/",
+    });
+    assert.equal(saved.statusCode, 201, saved.body);
+    const { id, settingsFingerprint } = saved.json().data;
+    const path = `/model-providers/${id}`;
+    assert.deepEqual((await inject("GET", path)).json().data, {
+      ...provider,
+      id,
+      settingsFingerprint,
+    });
+    const templatePath = `/connection-templates/${provider.connectionTemplateId}`;
+    assert.equal((await inject("DELETE", templatePath)).statusCode, 409);
+
+    // Replacement can clear the default. An older editor must reload instead of overwriting it.
+    const { defaultModelId: _default, ...withoutDefault } = provider;
+    const update = { ...withoutDefault, expectedSettingsFingerprint: settingsFingerprint };
+    const replaced = await inject("PUT", path, update);
+    assert.equal(replaced.statusCode, 200, replaced.body);
+    assert.equal("defaultModelId" in replaced.json().data, false);
+    assert.equal((await inject("PUT", path, update)).statusCode, 409);
+    const changes = await pool.query(
+      "SELECT action FROM occ.audit_events WHERE details->>'modelProviderId'=$1 AND outcome='success' ORDER BY action",
+      [id],
+    );
+    assert.deepEqual(changes.rows, [
+      { action: "openclaw.model_providers.create" },
+      { action: "openclaw.model_providers.update" },
+    ]);
+
+    // A creator can discover providers from the Namespace without gaining catalog administration.
+    const account = { email: `creator-${randomUUID()}@example.test`, password: randomUUID() };
+    const auth = await createPostgresControllerAuth({
+      mode: "development",
+      installationId: controller.installation.id,
+      baseURL: options.appOptions.publicOrigin,
+      agentDomain: "agents.oce.localhost",
+      secret: options.authSecret,
+      pool,
+    });
+    const creator = await auth.createAccount({ ...account, name: "Agent creator" });
+    const seed = auth.principalSeed(creator, { grant: "none" });
+    await state.appendNativeIAMPrincipal(seed);
+    const headers = await signedInHeaders(app, options.appOptions.publicOrigin, account);
+    const list = () =>
+      app.inject({ method: "GET", url: `/namespaces/${namespaceId}/model-providers`, headers });
+    assert.equal((await list()).statusCode, 403);
+    // Collection permissions come from Installation policy. Namespace Roles bind exact resources.
+    const roleId = `role-${randomUUID()}`;
+    await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+      roleId,
+      "Create Agents",
+      JSON.stringify([{ action: "create", resourceKind: "agent" }]),
+    ]);
+    await pool.query(
+      "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+      [`binding-${randomUUID()}`, namespaceId, seed.principal.id, roleId],
+    );
+    const eligible = await list();
+    assert.equal(eligible.statusCode, 200, eligible.body);
+    const byId = (entry: { id: string }) => entry.id === id;
+    assert.deepEqual(eligible.json().data.find(byId), replaced.json().data);
+    assert.equal(
+      (await app.inject({ method: "PUT", url: path, headers, payload: update })).statusCode,
+      403,
+    );
+
+    const revoked = await inject("PATCH", templatePath, {
+      ...settings,
+      destinations: [{ ...settings.destinations[0], path: "/api/v1/chat/completions" }],
+    });
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.equal((await list()).json().data.some(byId), false);
+    assert.deepEqual(
+      (await inject("GET", "/model-providers")).json().data.find(byId),
+      replaced.json().data,
+    );
+  },
+);
+
+test(
   "an administrator creates a manual OAuth template and preserves saved destination versions",
   requiresPostgres,
   async (t) => {

@@ -62,6 +62,8 @@ import {
   createCredentialSourcePicker,
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
+import { providerSupportsCodex, providerSupportsOpenClaw } from "../model-provider-options.mjs";
+import { namedProviderChoices } from "./named-provider-choices.mjs";
 import { openStaticCredentialSourceDialog } from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
 import {
@@ -360,7 +362,8 @@ function field(label: string, input: HTMLElement, hint?: string, error?: HTMLEle
 }
 
 function configurationTemplate(harnessId: string, nativeProvider: string, providerModel: string) {
-  const providerId = harnessId === "codex" ? "codex" : nativeProvider;
+  const named = nativeProvider.startsWith("mpr_");
+  const providerId = harnessId === "codex" ? "codex" : named ? "openai" : nativeProvider;
   const modelReference = `${providerId}/${providerModel}`;
   let baseUrl =
     nativeProvider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
@@ -369,8 +372,13 @@ function configurationTemplate(harnessId: string, nativeProvider: string, provid
   }
   const provider = {
     [providerId]: {
-      baseUrl,
-      api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
+      // Compute resolves the saved provider's current endpoint and model metadata at deployment.
+      ...(named
+        ? {}
+        : {
+            baseUrl,
+            api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
+          }),
       models: [
         {
           id: providerModel,
@@ -1061,11 +1069,12 @@ function renderAgentForm(
   const embeddedOption = element("option", { value: "embedded" }, "Embedded");
   const mode = element("select", { id: "execution-mode" }, dedicatedOption, embeddedOption);
   const codexOption = element("option", { value: "codex" }, "Codex");
+  const openclawOption = element("option", { value: "openclaw" }, "OpenClaw");
   const harness = element(
     "select",
     { id: "agent-harness", "aria-describedby": "agent-harness-hint" },
     codexOption,
-    element("option", { value: "openclaw" }, "OpenClaw"),
+    openclawOption,
   );
   const harnessHint = element("p", { id: "agent-harness-hint", className: "hint" });
   const nativeHarnessWarning = statusBlock(
@@ -1109,12 +1118,33 @@ function renderAgentForm(
   const nativeProvider = element(
     "select",
     { id: "model-provider" },
-    element("option", { value: "openai" }, "OpenAI"),
-    element("option", { value: "anthropic" }, "Anthropic"),
+    element(
+      "optgroup",
+      { label: "Built-in providers" },
+      element("option", { value: "openai" }, "OpenAI"),
+      element("option", { value: "anthropic" }, "Anthropic"),
+    ),
   );
   nativeProvider.value = initialModel?.startsWith("anthropic/") ? "anthropic" : "openai";
-  const modelChoices = (provider = nativeProvider.value) =>
-    provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+  const providers = namedProviderChoices(context, nativeProvider, draft.inputs?.nativeProvider);
+  const providerFamily = () => (providers.named() ? "openai" : nativeProvider.value);
+  function modelOptions(provider = nativeProvider.value) {
+    const prompt = element("option", { value: "" }, "Choose a model");
+    if (provider.startsWith("mpr_")) {
+      return [
+        prompt,
+        ...providers
+          .offered(harness.value)
+          .map(({ id, name }) =>
+            element("option", { value: id }, name && name !== id ? `${name} · ${id}` : id),
+          ),
+      ];
+    }
+    const choices = provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+    return [prompt, ...choices.map((id) => element("option", { value: id }, id))];
+  }
+  const providerReference = () =>
+    providers.named() ? { modelProviderId: nativeProvider.value } : {};
   const useModelChoices = !binding && typeof initialModel !== "string";
   const model = element("input", {
     id: useModelChoices ? "agent-model-manual" : "agent-model",
@@ -1167,9 +1197,8 @@ function renderAgentForm(
   }
   const modelChoice = element(
     "select",
-    { id: "agent-model" },
-    element("option", { value: "" }, "Choose a model"),
-    ...modelChoices().map((id) => element("option", { value: id }, id)),
+    { id: useModelChoices ? "agent-model" : "agent-provider-model" },
+    ...modelOptions(),
   );
   const toggleModel = button("Enter model ID manually", () => {
     const values = readModelConfiguration();
@@ -1201,7 +1230,7 @@ function renderAgentForm(
   const modelSection = element(
     "section",
     { className: "model-selection" },
-    ...(useModelChoices ? [choiceField, toggleModel] : []),
+    ...(!binding ? [choiceField, toggleModel] : []),
     modelField,
   );
   type ModelTextControl = typeof model | typeof configuration;
@@ -1238,22 +1267,20 @@ function renderAgentForm(
     selectedModel = "",
     values = readModelConfiguration(),
   ) {
-    const nextModel = modelChoices().includes(selectedModel) ? selectedModel : "";
+    const choices = modelOptions();
+    const nextModel = choices.some((entry) => entry.value === selectedModel) ? selectedModel : "";
     if (values === "invalid-allow" || !canMergeModelCatalog(values, nextModel, resetTransport)) {
       return false;
     }
-    manualModel = !useModelChoices;
+    manualModel = !useModelChoices && !providers.named();
     setModelFieldValue(model, nextModel);
-    modelChoice.replaceChildren(
-      element("option", { value: "" }, "Choose a model"),
-      ...modelChoices().map((id) => element("option", { value: id }, id)),
-    );
+    modelChoice.replaceChildren(...choices);
     modelChoice.value = model.value;
     updateModelConfiguration(resetTransport, values);
     updateControls();
     return true;
   }
-  if (useModelChoices) {
+  if (!binding) {
     modelChoice.addEventListener("change", () => {
       const values = readModelConfiguration();
       if (values === "invalid-allow" || !canMergeModelCatalog(values, modelChoice.value)) {
@@ -1320,6 +1347,7 @@ function renderAgentForm(
     element("legend", {}, "Model provider"),
     field("Provider", nativeProvider),
     field("Harness", harness),
+    providers.status,
     harnessHint,
     nativeHarnessWarning,
     nativeWorkersUnavailable,
@@ -1419,7 +1447,7 @@ function renderAgentForm(
     if (typeof values === "string" || resetTransport || !selectedModel.trim()) {
       return true;
     }
-    const providerId = harness.value === "codex" ? "codex" : nativeProvider.value;
+    const providerId = harness.value === "codex" ? "codex" : providerFamily();
     const catalog = objectFields(
       objectFields(objectFields(values.models).providers)[providerId],
     ).models;
@@ -1614,7 +1642,7 @@ function renderAgentForm(
       delete providers.codex;
       Object.assign(providers, next.models?.providers);
     } else if (selectedModel) {
-      const providerId = harness.value === "codex" ? "codex" : nativeProvider.value;
+      const providerId = harness.value === "codex" ? "codex" : providerFamily();
       const templateProvider = next.models?.providers[providerId];
       const provider = providers[providerId] ?? templateProvider;
       const existingProvider = objectFields(provider);
@@ -1698,8 +1726,13 @@ function renderAgentForm(
   }
   nativeProvider.addEventListener("change", () => {
     // Operator-managed Presets retain the embedded harness required by their fixed binding.
+    const provider = providers.selected();
     const targetHarness =
-      nativeProvider.value === "anthropic" || binding?.method === "runtime" ? "openclaw" : "codex";
+      nativeProvider.value === "anthropic" ||
+      binding?.method === "runtime" ||
+      (provider && !providerSupportsCodex(provider))
+        ? "openclaw"
+        : "codex";
     const values = readModelConfiguration(targetHarness);
     if (values === "invalid-allow") {
       // The native select changed before preflight; retain the last applied provider.
@@ -1708,12 +1741,12 @@ function renderAgentForm(
     }
     appliedProvider = nativeProvider.value;
     harness.value = targetHarness;
-    mode.value = harness.value === "codex" ? "dedicated" : "embedded";
+    mode.value = harness.value === "codex" || provider ? "dedicated" : "embedded";
     // A provider change must not send the previous provider's key to a different service.
     clearModelCredential();
     if (!binding) {
       authMethod.value = "api_key";
-      resetModelChoices(true, "", values);
+      resetModelChoices(true, provider?.defaultModelId, values);
     } else {
       updateModelConfiguration(true, values);
     }
@@ -1736,8 +1769,14 @@ function renderAgentForm(
     // Embedded is OpenClaw's default because dedicated OpenClaw needs a provisioning
     // Sandbox Driver; operators opt into it through Execution mode. An Installation that
     // refuses Embedded preselects Dedicated when it accepts that (#2670).
-    mode.value = harness.value === "codex" ? "dedicated" : defaultOpenClawMode();
+    mode.value =
+      harness.value === "codex" || providers.named() ? "dedicated" : defaultOpenClawMode();
     modeDefaulted = true;
+    if (providers.named()) {
+      // Both Harnesses use this provider's template. Keep the key and any compatible model.
+      resetModelChoices(true, model.value, values);
+      return;
+    }
     // Service account tokens cannot authenticate OpenClaw; require a new API key.
     if (
       !binding &&
@@ -1797,7 +1836,12 @@ function renderAgentForm(
         mode.value = "dedicated";
       }
     }
-    if (typeof ref === "string" && /^(openai|anthropic|codex)\//.test(ref)) {
+    if (providers.named()) {
+      const id = ref?.slice(ref.indexOf("/") + 1) ?? "";
+      modelChoice.replaceChildren(...modelOptions());
+      modelChoice.value = id;
+      setModelFieldValue(model, modelChoice.value);
+    } else if (typeof ref === "string" && /^(openai|anthropic|codex)\//.test(ref)) {
       if (!hasBoundModelCredential) {
         const selectedProvider = ref.startsWith("anthropic/") ? "anthropic" : "openai";
         if (
@@ -2742,12 +2786,7 @@ function renderAgentForm(
     ...Object.fromEntries(workspaceInputs),
   };
   if (draft.inputs && useModelChoices) {
-    modelChoice.replaceChildren(
-      element("option", { value: "" }, "Choose a model"),
-      ...modelChoices(draft.inputs.nativeProvider).map((id) =>
-        element("option", { value: id }, id),
-      ),
-    );
+    modelChoice.replaceChildren(...modelOptions(draft.inputs.nativeProvider));
   }
   for (const [key, input] of Object.entries(draftInputs)) {
     const value = draft.inputs?.[key];
@@ -3364,8 +3403,13 @@ function renderAgentForm(
     oauthLogin.setDisabled(planLocked || saved || oauthDeliveryUnavailable());
     // Anthropic and a runtime binding fix the mode too; with a pending or saved form they keep it
     // natively disabled. The Codex harness lock is applied below, once its hint is set.
+    const provider = providers.selected();
+    const named = providers.named();
     const modeNativelyDisabled =
-      mode.disabled || nativeProvider.value === "anthropic" || binding?.method === "runtime";
+      named ||
+      mode.disabled ||
+      nativeProvider.value === "anthropic" ||
+      binding?.method === "runtime";
     // Why the harness choice is locked, without the request in flight: the hint must not change
     // while Create is pending, or it shifts the refusal the form just scrolled into view.
     const harnessChoiceLocked =
@@ -3396,7 +3440,14 @@ function renderAgentForm(
     // requirement when this form cannot select Codex: a Preset's binding locks the harness, or
     // Anthropic hides it (finding 2392). A bound model credential also locks the
     // provider, so switching to OpenAI is not offered then either.
-    const codexSelectable = !harnessChoiceLocked && nativeProvider.value !== "anthropic";
+    codexOption.hidden =
+      nativeProvider.value === "anthropic" || Boolean(provider && !providerSupportsCodex(provider));
+    codexOption.disabled = codexOption.hidden;
+    openclawOption.hidden = Boolean(
+      provider && (dedicatedRefused || !providerSupportsOpenClaw(provider)),
+    );
+    openclawOption.disabled = openclawOption.hidden;
+    const codexSelectable = !harnessChoiceLocked && !codexOption.disabled;
     const dedicatedRefusalReason = dedicatedSettingRefusal
       ? `its settings refuse Dedicated OpenClaw. ${codexSelectable ? dedicatedSettingRefusal : settingRequirement(dedicatedSettingRefusal)}`
       : "it cannot run Dedicated OpenClaw.";
@@ -3413,19 +3464,24 @@ function renderAgentForm(
           ? " Ask an operator to change that setting."
           : " Choose OpenAI with the Codex harness, or ask an operator to change that setting.";
     }
-    const modeRefusal = sandboxDriverOutage
-      ? SANDBOX_DRIVER_OUTAGE
-      : noOpenClawMode
-        ? binding?.method === "runtime"
-          ? `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason} This Preset's operator-managed credentials require OpenClaw. Ask an Installation administrator, or start without a Preset.`
-          : `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason}${noOpenClawAdvice}`
-        : openclawEmbeddedRefused && mode.value === "embedded"
-          ? binding?.method === "runtime"
-            ? "This Preset's operator-managed credentials require Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Ask an Installation administrator, or start without a Preset."
-            : nativeProvider.value === "anthropic"
-              ? "Anthropic uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution."
-              : "Embedded OpenClaw is unavailable: this installation selects a Sandbox Driver, which requires Dedicated execution. Select Dedicated under Runtime details."
-          : (runtimeBindingRefused ?? "");
+    const modeRefusal =
+      named && (!provider || dedicatedModelDelivery() !== "proxy")
+        ? "The saved provider is unavailable. Choose another provider or refresh the page."
+        : named && harness.selectedOptions[0]?.disabled
+          ? "This Harness cannot use the saved provider. Choose a compatible Harness or another provider."
+          : sandboxDriverOutage
+            ? SANDBOX_DRIVER_OUTAGE
+            : noOpenClawMode
+              ? binding?.method === "runtime"
+                ? `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason} This Preset's operator-managed credentials require OpenClaw. Ask an Installation administrator, or start without a Preset.`
+                : `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason}${noOpenClawAdvice}`
+              : openclawEmbeddedRefused && mode.value === "embedded"
+                ? binding?.method === "runtime"
+                  ? "This Preset's operator-managed credentials require Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Ask an Installation administrator, or start without a Preset."
+                  : nativeProvider.value === "anthropic"
+                    ? "Anthropic uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution."
+                    : "Embedded OpenClaw is unavailable: this installation selects a Sandbox Driver, which requires Dedicated execution. Select Dedicated under Runtime details."
+                : (runtimeBindingRefused ?? "");
     if (openclawModeUnavailable.textContent !== modeRefusal) {
       openclawModeUnavailable.textContent = modeRefusal;
     }
@@ -3506,6 +3562,11 @@ function renderAgentForm(
     // The harness hint states what this Agent will run; Runtime details keep the installation's
     // conditions (finding 1904).
     const harnessOutcome = () => {
+      if (provider) {
+        const format =
+          provider.protocol === "openai-responses" ? "OpenAI Responses" : "OpenAI Chat Completions";
+        return `${format} · Dedicated execution · ${provider.baseUrl}`;
+      }
       const anthropic = nativeProvider.value === "anthropic";
       if (harness.value === "codex") {
         // "Will run" only once the Installation's capabilities are known.
@@ -3541,8 +3602,6 @@ function renderAgentForm(
     };
     nativeHarnessWarning.hidden =
       harness.value !== "openclaw" || mode.value !== "dedicated" || nativeRefused;
-    codexOption.hidden = nativeProvider.value === "anthropic";
-    codexOption.disabled = nativeProvider.value === "anthropic";
     harnessHint.textContent =
       harnessChoiceLocked && usesPat
         ? "This saved service account token requires Codex. Create a new draft without a Preset to use OpenClaw with an API key."
@@ -3576,8 +3635,12 @@ function renderAgentForm(
       }
     }
     nativeProvider.disabled ||= hasBoundModelCredential;
-    apiKeyOption.textContent =
-      nativeProvider.value === "anthropic" ? "Anthropic API key" : "OpenAI API key";
+    authMethod.disabled ||= named;
+    apiKeyOption.textContent = named
+      ? "API key (Bearer)"
+      : nativeProvider.value === "anthropic"
+        ? "Anthropic API key"
+        : "OpenAI API key";
     patOption.hidden = harness.value !== "codex";
     patOption.disabled = harness.value !== "codex" || dedicatedModelDelivery() === "interceptor";
     oauthOption.hidden = harness.value !== "codex";
@@ -3594,7 +3657,10 @@ function renderAgentForm(
         unconfirmed ||
         modeUnavailable,
     );
-    modelSourcePicker.setActive(usesModelSourcePicker(), policy.purpose);
+    modelSourcePicker.setActive(
+      usesModelSourcePicker() && (!named || Boolean(provider)),
+      policy.purpose,
+    );
     modelSourcePicker.setDisabled(planLocked);
     let hint = "";
     if (unconfirmed) {
@@ -3635,7 +3701,18 @@ function renderAgentForm(
     changePresetVariables.hidden = startOver.disabled;
     // A Preset replaces the form, so it is chosen only while Start over could be.
     presets.setLocked(startOver.disabled);
-    if (useModelChoices) {
+    if (!binding) {
+      setText(
+        choiceField.querySelector("label")!,
+        named ? "Models offered by this provider" : "Model",
+      );
+      setText(
+        choiceField.querySelector(".hint")!,
+        named
+          ? "The endpoint determines which models this credential can access."
+          : "Choose a model your credential can access, or enter another model ID manually.",
+      );
+      toggleModel.hidden = named || !useModelChoices;
       choiceField.hidden = manualModel;
       modelField.hidden = !manualModel;
       model.required = manualModel;
@@ -3764,6 +3841,14 @@ function renderAgentForm(
 
   function selectedModelPolicy() {
     const method = authMethod.value;
+    const provider = providers.selected();
+    if (provider) {
+      return {
+        purpose: provider,
+        preset: undefined,
+        available: dedicatedModelDelivery() === "proxy",
+      };
+    }
     return modelCredentialPolicy(
       mode.value,
       dedicatedModelDelivery(),
@@ -3772,6 +3857,10 @@ function renderAgentForm(
   }
 
   function modelCredentialHelp() {
+    const provider = providers.selected();
+    if (provider) {
+      return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where this key can be sent.`;
+    }
     if (authMethod.value === "codex_pat") {
       return element(
         "p",
@@ -3812,6 +3901,7 @@ function renderAgentForm(
     openStaticCredentialSourceDialog(context, {
       anchor: modelSourcePicker.control,
       preset: policy.preset,
+      connectionTemplateId: providers.selected()?.connectionTemplateId,
       initialName: agentName && `${Array.from(agentName).slice(0, 150).join("")} model credential`,
       isCurrent: () =>
         !notReady &&
@@ -3829,6 +3919,7 @@ function renderAgentForm(
         try {
           await validateAgentPlan({
             configuration: { kind: "agent", values },
+            ...providerReference(),
             executionMode: mode.value,
             harnessAuth: { method },
           });
@@ -3953,12 +4044,24 @@ function renderAgentForm(
     capabilityDiscoveryDone = true;
   }
   function afterCapabilities() {
+    if (
+      !binding &&
+      dedicatedModelDelivery() === "proxy" &&
+      namespacePermissions?.agents?.create !== false
+    ) {
+      void providers.load(openclawModeUsable("dedicated"), () => {
+        modelChoice.replaceChildren(...modelOptions());
+        modelChoice.value = model.value;
+        updateControls();
+      });
+    }
     // A mode the form chose but the Installation refuses becomes the usable one, if any.
     if (
       openclawExecutionModes !== undefined &&
       modeDefaulted &&
       harness.value === "openclaw" &&
       !embeddedRequired() &&
+      !providers.named() &&
       !savedConfiguration &&
       !openclawModeUsable(mode.value) &&
       openclawModeUsable(defaultOpenClawMode())
@@ -4323,11 +4426,11 @@ function renderAgentForm(
     const selected = configuredModelSelection(values);
     const primaryModel = modelPrimary(selected);
     const fallbackPrefixes =
-      harness.value === "codex" ? ["openai/", "codex/"] : [`${nativeProvider.value}/`];
+      harness.value === "codex" ? ["openai/", "codex/"] : [`${providerFamily()}/`];
     // Bound Codex Presets may use either supported provider prefix; OpenClaw keeps its provider.
     const primaryPrefixes = hasBoundModelCredential
       ? fallbackPrefixes
-      : [harness.value === "codex" ? "codex/" : `${nativeProvider.value}/`];
+      : [harness.value === "codex" ? "codex/" : `${providerFamily()}/`];
     if (
       (!binding || hasBoundModelCredential) &&
       !primaryPrefixes.some((prefix) => primaryModel === `${prefix}${model.value.trim()}`)
@@ -4395,6 +4498,7 @@ function renderAgentForm(
     }
     const repositoryBindings = repositories.bindings();
     const body = {
+      ...providerReference(),
       name: name.value.trim(),
       executionMode: mode.value,
       ...(networkProxy === undefined ? {} : { networkProxy }),
@@ -4432,6 +4536,7 @@ function renderAgentForm(
       try {
         await validateAgentPlan({
           name: body.name,
+          ...providerReference(),
           // Validate the same Configuration credential bindings before saving anything.
           configuration: { kind: "agent", values, secretBindings: bindings },
           executionMode: body.executionMode,
@@ -4616,6 +4721,7 @@ function renderAgentForm(
         if (
           created.namespaceId !== namespaceId ||
           created.name !== body.name ||
+          created.modelProviderId !== body.modelProviderId ||
           created.configurationId !== savedConfiguration.id ||
           typeof id !== "string" ||
           !id.trim() ||

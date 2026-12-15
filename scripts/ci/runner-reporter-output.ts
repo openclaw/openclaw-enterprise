@@ -53,6 +53,7 @@ type TerminalEvent = Parameters<typeof exercisedAssertionFailures>[1][number] & 
 type TestStatus = "passed" | "failed" | "skipped" | "todo";
 type TestCase = {
   name: unknown;
+  scenario?: string | undefined;
   status: TestStatus;
   assertionFailure?: true;
   file: string;
@@ -322,6 +323,43 @@ function assertionFailures(
   );
 }
 
+// Node reports children before their parent. Walk those same events backwards
+// so an unassigned subtest inherits its nearest caller. A named flow can
+// share that setup and still report its own scenario.
+// A describe() suite groups independent tests and cannot supply an owner.
+function installedOwners(
+  events: TerminalEvent[],
+  ownership: Record<string, unknown> | undefined,
+  path: string,
+  issues: Issue[],
+) {
+  if (!ownership) {
+    return;
+  }
+  const cases = isRecord(ownership.cases) ? ownership.cases : {};
+  const owners = new Map<TerminalEvent, string>();
+  const parents = new Map<number, string>();
+  for (const event of events.toReversed()) {
+    const { name, parentId, testId, testType } = event.data;
+    const inherited = typeof parentId === "number" ? parents.get(parentId) : undefined;
+    const direct = typeof name === "string" && Object.hasOwn(cases, name) ? cases[name] : undefined;
+    const scenario = testType === "suite" ? inherited : (ownership.scenario ?? direct ?? inherited);
+    if (typeof scenario === "string" && scenario) {
+      owners.set(event, scenario);
+      if (typeof testId === "number") {
+        parents.set(testId, scenario);
+      }
+    } else if (testType !== "suite") {
+      issues.push(
+        issue("missing-scenario-owner", `${path}: missing owner for ${String(name)}`, {
+          file: path,
+        }),
+      );
+    }
+  }
+  return owners;
+}
+
 export function readFileEvidence(
   output: {
     stdout: string;
@@ -335,6 +373,7 @@ export function readFileEvidence(
     relativePath: string;
     laneName: string;
     expectedTests: readonly string[];
+    ownership?: Record<string, unknown> | undefined;
     env: NodeJS.ProcessEnv;
     focused: boolean;
   },
@@ -502,6 +541,7 @@ export function readFileEvidence(
     coverageAssertions = assertionFailures(events, terminalEvents, output.status);
     evidence.testRunExercised = coverageAssertions !== undefined;
   }
+  const owners = installedOwners(terminalEvents, context.ownership, relativePath, issues);
   evidence.tests = caseEvents.map((event) => {
     const { name, file, line, column, skip, todo, error, durationMs } = event.data;
     let caseFile = relativePath;
@@ -516,6 +556,7 @@ export function readFileEvidence(
     return {
       name,
       status: testStatus(event),
+      ...(owners && { scenario: owners.get(event) }),
       ...(coverageAssertions?.has(event) ? { assertionFailure: true } : {}),
       file: caseFile,
       line,

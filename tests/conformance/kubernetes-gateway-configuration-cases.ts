@@ -14,9 +14,17 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { unexpectedNodeEnrollment } from "./kubernetes-namespace-placement-cases.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
+import { prepareComputeRevision } from "../../packages/occ/src/deployment-revision.ts";
+import { harnessTlsFixture } from "../helpers/harness-tls.ts";
+import { twoClusterOptions } from "./kubernetes-gateway-routing-cases.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { codexGatewayModelConfiguration } from "../../apps/controller/src/drivers/compute/codex-model-configuration.ts";
 import { managedGatewayConfiguration } from "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts";
+import { nativeOpenAiModelSelections } from "../../apps/controller/src/drivers/native-openai-catalog.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   KUBERNETES_GATEWAY_PASSWORD_REFUSAL,
@@ -1339,6 +1347,288 @@ export async function rejectUnmanagedGatewayPasswordDuringPreparation() {
       message,
     });
   }
+}
+
+export function gatewayAuditTarget(caBundle: string) {
+  return {
+    endpoint:
+      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
+    caBundle,
+    peer: {
+      namespace: "enterprise",
+      port: "runtime-audit",
+      podLabels: {
+        "app.kubernetes.io/name": "openclaw-enterprise",
+        "app.kubernetes.io/instance": "fixture",
+        "app.kubernetes.io/component": "api",
+      },
+    },
+  };
+}
+
+export async function checkGatewaySnapshotSize(t: TestContext) {
+  const limit = 1_048_576;
+  const refusalMessage =
+    "The rendered Gateway ConfigMap exceeds 1 MiB. Shorten the Agent configuration and redeploy.";
+  const { caBundle } = await harnessTlsFixture(t);
+  const executionCluster = { ...twoClusterOptions().executionCluster, caBundle };
+  const audit = {
+    gatewayRuntimeAuditTarget: gatewayAuditTarget(caBundle),
+    gatewayRuntimeAudit: {
+      async register() {},
+      async remove() {},
+      async exists() {
+        return false;
+      },
+    },
+  };
+  for (const { topology, embedded, split } of [
+    { topology: "embedded OpenClaw", embedded: true, split: false },
+    { topology: "dedicated Codex", embedded: false, split: false },
+    { topology: "two-cluster dedicated Codex", embedded: false, split: true },
+  ]) {
+    for (const audited of [false, true]) {
+      await t.test(`${topology}, audit ${audited ? "on" : "off"}`, async (t) => {
+        const caBytes = split ? Buffer.byteLength(caBundle) : 0;
+        const installation = createInstallationDriverConfiguration();
+        const options = installation.drivers.compute.configuration;
+        const { network, gatewayRouting } = routedOptions();
+        Object.assign(options, { network, gatewayRouting, ...(split && { executionCluster }) });
+        options.runtime.transportSecretPrefix = "transport";
+        // The API learns about audit from the chart. Only the worker has enrollment credentials.
+        const drivers = await loadInstallationFile(t, installation, {
+          processRole: "api",
+          environment: {
+            OCC_CONTROL_PLANE_AUDIT_ENABLED: String(audited),
+            OCC_CHART_RUNTIME_AUDIT: JSON.stringify({
+              namespace: "enterprise",
+              release: "fixture",
+              servicePort: 10445,
+              listenerPort: 10445,
+            }),
+          },
+        });
+        assert.ok(drivers);
+        const api = drivers.computeDriver;
+        const worker = () => {
+          const fixture = workspaceSetupFixture(embedded, true, undefined, options, {
+            id: api.id,
+            implementation: api.implementation,
+            ...(audited && audit),
+          });
+          if (split) {
+            Object.assign(fixture.driver, { executionApiClients: fixture.driver.apiClients });
+          }
+          fixture.state.ready = true;
+          return fixture;
+        };
+        const { revision } = worker();
+        const configuration = (responsePrefix: string) => ({
+          ...revision.configuration,
+          messages: { responsePrefix },
+        });
+        // Start from OCC's draft, without the fixture's previous admission or runtime inputs.
+        const admit = (prefix: string) =>
+          prepareComputeRevision(api, {
+            ...revision,
+            compute: { id: api.id, implementation: api.implementation },
+            configuration: configuration(prefix),
+          });
+        const render = async (prefix: string) => {
+          const { driver, context, objects } = worker();
+          const admitted = admit(prefix);
+          assert.equal((await driver.prepareRevision(admitted, context)).ready, true);
+          const entry = [...objects].find(
+            ([, object]) =>
+              object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+          );
+          assert.ok(entry, "expected the Gateway ConfigMap");
+          const [key, snapshot] = entry;
+          const document = snapshot.data?.["openclaw.json"];
+          assert.ok(document);
+          assert.equal(snapshot.data?.["execution-ca.pem"], split ? caBundle : undefined);
+          return {
+            admitted,
+            key,
+            snapshot,
+            document,
+            bytes: Buffer.byteLength(document) + caBytes,
+          };
+        };
+
+        // Measure the worker's defaults and fill the remaining bytes with multibyte text.
+        const available = limit - (await render("")).bytes;
+        const prefix = "é".repeat(Math.floor(available / 2)) + "x".repeat(available % 2);
+        const exact = await render(prefix);
+        assert.equal(exact.bytes, limit);
+        const oversized = prefix + "x";
+        assert.throws(() => admit(oversized), {
+          name: "ConfigurationHarnessError",
+          message: refusalMessage,
+        });
+
+        // An older controller could admit this revision before conversation capture
+        // or LAN binding added bytes. Reuse its immutable snapshot until it is missing.
+        const previous = JSON.parse(exact.document);
+        previous.messages.responsePrefix = oversized;
+        if (audited) {
+          delete previous.plugins.entries["oce-runtime-audit"].hooks;
+        } else {
+          delete previous.gateway.bind;
+        }
+        const data = { ...exact.snapshot.data, "openclaw.json": JSON.stringify(previous) };
+        assert.ok(Buffer.byteLength(data["openclaw.json"]) + caBytes < limit);
+        const stored = { ...exact.admitted, configuration: configuration(oversized) };
+        const { driver, context, objects, records } = worker();
+        objects.set(exact.key, { ...exact.snapshot, data });
+        assert.equal((await driver.prepareRevision(stored, context)).ready, true);
+        assert.deepEqual(objects.get(exact.key)?.data, data);
+        assert.ok(objects.delete(exact.key));
+        await assert.rejects(driver.prepareRevision(stored, context), (error) => {
+          const failure = driver.describePrepareRevisionFailure(error);
+          assert.equal(failure.code, "KUBERNETES_CONFIGURATION_INVALID");
+          assert.equal(failure.stage, "gateway_config_map");
+          assert.equal(failure.errorClass, "ConfigurationFailure");
+          assert.equal(failure.message, refusalMessage);
+          return true;
+        });
+        assert.equal(
+          records.some(
+            ({ kind, metadata }) =>
+              kind === "ConfigMap" && metadata.name === exact.snapshot.metadata.name,
+          ),
+          false,
+        );
+      });
+    }
+  }
+  await t.test(
+    "indexed catalog lookup preserves precedence across admission and model selection",
+    () => {
+      const endpoint = {
+        modelProvider: "openai-compatible",
+        baseUrl: "https://models.example.test/v1",
+      } as const;
+      // Preserve first-occurrence precedence when duplicate IDs or both qualified and bare IDs exist.
+      const configuration: OpenClawConfigurationDocument = {
+        agents: {
+          defaults: {
+            model: "openai/gpt-alpha",
+            modelPolicy: {
+              allow: [
+                "openai/gpt-alpha",
+                "openai/gpt-beta",
+                "openai/gpt-dup",
+                "openai/gpt-wildcard",
+              ],
+            },
+          },
+        },
+        models: {
+          providers: {
+            openai: {
+              models: [
+                { id: "gpt-alpha", name: "bare-first" },
+                { id: "openai/gpt-alpha", name: "qualified-second" },
+                { id: "openai/gpt-beta", name: "qualified-first" },
+                { id: "gpt-beta", name: "bare-second" },
+                { id: "gpt-dup", name: "dup-first" },
+                { id: "gpt-dup", name: "dup-second" },
+              ],
+            },
+          },
+        },
+      };
+      const projected = codexGatewayModelConfiguration(configuration, endpoint);
+      const codexProvider = asRecord(asRecord(asRecord(projected.models)?.providers)?.codex);
+      assert.deepEqual(codexProvider?.models, [
+        { id: "openai-compatible/gpt-alpha", name: "bare-first" },
+        { id: "openai-compatible/gpt-beta", name: "qualified-first" },
+        { id: "openai-compatible/gpt-dup", name: "dup-first" },
+      ]);
+
+      // nativeOpenAiModelSelections preserves trimmed matching and ascending catalog index order.
+      const selections = nativeOpenAiModelSelections({
+        agents: {
+          defaults: {
+            model: {
+              primary: "openai/gpt-alpha",
+              fallbacks: ["openai/gpt-beta", "openai/gpt-missing"],
+            },
+          },
+        },
+        models: {
+          providers: {
+            openai: {
+              models: [
+                { id: " openai/gpt-alpha ", name: "qualified-0" },
+                { id: "gpt-beta", name: "bare-1" },
+                { id: " gpt-alpha ", name: "bare-2" },
+                { id: "openai/gpt-beta", name: "qualified-3" },
+              ],
+            },
+          },
+        },
+      });
+      assert.deepEqual(
+        selections?.map(({ reference, matches }) => ({
+          reference,
+          indices: matches.map(({ index }) => index),
+        })),
+        [
+          { reference: "openai/gpt-alpha", indices: [0, 2] },
+          { reference: "openai/gpt-beta", indices: [1, 3] },
+          { reference: "openai/gpt-missing", indices: [] },
+        ],
+      );
+
+      // Dedicated Codex admission exercises both modelProviderConfiguration and
+      // codexGatewayModelConfiguration with large fallback/allow lists and rejects > 1 MiB.
+      const fixture = workspaceSetupFixture(false);
+      const makeCodexCatalog = (count: number): OpenClawConfigurationDocument => ({
+        ...fixture.revision.configuration,
+        agents: {
+          defaults: {
+            model: {
+              primary: "openai/model-0",
+              fallbacks: Array.from(
+                { length: count - 1 },
+                (_, index) => `openai/model-${index + 1}`,
+              ),
+            },
+            modelPolicy: {
+              allow: Array.from({ length: count }, (_, index) => `openai/model-${index}`),
+            },
+          },
+        },
+        models: {
+          providers: {
+            openai: {
+              models: Array.from({ length: count }, (_, index) => ({
+                id: index % 2 === 0 ? `model-${index}` : `openai/model-${index}`,
+                name: `Model ${index}`,
+              })),
+            },
+          },
+        },
+      });
+      const admitted = prepareComputeRevision(fixture.driver, {
+        ...fixture.revision,
+        compute: { id: fixture.driver.id, implementation: fixture.driver.implementation },
+        configuration: makeCodexCatalog(500),
+      });
+      assert.ok(admitted.compute.admission !== undefined);
+      assert.throws(
+        () =>
+          prepareComputeRevision(fixture.driver, {
+            ...fixture.revision,
+            compute: { id: fixture.driver.id, implementation: fixture.driver.implementation },
+            configuration: makeCodexCatalog(10_000),
+          }),
+        { name: "ConfigurationHarnessError", message: refusalMessage },
+      );
+    },
+  );
 }
 
 const CODEX_CONFIG_BEFORE_PLUGIN_DEFAULTS = `[features]

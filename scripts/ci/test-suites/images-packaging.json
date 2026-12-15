@@ -46,7 +46,10 @@
   ],
   "files": [
     {
-      "path": "tests/integration/production-upgrade-signal-lock.test.ts"
+      "path": "tests/integration/production-upgrade-signal-lock.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/container-publication-workflow.test.ts",
@@ -54,20 +57,32 @@
         "publication workflow requires explicit chart opt-in and a successful image job",
         "chart publication consumes the exact successful image receipt without archives",
         "publication keeps its lock across jobs and reports image success after chart failure"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
       "path": "tests/integration/docker-compute-token-retry.test.ts",
       "expectedTests": [
         "Docker driver keeps dedicated transport coherent and rejects foreign owners across retries",
         "Docker Namespace deletion cleans up owned containers after its network is removed"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Docker driver keeps dedicated transport coherent and rejects foreign owners across retries": "drivers/compute/reconnect",
+          "Docker Namespace deletion cleans up owned containers after its network is removed": "installation/remove-namespace"
+        }
+      }
     },
     {
       "path": "tests/integration/repository-runtime-volume.test.ts",
       "expectedTests": [
         "repository init uses a private subPath of a root-owned fsGroup memory volume"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/production-image-startup.test.ts",
@@ -79,11 +94,25 @@
         "production image runs the chart's pre-upgrade Installation check",
         "production image includes the OpenShell gRPC proto asset",
         "production image includes console shell and public assets"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "production image packages the SCIM source operator": "delivery/verify-artifact",
+          "production image runs the chart's pre-upgrade Installation check": "installation/upgrade",
+          "production image includes the OpenShell gRPC proto asset": "delivery/verify-artifact",
+          "production image includes console shell and public assets": "delivery/verify-artifact",
+          "production image server startup loads bundled Kubernetes, OpenShell, and ChatGPT modules": "delivery/start-images",
+          "production image startup rejects an invalid gateway StorageClass before persistence": "delivery/start-images",
+          "production image worker startup loads the shared runtime graph": "delivery/start-images"
+        }
+      }
     },
     {
       "path": "tests/integration/production-image-bootstrap-mounts.test.ts",
-      "expectedTests": ["development bootstrap mount copies support a different reader UID"]
+      "expectedTests": ["development bootstrap mount copies support a different reader UID"],
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
       "path": "tests/integration/production-image-upgrade-recovery.test.ts",
@@ -92,19 +121,31 @@
       }
     },
     {
-      "path": "tests/integration/production-image-upgrade-writer-handoff.test.ts"
+      "path": "tests/integration/production-image-upgrade-writer-handoff.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
-      "path": "tests/integration/production-image-upgrade-fleet-rollback.test.ts"
+      "path": "tests/integration/production-image-upgrade-fleet-rollback.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
-      "path": "tests/integration/production-image-upgrade-startup-preflight.test.ts"
+      "path": "tests/integration/production-image-upgrade-startup-preflight.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/production-upgrade-migration-preflight.test.ts",
       "expectedTests": [
         "migration preflight preserves labels and refuses ambiguous initialization Jobs"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/upgrade-preflight-state.test.ts",
@@ -112,10 +153,44 @@
         "profiled upgrade checks and recovery bind Kubernetes requests to the approved target",
         "CI tool launcher preserves proxy and certificate settings without exposing their values",
         "CI setup action starts without caller shell startup and reuses pinned yq"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "a published ACK survives its exact staging link, but rejects extra hardlinks": "installation/upgrade",
+          "a missing registered migration plan refuses all cleanup authority": "installation/upgrade",
+          "directory locking lasts through the caller's inherited descriptor lifetime": "installation/upgrade",
+          "a parent directory alias preserves physical evidence binding; a leaf alias does not": "installation/upgrade",
+          "unplanned known slots in a migration attempt cannot be silently ignored": "installation/upgrade",
+          "create evidence outside the attempt index is refused for .": "installation/upgrade",
+          "create evidence outside the attempt index is refused for migration-preflight-resume.ABCD1234": "installation/upgrade",
+          "create evidence outside the attempt index is refused for upgrade-preflight-resume.ABCD1234": "installation/upgrade",
+          "a registered staged ACK requires its create boundary and never grants cleanup authority": "installation/upgrade",
+          "staged ACKs for excluded slots are rejected in .": "installation/upgrade",
+          "staged ACKs for excluded slots are rejected in migration-preflight-resume.ABCD1234": "installation/upgrade",
+          "a staged child ACK requires an acknowledged parent and cannot substitute for a child receipt": "installation/upgrade",
+          "a final ACK rejects a conflicting staging file rather than ignoring it": "installation/upgrade",
+          "cleanup binds its native helper and startup preflight dependencies before Kubernetes actions": "installation/upgrade",
+          "cleanup rejects fifo evidence before opening it or requiring tools": "installation/upgrade",
+          "cleanup rejects symlink-to-fifo evidence before opening it or requiring tools": "installation/upgrade",
+          "profiled upgrade checks and recovery bind Kubernetes requests to the approved target": "installation/upgrade",
+          "CI tool launcher preserves proxy and certificate settings without exposing their values": "tooling/select-tests",
+          "CI setup action starts without caller shell startup and reuses pinned yq": "tooling/select-tests"
+        }
+      }
     },
     {
-      "path": "tests/integration/production-image-qualification.test.ts"
+      "path": "tests/integration/production-image-qualification.test.ts",
+      "ownership": {
+        "cases": {
+          "image identity keeps filesystem layers outside the metadata budget": "delivery/verify-artifact",
+          "image identity accepts omitted descriptor platform but rejects a contradiction": "delivery/verify-artifact",
+          "broker capability qualification requires the supported successful response": "installation/upgrade",
+          "node qualification includes all selector-matching nodes": "installation/upgrade",
+          "node qualification rejects mixed and unverified architectures": "installation/upgrade",
+          "deployed identity requires the qualified images on a ready, owned worker Pod": "installation/upgrade",
+          "completion distinguishes rollout changes from Deployment status updates": "installation/upgrade"
+        }
+      }
     },
     {
       "path": "tests/integration/production-kubernetes-packaging.test.mjs",
@@ -141,7 +216,107 @@
         "prepared Git broker Helm selection omits App credentials and preserves TLS/control",
         "the production chart refuses retired credential delivery settings",
         "Vault login identity mounts only in API and Worker containers"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Vault login identity mounts only in API and Worker containers": "drivers/secret/rotate",
+          "the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets": "observability/trace-audit",
+          "Helm rejects the retired OpenShell network audit exporter before installation or upgrade": "delivery/verify-artifact",
+          "console themes mount only on the API and restart it when the checksum changes": "console/apply-theme",
+          "operator-named Secrets, keys and namespaces reject YAML booleans and numbers": "installation/initialize",
+          "Helm DNS grants preserve configured peers and admit OpenShift backend ports": "network/enforce-egress",
+          "the chart refuses cluster API ports NetworkPolicy cannot use": "network/enforce-egress",
+          "production native examples satisfy the current Helm, Installation, and PVC schemas": "delivery/verify-artifact",
+          "the execution chart refuses a harness Gateway name or Envoy namespace Compute refuses": "network/change-routing",
+          "production Helm values example renders the backendless default chart": "delivery/verify-artifact",
+          "initialization hooks fit Kubernetes Job names for valid Helm release names": "installation/initialize",
+          "production settings coexist in fresh and upgrade chart renders": "installation/upgrade",
+          "upgrades ignore the bootstrap output settings earlier charts required": "installation/upgrade",
+          "packaged production chart keeps the OCE version and rendered resources": "delivery/verify-artifact",
+          "Installation checksum rolls only its consumers": "installation/initialize",
+          "repository credential Helm packaging keeps App keys in the worker and TLS in the sender": "drivers/repo/manage-session",
+          "TokenService Git mounts the finite registry without legacy Git components": "drivers/repo/manage-session",
+          "prepared Git broker Helm selection omits App credentials and preserves TLS/control": "drivers/repo/manage-session",
+          "repository credential Helm packaging derives the broker origin from Service settings": "drivers/repo/manage-session",
+          "repository credential origin helper reports the rendered broker endpoint": "drivers/repo/manage-session",
+          "image upgrade helper preserves the live broker endpoint before rendering Helm": "installation/upgrade",
+          "repository credential ingress stays closed until Compute admits a prepared Harness revision": "network/enforce-egress",
+          "repository credential Helm packaging rejects incomplete or shared private inputs": "drivers/repo/manage-session",
+          "the chart validates scalar and literal repository backend IDs": "drivers/repo/manage-session",
+          "the chart refuses installation names the bootstrap Job refuses": "installation/initialize",
+          "the chart runs the migration selected by each controller image in the same process": "installation/upgrade",
+          "the staged sign-in chart preserves the historical worker probes for both Helm operations": "installation/upgrade",
+          "the production image executes the chart worker probes as the worker user": "delivery/start-images",
+          "the production Helm chart supports explicit routing opt-out with ordered bootstrap": "network/change-routing",
+          "Helm leaves API and Worker egress unrestricted without widening other workloads": "network/enforce-egress",
+          "managed channel egress packages separate listeners and restricted OCC access": "drivers/channel/change-proxy",
+          "gatewayRouting.private.remoteNodeCidrs rejects invalid and every-address ranges": "network/enforce-egress",
+          "OCC can manage private OAuth client Secrets without access to Secrets in the release namespace": "drivers/iam/grant-access",
+          "the optional ChatGPT Backend isolates admin credentials and tenant Secrets to the API": "drivers/credential-proxy/authorize",
+          "optional Google sign-in reaches only the API through a dedicated Secret": "identity/sign-in",
+          "trusted proxy presets render the client-address header for the API only": "identity/sign-in",
+          "the real Helm renderer rejects sign-in and trusted proxy misconfigurations": "identity/sign-in",
+          "the chart refuses administrator emails the bootstrap Job refuses": "installation/initialize",
+          "the chart validates precreated bootstrap Secret names and projects custom keys": "installation/initialize",
+          "the chart refuses a malformed installation.secretName with the resource name rule": "installation/initialize",
+          "the chart refuses a malformed database.secretName with the resource name rule": "identity/connect-database",
+          "the chart refuses a malformed auth.secretName with the resource name rule": "identity/sign-in",
+          "the chart refuses a malformed database.caSecretName with the resource name rule": "identity/connect-database",
+          "the chart refuses a malformed auth.google.secretName with the resource name rule": "identity/sign-in",
+          "the chart refuses a malformed auth.oidc.secretName with the resource name rule": "identity/sign-in",
+          "the chart refuses a malformed backend.chatgpt.secretName with the resource name rule": "drivers/credential-proxy/authorize",
+          "the chart refuses a malformed gatewayRouting.private.apiKeySecretName with the resource name rule": "network/change-routing",
+          "the chart refuses a malformed gatewayRouting.private.tlsSecretName with the resource name rule": "network/change-routing",
+          "the chart refuses a malformed gatewayRouting.gatewayClassName with the resource name rule": "network/change-routing",
+          "the chart refuses a malformed gatewayRouting.private.issuerRef.name with the resource name rule": "network/change-routing",
+          "the chart refuses a malformed gatewayRouting.private.caSecretName with the resource name rule": "network/change-routing",
+          "the chart refuses a malformed gatewayRouting.public.tlsSecretName with the resource name rule": "network/change-routing",
+          "the chart refuses a malformed executionCluster.apiKubeconfigSecretName with the resource name rule": "installation/initialize",
+          "the chart refuses a malformed executionCluster.workerKubeconfigSecretName with the resource name rule": "installation/initialize",
+          "the chart refuses a malformed repositoryCredentials.registryConfigMapName with the resource name rule": "drivers/repo/manage-session",
+          "the chart refuses a malformed repositoryCredentials.serviceConfigSecretName with the resource name rule": "drivers/repo/manage-session",
+          "the chart refuses a malformed repositoryCredentials.appKeySecretName with the resource name rule": "drivers/repo/manage-session",
+          "the chart refuses a malformed repositoryCredentials.tlsSecretName with the resource name rule": "drivers/repo/manage-session",
+          "the chart refuses a malformed repositoryCredentials.publicCaSecretName with the resource name rule": "drivers/repo/manage-session",
+          "the chart refuses a malformed logging.collector.configSecretName with the resource name rule": "observability/read-controller-logs",
+          "the chart refuses a malformed logging.collector.envSecretName with the resource name rule": "observability/read-controller-logs",
+          "the real Helm renderer rejects mutable images, broad dependencies, and shared credentials": "delivery/verify-artifact",
+          "bootstrap credential Secret keys reject YAML booleans and numbers": "installation/initialize",
+          "Gateway membership selectors keep a numeric-looking route label a string": "network/change-routing",
+          "numeric- and boolean-looking names, keys and namespaces render as strings": "installation/initialize",
+          "default routing refuses missing operator configuration": "network/change-routing",
+          "private Envoy Gateway routing defaults on with automatic CA and deterministic hostnames": "network/change-routing",
+          "Collector exporter ports preserve decimal meaning in Kubernetes YAML": "observability/read-controller-logs",
+          "OpenShell management and operator TLS mount only in the selected control plane processes": "drivers/sandbox/openshell/provision",
+          "a preprovisioned Namespace gets named read access and no initialization Job": "installation/create-namespace",
+          "the repository registry mounts independently from broker custody": "drivers/repo/manage-session",
+          "the production chart refuses retired credential delivery settings": "installation/upgrade",
+          "gateway routing service type is limited to the EnvoyProxy service types": "network/change-routing",
+          "OpenShell Envoy cleanup reports rejected deletes and continues remaining cleanup": "drivers/sandbox/openshell/provision",
+          "the chart refuses tenant Gateway ports Compute refuses for the runtime status port": "network/change-routing",
+          "production Helm custom Gateway hostname follows the loaded Compute contract": "network/change-routing",
+          "private Envoy Gateway routing preserves explicit hostnames and external CA trust": "network/change-routing",
+          "gatewayRouting.private.tlsMode existingSecret omits cert-manager objects and mounts optional CA trust": "network/change-routing",
+          "execution chart refuses a harness hostname Compute refuses": "network/change-routing",
+          "Helm refuses a Gateway name Compute refuses": "network/change-routing",
+          "execution chart refuses an Envoy HTTPS port or DNS namespace the cluster refuses": "network/change-routing",
+          "sandbox ingress uses a separate listener outside OCE cookie scope": "network/change-routing",
+          "Agent native admin pilot renders public host settings with private gateway routing": "agent/open-native-admin",
+          "Agent runtime log reads add read-only log and Event grants only when enabled": "agent/diagnose",
+          "console theme settings reject YAML booleans and invalid ConfigMap names": "console/apply-theme",
+          "control-plane node selectors are optional unless configured": "installation/initialize",
+          "the chart validates control-plane node selectors against Kubernetes label rules": "installation/initialize",
+          "two-cluster packaging separates remote API identities without optional services": "delivery/verify-artifact",
+          "database CA mounts stay distinct from active production volume mounts": "identity/connect-database",
+          "optional database CA Secret mounts into every production database client": "identity/connect-database",
+          "the chart refuses a gateway API key Secret that holds other credentials": "network/change-routing",
+          "the chart refuses sign-in Secrets that share a Gateway certificate Secret": "identity/sign-in",
+          "the chart refuses log collector Secrets shared with any credential Secret": "observability/read-controller-logs",
+          "the chart requires installation and database Secret names": "installation/initialize",
+          "the chart refuses credential Secrets shared with the database CA or sandbox TLS Secret": "drivers/secret/rotate",
+          "the chart lets the public CA settings share one trust bundle Secret": "network/change-routing"
+        }
+      }
     },
     {
       "path": "tests/integration/production-kubernetes-network-policy.test.ts",
@@ -155,13 +330,34 @@
         "the chart refuses an API port the server does not bind",
         "NetworkPolicy peers from values are refused before install",
         "production peer matchLabels keep the native Kubernetes map contract"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "execution chart names reject YAML booleans and numbers": "delivery/verify-artifact",
+          "execution peer label maps reject non-string values before rendering": "network/enforce-egress",
+          "database and Kubernetes API egress refuse an empty host list": "network/enforce-egress",
+          "database routing refuses invalid ports before emitting NetworkPolicies": "network/enforce-egress",
+          "gateway routing refuses fractional YAML ports before emitting resources": "network/change-routing",
+          "the public listener and peer grant follow domains, and only previews open shared egress": "network/change-routing",
+          "Helm refuses ambiguous public names, obsolete settings, and conflicting Envoy ports": "network/change-routing",
+          "metrics chart requires exact scraper selectors and isolates the extra Pod ports": "network/enforce-egress",
+          "the chart refuses an API port the server does not bind": "installation/initialize",
+          "NetworkPolicy peers from values are refused before install": "network/enforce-egress",
+          "production peer matchLabels keep the native Kubernetes map contract": "network/enforce-egress"
+        }
+      }
     },
     {
       "path": "tests/integration/development-packaging.test.ts",
       "expectedTests": [
         "development packaging isolates precreated credential inputs to the bootstrap service"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "development packaging isolates precreated credential inputs to the bootstrap service": "installation/initialize",
+          "prepared first-Agent Compose images replace builds and preserve service contracts": "delivery/verify-artifact"
+        }
+      }
     },
     {
       "path": "tests/integration/logging-packaging.test.ts",
@@ -169,7 +365,10 @@
         "development logging override routes only OCC-owned services through the private Collector",
         "production Helm logging Collector is opt-in and isolated from application credentials",
         "production Helm logging rejects mutable images, broad egress, and shared application Secrets"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/read-controller-logs"
+      }
     },
     {
       "path": "tests/integration/workspace-setup-runtime.test.ts",
@@ -178,13 +377,19 @@
         "native workspace setup preserves stock provisioning, template parity, and later edits across restart",
         "native workspace setup preserves empty/exact API content and resumes partial writes without clobbering divergence",
         "native workspace setup rejects stale defaults and hard-linked files without modifying external data"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/edit-workspace"
+      }
     },
     {
       "path": "tests/integration/container-registry-real.test.ts",
       "expectedTests": [
         "registry publication recovers interrupted image, chart and alias transfers from the original bytes"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
       "path": "tests/integration/codex-model-probe.test.ts",
@@ -197,13 +402,29 @@
         "malformed output",
         "tool event",
         "termination during backoff exits without another probe"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "generated Codex launcher hands model credentials to native processes": "credentials/start-gateway",
+          "generated Codex launcher bounds model-probe recovery": "delivery/start-images",
+          "timeout then success": "delivery/start-images",
+          "two timeouts": "delivery/start-images",
+          "credential rejection": "delivery/start-images",
+          "external SIGKILL": "delivery/start-images",
+          "malformed output": "delivery/start-images",
+          "tool event": "delivery/start-images",
+          "termination during backoff exits without another probe": "delivery/start-images"
+        }
+      }
     },
     {
       "path": "tests/integration/production-tui-proxy.test.ts",
       "expectedTests": [
         "mounted production TUI proxy preserves the sign-in gate and HTTP forwarding"
-      ]
+      ],
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
       "path": "tests/integration/oidc-ca-trust.test.ts",
@@ -216,13 +437,28 @@
         "rendered Harness node CA carries the Gateway root and never the IdP root",
         "rendered OIDC CA assembly reaches the callback transport and preserves Gateway and public trust",
         "rendered API guard isolates real PostgreSQL TLS from IdP trust before startup"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "packaged OIDC CA programs match their TypeScript sources and chart commands": "delivery/verify-artifact",
+          "OIDC CA chart wiring adds trust only to the API and preserves Gateway selection": "identity/sign-in",
+          "OIDC CA chart refuses partial, malformed and disabled configuration": "identity/sign-in",
+          "OIDC CA reserves the assembled API CA mount from database.caMountPath": "identity/sign-in",
+          "OIDC CA may share a public trust bundle Secret with the Gateway CA": "identity/sign-in",
+          "rendered Harness node CA carries the Gateway root and never the IdP root": "network/change-routing",
+          "rendered OIDC CA assembly reaches the callback transport and preserves Gateway and public trust": "identity/sign-in",
+          "rendered API guard isolates real PostgreSQL TLS from IdP trust before startup": "identity/connect-database"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-runtime-artifact.test.ts",
       "expectedTests": [
         "same-run runtime artifact prepares an owned image and supplies a real OCI build context"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
       "path": "tests/integration/production-kubernetes-numeric-values.test.ts",
@@ -232,7 +468,10 @@
         "Helm renders a values-file worker timeout of 1800000 as digits",
         "Helm refuses unknown resource names and negative quantities",
         "Helm rejects obvious malformed quantity syntax"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     }
   ]
 }

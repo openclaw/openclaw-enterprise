@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { clientAddressConfiguration } from "../../apps/controller/src/auth/client-address.ts";
 import { oidcEnrollmentPolicy } from "../../apps/controller/src/auth/oidc-enrollment.ts";
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { loadYaml, yamlDocuments, yamlMapping } from "../helpers/kubernetes-yaml.ts";
-import { findResource } from "../helpers/production-chart-resource.ts";
+import { findChartJob, findResource } from "../helpers/production-chart-resource.ts";
 import { deploymentEnv, signInSettings } from "../helpers/sign-in-chart.ts";
 import {
   RenderRefusal,
@@ -256,6 +258,87 @@ function writeOverride(directory: string, values: TestInput) {
   );
   return path;
 }
+
+test(
+  "admission identity reaches Helm and Kubernetes Compute without requesting a Localhost profile",
+  { skip: helmSkip },
+  async () => {
+    // Codex normally requires a Localhost profile in profile input. An admission-owned
+    // install must select the runtime default without dropping the other restrictions.
+    const qualification = input({ podIdentity: "admission" });
+    await withProfile(
+      qualification,
+      async ({ directory, renderer }) => {
+        assert.equal(renderer.ok, true, renderer.output);
+        const installation = loadYaml(readFileSync(join(directory, "installation.yaml"), "utf8"));
+        const configuration = yamlMapping(installation, "drivers", "compute", "configuration");
+        assert.equal(configuration.podIdentity, "admission");
+        const runtime = yamlMapping(configuration, "runtime");
+        assert.ok(!Object.hasOwn(runtime, "codexSeccompProfile"));
+        const rendered = configuration as unknown as KubernetesComputeDriverOptions;
+        // Validate the same configuration without Helm-managed routing, which needs an exact peer.
+        const driverOptions = {
+          ...rendered,
+          network: {
+            ...rendered.network,
+            gatewayClients: [{ namespace: "openclaw-system", podLabels: { app: "controller" } }],
+          },
+        };
+        assert.deepEqual(KubernetesComputeDriver.validateConfiguration(driverOptions), []);
+        assert.ok(
+          KubernetesComputeDriver.validateConfiguration({
+            ...driverOptions,
+            runtime: { ...driverOptions.runtime!, codexSeccompProfile: "profiles/codex.json" },
+          }).some(({ path }) => path === "/runtime/codexSeccompProfile"),
+        );
+
+        const valueFiles = [join(directory, "values.yaml")];
+        const chart = await helmTemplate(valueFiles);
+        assert.equal(chart.ok, true, chart.output);
+        const workloads = [
+          ...chartResources(chart.output),
+          findChartJob(yamlDocuments(chart.output).map(loadYaml), "oce-initialization"),
+        ];
+        for (const name of [
+          "openclaw-enterprise-api",
+          "openclaw-enterprise-worker",
+          "oce-initialization",
+        ]) {
+          const workload = workloads.find(({ metadata }) => metadata.name === name);
+          assert.ok(workload, name);
+          const security = yamlMapping(workload.spec, "template", "spec", "securityContext");
+          for (const field of [
+            "runAsUser",
+            "runAsGroup",
+            "fsGroup",
+            "seLinuxOptions",
+            "supplementalGroups",
+          ]) {
+            assert.ok(!Object.hasOwn(security, field), `${name} must not pin ${field}`);
+          }
+          assert.equal(security.runAsNonRoot, true);
+          assert.equal(yamlMapping(security, "seccompProfile").type, "RuntimeDefault");
+        }
+        const collector = await helmTemplate([
+          ...valueFiles,
+          writeOverride(directory, { logging: { collector: { enabled: true } } }),
+        ]);
+        assert.equal(collector.ok, false);
+        assert.match(collector.output, /Pod-log collector requires hostPath/);
+      },
+      "codex",
+    );
+
+    await withProfile(
+      { ...qualification, ...codexInput() },
+      ({ renderer }) => {
+        assert.equal(renderer.ok, false);
+        assert.match(renderer.output, /admission does not support runtime.codexSeccompProfile/);
+      },
+      "codex",
+    );
+  },
+);
 
 // The renderer's own values must render when it accepts. When it refuses, the same value
 // placed over a good profile must make the chart refuse too, with the expected message.

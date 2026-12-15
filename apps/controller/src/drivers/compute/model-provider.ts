@@ -1,5 +1,6 @@
 import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
 import type {
+  ResolvedModelProvider,
   OpenClawConfigurationDocument,
   RevisionHarnessDescriptor,
 } from "@openclaw-enterprise/contracts";
@@ -8,8 +9,8 @@ import {
   keyedSettingPath,
   StoredCredentialSourceConfigError,
 } from "@openclaw-enterprise/occ";
-import { asRecord } from "@openclaw-enterprise/utils";
-import { normalizeOpenAiBaseUrl, openAiBaseUrlRewritesIpv4 } from "../openai-endpoint.ts";
+import { asRecord, baseUrlRewritesIpv4 } from "@openclaw-enterprise/utils";
+import { normalizeOpenAiBaseUrl } from "../openai-endpoint.ts";
 
 export const MODEL_PROVIDER_REFERENCE_REQUIREMENT =
   "must not hold an environment or Secret reference: the startup model check on Kubernetes gets only the Harness credential";
@@ -76,7 +77,7 @@ export function normalizeHarnessSettings(
     (provider.supportsStandaloneWebSearch !== undefined &&
       typeof provider.supportsStandaloneWebSearch !== "boolean") ||
     baseUrl === undefined ||
-    openAiBaseUrlRewritesIpv4(provider.baseUrl)
+    baseUrlRewritesIpv4(provider.baseUrl)
   ) {
     throw new ConfigurationHarnessError(
       "Harness modelProvider requires a supported protocol, HTTPS /v1 baseUrl, and optional boolean supportsStandaloneWebSearch.",
@@ -89,6 +90,54 @@ export function normalizeHarnessSettings(
       supportsStandaloneWebSearch: provider.supportsStandaloneWebSearch === true,
     },
   };
+}
+
+/** Replace draft provider settings with the route and model metadata resolved by OCC. */
+export function renderKubernetesModelProvider(
+  provider: ResolvedModelProvider,
+  harness: RevisionHarnessDescriptor,
+  configuration: OpenClawConfigurationDocument,
+) {
+  if (harness.mode !== "dedicated" || !["openclaw", "codex"].includes(harness.id)) {
+    throw new ConfigurationHarnessError(
+      "Named Model Providers require a dedicated Codex or OpenClaw Harness with credential delivery.",
+    );
+  }
+  if (harness.id === "codex" && provider.protocol !== "openai-responses") {
+    throw new ConfigurationHarnessError("Codex requires the OpenAI Responses API format.");
+  }
+  const settings = normalizeHarnessSettings({
+    modelProvider: { baseUrl: provider.baseUrl, protocol: provider.protocol },
+  });
+  const primary = nativeOpenAiModelSelections(configuration)?.[0];
+  if (
+    !primary ||
+    (primary.provider !== "openai" && !(harness.id === "codex" && primary.provider === "codex"))
+  ) {
+    throw new ConfigurationHarnessError(
+      "Select a provider-qualified model for the named Model Provider.",
+    );
+  }
+  const models = asRecord(configuration.models);
+  const providers = asRecord(models?.providers);
+  const values = {
+    ...configuration,
+    models: {
+      ...models,
+      providers: {
+        ...providers,
+        [primary.provider]: {
+          // The draft may have selected its Harness on the provider or one of the replaced rows.
+          agentRuntime: { id: harness.id },
+          ...(harness.id === "openclaw"
+            ? { baseUrl: provider.baseUrl, api: provider.protocol }
+            : {}),
+          models: provider.models.map((row) => ({ ...row, name: row.name ?? row.id })),
+        },
+      },
+    },
+  } as OpenClawConfigurationDocument;
+  return { settings, values };
 }
 
 /** Saved settings never consult Installation defaults, including after a restart. */
@@ -134,12 +183,6 @@ export function modelProviderConfiguration(
   harness: RevisionHarnessDescriptor,
   provider?: ModelProviderConfiguration,
 ): OpenClawConfigurationDocument {
-  const models = asRecord(configuration.models);
-  const providers = asRecord(models?.providers);
-  const selections = nativeOpenAiModelSelections(configuration);
-  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
-    return configuration;
-  }
   if (
     harness.id === "codex" &&
     provider !== undefined &&
@@ -150,6 +193,12 @@ export function modelProviderConfiguration(
     );
   }
   if (harness.id === "codex") {
+    return configuration;
+  }
+  const models = asRecord(configuration.models);
+  const providers = asRecord(models?.providers);
+  const selections = nativeOpenAiModelSelections(configuration);
+  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
     return configuration;
   }
   const endpoint = modelProviderBaseUrl(provider);

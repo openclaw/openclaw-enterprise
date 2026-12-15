@@ -7,7 +7,9 @@ import type {
 export interface ConnectionTemplateReadRepository {
   findConnectionTemplate(templateId: string): Promise<Readonly<ConnectionTemplate> | undefined>;
   countNamespaceConnectionTemplates(namespaceId: string): Promise<number>;
-  listConnectionTemplates(): Promise<readonly Readonly<ConnectionTemplate>[]>;
+  listConnectionTemplates(
+    ids?: readonly string[],
+  ): Promise<readonly Readonly<ConnectionTemplate>[]>;
   findOAuthConnectionTemplateVersion(
     templateId: string,
     version: number,

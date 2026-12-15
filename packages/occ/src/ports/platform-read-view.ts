@@ -7,6 +7,7 @@ import type { ConnectionTemplateReadRepository } from "./connection-templates.ts
 import type { CredentialClientReadRepository } from "./credential-clients.ts";
 import type { CredentialSourceReadRepository } from "./credential-sources.ts";
 import type { InstallationReadRepository } from "./installations.ts";
+import type { ModelProviderReadRepository } from "./model-providers.ts";
 import type { NamespaceReadRepository } from "./namespaces.ts";
 import type { PlatformOperationReadRepository } from "./platform-operations.ts";
 import type { PluginReleaseReadRepository } from "./plugin-releases.ts";
@@ -41,6 +42,7 @@ export interface PlatformIAMPolicyReadRepository extends IAMPolicyReadRepository
 export interface PlatformReadView {
   readonly sandboxPolicies: SandboxPolicyReadRepository;
   readonly installations: InstallationReadRepository;
+  readonly modelProviders: ModelProviderReadRepository;
   readonly namespaces: NamespaceReadRepository;
   readonly configurations: ConfigurationReadRepository;
   readonly connectionTemplates: ConnectionTemplateReadRepository;
@@ -76,6 +78,7 @@ export const platformReadMethods = deepFreeze({
     "getBootstrapActor",
     "getSandboxNetworkPolicyCeiling",
   ],
+  modelProviders: ["findModelProvider", "listModelProviders"],
   namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
@@ -169,6 +172,7 @@ export function createPlatformReadView(
     sandboxPolicies: bind(repositories.sandboxPolicies, methods.sandboxPolicies),
     operations: bind(repositories.operations, methods.operations),
     installations: bind(repositories.installations, methods.installations),
+    modelProviders: bind(repositories.modelProviders, methods.modelProviders),
     namespaces: bind(repositories.namespaces, methods.namespaces),
     configurations: bind(repositories.configurations, methods.configurations),
     presets: bind(repositories.presets, methods.presets),

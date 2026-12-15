@@ -76,14 +76,19 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    not the whole button, so its focus ring keeps full contrast. **Deploy new
    version**, **Save plugin selections**, **Discard changes**, **Save channel
    credentials**, **Strict mode** and the Gateway toggles do the same (finding
-   2878); an unavailable checkbox's label draws its ring. So do the list's
-   **Create Agent**, Stop and Delete icons, **Run
+   2878); an unavailable checkbox's label draws its ring. So do **Run
    diagnostics**, the Logs controls, the plugin dialog's **Load plugins** and
    pager, and the read-only authentication fields (finding 2899): a select or
    text field fades its text and ignores arrow keys and typing. Open
    **Components / Credentials / Slack Sources, viewer can only read**. Tab to
    each Slack Source selector. It receives focus, names the Configuration
    read-only reason, and keeps its saved selection when you press an arrow key.
+   In **Pages / Agents / Stop access without Create or Delete**, search for
+   **Documentation** and check that the Actions column disappears. Clear
+   the search, open Stop on **Research assistant**, and cancel. Focus returns
+   to Stop. In **Stop refused with permission still granted**, check the
+   request ID and reopen Stop. In **Delete refused after access changes**,
+   confirm Delete from the Actions column. The focused Agent name comes into view.
    The issued account
    select (**Components / Credentials / Issued service accounts unavailable**)
    also stays keyboard-reachable (finding 2925). On **Pages / Agents / Stop from the list**,
@@ -106,10 +111,9 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    confirmation is open**). Delete Agent after an unknown outcome
    (**Components / Deletion / Outcome unknown**) or a refusal (**Components /
    Deletion / Permission denied**, finding 2951) is described by its alert, as
-   is a refused Stop Agent (**Components / Stop Agent / Permission denied**)
-   and a refused list row icon, whose row note names the grant (**Pages /
-   Agents / Stop from the list denied**, finding 2955). So are the header's
-   Namespace selector with no readable Namespace (**Pages / Agents / No
+   is a refused Stop Agent (**Components / Stop Agent / Permission denied**).
+   The header's Namespace selector also has a description when the caller has
+   no readable Namespace (**Pages / Agents / No
    readable Namespaces**, finding 2936). Without a default Preset (**Pages /
    Create Agent / No Presets**, finding 2937), the form opens with **No
    Preset** and the status under **Preset** says why. With other Presets

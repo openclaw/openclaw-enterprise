@@ -22,6 +22,7 @@ type Context = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired">
 type StaticSourceOptions = {
   anchor: HTMLSelectElement;
   preset?: "openai" | "codex-pat" | undefined;
+  connectionTemplateId?: string | undefined;
   initialName?: string | undefined;
   deliveryHint?: string | HTMLElement;
   isCurrent?(): boolean;
@@ -160,7 +161,11 @@ export function createSourceForm(
     "data-trim": "",
   });
   if (picker) {
-    choice.value = picker.preset ? `model:${picker.preset}` : "plain";
+    if (picker.connectionTemplateId) {
+      choice.value = `template:${picker.connectionTemplateId}`;
+    } else {
+      choice.value = picker.preset ? `model:${picker.preset}` : "plain";
+    }
     choice.disabled = true;
     name.value = picker.initialName ?? "";
   }
@@ -367,7 +372,7 @@ export function createSourceForm(
   };
 }
 
-/** The caller already knows which static preset the binding accepts. No Template read is required. */
+/** The caller already knows which static preset or Template the binding accepts. No Template read is required. */
 export function openStaticCredentialSourceDialog(context: Context, options: StaticSourceOptions) {
   const { anchor } = options;
   let busy = false;
@@ -393,6 +398,13 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   const { name, submit, form, showStatic, createStaticSource, updateSubmit, reset } =
     createSourceForm(context, dialog, {
       picker: options,
+      ...(options.connectionTemplateId
+        ? {
+            templates: [
+              { id: options.connectionTemplateId, displayName: options.connectionTemplateId },
+            ],
+          }
+        : {}),
       onCreated: options.onCreated,
       onBusy(pending) {
         busy = pending;
@@ -423,10 +435,10 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   });
   observer.observe(anchor, { attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
   submit.hidden = false;
-  showStatic();
+  showStatic(options.connectionTemplateId);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    void createStaticSource();
+    void createStaticSource(options.connectionTemplateId);
   });
   name.focus();
 }

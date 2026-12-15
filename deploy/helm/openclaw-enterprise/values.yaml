@@ -371,6 +371,7 @@ cluster:
   port: 443
 
 controlPlane:
+  # Set podIdentity: admission to let OpenShift assign UID and filesystem group.
   nodeSelector: {}
   installationChecksum: ""
 
