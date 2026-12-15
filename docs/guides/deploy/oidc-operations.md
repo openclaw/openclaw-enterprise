@@ -24,10 +24,10 @@ evidence.
 
 When you remove the last rule for a Group or remove its provider, you must withdraw the Group's bindings in the same stopped change. Otherwise, open sessions and other sign-in methods can still use those grants. Use a dedicated Group for each set of grants you plan to retire together.
 
-1. Identify every binding for the Group. Move any grants you must keep to a separate Group and verify access first.
+1. Identify every binding for the Group. Move any grants you must keep to a separate Group and verify access first. For each binding you plan to withdraw, choose an operation and scope that a member can access only through that binding. Confirm the operation succeeds. With the same account, confirm that an independently granted operation also succeeds.
 2. During the [stopped change](production-installation.md#enable-external-browser-sign-in), remove the rule or provider and the Group's entries in `iam.roleBindings` together. For provider changes, follow [Change or restore providers](#change-or-restore-providers). Apply the same IAM configuration to the API and worker.
 3. Restart both. When the configuration no longer declares the Group, OCC deletes its memberships and the Group. Check for `openclaw.iam.access_bindings.delete` and `openclaw.iam.groups.delete` in the audit log. If another binding prevents startup, follow [IAM configuration recovery](../../reference/authorization/default-users.md#how-occ-applies-the-configuration).
-4. Before reopening ingress, use an account whose only access to the Namespace came from this Group. With a retained sign-in method or valid session, expect `GET /namespaces/<id>` to return `403`. Check that a separately granted Namespace still returns `200`. If the first read succeeds, check other bindings and grants before you resume service.
+4. Before reopening ingress, repeat the checks with the same account and a valid session or retained sign-in method. Verify that IAM denies each operation at the scope where you withdrew its binding and that the independently granted operation still succeeds. For example, if you withdrew `namespace:read`, expect `GET /namespaces/<id>` to change from `200` to `403` for that Namespace. If either result is unexpected, check the bindings before you resume service.
 
 ## Change or restore providers
 
