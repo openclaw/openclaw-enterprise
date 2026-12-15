@@ -4399,14 +4399,14 @@ export function registerSharingCredentialsAndChannelsCases(
       false,
     );
     // No grant lets the Agent operate this source yet: the administrator's tab reads the IAM policy,
-    // names the step that grants it and holds Deploy (finding 2260).
+    // names the immediate grant step and leaves admission to OCC.
     await page
       .getByText(
-        "This Agent has no access to its authentication credential source, so deploying it would be refused. Select Save authentication source to grant it.",
+        "This Agent lacks access to its authentication Credential Source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it. Select Save authentication source to grant access now.",
         { exact: true },
       )
       .waitFor();
-    assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
+    await waitForEnabled(page.getByRole("button", { name: "Deploy new version" }));
     const granted = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" && response.url().endsWith("/access-bindings"),
