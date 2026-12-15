@@ -19,11 +19,7 @@ import {
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
 } from "./model-provider-contract.mjs";
-import {
-  hasOpenClawMetadata,
-  providerSupportsCodex,
-  providerSupportsOpenClaw,
-} from "./model-provider-options.mjs";
+import { hasOpenClawMetadata, providerSupportsCodex } from "./model-provider-options.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthFailure } from "./oauth-client-registration.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -308,29 +304,21 @@ export function renderModelProviders(context: Context) {
         setText(compatibility, "");
         return;
       }
-      const current = { ...route(), models: rows.map((row) => row.read()) };
-      const endpoint = new URL(current.baseUrl);
-      const summary = [];
-      if (/^[0-9.]+$/.test(endpoint.hostname)) {
-        summary.push(
-          "OCE’s OpenShell integration currently checks for a DNS hostname. Use a DNS name for a private address.",
+      const codex = providerSupportsCodex(route());
+      const allModelsReady =
+        rows.length > 0 && rows.every((row) => hasOpenClawMetadata(row.read()));
+      if (allModelsReady) {
+        setText(
+          compatibility,
+          codex
+            ? "This format and model catalog support Dedicated Codex and Dedicated OpenClaw."
+            : "This format supports Dedicated OpenClaw. Dedicated Codex requires Responses.",
         );
+        return;
       }
-      if (!providerSupportsCodex(current)) {
-        summary.push("Dedicated Codex requires Responses.");
-      }
-      if (endpoint.port) {
-        summary.push("OCE currently requires HTTPS port 443 for Dedicated OpenClaw.");
-      } else if (!providerSupportsOpenClaw(current) || !current.models.every(hasOpenClawMetadata)) {
-        summary.push(
-          "OCE currently requires token limits and all four costs for each model used with Dedicated OpenClaw.",
-        );
-      }
-      setText(
-        compatibility,
-        summary.join(" ") ||
-          "This format and model catalog support Dedicated Codex and Dedicated OpenClaw.",
-      );
+      const limits =
+        "Dedicated OpenClaw needs token limits and all four costs for each model it uses.";
+      setText(compatibility, codex ? limits : `Dedicated Codex requires Responses. ${limits}`);
     }
 
     function syncModels() {
@@ -446,6 +434,7 @@ export function renderModelProviders(context: Context) {
         currentNamespace: null,
         initialAvailability: null,
         lockAvailability: true,
+        lockAuthentication: true,
         example: {
           displayName: name.value.trim(),
           mode: "static",

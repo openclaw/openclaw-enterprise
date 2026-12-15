@@ -355,20 +355,22 @@ OpenClaw Node executable to reach `api.openai.com:443`. If the test uses an
 existing Installation, configure that ceiling before running it. Both operations
 drain before shared denial checks and teardown.
 
-The case edits `USER.md` through the workspace API, verifies its marker through
-real model execution and `exec`. That turn writes a unique session-worktree file. It
-waits for the enrolled node's actual setup expiry, stops the first revision,
-and then uses normal staged deployment,
-adding up to ten minutes. The successor must retain the owned setup Secret,
-credential, expiry and device identity while recording its own enrolled revision.
+To check tools before and after Pod replacement, include
+[`/opt/devtools/bin/bun`](../../deploy/runtime/README.md#select-optional-native-tools)
+and set `OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN=1`. The worker runs an offline
+Yarn script and Bun. Both executables must be root-owned and reject writes.
+
+The test edits `USER.md` through the workspace API. A model turn uses `exec`
+to verify the edit and write a session file. After setup expires (up to ten
+minutes), the test stops and redeploys the Agent. The successor must record
+its enrolled revision and retain the setup Secret, credential, expiry and device identity.
 Completion receipts must match while present. Empty status is allowed only after
 the Gateway's 20-minute retention window. Durable Secret and execution assertions still
 apply; emitted events are not counted. Checks also cover replacement Sandbox and
-Pod UIDs, retained workspace PVC/subpath, and every owner file's bytes. Resuming
-the same session ID and key must produce another model turn and `exec` reading
-the original file and hash. Run placement must identify the replacement Harness
-and required worker profile. A fresh session would miss lost worktrees despite
-surviving session metadata.
+Pod UIDs, retained workspace PVC/subpath, and every owner file's bytes. The next
+turn resumes the same session ID and key. The worker verifies the session
+file’s original hash through `exec`. Run placement must identify the replacement
+Harness and required worker profile.
 
 Previously captured guided live proof covers native OpenClaw only and predates
 the current Sandbox-owned initialization. It does not establish fresh proof

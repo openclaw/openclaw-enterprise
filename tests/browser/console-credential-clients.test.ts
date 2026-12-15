@@ -4,7 +4,6 @@ import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 
-import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
@@ -126,6 +125,21 @@ async function clientConsoleFixture(
   return fixture;
 }
 
+// A manually imported Template can contain several paths on a single host.
+const googleExample = {
+  displayName: "Google OAuth",
+  mode: "manual",
+  issuer: "https://accounts.google.com",
+  authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+  tokenUrl: "https://oauth2.googleapis.com/token",
+  scopes: [],
+  destinations: [
+    { host: "gmail.googleapis.com", path: "/gmail/**" },
+    { host: "www.googleapis.com", path: "/calendar/**" },
+    { host: "www.googleapis.com", path: "/drive/**" },
+  ],
+};
+
 test("Credentials opens the unified inventory and lets an Installation administrator manage shared templates", async (t) => {
   const fixture = await clientConsoleFixture(t, { publicOrigin: true });
   const namespace = await fixture.createNamespace("Template editors", { ready: true });
@@ -149,7 +163,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
   await create.getByRole("button", { name: "Import JSON" }).click();
   await create.getByLabel("Template JSON").fill(JSON.stringify(googleExample));
   await create.getByRole("button", { name: "Use JSON" }).click();
-  await create.getByText("API destinations (26)", { exact: true }).waitFor();
+  await create.getByText("API destinations (3)", { exact: true }).waitFor();
   // Importing JSON leaves a fresh installation empty until the administrator saves.
   assert.deepEqual((await fixture.request("GET", "/connection-templates")).data, []);
   assert.equal(await create.getByLabel("Template availability").inputValue(), namespace.id);
@@ -186,7 +200,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
   );
   assert.equal(await googleEditor.getByLabel("Use shared callback URL").isChecked(), false);
   // Editing the saved template must not append another Google template or change the callback.
-  const summary = googleEditor.locator("summary").filter({ hasText: /^API destinations \(26\)$/ });
+  const summary = googleEditor.locator("summary").filter({ hasText: /^API destinations \(3\)$/ });
   const table = googleEditor.getByRole("table", { name: "HTTPS destinations" });
   assert.equal(await table.isVisible(), false);
   await summary.press("Enter");
@@ -194,7 +208,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
     .getByRole("row")
     .filter({ has: page.locator('input[value="gmail.googleapis.com"]') });
   await gmail.getByRole("button", { name: "Remove destination" }).click();
-  await googleEditor.getByText("API destinations (25)", { exact: true }).waitFor();
+  await googleEditor.getByText("API destinations (2)", { exact: true }).waitFor();
   assert.equal(await googleEditor.getByLabel("Scope selection").inputValue(), "unrestricted");
   const patch = page.waitForResponse(
     (response) =>
@@ -638,11 +652,15 @@ test("an administrator publishes a model provider with a matching static templat
   assert.equal(await page.locator("#namespace-selector").count(), 0);
   const editor = dialog(page, "Add model provider");
   await editor.getByLabel("Provider name").fill("Team gateway");
+  await editor.getByLabel("Inference base URL").fill("https://10.42.0.12:8443/team/ai/");
   await editor
-    .getByLabel("Inference base URL")
-    .fill("https://inference.example.test:8443/team/v1/");
+    .getByText("Dedicated OpenClaw needs token limits and all four costs for each model it uses.", {
+      exact: true,
+    })
+    .waitFor();
   await editor.getByRole("button", { name: "Create connection template" }).click();
   const template = dialog(page, "Create connection template");
+  assert.equal(await template.getByLabel("Authentication method").isDisabled(), true);
   const creatingTemplate = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await template.getByRole("button", { name: "Create template" }).click();
   const created = await creatingTemplate;
@@ -650,7 +668,7 @@ test("an administrator publishes a model provider with a matching static templat
   const approved = (await created.json()).data;
   assert.equal(approved.namespaceId, undefined);
   assert.deepEqual(approved.current.destinations, [
-    { method: "POST", host: "inference.example.test", port: 8443, path: "/team/v1/responses" },
+    { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
   ]);
   await template.waitFor({ state: "hidden" });
 
@@ -659,9 +677,7 @@ test("an administrator publishes a model provider with a matching static templat
   const selected = editor.getByRole("combobox", { name: "Connection template", exact: true });
   await format.selectOption("openai-completions");
   assert.equal(await selected.inputValue(), "");
-  await editor
-    .getByText("POST https://inference.example.test:8443/team/v1/chat/completions")
-    .waitFor();
+  await editor.getByText("POST https://10.42.0.12:8443/team/ai/chat/completions").waitFor();
   await format.selectOption("openai-responses");
   assert.equal(await selected.inputValue(), approved.id);
   await editor.getByLabel("Model ID").fill("qwen3-8b");

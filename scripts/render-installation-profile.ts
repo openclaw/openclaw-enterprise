@@ -128,7 +128,11 @@ interface ProfileValues extends SecretValues {
     trustedProxy?: { preset: string; cidrs: unknown[]; clientAddressHeader?: string };
   };
   cluster: { cidrs: unknown[] };
-  controlPlane: { nodeSelector?: InputRecord; installationChecksum?: string };
+  controlPlane: {
+    podIdentity?: "admission";
+    nodeSelector?: InputRecord;
+    installationChecksum?: string;
+  };
   dns: { namespace: string; podLabels: InputRecord };
   gatewayRouting: {
     enabled: boolean;
@@ -155,6 +159,7 @@ interface ResourceRequests {
   limits: { cpu: string; memory: string };
 }
 interface ComputeConfiguration {
+  podIdentity?: "admission";
   stockTenantAdmission?: StockTenantAdmission;
   authentication: { mode: string };
   images: { gateway: string; agent: string; requireImmutableDigest: boolean };
@@ -1570,6 +1575,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
       "namespace",
       "clusterName",
       "controllerImage",
+      ...(isStockBox ? [] : ["podIdentity"]),
       "authBaseUrl",
       "adminEmail",
       "bootstrapCredentialsSecretName",
@@ -2336,6 +2342,20 @@ function buildRendered(
     diagnostics,
     false,
   );
+  const admissionIdentity = controlPlane.podIdentity === "admission";
+  if (controlPlane.podIdentity !== undefined && !admissionIdentity) {
+    diagnostics.errors.push("controlPlane.podIdentity must be admission when supplied.");
+  }
+  if (admissionIdentity && collectorEnabled) {
+    diagnostics.errors.push(
+      "controlPlane.podIdentity: admission does not support controlPlane.loggingCollector.enabled.",
+    );
+  }
+  if (admissionIdentity && runtime.codexSeccompProfile !== undefined) {
+    diagnostics.errors.push(
+      "controlPlane.podIdentity: admission does not support runtime.codexSeccompProfile.",
+    );
+  }
   const collectorExporterValues = collectorExporter(
     loggingCollector,
     collectorEnabled,
@@ -2414,6 +2434,7 @@ function buildRendered(
       ...(clusterPort === undefined ? {} : { port: clusterPort }),
     },
     controlPlane: {
+      ...(admissionIdentity ? { podIdentity: "admission" } : {}),
       ...(controlPlane.nodeSelector === undefined
         ? {}
         : {
@@ -2512,6 +2533,7 @@ function buildRendered(
       compute: {
         id: "compute-kubernetes",
         configuration: {
+          ...(admissionIdentity ? { podIdentity: "admission" } : {}),
           authentication: { mode: "inCluster" },
           images: {
             gateway: runtimeImage,
@@ -2600,7 +2622,7 @@ function buildRendered(
             ...(runtime.modelProvider === undefined
               ? {}
               : { modelProvider: sharedModelProvider(runtime, diagnostics) }),
-            ...(profile.name === "codex"
+            ...(profile.name === "codex" && !admissionIdentity
               ? {
                   codexSeccompProfile: asString(
                     runtime,

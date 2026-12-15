@@ -731,7 +731,7 @@ export async function prepareQaPluginCatalogs(f) {
   ]);
   const path = `/namespaces/${f.namespace.id}/agents/plugins`;
   const { plugins } = await f.api("POST", path, { harnessId: "openclaw", q: "Google Workspace" });
-  assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@1.1.2"));
+  assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@2.0.0"));
   // This shared setup runs before any account is enrolled. Hosted reads need a Source.
   await assert.rejects(
     f.api("POST", path, { harnessId: "codex", q: "Linear" }),

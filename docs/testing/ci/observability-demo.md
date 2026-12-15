@@ -50,10 +50,17 @@ explicit monitoring images. Keep other clusters and the default kubeconfig intac
 
 ## Results and limits
 
-Check **Demo Observability Smoke**, its `demo-results` lane artifacts, and
-`demo-log-dashboard`. The dashboard upload retains PNGs and failure diagnostics
-for seven days. A successful lane with missing dashboard artifacts fails upload;
-setup failures do not create a second missing-artifact error.
+For `observability/dashboard`, check **Demo Observability Smoke** and
+`demo-results-k3d-observability-demo`. Full Integration uses
+`full-results-k3d-observability-demo`. Both jobs run the chart and installed
+tests in the same lane. A chart or guide check alone cannot pass the scenario.
+
+After cleanup, the [lane action](../../../.github/actions/run-ci-lane/action.yml)
+checks the PNG signature of each view from the installed test.
+Open `logs-all-events.png`, `logs-details.png` and `logs-worker-filter.png` in
+`demo-log-dashboard`. A missing view fails an otherwise successful job.
+Failure diagnostics cannot replace a required image. The upload retains
+available views and diagnostics for seven days.
 
 This proves the demo's fixture ingestion and browser views, not production
 telemetry from a deployed Agent fleet. Inspect the images as well as the job

@@ -91,8 +91,18 @@ export function createConnectionTemplateFixture(
     observed,
   };
   function serverSettings(url: unknown) {
-    if (!mode?.startsWith("google-workspace") || typeof url !== "string") {
+    if (typeof url !== "string" || url === observed.serverUrl) {
       return discoveredSettings;
+    }
+    const { hostname, port, pathname } = new URL(url);
+    const destinations = [{ host: hostname, port: Number(port || 443), path: pathname }];
+    if (!mode?.startsWith("google-workspace")) {
+      return {
+        ...discoveredSettings,
+        mcp: { serverUrl: url, resource: url },
+        destinations,
+        observed: { ...observed, serverUrl: url, resource: url, requestedScopes: [] },
+      };
     }
     const issuer = "https://accounts.google.com";
     const authorizationUrl = issuer + "/o/oauth2/v2/auth";
@@ -103,7 +113,7 @@ export function createConnectionTemplateFixture(
       tokenUrl,
       ...callbackSettings(true, issuer),
       mcp: { serverUrl: url, resource: url },
-      destinations: [{ host: new URL(url).hostname, port: 443, path: "/mcp/v1" }],
+      destinations,
       observed: {
         serverUrl: url,
         resource: url,
@@ -191,7 +201,7 @@ export function createConnectionTemplateFixture(
   }
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";
   // Fixture responses for the account slot. OCC owns the real compatibility check.
-  const accountPlugins = new Map([[googleTemplateId, "occ-plugin:google@1.1.2"]]);
+  const accountPlugins = new Map<string, string>();
   const existingGoogle = {
     id: googleTemplateId,
     displayName: "Google OAuth",
@@ -288,7 +298,7 @@ export function createConnectionTemplateFixture(
     : [];
   const sharedScope = mode === "google-workspace-shared-scope";
   const workspaceScopes = mode === "google-workspace-scopes" || sharedScope;
-  if (workspaceScopes) {
+  if (workspaceScopes || mode === "google-workspace-no-client") {
     const scopes = sharedScope
       ? {
           gmail: ["userinfo.email"],
@@ -319,6 +329,8 @@ export function createConnectionTemplateFixture(
         }),
       },
     });
+  }
+  if (workspaceScopes) {
     oauthClients.push({
       kind: "oauth2",
       id: "ccr_00000000-0000-4000-8000-000000000010",
@@ -439,6 +451,7 @@ export function createConnectionTemplateFixture(
   }
   const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
+    const port = 8443;
     for (const [suffix, displayName, host, method, models] of [
       [
         "24",
@@ -454,7 +467,7 @@ export function createConnectionTemplateFixture(
       [
         "25",
         "Team gateway",
-        "gateway.team.example",
+        "10.42.0.12",
         "chat/completions",
         [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
@@ -471,14 +484,14 @@ export function createConnectionTemplateFixture(
           templateId: connectionTemplateId,
           version: 1,
           createdAt,
-          destinations: [{ method: "POST", host, port: 443, path: "/v1/" + method }],
+          destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
         },
       });
       providers.set(id, {
         id,
         displayName,
         connectionTemplateId,
-        baseUrl: "https://" + host + "/v1",
+        baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         defaultModelId: models[0].id,
         models: models.map((model) => ({
@@ -788,8 +801,6 @@ export function createConnectionTemplateFixture(
         // The two Plugin previews save a matching example and refresh the picker.
         if (mode === "microsoft-graph") {
           accountPlugins.set(id, "occ-plugin:microsoft-graph@1.0.1");
-        } else if (mode === "google-workspace") {
-          accountPlugins.set(id, "occ-plugin:google@1.1.2");
         }
         return response(template, 201);
       }

@@ -4,10 +4,7 @@ import {
 } from "./agent-credential-delivery.ts";
 import { pluginCredentialRequests, selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import { assertAgentConfiguration } from "./deployment-policy.ts";
-import {
-  assertScopedRepositoryHistory,
-  admitDeploymentRepositoryPolicy,
-} from "./repository-network-policy.ts";
+import { admitDeploymentRepositoryPolicy } from "./repository-network-policy.ts";
 import { validateRepositoryBrokerNetworkProxy } from "./repository-policy.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./sandbox-policy.ts";
@@ -87,7 +84,7 @@ import {
   requireDedicatedNativeSupport,
   requireSandboxExecutionMode,
   resolveAgentHarness,
-  resolveNamedModelProvider,
+  renderNamedModelProvider,
   selectedModelProvider,
   validateAgentHarnessAuth,
   validateWorkspaceSetupTopology,
@@ -98,11 +95,13 @@ import {
   validatePluginSettings,
   type createAgentPluginValidation,
 } from "./agent-plugin-validation.ts";
+import { refuseUndeployableConfigurationValues } from "./configuration-settings.ts";
 import {
-  freezeConfigurationValues,
-  refuseUndeployableConfigurationValues,
-} from "./configuration-settings.ts";
-import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-harness.ts";
+  resolveConfiguredHarness,
+  resolveConfiguredHarnessId,
+  type ConfiguredHarness,
+  type ModelPolicyAgent,
+} from "./configured-harness.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
@@ -143,7 +142,6 @@ import type { createHarnessAuthOperations } from "./harness-auth.ts";
 import type { ManagedCredentialSources } from "./managed-credential-sources.ts";
 import type { InstalledDriver } from "./installed-driver.ts";
 import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
-import { withAgentIdentityName } from "./openclaw-roster.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { createPluginDiscovery } from "./plugin-discovery.ts";
@@ -521,15 +519,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
     auth: HarnessAuthSnapshot,
-    configuration: OpenClawConfigurationDocument,
+    configured: ConfiguredHarness,
     sandbox: SandboxDriver | undefined,
     modelSource: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
     agent: ModelGrantSubject,
   ) {
     const provider = await selectedModelProvider(state, agent.modelProviderId, modelSource);
-    const resolved = resolveNamedModelProvider(compute, provider, harness, configuration);
-    const values = resolved?.values ?? configuration;
+    const resolved = renderNamedModelProvider(compute, provider, harness, configured);
+    const values = resolved?.values ?? configured.values;
     const presetId = authority?.kind === "preset" ? authority.presetId : undefined;
     const revisionHarness = immutableCopy({
       ...harness,
@@ -540,7 +538,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute.resolveHarnessConfiguration?.(
           harness,
           auth,
-          configuration,
+          configured.values,
           presetId === "builtin_codex" ? undefined : presetId,
         ) ??
         {},
@@ -584,7 +582,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
-    values: OpenClawConfigurationDocument,
+    configured: ConfiguredHarness,
     secretBindings: SecretBindings | undefined,
   ): Promise<void> {
     const startupModel = startupModelSourceAuth(harness, auth);
@@ -600,7 +598,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       compute,
       harness,
       auth,
-      values,
+      configured,
       sandbox,
       source,
       source && (await resolveModelCredentialAuthority(state, source)),
@@ -616,7 +614,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute,
         sandbox,
         dependencies.loggingLevel,
-      ),
+      ).values,
       secretBindings,
     );
     if (stagedModel) {
@@ -1550,10 +1548,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           true,
         );
       }
-      const configuredHarnessId = resolveConfiguredHarnessId(
+      const configured = resolveConfiguredHarness(
         configuration.values,
         dependencies.modelPolicyAgent(lockedAgent.executionMode, resolveHarness),
       );
+      const { harnessId: configuredHarnessId } = configured;
       const approvedHarness = resolveAgentHarness(
         resolveHarness,
         configuredHarnessId,
@@ -1661,7 +1660,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute,
         requestedHarness,
         harnessAuth,
-        configuration.values,
+        configured,
         sandbox,
         stagedSource,
         modelAuthority,
@@ -1691,13 +1690,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute,
         metadata.secretBindings,
       );
-      const admittedConfiguration = agentRuntimeConfiguration(
+      const runtimeConfiguration = agentRuntimeConfiguration(
         resolvedValues,
         revisionHarness,
         compute,
         sandbox,
         dependencies.loggingLevel,
       );
+      const admittedConfiguration = runtimeConfiguration.values;
       // The model provider settings, then the Compute rules, as on Configuration save, so a
       // stored Configuration that predates a rule gets the message its next save would. A
       // baseUrl or api the runtime cannot use would otherwise fail later, as an unexplained
@@ -1764,9 +1764,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           releases,
         );
       }
-      // Decode every earlier revision: one that is unreadable refuses the deploy here (503,
-      // nothing created), because the worker must decode them all to stop or retire them.
-      const previous = await state.revisions.listRevisions(namespace.id, lockedAgent.id);
+      // Stop and retirement require readable runtime revisions. Retired snapshots
+      // still occupy their original revision numbers and count as prior deployments.
+      await state.revisions.listRevisions(namespace.id, lockedAgent.id);
+      const previous = await state.revisions.listRevisionMetadata(namespace.id, lockedAgent.id);
       const createdAt = dependencies.timestamp();
       const stagedCredential =
         stagedModel !== undefined ||
@@ -1958,7 +1959,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       if (stagedRepository === undefined && repositoryGrants !== undefined) {
         // A saved empty list withdraws every grant. Treating it as absent would restore access.
-        throw new RepositoryPolicyDeploymentConflict("incompatible_compute");
+        throw new RepositoryPolicyDeploymentConflict();
       }
       const executionAdmission: ExecutionAdmission =
         credentialDeployment === undefined
@@ -2052,11 +2053,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         configurationId: configuration.id,
         configurationKind: configuration.kind,
         configurationGeneration: configuration.generation,
-        // Admission checked the Configuration as written; a refusal names only its own settings.
-        // The name then becomes the served Agent's OpenClaw display name.
-        configuration: freezeConfigurationValues(
-          withAgentIdentityName(admittedConfiguration, lockedAgent.name),
-        ),
+        configuration: runtimeConfiguration.forRevision(lockedAgent.name),
         development: input.development,
         gatewayManagedMode: lockedAgent.gatewayManagedMode,
         ...(lockedAgent.networkProxy === undefined
@@ -2107,9 +2104,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           }
         }
       };
-      if (stagedRepository) {
-        assertScopedRepositoryHistory(previous, true);
-      }
       if (preview) {
         // The Channel caller starts validation under these locks and rolls back its unit.
         return assertRepositoryPolicyCurrent;

@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
+import {
+  createRunnerFixture,
+  laneArgs,
+  writeSingleFileRunnerLane,
+} from "../helpers/ci-runner-fixture.ts";
 import { getJob, getSteps, parseActionSteps, parseWorkflow } from "./ci-prepare-inputs.ts";
 
-const matrixJobs = ["local-installation", "qa", "openshell"] as const;
+const matrixJobs = ["local-installation", "qa", "openshell", "openshell-shared"] as const;
 type EventName = "pull_request" | "push" | "schedule" | "workflow_dispatch";
 
 // Only the Actions expression syntax and functions used by this workflow.
@@ -24,11 +30,39 @@ function evaluate(expression: unknown, context: object): unknown {
       contains: (list: string[], value: string) =>
         list.some((entry) => entry.toLowerCase() === value.toLowerCase()),
       always: () => true,
+      cancelled: () => false,
       format: (text: string, value: string) => text.replace("{0}", value),
       fromJSON: JSON.parse,
       ...context,
     },
   );
+}
+
+function displayName(job: ReturnType<typeof getJob>, context: object) {
+  assert.ok(typeof job.name === "string" && job.name);
+  return job.name.replace(/\$\{\{[^}]+\}\}/g, (expression) => {
+    const title = evaluate(expression, context);
+    assert.ok(typeof title === "string" && title);
+    return title;
+  });
+}
+
+// Compare execution inputs separately. A narrower request can change only the
+// displayed paths while it still needs the same installation and cleanup.
+function namedMatrix(job: ReturnType<typeof getJob>, context: object) {
+  const rows = asRecord(evaluate(asRecord(job.strategy)?.matrix, context))?.include;
+  assert.ok(Array.isArray(rows));
+  const names: string[] = [];
+  const inputs = rows.map((row: unknown) => {
+    const matrix = asRecord(row);
+    assert.ok(matrix);
+    names.push(displayName(job, { ...context, matrix }));
+    const { title, ...input } = matrix;
+    assert.ok(typeof title === "string" && title);
+    return input;
+  });
+  assert.equal(new Set(names).size, rows.length, "Each job must have a distinct name");
+  return { inputs, names };
 }
 
 function bash(script: string, cwd: string, overrides: NodeJS.ProcessEnv) {
@@ -81,7 +115,7 @@ function parseManifest(text: string): { files: { path: string; expectedTests?: u
   };
 }
 
-async function createPrMerge(repo: string, root: string) {
+async function advisorySource(repo: string, root: string) {
   const source = join(root, "source");
   await mkdir(source);
   const git = (cwd: string, ...args: string[]) =>
@@ -106,8 +140,18 @@ async function createPrMerge(repo: string, root: string) {
   await copyManifest("gateway-routing");
   await copyManifest("qa-matrix");
   await copyManifest("dev-up-podman");
-  const planner = "scripts/ci/qa-advisory.mjs";
-  await copyFile(join(repo, planner), join(source, planner));
+  for (const planner of [
+    "scripts/ci/qa-advisory.mjs",
+    "scripts/ci/qa-runtime-image.mjs",
+    "scripts/ci/qa-scenarios.json",
+  ]) {
+    await copyFile(join(repo, planner), join(source, planner));
+  }
+  return { source, git, full, openshellFiles };
+}
+
+async function createPrMerge(repo: string, root: string) {
+  const { source, git, full, openshellFiles } = await advisorySource(repo, root);
   git(source, "add", ".");
   git(source, "commit", "-m", "base");
   git(source, "checkout", "-b", "feature");
@@ -147,7 +191,365 @@ async function createPrMerge(repo: string, root: string) {
   return { checkout, base, head, sha, full, openshellFiles };
 }
 
+function checkOwnership(repo: string, source: string, failure?: RegExp) {
+  const result = spawnSync(
+    process.execPath,
+    [join(repo, "scripts/ci/check-test-ownership.ts"), "HEAD"],
+    { cwd: source, encoding: "utf8" },
+  );
+  assert.equal(result.status, failure ? 1 : 0, result.stderr);
+  if (failure) {
+    assert.match(result.stderr, failure);
+  }
+}
+
 export function registerAdvisoryCases(repo: string) {
+  test("interface sketch CI fails if a required subtest did not run", async (t) => {
+    const root = await fixture(t);
+    const entry = join(root, "diagram.test.ts");
+    const reporter = join(repo, "scripts/interface-sketches/required-tests.ts");
+    // Node normally exits successfully even when a nested check was skipped.
+    await writeFile(
+      entry,
+      `import { test } from "node:test";
+      test("diagram", async (t) => {
+        await t.test("preview", { skip: "unavailable" }, () => {});
+      });`,
+    );
+    const result = spawnSync(process.execPath, ["--test", "--test-reporter=" + reporter, entry], {
+      encoding: "utf8",
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined, CI: "true" },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /Required interface sketches: .*1 skipped/);
+  });
+
+  test("CI keeps owners for installed tests without loading unused registration helpers", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    await writeFile(join(source, "scripts/ci/baseline-direct.json"), "{}");
+    const manifest = join(source, "scripts/ci/test-suites.json");
+    const path = "tests/integration/installed.test.ts";
+    await mkdir(dirname(join(source, path)), { recursive: true });
+    await writeFile(
+      join(source, path),
+      `import {title, otherTitle} from "./helper.ts";
+      import test from "node:test"; test(title,()=>{}); test(otherTitle,()=>{});`,
+    );
+    await writeFile(
+      join(source, "tests/integration/helper.ts"),
+      `import test from "node:test";
+      export const title="create";
+      export const otherTitle="remove";
+      export function other() {test("unrelated",()=>{});}`,
+    );
+    const register = async (ownership?: object) => {
+      const files = [{ path, expectedTests: ["create"], ownership }];
+      await writeFile(
+        manifest,
+        JSON.stringify({ groups: { ci: ["postgres"] }, lanes: { postgres: { files } } }),
+      );
+    };
+    // A pre-existing file with no owner must fail even without a source edit.
+    await register();
+    git(source, "add", ".");
+    git(source, "commit", "-m", "unassigned");
+    checkOwnership(repo, source, /missing scenario ownership/);
+    await register({ cases: { remove: "installation/remove-namespace" } });
+    checkOwnership(repo, source, /missing owner for create/);
+    await register({
+      cases: { create: "installation/create-namespace", remove: "installation/remove-namespace" },
+    });
+    checkOwnership(repo, source);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "assigned");
+    await register({ scenario: "installation/create-namespace" });
+    checkOwnership(repo, source, /keep case owners/);
+    // Editing a helper must not let an imported second flow lose its owner.
+    const helper = join(source, "tests/integration/helper.ts");
+    await writeFile(helper, (await readFile(helper, "utf8")) + "\n// Still exports both titles.\n");
+    checkOwnership(repo, source, /keep case owners/);
+  });
+
+  test("CI requires baseline owners even when only the map changes", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    const check = (failure?: RegExp) => checkOwnership(repo, source, failure);
+    const manifest = join(source, "scripts/ci/test-suites.json");
+    const direct = join(source, "scripts/ci/baseline-direct.json");
+    const path = "tests/browser/chat.test.ts";
+    const imported = "tests/browser/history.mts";
+    const go = "chat_test.go";
+    const sketch = "scripts/interface-sketches/chat.test.ts";
+    await mkdir(dirname(join(source, path)), { recursive: true });
+    await mkdir(dirname(join(source, sketch)), { recursive: true });
+    // Loading the module would execute code from the PR during static checks.
+    await writeFile(join(source, path), 'import "./history.mts";\nthrow new Error("do not run");');
+    await writeFile(
+      join(source, imported),
+      'import {test} from "node:test"; test("resume", () => {}); for (const row of rows) test(row.name, row.run);',
+    );
+    await writeFile(
+      join(source, sketch),
+      'import {test} from "node:test"; test("preview", () => {});',
+    );
+    await writeFile(
+      join(source, go),
+      'package chat\nimport "testing"\nfunc TestMain(m *testing.M) { m.Run() }\nfunc TestChat(t *testing.T) {}\n/*\nfunc TestComment(t *testing.T) {}\n*/\n',
+    );
+    const register = async (ownership: object) => {
+      const files = [{ path, ownership }];
+      await writeFile(manifest, JSON.stringify({ lanes: { "checks-browser": { files } } }));
+    };
+    const generated = `generated: ${imported} :: row.name`;
+    const owners = { resume: "agent/chat", [generated]: "agent/diagnose" };
+    const goOwner = { [go]: { cases: { TestChat: "agent/chat" } } };
+    const directOwners = { ...goOwner, [sketch]: { scenario: "tooling/publish-docs" } };
+    await writeFile(direct, JSON.stringify(directOwners));
+    await register({ cases: owners });
+    git(source, "add", ".");
+    git(source, "commit", "-m", "baseline");
+    check();
+    await register({ cases: { resume: "agent/chat" } });
+    check(/missing owner for generated: tests\/browser\/history.mts :: row.name/);
+    await register({ cases: { ...owners, orphan: "agent/chat" } });
+    check(/no registration for orphan/);
+    // Both flows must stay distinct, even if the map still lists both titles.
+    await register({ cases: { ...owners, [generated]: "agent/chat" } });
+    check(/keep case owners/);
+    await register({ scenario: "agent/chat" });
+    check(/keep case owners/);
+    await writeFile(
+      join(source, imported),
+      'import {test} from "node:test"; test("resume", () => {});',
+    );
+    check();
+    await writeFile(direct, JSON.stringify(goOwner));
+    check(/chat.test.ts: missing scenario ownership/);
+    await writeFile(direct, JSON.stringify(directOwners));
+    // A new Go test in a mixed file must have one owner. Its subtests inherit it.
+    await writeFile(
+      join(source, go),
+      (await readFile(join(source, go), "utf8")) +
+        'func TestReconnect(t *testing.T) { t.Run("retry", func(t *testing.T) {}) }\n',
+    );
+    check(/missing owner for TestReconnect/);
+  });
+
+  test("CI follows interface sketch registrations through local imports", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    const entry = "scripts/interface-sketches/render.test.ts";
+    const root = dirname(join(source, entry));
+    const direct = join(source, "scripts/ci/baseline-direct.json");
+    const preview = "tooling/publish-docs";
+    await mkdir(join(root, "helpers"), { recursive: true });
+    await writeFile(join(source, "scripts/ci/test-suites.json"), '{"lanes":{}}');
+    await writeFile(
+      join(source, entry),
+      'import "./helpers/register.mts"; import {test} from "node:test"; test("preview", () => {});',
+    );
+    await writeFile(join(root, "helpers/register.mts"), 'import "../assets.ts";');
+    await writeFile(
+      join(root, "assets.ts"),
+      'import {test} from "node:test"; test("asset boundary", () => {});',
+    );
+    const owners = { preview, "asset boundary": "tooling/check-boundaries" };
+    await writeFile(direct, JSON.stringify({ [entry]: { cases: owners } }));
+    git(source, "add", ".");
+    git(source, "commit", "-m", "sketch imports");
+
+    // Both checks run from the same entry. The helper needs no separate job.
+    checkOwnership(repo, source);
+    await writeFile(direct, JSON.stringify({ [entry]: { cases: { preview } } }));
+    checkOwnership(repo, source, /missing owner for asset boundary/);
+    await writeFile(direct, JSON.stringify({ [entry]: { scenario: preview } }));
+    checkOwnership(repo, source, /keep case owners/);
+  });
+
+  test("CI requires registered scenarios and reuse of existing test fixtures", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    await writeFile(join(source, "scripts/ci/baseline-direct.json"), "{}");
+    const manifest = join(source, "scripts/ci/test-suites.json");
+    const original = "tests/integration/chat.test.ts";
+    const extra = "tests/integration/follow-up.test.ts";
+    const register = async (files: object[], prepare = {}) => {
+      await writeFile(
+        manifest,
+        JSON.stringify({
+          lanes: {
+            "qa-matrix": "./test-suites/qa-matrix.json",
+            openshell: "./test-suites/openshell.json",
+            "gateway-routing": "./test-suites/gateway-routing.json",
+            ordinary: { files, prepare },
+          },
+        }),
+      );
+    };
+    const check = (failure?: RegExp) => checkOwnership(repo, source, failure);
+
+    // A legacy file has no scenario yet. A PR extends its existing fixture.
+    await mkdir(join(source, "tests/integration"), { recursive: true });
+    const first = 'import {test as check} from "node:test";\ncheck("existing", () => {});\n';
+    const useHelper = 'import { register } from "./history.ts";\nregister();\n';
+    await writeFile(
+      join(source, "tests/integration/history.ts"),
+      `import { test } from "node:test";
+       export function register() {
+         const title = "retain history";
+         test(title, async (t) => {
+           await t.test("show the previous message", () => {});
+         });
+       }`,
+    );
+    await writeFile(join(source, original), first);
+    await register([{ path: original }]);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "base");
+    check();
+    // Importing an unchanged helper adds its cases to the caller. A local
+    // constant names the same case as a literal in the manifest.
+    await writeFile(join(source, original), first + useHelper);
+    check(/missing scenario ownership/);
+    const caller = (scenario: string) => ({
+      path: original,
+      ownership: { cases: { "retain history": scenario } },
+    });
+    await register([caller("agent/caht")]);
+    check(/unknown QA scenario agent\/caht/);
+    await register([caller("first-agent/api")]);
+    check(/unknown QA scenario first-agent\/api/);
+    const shared = caller("agent/chat");
+    await register([shared]);
+    check();
+    // Table-driven tests still need an owner for every new result.
+    await writeFile(
+      join(source, original),
+      first +
+        'for (const [action] of [["retain"], ["erase"]]) { check(`${action} history`, () => {}); }\n',
+    );
+    check(/missing owner for erase history/);
+    await writeFile(join(source, original), first + 'check("retain history", () => {});\n');
+
+    // Placement in the existing lane shares its setup. A separate installation
+    // needs an explicit reason, even when both files have valid owners.
+    await writeFile(join(source, extra), first);
+    await register([shared, { path: extra }]);
+    check(/missing scenario ownership/);
+    const followup = { path: extra, ownership: { scenario: "agent/chat" } };
+    await register([shared, followup]);
+    check();
+    await writeFile(
+      join(source, extra),
+      first +
+        'import {createQaInstallation as provision} from "../helpers/qa-installation.mjs";\n' +
+        'check("follow-up", async (t) => { await provision(t, "compose", "artifacts"); });\n',
+    );
+    check(/reuse an existing fixture/);
+    await writeFile(join(source, extra), first);
+    const separate = { selfProvisionedFiles: [extra] };
+    await register([shared, followup], separate);
+    check(/reuse an existing fixture/);
+    await register(
+      [
+        shared,
+        {
+          path: extra,
+          ownership: { ...followup.ownership, isolationReason: "Requires an empty database" },
+        },
+      ],
+      separate,
+    );
+    check();
+
+    // Dropping a supporting result from the manifest must fail while the
+    // caller still runs it. Removing that caller retires both registrations.
+    await writeFile(join(source, original), first + useHelper);
+    await register([
+      {
+        path: original,
+        ownership: {
+          ...shared.ownership,
+          supportingChecks: { "show the previous message": "agent/chat" },
+        },
+      },
+      followup,
+    ]);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "register the history checks");
+    await register([shared, followup]);
+    check(/missing owner for show the previous message/);
+    await writeFile(join(source, original), first);
+    await register([{ path: original }, followup]);
+    check();
+
+    // A valid path alone cannot earn credit without an observable result.
+    const qa = join(source, manifestDirectory, "qa-matrix.json");
+    const suite = JSON.parse(await readFile(qa, "utf8"));
+    suite.files[0].ownership.selectors["console-secrets"].outcomes.unverified = "agent/diagnose";
+    await writeFile(qa, JSON.stringify(suite));
+    check(/must have a verification stage/);
+  });
+
+  test("adjacent Advisory jobs cannot run or remove each other's prepared state", async (t) => {
+    const directory = await fixture(t);
+    const lane = "qa-matrix";
+    function job(owner: string) {
+      const temp = join(directory, owner);
+      const state = join(temp, "state", `${lane}.json`);
+      const results = join(temp, "results", `${lane}.json`);
+      // Prepare genuine journals, but use no hosted engine, model or GitHub credentials.
+      const cli = (command: string, args: string[], caller = owner) =>
+        promisify(execFile)(process.execPath, [`scripts/ci/${command}.ts`, ...args], {
+          cwd: repo,
+          env: {
+            PATH: process.env.PATH,
+            RUNNER_TEMP: temp,
+            OCC_CI_ADVISORY_OWNER: caller,
+            OCC_TEST_QA_SCENARIOS: "absent",
+          },
+        });
+      return { owner, state, results, cli };
+    }
+
+    const first = job("101-1-qa-0");
+    const next = job("102-1-qa-0");
+    await Promise.all(
+      [first, next].map(({ cli, state }) => cli("prepare", ["--lane", lane, "--state", state])),
+    );
+    const args = ["--state", next.state, "--results", next.results];
+    await assert.rejects(first.cli("cleanup", args), /Advisory state path mismatch/);
+    const run = ["run", lane, ...args];
+    // A retry can encounter the previous job's journal even at the correct local path.
+    await assert.rejects(next.cli("run-tests", run, "102-2-qa-0"), /CI cleanup owner mismatch/);
+    // An invalid selection leaves a genuine failed result without starting infrastructure.
+    await assert.rejects(next.cli("run-tests", run), { code: 1 });
+    const before = await readFile(next.state, "utf8");
+    const failed = await readFile(next.results, "utf8");
+    assert.match(failed, /invalid QA scenario selection/);
+    await assert.rejects(next.cli("cleanup", args, first.owner), /CI cleanup owner mismatch/);
+    // Tests such as the Keycloak diagnostics case start a nested runner. Its
+    // independent result directory must not inherit the outer journal owner.
+    const root = await createRunnerFixture(t);
+    await writeSingleFileRunnerLane(
+      root,
+      lane,
+      "tests/integration/child.test.mjs",
+      `import assert from "node:assert/strict";
+import test from "node:test";
+test("child starts without the parent journal owner", () => {
+  assert.equal(process.env.OCC_CI_ADVISORY_OWNER, undefined);
+});
+`,
+    );
+    await first.cli("run-tests", laneArgs(root, lane, first.state, first.results));
+    await first.cli("cleanup", ["--state", first.state, "--results", first.results]);
+    assert.equal(JSON.parse(await readFile(first.results, "utf8")).cleanup.status, "passed");
+    await assert.rejects(stat(first.state), { code: "ENOENT" });
+    assert.equal(await readFile(next.state, "utf8"), before);
+    assert.equal(await readFile(next.results, "utf8"), failed);
+    await next.cli("cleanup", args);
+    assert.equal(JSON.parse(await readFile(next.results, "utf8")).cleanup.status, "passed");
+    await assert.rejects(stat(next.state), { code: "ENOENT" });
+  });
+
   async function loadAdvisoryWorkflow() {
     const yaml = await readFile(join(repo, ".github/workflows/qa-advisory.yml"), "utf8");
     const workflow = parseWorkflow(yaml);
@@ -234,6 +636,8 @@ export function registerAdvisoryCases(repo: string) {
     assert.ok(typeof selector === "string" && selector);
     const prEnv = "integration-qa-pr";
     const gateway = getJob(workflow, "oidc-agent-chat");
+    const producer = getJob(workflow, "runtime-artifact");
+    const shared = getJob(workflow, "openshell-shared");
     const gatewaySteps = getSteps(gateway);
     const gatewayAction = gatewaySteps.find(({ id }) => id === "native-browser-lane");
     const media = gatewaySteps.find(({ name }) => name === "Retain native browser review media");
@@ -249,13 +653,19 @@ export function registerAdvisoryCases(repo: string) {
     });
     const podman = getJob(workflow, "podman");
     assert.equal(podman.needs, "eligibility");
-    const podmanMatrix = asRecord(podman.strategy)?.matrix;
     const local = getJob(workflow, "local-installation");
+    // GitHub can skip selection before it evaluates a single matrix expression.
+    const labelsWhenSkipped = [...matrixJobs, "podman", "oidc-agent-chat"].map((id) =>
+      String(getJob(workflow, id).name).split("${{")[0]?.trim(),
+    );
+    assert.ok(labelsWhenSkipped.every(Boolean));
+    assert.equal(new Set(labelsWhenSkipped).size, labelsWhenSkipped.length);
     const shard = "${{ matrix.shard }}";
     const file = "${{ matrix.file }}";
     // Matrix selection must reach the same narrow leaf invocation and isolated evidence.
     for (const [job, runner, env, lane, testFile, artifact] of [
       [getJob(workflow, "openshell"), "ubuntu-24.04", prEnv, "openshell", file, shard],
+      [shared, "ubuntu-24.04", prEnv, "openshell", file, shard],
       [local, "ubuntu-22.04", undefined, "dev-up-k3d", file, "local-installation-" + shard],
       [
         qa,
@@ -287,6 +697,13 @@ export function registerAdvisoryCases(repo: string) {
     }
     const root = await fixture(t);
     const { base, head, sha, checkout, full, openshellFiles } = await createPrMerge(repo, root);
+    const { prepare } = JSON.parse(
+      await readFile(join(checkout, manifestDirectory, "openshell.json"), "utf8"),
+    );
+    const nativeBuilds = new Set<string>([
+      ...prepare.sourceBuildFiles,
+      ...prepare.selfProvisionedFiles,
+    ]);
     const event = (
       labels: readonly string[],
       {
@@ -438,9 +855,40 @@ export function registerAdvisoryCases(repo: string) {
           evaluate(expr, selection) ?? "",
         ]),
       );
-      const jobContext = { ...ctx, needs: { eligibility: { outputs } } };
       const selectedManual = name === "workflow_dispatch" && testFile && testFile !== "all";
       const gatewayEnabled = selectedManual ? gatewaySelection !== undefined : isFull;
+      const expectsImage = Boolean(isFull && !selectedManual);
+      const jobContext = {
+        ...ctx,
+        needs: {
+          eligibility: { outputs, result: "success" },
+          "runtime-artifact": { result: expectsImage ? "success" : "skipped" },
+        },
+      };
+      assert.equal(evaluate(producer.if, jobContext), expectsImage);
+      const expectedGroups = {
+        ...expected,
+        openshell: expected.openshell?.filter((path) => !expectsImage || nativeBuilds.has(path)),
+        "openshell-shared": expected.openshell?.filter(
+          (path) => expectsImage && !nativeBuilds.has(path),
+        ),
+      };
+      if (expectsImage) {
+        const failed = {
+          ...jobContext,
+          needs: { ...jobContext.needs, "runtime-artifact": { result: "failure" } },
+        };
+        assert.equal(evaluate(gateway.if, failed), false);
+        assert.equal(evaluate(shared.if, failed), false);
+        assert.equal(evaluate(getJob(workflow, "openshell").if, failed), true);
+        const slots = [getJob(workflow, "openshell"), shared].map((job) =>
+          Number(evaluate(asRecord(job.strategy)?.["max-parallel"], jobContext)),
+        );
+        assert.equal(
+          slots.reduce((a, b) => a + b, 0),
+          10,
+        );
+      }
       assert.equal(evaluate(gateway.if, jobContext), gatewayEnabled);
       assert.equal(
         evaluate(podman.if, jobContext),
@@ -448,11 +896,16 @@ export function registerAdvisoryCases(repo: string) {
         [name, ...labels, testFile, "podman"].filter(Boolean).join("/"),
       );
       if (isFull && !selectedManual) {
-        assert.deepEqual(evaluate(podmanMatrix, jobContext), {
-          lane: ["dev-up-podman", "qa-matrix"],
-        });
+        assert.deepEqual(namedMatrix(podman, jobContext).inputs, [
+          { lane: "dev-up-podman" },
+          { lane: "qa-matrix" },
+        ]);
       }
       if (gatewayEnabled) {
+        if (!selectedManual) {
+          const title = displayName(gateway, jobContext);
+          assert.match(title, /^QA gateway routing \(agent\/chat, .* \+\d+\)$/);
+        }
         assert.equal(
           gatewayFile === undefined ? "" : evaluate(gatewayFile, jobContext),
           gatewaySelection?.file ?? "",
@@ -473,22 +926,36 @@ export function registerAdvisoryCases(repo: string) {
       for (const group of matrixJobs) {
         const job = getJob(workflow, group);
         const label = [name, ...labels, group].join("/");
-        const enabled = Boolean(expected[group]?.length);
+        const enabled = Boolean(expectedGroups[group]?.length);
         assert.equal(evaluate(job.if, jobContext), enabled, label);
         if (!enabled) {
           continue;
         }
-        const rows = asRecord(evaluate(asRecord(job.strategy)?.matrix, jobContext))?.include;
-        assert.ok(Array.isArray(rows), label);
+        const { inputs: rows, names } = namedMatrix(job, jobContext);
         if (group !== "qa") {
           const files = rows.map(asRecord);
           const paths = files.map((row) => row?.file);
-          assert.deepEqual(paths, expected[group], label);
+          assert.deepEqual(paths, expectedGroups[group], label);
           assert.equal(new Set(files.map((row) => row?.shard)).size, rows.length, label);
+          // The two supporting paths sort before the withdrawal they help prove.
+          const withdrawal = paths.indexOf(
+            "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
+          );
+          if (withdrawal >= 0) {
+            assert.equal(
+              names[withdrawal],
+              "QA OpenShell (drivers/sandbox/openshell/withdraw-plugin +2 · openshell-optional-plugin-withdrawal)",
+            );
+          }
           continue;
         }
         assert.deepEqual(rows, expected.qa, label);
         assert.ok(expected.qa, label);
+        if (!isFull && labels.includes(model)) {
+          assert.deepEqual(names, [
+            "QA matrix (agent/chat, agent/switch-model · kubernetes / OpenClaw)",
+          ]);
+        }
         for (const matrix of expected.qa) {
           const rowContext = { ...jobContext, matrix };
           for (const [variable, value] of [
@@ -529,10 +996,14 @@ export function registerAdvisoryCases(repo: string) {
       assert.equal(result.status, 0, result.stderr);
       const outputs = parseOutputs(result.output);
       const job = { ...context(request, "workflow_dispatch"), needs: { eligibility: { outputs } } };
+      const cells = namedMatrix(qa, job);
+      const native = namedMatrix(podman, job);
       return {
         outputs,
-        qa: asRecord(evaluate(asRecord(qa.strategy)?.matrix, job))?.include,
-        podman: evaluate(podmanMatrix, job),
+        qa: cells.inputs,
+        podman: native.inputs,
+        names: [...cells.names, ...native.names],
+        installations: namedMatrix(local, job).names,
       };
     };
     // The two outcomes share a browser and one Agent per installation. A topic,
@@ -548,6 +1019,10 @@ export function registerAdvisoryCases(repo: string) {
         qaRow("kubernetes", "Codex", "console-secrets", false),
       ]);
       assert.equal(selected.outputs.paths, paths);
+      assert.deepEqual(selected.names, [
+        `QA matrix (${paths.replace(",", ", ")} · compose / Codex)`,
+        `QA matrix (${paths.replace(",", ", ")} · kubernetes / Codex)`,
+      ]);
       assert.equal(selected.outputs.podman, "false");
     }
     const chat = await pathSelection("agent/chat");
@@ -559,7 +1034,14 @@ export function registerAdvisoryCases(repo: string) {
     assert.ok(agent.outputs.paths?.split(",").includes("agent/switch-model"));
     assert.deepEqual(chat.podman, agent.podman);
     assert.deepEqual(chat.qa, agent.qa);
-    assert.deepEqual(agent.podman, { lane: ["qa-matrix"] });
+    assert.deepEqual(agent.podman, [{ lane: "qa-matrix" }]);
+    assert.ok(chat.names.every((name) => name.includes("(agent/chat · ")));
+    assert.equal(chat.outputs["oidc-title"], "agent/chat");
+    assert.ok(
+      agent.names.includes(
+        "QA Podman (agent/chat, agent/switch-model · compose / OpenClaw / OpenShell)",
+      ),
+    );
     assert.deepEqual(agent.qa, [
       qaRow("compose", "Codex", "http-chat", false),
       qaRow("kubernetes", "Codex", "http-chat", false),
@@ -573,11 +1055,18 @@ export function registerAdvisoryCases(repo: string) {
       (await pathSelection("automation/manage-schedule")).outputs["oidc-file"],
       browserFile,
     );
-    assert.deepEqual((await pathSelection("installation/initialize")).podman, {
-      lane: ["dev-up-podman"],
-    });
+    const install = await pathSelection("installation/initialize");
+    assert.deepEqual(install.podman, [{ lane: "dev-up-podman" }]);
+    assert.ok(
+      install.installations.includes("QA installation (installation/initialize · k3d-keycloak)"),
+    );
     // Vault and the standard Secret Driver must never share a cluster.
-    assert.deepEqual((await pathSelection("credentials/start-gateway")).qa, [
+    const startup = await pathSelection("credentials/start-gateway");
+    assert.deepEqual(startup.names, [
+      "QA matrix (credentials/start-gateway · kubernetes / Codex)",
+      "QA matrix (credentials/start-gateway · kubernetes / Codex / Vault)",
+    ]);
+    assert.deepEqual(startup.qa, [
       qaRow("kubernetes", "Codex", "gateway-startup-credentials", false),
       qaRow("kubernetes", "Codex", "vault-gateway-startup-credentials", true),
     ]);
@@ -691,14 +1180,17 @@ export function registerAdvisoryCases(repo: string) {
       );
       const tied = await run(event([]), "schedule");
       assert.equal(tied.status, 0, tied.stderr);
-      const matrix = tied.output.split("\n").find((line) => line.startsWith("openshell-matrix="));
-      assert.ok(matrix);
-      const rows = asRecord(JSON.parse(matrix.slice("openshell-matrix=".length)))?.include;
-      assert.ok(Array.isArray(rows));
-      assert.deepEqual(
-        rows.map((row: unknown) => asRecord(row)?.file),
-        [firstMax, middle, firstFile, secondMax],
-      );
+      const outputs = parseOutputs(tied.output);
+      for (const group of ["openshell", "openshell-shared"]) {
+        const rows = asRecord(JSON.parse(outputs[`${group}-matrix`]!))?.include;
+        assert.ok(Array.isArray(rows));
+        assert.deepEqual(
+          rows.map((row: unknown) => asRecord(row)?.file),
+          [firstMax, middle, firstFile, secondMax].filter(
+            (entry) => nativeBuilds.has(entry) === (group === "openshell"),
+          ),
+        );
+      }
 
       manifest.files.push({ path: routingFile });
       await writeFile(openshellManifest, JSON.stringify(manifest));
@@ -862,5 +1354,171 @@ export function registerAdvisoryCases(repo: string) {
     assert.equal(await readFile(path, "utf8"), "synthetic-codex-token");
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     assert.ok(!result.stdout.includes("synthetic-codex-token"));
+  });
+
+  test("Advisory budget counts all jobs across overlapping pushes and never qualifies a PR", async (t) => {
+    const root = await fixture(t);
+    const { workflow } = await loadAdvisoryWorkflow();
+    const json = (file: string, value: unknown) => writeFile(file, JSON.stringify(value));
+    // Build API fixtures from the workflow's actual full matrices and display names.
+    const selector = getSteps(getJob(workflow, "eligibility")).find((s) => s.id === "selection");
+    const event = join(root, "event");
+    const output = join(root, "output");
+    await json(event, {});
+    const selected = bash(String(selector?.run), repo, {
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_PATH: event,
+      GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: join(root, "summary"),
+    });
+    assert.equal(selected.status, 0, selected.stderr);
+    const outputs = parseOutputs(await readFile(output, "utf8"));
+    const context = { needs: { eligibility: { outputs } } };
+    const build = parseWorkflow(
+      await readFile(join(repo, ".github/workflows/ci-runtime-artifact.yml"), "utf8"),
+    );
+    const planned = Object.keys(workflow.jobs).flatMap((job) => {
+      const spec = getJob(workflow, job);
+      const strategy = asRecord(spec.strategy);
+      const matrix = strategy && asRecord(evaluate(strategy.matrix, context));
+      const rows = matrix?.include ?? [{}];
+      assert.ok(Array.isArray(rows));
+      const action =
+        spec.steps && getSteps(spec).find((s) => s.uses === "./.github/actions/run-ci-lane");
+      return rows.map((row: Record<string, string>, jobIndex: number) => {
+        const name = displayName(spec, { ...context, matrix: row });
+        return {
+          job,
+          jobIndex,
+          lane: row.lane ?? asRecord(asRecord(action)?.with)?.lane,
+          name: spec.uses ? name + " / " + getJob(build, "build").name : name,
+        };
+      });
+    });
+    const budget = (mode: string, ...dirs: string[]) =>
+      spawnSync(process.execPath, ["scripts/ci/qa-advisory-budget.mjs", mode, ...dirs], {
+        cwd: repo,
+        encoding: "utf8",
+      });
+    const stamp = (second: number) =>
+      new Date(Date.UTC(2026, 11, 10, 0, 0, second)).toISOString().replace(".000Z", "Z");
+    async function trial(id: number, pr = false) {
+      const dir = join(root, String(id));
+      await mkdir(dir);
+      const sha = String(id).repeat(40);
+      const identity = { runId: String(id), attempt: "2", sha };
+      const status = {
+        head_sha: pr ? "a".repeat(40) : sha,
+        run_attempt: 2,
+        status: "completed",
+        conclusion: "success",
+      };
+      const repository = { full_name: "openclaw/openclaw-enterprise" };
+      const run = {
+        ...status,
+        id,
+        repository,
+        head_repository: repository,
+        path: ".github/workflows/qa-advisory.yml",
+        event: pr ? "pull_request" : "push",
+        head_branch: pr ? "feature" : "main",
+        created_at: stamp(id),
+        updated_at: stamp(id + 300),
+      };
+      await json(join(dir, "run.json"), run);
+      if (pr) {
+        await writeFile(join(dir, "merge-sha.txt"), sha);
+      }
+      const jobs = [];
+      for (const { name, lane, job, jobIndex } of planned) {
+        const start = id + (lane ? 150 : job === "eligibility" ? 5 : 70);
+        jobs.push({
+          ...status,
+          name,
+          run_id: id,
+          id: id * 100 + jobs.length,
+          labels: [lane ? "pool1" : "pool2"],
+          created_at: stamp(start - 5),
+          started_at: stamp(start),
+          completed_at: stamp(start + 60),
+        });
+        if (lane) {
+          const artifact = join(dir, `qa-timing-${job}-${jobIndex}-attempt-2`);
+          await mkdir(artifact);
+          const phase = { outcome: "success", elapsedMs: 1000 };
+          await json(join(artifact, "qa-phase-timing.json"), {
+            ...identity,
+            lane,
+            job,
+            jobIndex,
+            selection: "advisory",
+            complete: true,
+            result: "success",
+            verification: "success",
+            actionOutcome: "success",
+            elapsedMs: 4000,
+            residualMs: 0,
+            phases: {
+              setup: phase,
+              run: phase,
+              cleanup: phase,
+              retention: { ...phase, outcome: "measured" },
+            },
+          });
+        }
+      }
+      await json(join(dir, "jobs.json"), { total_count: jobs.length, jobs });
+      return { dir, identity, run, jobs };
+    }
+
+    const first = await trial(1);
+    const dirs = [first.dir];
+    for (let id = 2; id <= 7; id++) {
+      dirs.push((await trial(id)).dir);
+    }
+    const burst = budget("burst", ...dirs);
+    assert.equal(burst.status, 0, burst.stderr);
+    const report = JSON.parse(burst.stdout);
+    const lanes = planned.filter((row) => row.lane).length;
+    assert.equal(report.qualified, true);
+    assert.equal(report.peakSlots.pool1, lanes * 7);
+    assert.equal(report.runs[0].runnerMinutes, planned.length);
+    assert.equal(report.runs[0].cleanupMs, lanes * 1000);
+    assert.equal(report.runs[0].maxPickupMs, 5000);
+    assert.match(budget("burst", ...dirs.slice(0, 6), first.dir).stderr, /Duplicate run/);
+
+    const pr = await trial(8, true);
+    assert.equal(JSON.parse(budget("observe", pr.dir).stdout).qualified, false);
+    assert.notEqual(budget("burst", ...dirs.slice(0, 6), pr.dir).status, 0);
+    assert.notEqual(budget("cold", first.dir).status, 0);
+    await json(join(first.dir, "cold.json"), { ...first.identity, cold: true, evidence: "audit" });
+    // A manual path filter can keep the same display names and omit cases.
+    await json(join(first.dir, "run.json"), { ...first.run, event: "workflow_dispatch" });
+    const selection = { run: "1", attempt: "2", sha: first.identity.sha };
+    await json(join(first.dir, "selection.json"), { ...selection, paths: [] });
+    assert.match(budget("cold", first.dir).stderr, /Partial dispatch/);
+    await json(join(first.dir, "selection.json"), {
+      ...selection,
+      paths: outputs.paths?.split(","),
+    });
+    assert.equal(budget("cold", first.dir).status, 0);
+    // The second attempt still counts from the original creation time.
+    await json(join(first.dir, "run.json"), { ...first.run, updated_at: stamp(1201) });
+    const late = budget("cold", first.dir);
+    assert.equal(late.status, 1);
+    assert.equal(JSON.parse(late.stdout).runs[0].elapsedMs, 1_200_000);
+    const receipt = join(first.dir, "qa-timing-qa-0-attempt-2", "qa-phase-timing.json");
+    const failedCleanup = JSON.parse(await readFile(receipt, "utf8"));
+    failedCleanup.phases.cleanup.outcome = "failure";
+    await json(receipt, failedCleanup);
+    assert.match(budget("observe", first.dir).stderr, /Incomplete cleanup/);
+    await json(receipt, { ...failedCleanup, attempt: "1" });
+    assert.match(budget("observe", first.dir).stderr, /mismatch for attempt/);
+    await json(join(first.dir, "jobs.json"), {
+      total_count: first.jobs.length - 1,
+      jobs: first.jobs.slice(1),
+    });
+    assert.match(budget("observe", first.dir).stderr, /Incomplete full job list/);
   });
 }

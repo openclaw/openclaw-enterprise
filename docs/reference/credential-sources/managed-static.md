@@ -34,9 +34,12 @@ a Dedicated Codex or Dedicated OpenClaw Agent at a custom OpenAI-compatible
 HTTPS endpoint. The Template must be Installation-wide or belong to the
 Agent's Namespace.
 
-OCE’s OpenShell integration currently checks for a DNS hostname. A Template can list
-a private IPv4 address, but OCE rejects the IP literal during credential policy
-compilation and deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
+Use a DNS name, including a Kubernetes Service name, or a private IPv4
+address in dotted decimal form (RFC 1918). Both Harnesses use the HTTPS port
+specified in the URL, or 443 if you omit it. The Static Template must approve
+that host and port. See [private endpoint checks](../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
+
+The [native transport limits](../credential-sources.md#implementation-status)
 apply to Template-backed Sources. If any process in the Sandbox sends a matching
 plaintext request, the Proxy may inject the key even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
 proposes requiring TLS by default. The exception remains until OCE ships and
@@ -54,13 +57,12 @@ For a [saved Model Provider](../drivers/kubernetes-compute/model-provider.md#sav
 OCC takes the route from the provider and checks that the Source uses its exact Template.
 Without a saved provider, the Harness selects the endpoint as follows.
 
-- **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
+- **Dedicated Codex** uses `openai-responses`, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
   Standalone web search (`supportsStandaloneWebSearch: true`) is refused for
   Template-backed Sources.
-- For **Dedicated OpenClaw**, Kubernetes Compute currently admits `openai-responses` or
-  `openai-completions` on HTTPS port 443. It reads the endpoint from `models.providers.openai` in the Agent Configuration or
-  uses the deployment override in `harnessOverrides.modelProvider`.
+- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions`, resolved from `models.providers.openai` in the Agent Configuration or
+  overridden through deployment `harnessOverrides.modelProvider`.
 
 ### Codex PAT
 

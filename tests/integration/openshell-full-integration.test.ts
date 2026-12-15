@@ -116,7 +116,15 @@ test("Full Integration partitions OpenShell without changing the default focused
   const selected = readSuite(fullView);
   const canonical = legacy.lane("openshell");
   const shards = selected.group("openshell");
-  assert.deepEqual(shards, ["openshell-policy", "openshell-installers"]);
+  const shared = ["openshell-policy", "openshell-installers"];
+  const privateLanes = ["openshell-private-model-codex", "openshell-private-model-openclaw"];
+  assert.deepEqual(shards, [...shared, ...privateLanes]);
+  for (const name of privateLanes) {
+    assert.deepEqual(
+      selected.lane(name).files.map(({ path }) => path),
+      [`tests/integration/${name}-real.test.ts`],
+    );
+  }
   assert.equal(selected.lanes.openshell, undefined);
   assert.ok(
     selected
@@ -130,13 +138,13 @@ test("Full Integration partitions OpenShell without changing the default focused
       .files.some(({ path }) => path === "tests/integration/dev-up-openshell-k3d-real.test.mjs"),
     "tests/integration/dev-up-openshell-k3d-real.test.mjs must be absent from openshell-policy",
   );
-  const allFiles = shards.flatMap((name) => selected.lane(name).files);
+  const allFiles = shared.flatMap((name) => selected.lane(name).files);
   assert.equal(allFiles.length, canonical.files.length);
   assert.deepEqual(
     [...allFiles].sort((a, b) => a.path.localeCompare(b.path)),
     [...canonical.files].sort((a, b) => a.path.localeCompare(b.path)),
   );
-  for (const name of shards) {
+  for (const name of shared) {
     const lane = selected.lane(name);
     const paths = new Set(lane.files.map(({ path }) => path));
     assert.deepEqual(lane, {
@@ -247,7 +255,7 @@ test("the full view refuses canonical overlap and the audit detects omitted file
   assertIssue(audit(original.files.slice(1)), "unmapped-file");
 });
 
-test("both complete OpenShell receipts are required by targeted and full aggregation", (t) => {
+test("all OpenShell receipts are required by targeted and full aggregation", (t) => {
   const directory = temporaryDirectorySync(t, "openshell-view-aggregate-");
   const suite = readSuite(fullView);
   const lanes = suite.group("openshell");
@@ -267,11 +275,13 @@ test("both complete OpenShell receipts are required by targeted and full aggrega
       cleanup: { status: "passed" },
     })),
   });
-  const [policy, installers] = lanes;
-  assert.ok(policy && installers);
+  const [policy, installers, codex, openclaw] = lanes;
+  assert.ok(policy && installers && codex && openclaw);
   const needs = join(directory, "needs.json");
   writeJson(needs, { openshell: { result: "success", lanes } });
-  writeJson(join(directory, `${policy}.json`), makeReceipt(policy));
+  for (const lane of [policy, installers, codex]) {
+    writeJson(join(directory, `${lane}.json`), makeReceipt(lane));
+  }
   const receiptPath = join(directory, `${installers}.json`);
   const aggregate = (group: string) =>
     command(
@@ -292,6 +302,7 @@ test("both complete OpenShell receipts are required by targeted and full aggrega
       fullView,
     );
   assertIssue(aggregate("openshell"), "missing-lane-output");
+  writeJson(join(directory, `${openclaw}.json`), makeReceipt(openclaw));
   for (const group of ["openshell", "full"]) {
     writeJson(receiptPath, makeReceipt(installers));
     const pass = aggregate(group);

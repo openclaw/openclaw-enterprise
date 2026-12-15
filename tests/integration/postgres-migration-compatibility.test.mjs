@@ -946,17 +946,25 @@ const migrationScripts = readFile(join(repositoryRoot, "package.json"), "utf8").
   (text) => JSON.parse(text).scripts,
 );
 
-// flag is a migration command option or undefined; refusal,
+// flag is a migration command option or undefined; expectedMessage,
 // when set, must match the command's operator message.
 /**
  * @param {{ migrationUrl: string }} db
  * @param {import("./postgres-migration-transaction-command-cases.ts").MigrationCommandMode} [mode]
  * @param {import("./postgres-migration-transaction-command-cases.ts").MigrationCommandFlag | "--check-for-installation" | "--apply-for-installation" | "--require-current-for-installation"} [flag]
- * @param {RegExp} [refusal]
+ * @param {RegExp} [expectedMessage]
  * @param {string} [installationId]
+ * @param {RegExp} [forbiddenReceiptValues]
  * @returns {Promise<import("./postgres-migration-transaction-command-cases.ts").MigrationCommandResult>}
  */
-async function runHistoryCommand(db, mode = "development", flag, refusal, installationId) {
+async function runHistoryCommand(
+  db,
+  mode = "development",
+  flag,
+  expectedMessage,
+  installationId,
+  forbiddenReceiptValues,
+) {
   const script = (await migrationScripts)[
     mode === "production" ? "db:migrate:production" : "db:migrate"
   ];
@@ -974,7 +982,7 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     flag === "--require-current" ||
     flag === "--require-current-for-installation";
   try {
-    const { stdout } = await execFileAsync("sh", args, {
+    const { stdout, stderr } = await execFileAsync("sh", args, {
       cwd: repositoryRoot,
       env: {
         ...process.env,
@@ -985,6 +993,9 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
       timeout: 180_000,
       maxBuffer: 16 * 1024 * 1024,
     });
+    if (expectedMessage !== undefined) {
+      assert.match(stderr, expectedMessage);
+    }
     const checkedEvent =
       flag === "--check-for-installation"
         ? "migration.checked-for-installation"
@@ -1012,8 +1023,9 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     const stderr = error instanceof Error && "stderr" in error ? error.stderr : undefined;
     const output = `${stdout ?? ""}\n${stderr ?? ""}`;
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_UNSUPPORTED"')) {
-      if (refusal !== undefined) {
-        assert.match(output, refusal);
+      assert.ok(!forbiddenReceiptValues?.test(output), "Receipt values leaked in command output.");
+      if (expectedMessage !== undefined) {
+        assert.match(output, expectedMessage);
       }
       return { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" };
     }
@@ -1023,8 +1035,11 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
         output.includes('"event":"migration.failed"'),
         "Expected a migration failure event.",
       );
-      if (refusal !== undefined) {
-        assert.ok(refusal.test(output), "Expected the OAuth preflight to identify the blocker.");
+      if (expectedMessage !== undefined) {
+        assert.ok(
+          expectedMessage.test(output),
+          "Expected the OAuth preflight to identify the blocker.",
+        );
       }
       return { ok: false, code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" };
     }
@@ -1034,8 +1049,11 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
         output.includes('"event":"migration.failed"'),
         "Expected a migration failure event.",
       );
-      if (refusal !== undefined) {
-        assert.ok(refusal.test(output), "Expected recovery instructions for a busy database.");
+      if (expectedMessage !== undefined) {
+        assert.ok(
+          expectedMessage.test(output),
+          "Expected recovery instructions for a busy database.",
+        );
       }
       return { ok: false, code: "MIGRATION_DATABASE_BUSY" };
     }
@@ -1049,8 +1067,8 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
       "MIGRATION_NAMESPACE_SECRETS_REMAIN",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
-        if (refusal !== undefined) {
-          assert.match(output, refusal);
+        if (expectedMessage !== undefined) {
+          assert.match(output, expectedMessage);
         }
         return { ok: false, code: reason };
       }
@@ -1061,9 +1079,9 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
         output.includes('"event":"migration.failed"'),
         "Expected a migration failure event.",
       );
-      if (refusal !== undefined) {
+      if (expectedMessage !== undefined) {
         assert.ok(
-          refusal.test(output),
+          expectedMessage.test(output),
           "Expected the credential cutover preflight to identify the blocker.",
         );
       }
@@ -1075,29 +1093,35 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
         output.includes('"event":"migration.failed"'),
         "Expected a migration failure event.",
       );
-      if (refusal !== undefined) {
-        assert.ok(refusal.test(output), "Expected device login cancellation or expiry advice.");
+      if (expectedMessage !== undefined) {
+        assert.ok(
+          expectedMessage.test(output),
+          "Expected device login cancellation or expiry advice.",
+        );
       }
       return { ok: false, code: "MIGRATION_DEVICE_LOGIN_PENDING" };
     }
     if (code === 1 && output.includes('"code":"MIGRATION_REGISTRATION_PENDING"')) {
       assert.ok(stdout === "", "A blocked registration must not report migration success.");
-      if (refusal !== undefined) {
-        assert.ok(refusal.test(output), "Expected a safe TokenService registration diagnostic.");
+      if (expectedMessage !== undefined) {
+        assert.ok(
+          expectedMessage.test(output),
+          "Expected a safe TokenService registration diagnostic.",
+        );
       }
       return { ok: false, code: "MIGRATION_REGISTRATION_PENDING" };
     }
     if (code === 1 && output.includes('"code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"')) {
       assert.ok(stdout === "", "A blocked OAuth Client must not report migration success.");
-      if (refusal !== undefined) {
-        assert.ok(refusal.test(output), "Expected an OAuth Client cleanup diagnostic.");
+      if (expectedMessage !== undefined) {
+        assert.ok(expectedMessage.test(output), "Expected an OAuth Client cleanup diagnostic.");
       }
       return { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" };
     }
     if (code === 1 && output.includes('"code":"MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"')) {
       assert.equal(stdout, "", "A blocked retirement must not report a successful check.");
-      if (refusal !== undefined) {
-        assert.match(output, refusal);
+      if (expectedMessage !== undefined) {
+        assert.match(output, expectedMessage);
       }
       return { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" };
     }
@@ -1735,10 +1759,11 @@ async function assertUpgradedRevisionReadable(db) {
                              'egress_plan', $3::jsonb)`,
       egressPlan,
     );
-  await assert.rejects(insertProtectedV2(plan), invalidAdmission);
+  const retiredPlan = { code: "23514", constraint: "agent_revisions_admitted_snapshot" };
+  await assert.rejects(insertProtectedV2(plan), retiredPlan);
   await assert.rejects(
     insertProtectedV2({ ...plan, repositoryGitAuthorization: "online-request" }),
-    invalidAdmission,
+    retiredPlan,
   );
   assert.equal(
     (await db.app.query("SELECT count(*)::integer AS count FROM occ.agent_revisions")).rows[0]
@@ -1937,8 +1962,12 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
-      [144, "preModelProviders"],
-      [145, "preModelProviderBasePaths"],
+      [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3914,8 +3943,12 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
-      [144, "preModelProviders"],
-      [145, "preModelProviderBasePaths"],
+      [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5542,14 +5575,14 @@ test(
 
     const receiptsBefore = await historyReceipts(db.migrator);
     // An installed release can run 0105 with active prepared Git. The combined
-    // upgrade must hold 0117 while that execution is still active.
+    // upgrade must identify both running Agents even though one Git family is disabled.
+    const stops = [activeFamily, disabledFamily]
+      .map(
+        ({ source }) => `Legacy Proxy blocker: ${namespaceId} ${source.session.agentId} Stop Agent`,
+      )
+      .sort();
     assert.deepEqual(
-      await runHistoryCommand(
-        db,
-        "production",
-        "--check",
-        /Legacy Proxy retirement requires settlement/,
-      ),
+      await runHistoryCommand(db, "production", "--check", new RegExp(stops.join(".*"), "su")),
       { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
     );
     assert.deepEqual(
@@ -5732,7 +5765,13 @@ test(
         db,
         "production",
         "--check",
-        /Legacy Proxy retirement requires settlement.*protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
+        new RegExp(
+          `^(?!.*Legacy Proxy blocker: ${namespaceId} ${disabledFamily.source.session.agentId})` +
+            `.*Legacy Proxy cleanup: ${namespaceId} ${disabledFamily.source.session.agentId} Remove retired settings automatically` +
+            ".*protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade.*" +
+            `Legacy Proxy blocker: ${namespaceId} ${activeFamily.source.session.agentId} Retire Git credentials with original issuer`,
+          "su",
+        ),
       ),
       { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
     );
@@ -5744,6 +5783,15 @@ test(
       ok: true,
       history: "preLegacyProxySourceRetirement",
     });
+    // Cleanup withdraws the non-empty lists before resetting them. The
+    // next deployment can select native Git without editing revision history.
+    const cleaned = await db.app.query(
+      `SELECT p.version, p.document ? 'repositoryNetworkPolicy' AS saved, r.admitted_spec->'retired' AS retired
+       FROM occ.sandbox_policies p JOIN occ.agent_revisions r USING (namespace_id,agent_id)
+       WHERE p.agent_id=ANY($1)`,
+      [[activeFamily.source.session.agentId, disabledFamily.source.session.agentId]],
+    );
+    assert.deepEqual(cleaned.rows, Array(2).fill({ version: 4, saved: false, retired: true }));
   },
 );
 
@@ -6456,6 +6504,33 @@ test(
       "UPDATE occ.agents SET active_revision_id=NULL,desired_runtime_state='stopped' WHERE id=$1",
       [original.agent_id],
     );
+    // 0095 moves older bindings to repository_access. Identify them before shutdown.
+    await db.app.query(
+      `UPDATE occ.sandbox_policies SET version=2,
+         document=document || '{"version":2,"repositoryNetworkPolicy":[]}'::jsonb WHERE agent_id=$1`,
+      [original.agent_id],
+    );
+    await db.app.query(
+      `UPDATE occ.agents SET repository_bindings='[{"repositoryRef":"project","profile":"git-read"}]'::jsonb
+         WHERE id=$1`,
+      [original.agent_id],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check-for-installation",
+        new RegExp(
+          `Legacy Proxy blocker: ${namespaceId} ${original.agent_id} Clear saved repository selections`,
+          "u",
+        ),
+        installationId,
+      ),
+      { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
+    );
+    await db.app.query("UPDATE occ.agents SET repository_bindings=NULL WHERE id=$1", [
+      original.agent_id,
+    ]);
     assert.deepEqual(
       await runHistoryCommand(
         db,
@@ -6561,7 +6636,8 @@ test(
       [namespace83, original83.agent_id, protectedRevision, source.key.source.id],
     );
     const before83 = await historyReceipts(db83.migrator);
-    const refusal83 = /Legacy Proxy retirement requires settlement/;
+    const blocker = `Legacy Proxy blocker: ${namespace83} ${original83.agent_id}`;
+    const refusal83 = new RegExp(`${blocker} Settle credential withdrawal`, "u");
     const blocked83 = { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" };
     assert.deepEqual(await runHistoryCommand(db83, "production", "--check", refusal83), blocked83);
     assert.deepEqual(
@@ -6589,7 +6665,15 @@ test(
     // The same stopped revision can still have a retained enrollment. Before
     // 0084 there is no retired flag, so the upgrade treats every such row as live.
     await recordProtectedInstallation(db83, source.sender, plan);
-    assert.deepEqual(await runHistoryCommand(db83, "production", "--check", refusal83), blocked83);
+    assert.deepEqual(
+      await runHistoryCommand(
+        db83,
+        "production",
+        "--check",
+        new RegExp(`${blocker} Settle credential delivery`, "u"),
+      ),
+      blocked83,
+    );
   },
 );
 
@@ -6840,8 +6924,12 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
-      [144, "preModelProviders"],
-      [145, "preModelProviderBasePaths"],
+      [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7031,8 +7119,12 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
-      [144, "preModelProviders"],
-      [145, "preModelProviderBasePaths"],
+      [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7372,8 +7464,10 @@ async function assertLegacyProxySourceRetirement(context, db) {
     assert.equal((await proxyRows()).rowCount, 2);
   }
   const pending = { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" };
-  const retirementRefusal =
-    /Stop affected Agents and settle their pending legacy Proxy work on the installed controller/;
+  const retirementRefusal = new RegExp(
+    `Stop affected Agents and settle their pending legacy Proxy work on the installed controller.*Legacy Proxy blocker: ${namespace} ${agent} Stop Agent`,
+    "su",
+  );
   assert.deepEqual(
     await runHistoryCommand(db, "production", "--check", retirementRefusal),
     pending,
@@ -7390,7 +7484,7 @@ async function assertLegacyProxySourceRetirement(context, db) {
       db,
       "production",
       "--check-for-installation",
-      retirementRefusal,
+      new RegExp(`Legacy Proxy blocker: ${namespace} ${agent} Settle credential delivery`, "u"),
       installation,
     ),
     pending,
@@ -7556,7 +7650,14 @@ async function assertLegacyProxySourceRetirement(context, db) {
         [protectedRevision, gitRevision, emptyRevision],
       )
     ).rows,
-    [...snapshot, gitSnapshot, ...emptySnapshot],
+    [...snapshot, gitSnapshot, ...emptySnapshot].map(({ admitted_spec: spec }) => ({
+      admitted_spec: {
+        retired: true,
+        configuration_id: spec.configuration_id,
+        configuration_generation: spec.configuration_generation,
+        harness: { id: spec.harness.id, version: spec.harness.version, mode: spec.harness.mode },
+      },
+    })),
   );
   await context.test("The cleaned Namespace accepts deletion", async (httpContext) => {
     const controller = await startController(httpContext, { databaseUrl: db.applicationUrl });
@@ -7665,6 +7766,122 @@ async function retiringPermissions(db) {
            (SELECT count(*)::int FROM occ.iam_restrictions) AS restrictions
   `);
   return row;
+}
+
+// An Installation already past 0117 can still have a saved protected revision,
+// a draft Git selection and an explicit deny-all list. Dropping the list with
+// that selection in place could grant access that the owner withdrew.
+async function prepareProtectedCleanup(db) {
+  const id = `rev_${randomUUID()}`;
+  const {
+    rows: [original],
+  } = await db.app.query("SELECT * FROM occ.agent_revisions");
+  const namespaceId = original.namespace_id;
+  const agentId = original.agent_id;
+  const plan = {
+    execution: { namespaceId, agentId, revisionId: id, executionId: randomUUID() },
+    routes: [],
+    driver: { id: "legacy", implementation: "openshell", configurationId: "a".repeat(64) },
+  };
+  await db.app.query(
+    `INSERT INTO occ.agent_revisions(
+       id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,network_proxy_url,network_proxy_admission)
+     VALUES ($1,$2,$3,2,$4,now(),'https://proxy.example:8443','legacy-proxy-admission')`,
+    [
+      id,
+      namespaceId,
+      agentId,
+      {
+        ...original.admitted_spec,
+        execution_admission: { mode: "protected", version: 3 },
+        harness_auth: { method: "runtime", protectedExecutionVersion: 3 },
+        egress_plan: plan,
+      },
+    ],
+  );
+  await db.app.query(
+    `UPDATE occ.sandbox_policies SET version=2,
+       document=document || '{"version":2,"repositoryNetworkPolicy":[]}'::jsonb WHERE agent_id=$1`,
+    [agentId],
+  );
+  await db.app.query(`UPDATE occ.agents SET repository_access=$2 WHERE id=$1`, [
+    agentId,
+    { defaultProfile: "git-read", repositories: [{ repositoryRef: "project" }] },
+  ]);
+  const before = await historyReceipts(db.migrator);
+  const readPolicy = async () =>
+    (await db.app.query("SELECT document FROM occ.sandbox_policies WHERE agent_id=$1", [agentId]))
+      .rows[0].document;
+  const policy = await readPolicy();
+  const ready = { ok: true, history: "preRetireProtectedRevisionSettings" };
+  const blocked = { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" };
+  assert.deepEqual(
+    await runHistoryCommand(
+      db,
+      "production",
+      "--check",
+      new RegExp(
+        `Legacy Proxy blocker: ${namespaceId} ${agentId} Clear saved repository selections`,
+        "u",
+      ),
+    ),
+    blocked,
+  );
+  await db.app.query("UPDATE occ.agents SET repository_access=NULL WHERE id=$1", [agentId]);
+  assert.deepEqual(
+    await runHistoryCommand(
+      db,
+      "production",
+      "--check",
+      new RegExp(
+        `Legacy Proxy cleanup: ${namespaceId} ${agentId} Remove retired settings automatically`,
+        "u",
+      ),
+    ),
+    ready,
+  );
+  // A live reference that appears between check and apply must stop the rewrite.
+  await db.app.query(
+    "UPDATE occ.agents SET active_revision_id=$2, desired_runtime_state='running' WHERE id=$1",
+    [agentId, id],
+  );
+  assert.deepEqual(
+    await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+      assert.equal((error.cause ?? error).code, "55000");
+    }),
+    { ok: false, code: "MIGRATION_FAILED" },
+  );
+  assert.deepEqual(await historyReceipts(db.migrator), before);
+  assert.deepEqual(await readPolicy(), policy);
+  await db.app.query(
+    "UPDATE occ.agents SET active_revision_id=NULL, desired_runtime_state='stopped' WHERE id=$1",
+    [agentId],
+  );
+  return async () => {
+    const {
+      rows: [current, retired],
+    } = await db.app.query("SELECT * FROM occ.agent_revisions ORDER BY revision_number");
+    assert.deepEqual(current, original);
+    assert.equal(retired.id, id);
+    assert.equal(retired.network_proxy_url, null);
+    assert.equal(retired.network_proxy_admission, null);
+    assert.deepEqual(retired.admitted_spec, {
+      retired: true,
+      configuration_id: original.admitted_spec.configuration_id,
+      configuration_generation: 1,
+      harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
+    });
+    const { repositoryNetworkPolicy, ...remaining } = policy;
+    assert.deepEqual(repositoryNetworkPolicy, []);
+    assert.deepEqual(await readPolicy(), { ...remaining, version: 3 });
+    await assert.rejects(
+      db.migrator.query("UPDATE occ.agent_revisions SET admitted_spec=$2 WHERE id=$1", [
+        id,
+        original.admitted_spec,
+      ]),
+      { code: "55000" },
+    );
+  };
 }
 
 test(
@@ -7781,8 +7998,12 @@ test(
       [141, "preAuditMetadataRetention"],
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
-      [144, "preModelProviders"],
-      [145, "preModelProviderBasePaths"],
+      [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7829,6 +8050,10 @@ test(
             harnessSettings: prefix >= 72,
           });
         }
+        const verifyCleanup =
+          history === "preRetireProtectedRevisionSettings"
+            ? await prepareProtectedCleanup(db)
+            : undefined;
         const retiring = history === "preNamespaceSecretRetirement";
         if (retiring) {
           await seedRetiringPermissions(db);
@@ -7858,6 +8083,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [148, "ALTER TABLE"],
+                [147, "GRANT"],
+                [146, "CREATE FUNCTION"],
                 [144, "ALTER TABLE"],
                 [143, "CREATE FUNCTION"],
                 [142, "CREATE TRIGGER"],
@@ -7968,8 +8196,11 @@ test(
           // Let the link table go. Abort at the final public table after IAM cleanup.
           failAt =
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
-        } else if (history === "preAgentRevisionDevelopment") {
-          // Fail after the only ALTER so rollback must remove the new column.
+        } else if (
+          history === "preAgentRevisionDevelopment" ||
+          history === "preAdminSelectedMcpRecipients"
+        ) {
+          // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
         } else if (
           history === "preStrandsBoxGitHubRepositoryReads" ||
@@ -7992,6 +8223,19 @@ test(
             WHERE cmd.classid = 'pg_proc'::regclass
               AND cmd.objid = 'occ.guard_control_plane_audit_append()'::regprocedure
           ) THEN RETURN; END IF;`;
+        } else if (history === "preScimMembershipRemoval") {
+          // Abort after replacement so rollback must restore the previous membership trigger function.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.apply_scim_group_membership_delta()'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preRetireProtectedRevisionSettings") {
+          // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
+          failAt =
+            "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
         } else if (history === "preModelProviderBasePaths") {
           // Abort after the URL check changes. A retry must see the original constraint and receipts.
           rollbackEvent = "ddl_command_end";
@@ -8178,7 +8422,8 @@ test(
           ok: true,
           history,
         });
-        await assertCompletedHistory(db, before.receipts);
+        await assertCompletedHistory(db, before.receipts, 0, verifyCleanup ? 3 : 1);
+        await verifyCleanup?.();
         if (grants) {
           assert.ok(grants.source);
           assert.deepEqual(await retiringPermissions(db), {
@@ -8286,7 +8531,7 @@ test(
       manifest.entries.slice(59).map(({ sha256, when }) => [sha256, when]),
     );
 
-    // A valid first and last receipt cannot vouch for the interior 0061 receipt.
+    // Valid first and last receipts cannot vouch for the intervening history.
     // Start each fault from accepted history so rejection cannot pass merely because
     // a retired preview hash was already unsupported.
     const middle = completed.receipts.at(-3);
@@ -8306,6 +8551,22 @@ test(
         assert.deepEqual(receipts[0], completed.receipts[0]);
         assert.deepEqual(receipts.at(-1), completed.receipts.at(-1));
         await assertHistoryRefused(db, receiptRefusal);
+        if (label === "changed interior hash") {
+          // Ledger IDs have gaps. The Provider lineage first diverges at position 15.
+          const position = completed.receipts.length - 2;
+          const details = new RegExp(
+            `Canonical history first differs at receipt ${position}\\. Provider history first differs at receipt 15\\.`,
+          );
+          const values = new RegExp(
+            `\\b(?:${middle.id}|${middle.created_at}|${middle.hash}|${preview[1]})\\b`,
+          );
+          const snapshot = await historySnapshot(db);
+          assert.deepEqual(
+            await runHistoryCommand(db, "production", "--check", details, undefined, values),
+            { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" },
+          );
+          assert.deepEqual(await historySnapshot(db), snapshot);
+        }
         assert.deepEqual(await canonicalData(db), upgradedData);
         await db.migrator.query(
           `INSERT INTO drizzle.__drizzle_migrations(id,hash,created_at) VALUES($1,$2,$3)

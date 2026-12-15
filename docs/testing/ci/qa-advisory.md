@@ -78,7 +78,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Install Linear and run `openshell-linear-read`.                                                                | The native tool returns the expected Linear data.                                                             | [Linear](../../../tests/integration/openshell-linear-read-real.test.ts)                    |
 | Omit search, set false and true, then redeploy in `codex-search-config`.                                       | True adds the TOML entry. It survives Pod replacement.                                                        | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Exercise each workspace mode in `openshell-template-resources`.                                                | Sizing, workspace access, and model turns succeed.                                                            | [Templates](../../../tests/helpers/openshell-template-resources.mjs)                       |
-| Withdraw Slack in `openshell-optional-plugin-withdrawal`.                                                      | Slack routes disappear. Model and Google routes, independent policy and Source custody persist.               | [Withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) |
+| Withdraw Slack in `openshell-optional-plugin-withdrawal`.                                                      | Slack routes disappear. Model and Graph routes, independent policy and Source custody persist.                | [Withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) |
 | Prompt the Agent, replace the key and withdraw access in `openshell-token-service-agent`.                      | The Provider version advances and withdrawal detaches it without replacing the Sandbox.                       | [TokenService](../../../tests/integration/openshell-token-service-agent-real.test.ts)      |
 
 [HTTP chat verification](../agent-http-chat.md) and [`agent/chat` results](../ci.md#select-qa-advisory-by-feature).
@@ -110,22 +110,23 @@ and QA does not inspect the Sandbox or collect upstream access logs.
 ### OpenShell file coverage
 
 OpenShell jobs use Ubuntu 24.04 VMs because Blacksmith lacks Landlock. Each
-`QA advisory (OpenShell / <test-file-basename>)` checks Landlock and uses Docker,
-a cluster, and private state.
+[job name](../ci.md#select-qa-advisory-by-feature) shows the selected paths and
+the file variant. Each job checks Landlock and uses its own Docker daemon,
+cluster and private state.
 
 `run-ci-lane` selects each [OpenShell file](../../../scripts/ci/test-suites/openshell.json) separately.
 
-| Setup and action                                                                 | Expected outcome                                                                                | Test source                                                                                        |
-| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Deploy and reuse a Compose Agent. Attempt key replacement and redeploy natively. | Key replacement fails. Session and files persist. Required-worker execution succeeds.           | [Compose first Agent](../../../tests/integration/local-first-agent-openshell-real.test.mjs)        |
-| Install OpenShell with Kubernetes and Compose.                                   | Both control planes return their Workspace.                                                     | [Installation](../../../tests/integration/dev-up-openshell-k3d-real.test.mjs)                      |
-| Exercise Gateway tools and replace policy.                                       | Restricted and administrator controls match the replacement policy.                             | [Tool policy](../../../tests/integration/openshell-gateway-tool-policy-real.test.ts)               |
-| Bootstrap Gateways, Workspaces, and Agents in two Namespaces.                    | Each Agent returns its model reply.                                                             | [Isolation](../../../tests/integration/namespace-driver-openshell-k3d-real.test.ts)                |
-| Update and revoke credentials. Attempt embedded and native access.               | Live changes need no restart. Embedded access fails and native scopes apply.                    | [Withdrawal](../../../tests/integration/openshell-withdrawal-real.test.ts)                         |
-| Withdraw optional Slack.                                                         | Slack routes disappear. Model and Google routes, independent policy and Source custody persist. | [Plugin withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts)  |
-| Interrupt and restore providers. Present untrusted TLS.                          | TLS fails and requests recover.                                                                 | [Outages](../../../tests/integration/openshell-upstream-real.test.ts)                              |
-| Try an operator scratch claim, then deploy with managed storage.                 | Admission refuses the operator claim. The Agent deploys with managed storage.                   | [Scratch](../../../tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts)            |
-| Deploy and redeploy a Kubernetes Agent.                                          | The new Pod resumes the session and reads the existing file.                                    | [Kubernetes first Agent](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs) |
+| Setup and action                                                                 | Expected outcome                                                                               | Test source                                                                                        |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Deploy and reuse a Compose Agent. Attempt key replacement and redeploy natively. | Key replacement fails. Session and files persist. Required-worker execution succeeds.          | [Compose first Agent](../../../tests/integration/local-first-agent-openshell-real.test.mjs)        |
+| Install OpenShell with Kubernetes and Compose.                                   | Both control planes return their Workspace.                                                    | [Installation](../../../tests/integration/dev-up-openshell-k3d-real.test.mjs)                      |
+| Exercise Gateway tools and replace policy.                                       | Restricted and administrator controls match the replacement policy.                            | [Tool policy](../../../tests/integration/openshell-gateway-tool-policy-real.test.ts)               |
+| Bootstrap Gateways, Workspaces, and Agents in two Namespaces.                    | Each Agent returns its model reply.                                                            | [Isolation](../../../tests/integration/namespace-driver-openshell-k3d-real.test.ts)                |
+| Update and revoke credentials. Attempt embedded and native access.               | Live changes need no restart. Embedded access fails and native scopes apply.                   | [Withdrawal](../../../tests/integration/openshell-withdrawal-real.test.ts)                         |
+| Withdraw optional Slack.                                                         | Slack routes disappear. Model and Graph routes, independent policy and Source custody persist. | [Plugin withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts)  |
+| Interrupt and restore providers. Present untrusted TLS.                          | TLS fails and requests recover.                                                                | [Outages](../../../tests/integration/openshell-upstream-real.test.ts)                              |
+| Try an operator scratch claim, then deploy with managed storage.                 | Admission refuses the operator claim. The Agent deploys with managed storage.                  | [Scratch](../../../tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts)            |
+| Deploy and redeploy a Kubernetes Agent.                                          | The new Pod resumes the session and reads the existing file.                                   | [Kubernetes first Agent](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs) |
 
 Finite Git conversation checks run outside this advisory and send each authenticated
 nonce prompt once. `persisted reply; read=…` means the model returned the nonce.
@@ -349,6 +350,7 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 
 ## Results and limits
 
+Check [job timing and cleanup](../ci.md#measure-qa-advisory-time).
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
@@ -365,7 +367,8 @@ link and attempt-specific results.
 
 | Results                                             | Where to look                                                                                                                               |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<run-id>-<attempt>`                                                                   |
+| QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<selectors>-<run-id>-<attempt>`                                                       |
+| Compose sign-in recovery                            | `compose-console-login-reload.json` counts scripts canceled by `ERR_NETWORK_CHANGED` before QA clicks **Reload page** once.                 |
 | Podman QA matrix stages                             | `matrix.json` in `qa-advisory-podman-<run-id>-<attempt>`                                                                                    |
 | OpenShell tests                                     | `qa-advisory-<test-file-basename>-openshell` (omit `.test.mjs` or `.test.ts`)                                                               |
 | Native Agent browser                                | `qa-advisory-oidc-agent-chat-gateway-routing`; [browser media and review procedure](../native-agent-browser.md#collect-ci-browser-evidence) |

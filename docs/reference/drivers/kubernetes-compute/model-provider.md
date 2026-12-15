@@ -20,14 +20,15 @@ appends it to the base URL when you choose the API format.
 | `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
 | `POST /chat/completions` with `messages` | [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create) | OpenClaw                       |
 
-Check the request preview and select or create an Installation static
-Connection Template that approves it. Use a DNS hostname accessible from the
-Sandbox. See [custom endpoint limits](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+Use a DNS name or a [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+OCC retains the HTTPS port and base path. Check the request
+preview and select or create an Installation-wide Static Template that approves it.
 
 Enter each offered model ID and optionally select a default for new Agents.
-For Dedicated OpenClaw, OCE’s Kubernetes Compute Driver currently checks for
-port 443, a context window, maximum output tokens and all four cost values per
-selected model. Enter zero for costs that do not apply. Choose **Save provider**. Each team [selects its own Namespace key](../../console/create-and-deploy.md#create-an-agent).
+For Dedicated OpenClaw, enter the context window, maximum output tokens and
+all four cost values for each model you want to offer on that Harness. Enter
+zero for costs that do not apply. Choose **Save provider**. Each team
+[selects its own Namespace key](../../console/create-and-deploy.md#create-an-agent).
 
 Agent create and provisioning accept `modelProviderId`. On update, omit it to
 keep the selection or send `null` to clear it. The Source must use the selected
@@ -226,9 +227,10 @@ before deploying the replacement.
 ## Validation and recovery
 
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
-port zero, and ambiguous IPv4 spellings. OCE’s OpenShell integration currently checks for DNS hostnames on managed model routes. Kubernetes Compute currently checks for HTTPS port 443 on Dedicated OpenClaw.
-Check [Kubernetes egress policies](networking-and-isolation.md) if an approved
-endpoint is unreachable.
+port zero, and ambiguous IPv4 spellings. For a private OpenShell endpoint
+such as `https://10.42.0.12:8443/v1`, approve `10.42.0.12` on port `8443`
+in the Static Template. If deployment fails, [check the route from the
+OpenShell supervisor](../../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
 The removed `runtime.codexModelBaseUrl` and
 `runtime.codexModelSupportsStandaloneWebSearch` settings fail validation. Replace

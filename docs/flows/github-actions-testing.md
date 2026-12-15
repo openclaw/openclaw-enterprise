@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-10 08:47"
-last_updated_session: "authoring-run/d7f06226-04ab-4283-897a-78c42740e6b3"
+updated: "2026-12-15 09:03"
+last_updated_session: "authoring-run/7f80d420-48a8-426e-aa30-f685b47b7f1c"
 ---
 
 # GitHub Actions testing flow
@@ -24,8 +24,10 @@ graph TD
   A --> AQ["Select advisory scope"]
   AQ -->|eligible; focused source verified| AJ["Selected advisory jobs: setup, tests, cleanup, results"]
   A --> N["Suite Audit and Static Checks: every mode"]
-  S -->|full PR| Q["Report affected packages (advisory)"]
-  S -->|full or tests| B["All ordinary or selected CI lanes"]
+  S --> O["Check test scenarios and shared setup"]
+  O -->|valid full PR| Q["Report affected packages (advisory)"]
+  O -->|valid full or tests| B["All ordinary or selected CI lanes"]
+  O -->|invalid| G
   B --> F["Prepare owned resources"]
   F -->|prepared| H["Run tests and validate cases"]
   F -->|preparation fails| J["Owned-resource cleanup"]
@@ -56,42 +58,44 @@ graph TD
 
 ### 1. Select one source commit and coverage group
 
-`scripts/ci/test-suites.ts:loadTestSuites` reads ordered tests, inputs and preparation steps.
-`scripts/ci/run-tests.ts:main` rejects noncanonical manifests before [complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt).
-`runner-inputs.ts:parseArgs` rejects unknown options and duplicate
-`--test-name`. `selectLane` validates paths and names.
-`runFile` anchors and escapes the required standalone case name.
-`runner-aggregate.ts:validateLaneEvidence` rejects focused results.
+`scripts/ci/test-suites.ts:loadTestSuites` reads order, inputs and setup.
+[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require canonical manifests and unfocused results.
+`parseArgs` rejects unknown options and repeated `--test-name`.
+`selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
-`CI Impact` selects coverage. `Suite Audit and Static Checks` verifies checkout identity.
-[Ordinary CI](../testing/ci/required-checks.md#scenarios) uses the event checkout without external service credentials.
+After selection, `CI Impact` installs pinned dependencies.
+`scripts/ci/check-test-ownership.ts:checkRegistrations` checks
+[new tests](../testing/ci.md#register-a-test-under-a-scenario) against the first parent, push base or group base.
+It verifies [baseline](../testing/ci.md#when-baseline-tests-run), installed and Smoke owners.
+Failure blocks the matrix. Static checks run independently.
+[Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external service credentials.
 Kubernetes runners require kernel NetworkPolicy enforcement.
 
-PRs use the verified merge’s first-parent policy and diff; its second parent must
-match the event head. Main pushes use the `before` policy for the verified `before`→`after`
-diff. Forced pushes, older policies and missing history retain full CI.
-Filename decoding preserves leading UTF-8 BOMs.
+`CI Impact` uses the merge's first-parent policy and diff for PRs. The second
+parent must match the event head. Pushes use the `before` policy and verified
+`before`→`after` diff. Forced pushes, older policies and missing history
+retain full CI. Filenames retain leading UTF-8 BOMs.
 `scripts/ci/impact.ts:documentationPath` admits allowlisted Markdown, `docs/docs.json`
 and `specs/rfcs/**/*.png`. Generated API references, other images, executables and
 symlinks require full CI.
 
-Registered test edits may include docs and corresponding manifest entries. Either
-version’s `export` selects full CI because consumers can compute import paths.
-Otherwise eligible tests run both trees’ owning lanes, plus `checks-baseline-2` for
-TypeScript or `checks-baseline-1` for fixture-only coverage. Other changes, test-only
-main pushes and remaining events require full CI. Unverifiable inputs fail closed.
+Registered test edits can include docs and matching manifest entries. Possible
+exports in either tree require full CI because consumers can compute imports.
+Calls like `.export()` remain eligible. Run both trees’ lanes plus `checks-baseline-2`
+for TypeScript or `checks-baseline-1` for fixtures alone. Other changes,
+test-only main pushes and other events require full CI. Reject unverifiable inputs.
 
-`CI Required` rechecks mode and lanes: impact, static checks and selected lanes
-must succeed; others must skip. Full/tests aggregate same-source results;
-docs omits test artifacts. Impact summaries exclude paths and raw output,
-exposing mode, fixed reason and accepted lanes. Selector errors fail.
+`CI Required` checks impact, static checks and selected lanes. Others must skip.
+Full/tests aggregate same-source results. Docs omits test artifacts.
+Impact reports only mode, reason and accepted lanes.
 
-`affected-packages` verifies full-mode PR checkouts and reports dependents without
-selecting tests or gating CI. Base-loaded policy cannot prevent PR workflow changes.
+`affected-packages` reports dependents on verified full-mode PRs without gating CI.
+PRs can change workflows.
 
 `.github/workflows/qa-advisory.yml:eligibility` preserves file and label scope.
 Focused PRs verify SHA and parent order. `scripts/ci/qa-advisory.mjs:planAdvisory`
-groups [paths](../testing/ci.md#select-qa-advisory-by-feature) by invocation and configuration before credential setup.
+groups [paths](../testing/ci.md#select-qa-advisory-by-feature) before credential setup.
+`scripts/ci/qa-runtime-image.mjs:advisoryRuntimeConsumers` selects `runtime-artifact` consumers.
 
 `.github/workflows/full-integration-execution.yml:jobs`,
 `scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`
@@ -108,20 +112,17 @@ Both require complete lists, nondecreasing totals and unchanged eligible
 artifact IDs, runs, SHAs and timestamps.
 Matching short pages can only justify skipping. Preflight rechecks the newest
 scheduled admission and verifies a running lane step or completed work in
-cooldown. Both job timestamps must precede or equal run completion. Only
-skipped jobs can report them in reverse order. Partial history never proves
+cooldown. Job timestamps cannot exceed run completion. Only skipped jobs can reverse them. Partial history never proves
 eligibility.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
 (dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
 Installation and Skipper Git each permit one per branch.
 
-`scripts/ci/full-integration-reuse.ts:validateResults` permits first-attempt `all`
-reuse; otherwise lanes run fresh.
-
-After preflight on `main`, installation QA and Slack Live can overlap.
-With `source_sha`, both queue on Slack Live in either order. Cancellation prevents
-starts. [Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
+Full Integration runs each selected lane independently of CI. After preflight
+on `main`, installation QA and Slack Live can overlap. With `source_sha`, both
+queue on Slack Live in either order. Cancellation prevents starts.
+[Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
 
 Migration and application suites use separate PostgreSQL servers. Each Kubernetes
 fixture lane owns its cluster and PostgreSQL server and verifies NetworkPolicy.
@@ -130,16 +131,17 @@ credential HTTP, PostgreSQL, Unix-control and credential-material checks.
 `scripts/ci/run-tests.ts:runLane` runs only audited `parallelFiles` concurrently.
 Runners own state and cleanup.
 
-Only the native IAM barrier test gets its disposable migrated database and application and migrator connections outside `GITHUB_ENV`. Its unregistered supplier stays local. Verify production writers separately.
+Only the native IAM barrier test gets a disposable migrated database and both role connections outside `GITHUB_ENV`. Its unregistered supplier stays local. Verify production writers separately.
 
 `runtime-artifact` supplies CI `image-lanes`, Full Integration's `image-lanes-same-sha`
 and Docker Model Runtime, and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 Aggregates check producer and consumers.
 
-`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry before handoff
-and waits for parallel commands before reporting failure.
+`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and waits for parallel builds before reporting failure.
+`first-agent-smoke.ts:smoke` records three outcomes per installation.
 
-[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) prepares, tests, cleans up and uploads sanitized results. Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
+[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) runs tests and uploads sanitized results.
+Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
 
 PR merge-ref and main dependency caches exclude results and credential-bearing state. Protected jobs never promote PR artifacts.
 
@@ -166,8 +168,8 @@ name-based deletion/retry. Observation failures preserve the original error.
 `nodeLogExcerpt` orders streams and retry summaries by UTC timestamp and ASCII
 comparison ([CI guide](../testing/ci.md)).
 
-`scripts/ci/run-tests.ts:runFile` waits up to ten seconds per file for initial k3d bookmarks,
-bounded by the lane deadline. Tests need one second left.
+`scripts/ci/run-tests.ts:runFile` waits up to ten seconds per file for k3d bookmarks
+within the lane deadline. Tests need one second left.
 `scripts/ci/k3d-diagnostics.ts:projectAgentNamespaceActivity` keeps 40 `agentNamespaces`
 entries, capped at 200 Pod and 200 Event records per file and cluster. Events require
 namespaces seen by that cluster’s managed Pod watch, including concurrent siblings.
@@ -195,14 +197,16 @@ image pulls and again when creating the
 
 `scripts/ci/run-tests.ts:runFile` calls `runner-process.ts:runNode`.
 `runner-reporter-output.ts:readFileEvidence` reads `reporter.ts:jsonLinesReporter` output.
+`installedOwners` matches [installed results](../testing/ci.md#read-installed-test-results)
+by title and parent ID. Missing owners fail the file.
 `runner-lifecycle.ts:runCompleteLifecycle` forks each phase from the checkout.
 
-`tests/integration/qa-matrix-real.test.mjs:runScenario` shares installation and
-catalogs across workers. `tests/helpers/qa-http-chat.ts:verifyQaHttpChat` checks
-recall and isolation. In `finally`, `tests/helpers/qa-installation.mjs:cleanupQaScenario`
-drains both chat Agents.
+`tests/integration/qa-matrix-real.test.mjs:runScenario` shares installation and catalogs.
+`tests/helpers/qa-http-chat.ts:verifyQaHttpChat` checks recall and isolation.
+`tests/helpers/qa-installation.mjs:cleanupQaScenario` stops both chat Agents in `finally`.
 
-`runner-inputs.ts:normalizeFile` validates `file.env`. `runFile` merges filtered inherited/declared values, `lane.env`, preparation defaults, `file.env`, then generated values. `validateLaneInputsBeforeSideEffects` reads manifests before OpenShell
+`runner-inputs.ts:normalizeFile` validates `file.env`. `fileInputEnv` excludes the
+Advisory journal owner from child tests. `runFile` merges filtered inherited/declared values, `lane.env`, preparation defaults, `file.env`, then generated values. `validateLaneInputsBeforeSideEffects` reads manifests before OpenShell
 preparation. `file.env` wins for model selectors. Unfocused
 `openshell`, `openshell-policy`, and `openshell-installers` require both
 credentials. `scripts/k3d` passes `--selected-file` to `scripts/ci/prepare.ts`.
@@ -218,32 +222,27 @@ HTTP diagnostics keep numeric actual/expected statuses, allowlisted OCC codes an
 [Receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof) retain installation ordinals and millisecond offsets outside live logs.
 Parent byte limits precede partial-record limits. Failure tails omit markers/separators.
 
-Coverage requires final reporter results. Skipped or TODO cases fail required
-checks. Results retain failures, timeouts and cleanup.
+Missing, skipped and TODO results fail required checks.
 
 <a id="4-clean-up-and-publish-the-bounded-result" class="anchor-alias"></a>
 
 ### 4. Clean up and report results
 
-After `scripts/ci/cleanup.ts:main`, `scripts/ci/qa-advisory-results.ts:checkLane` verifies selected
-cases, stages and cleanup. `checkMatrix` matches [`agent/chat` results](../testing/ci.md#select-qa-advisory-by-feature)
-by cell and Agent IDs.
+After `scripts/ci/cleanup.ts:main`, `scripts/ci/qa-advisory-results.ts:checkLane` verifies
+file checks, OIDC subtests and cleanup. `checkMatrix` matches [outcomes](../testing/ci.md#select-qa-advisory-by-feature)
+by path, cell and Agent. `scripts/ci/qa-phase-timing.ts:summarize` records
+[each job's phases](../testing/ci.md#measure-qa-advisory-time).
 
-`.github/actions/run-ci-lane/action.yml` replaces the retried lane’s sanitized result.
+`.github/actions/run-ci-lane/action.yml` checks [demo views](../testing/ci/observability-demo.md#results-and-limits) and replaces retried lane results.
 `attempt-<run attempt>-<artifact-prefix>-<lane>` keeps failed `--failed` attempts outside aggregation.
 
-Every 15 seconds, `scripts/ci/memory-sampler.sh` samples memory pressure, RSS,
-process IDs, containers and disk, excluding arguments and environment.
-`k3d-fixture-configuration` logs live test summaries.
-Runtime startup and browser lanes sample before preparation through cleanup, then summarize.
-Attempts upload `memory-<artifact-prefix>-<lane>-attempt-<run attempt>` (about 1 MiB maximum).
-Sampling/upload failures are advisory. Only live summaries survive runner loss.
+`scripts/ci/memory-sampler.sh` samples memory pressure, RSS, process IDs, containers and disk every 15 seconds.
+Runtime startup and browser lanes sample from setup through cleanup.
+Uploads of `memory-<artifact-prefix>-<lane>-attempt-<run attempt>` (about 1 MiB maximum) and sampling are advisory.
+Only live `k3d-fixture-configuration` summaries survive runner loss.
 
-`scripts/ci/export-image-reconciliation.ts` retains available `images-packaging`
-controller and runtime tag cleanup records. Planned records cannot prove creation.
-Tags grant no authentication or deletion authority. Missing state or empty inventories
-cannot prove cleanup. The export excludes the runtime-images test tag, other
-resources and private environment values. Export, upload or runner failure can prevent retention.
+`scripts/ci/export-image-reconciliation.ts` retains `images-packaging` controller and runtime tag cleanup records.
+Plans cannot prove creation. Tags grant no access. Empty or missing records cannot prove cleanup. Export, upload or runner failures can prevent retention.
 
 `diagnostics-<artifact-prefix>-<lane>-attempt-<N>` preserves fixture bootstrap
 diagnostics through cluster/private-state cleanup.
@@ -274,7 +273,6 @@ Root hooks allow two seconds for reports (immediate on cleanup failure), with a
 For a selected Skipper release, `skipper-release.ts:qualifySkipperRelease` also
 requires complete full-scope runner evidence from the exercised owning file,
 alongside the source, image, journey proof and cleanup checks.
-Reused lanes retain separate owners; fresh lanes retain matrix parents.
 `scripts/ci/cleanup.ts:main` records final cleanup. Complete mode retains its
 journal until cleanup. Confirmed loss stops automatic cleanup for reconciliation. Installed Skipper records its own. [Execution evidence](../testing/ci/full-integration.md#results-and-limits)
 requires every lane's required cleanup to pass. Later delivery failures
@@ -286,7 +284,7 @@ awaits an approved resource ledger.
 ## Debugging and Verification
 
 - `node scripts/ci/run-tests.ts audit` verifies suite membership.
-- `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks preparation, outcomes, cleanup, redaction and OpenShell reporting.
+- `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks preparation, outcomes, cleanup, redaction and OpenShell reports.
 - Serialize unstable Kubernetes lanes only locally. Never skip required tests or substitute fixtures.
 - Keep sanitized results seven days without private state or credentials.
   Recover via the original host's state path.
@@ -303,6 +301,24 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 09:03: Check installed test owners before the matrix starts. (authoring-run/7f80d420-48a8-426e-aa30-f685b47b7f1c - 216254c54beb3656445aa53500d948023b0e285f)
+
+- 2026-12-15 09:00: Check baseline owners before matrix jobs start. (authoring-run/35cb689b-fcc1-4c15-8358-6a621b67a822 - 838c7293dd19c9dfb957ccb369b59db4cc145207)
+
+- 2026-12-15 05:29: Validate test ownership before starting the ordinary CI matrix. (authoring-run/2dc2ca28-b48e-4236-ab5b-c11e202eb547 - 11a3661e61c16a2929f62c7bf065d9b9b67fbc54)
+
+- 2026-12-14 15:49: Check installed scenarios and dashboards. (authoring-run/6ab832e4-cf2a-49e4-a8ad-a43aac31d665 - 3cdb9fc5d47ed16294988b9749e94dfa767fe125)
+
+- 2026-12-14 14:17: Check baseline ownership and require fresh Full Integration results. (authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5 - d41b1ba0a142ae967045ecc4f581b57bda7f5710)
+
+- 2026-12-14 10:13: Check scenario registration and shared installations. (authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640 - d825db029830d42101dc39b699bfd759c2341a5c)
+
+- 2026-12-10 11:13: Isolate nested runners. (authoring-run/51acafe2-9b55-4507-887c-98bc9363716a - 4abdde0a3bf78583d0b9748459a43d8ebfdefab1)
+
+- 2026-12-10 10:45: Trace parallel Advisory jobs and timing. (authoring-run/51acafe2-9b55-4507-887c-98bc9363716a - 820656fa18a7298bec00a72a115567d50ee2995e)
+
+- 2026-12-10 10:36: Check shared outcomes. (authoring-run/794c9368-b63c-4b3f-9f19-c14b0901ce77 - b807f95d31be6fc195c0d03cd8e4395bb4593b9d)
 
 - 2026-12-10 08:47: Link chat and cleanup. (authoring-run/d7f06226-04ab-4283-897a-78c42740e6b3 - 7b4c5caf1c9f9e1a6bd97eebe8356c48207882dc)
 
@@ -411,21 +427,5 @@ awaits an approved resource ledger.
 - 2026-11-10 19:00: Classify RFC PNG illustrations as documentation. (authoring-run/320d719f-dd4a-44fd-968c-59c377d1a5bc - b3f542cdf738ffcbc4c351e7c9123228ae76a415)
 
 - 2026-11-10 18:32: Preserve safe Installed Skipper operation details for asynchronous failures. (authoring-run/0336b456-2d89-4535-9e04-eeb36c2970d9 - b4528e53458339a1df59473f068142675b1982a5)
-
-- 2026-11-10 17:37: Admit eligible Full Integration work before acquiring its execution lock. (authoring-run/9f72faf1-4740-48d3-8519-5d38e749b961 - c6541831756ae40d0485d16d8f0ffeab9851372d)
-
-- 2026-11-10 16:48: Consolidate native proof diagnostics and clarify observation limits. (authoring-run/62ff26b1-e2b9-4035-a938-e86a07a423b7 - faf4426fba16f164353970c5eaebd4b6b41b60f4)
-
-- 2026-11-10 16:26: Reconcile installation receipts and cleanup coverage. (authoring-run/b99ad0c3-5ba1-40a6-8719-e0216a7c49a8 - 9641a352044b81f1f00afc40870ba54cccdefa75)
-
-- 2026-11-10 16:05: Preserve cleanup failures across missing-state retries. (authoring-run/9259c9bd-8e96-4172-ba73-d945dedd0c0e - ef14f2ab13e47d703fd4bddac3c1862de65b0092)
-
-- 2026-11-10 16:02: Document installation receipt retention. (authoring-run/a06db5de-e6ec-40b7-811e-7f04ff14b7e2 - 242eed4481d16c13227383acd8b58c4d8757ae1f)
-
-- 2026-11-10 15:47: Require final lane cleanup evidence for execution coverage. (authoring-run/8af45432-2706-4ed9-aafd-7750cfea1905 - 60dba17cf36b796aee257e61499803b5dacc5a8c)
-
-- 2026-11-10 13:06: Admit navigation in docs-only CI. (authoring-run/3fcf2723-e440-4ce4-8994-00066241bc2b - 554857e441d9348adfac651bd382c17ffef67c8d)
-
-- 2026-11-10 12:53: Trace cache observations. (authoring-run/9ff30b3c-1145-4acb-9fa3-8a4eb3a5e594 - dd7a47c0e1d7428068bdc79d311ceb07fbea767f)
 
 [GitHub Actions testing documentation history](github-actions-testing/history.md) preserves the older dated entries.
