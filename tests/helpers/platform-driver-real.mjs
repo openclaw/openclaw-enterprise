@@ -457,7 +457,7 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   ]) {
     await select(agent, id === "alternate" ? ["enrollment", id] : [id]);
     const rejected = await f.request("POST", path(agent) + "/deploy", { development: true });
-    assert.equal(rejected.status, 400);
+    assert.equal(rejected.status, 400, id);
     assert.equal((await f.getAgent(agent.id)).activeRevisionId, deployed.revision.id);
   }
   assert.equal((await running()).metadata.uid, pod.metadata.uid);
