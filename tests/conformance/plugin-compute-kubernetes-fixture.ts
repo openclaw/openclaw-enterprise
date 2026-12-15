@@ -168,8 +168,7 @@ interface KubernetesFixtureMethods {
     namespace: Address;
     images: Readonly<{ runtime: string; workspaceSetup: string }>;
     serviceAccountName: string;
-    role: "gateway" | "agent";
-    program?: { kind: "codex-app-server"; providerOwned: boolean; protected: boolean };
+    program: { kind: "gateway" } | { kind: "codex-app-server" };
     environment: Readonly<Record<string, string>>;
     loggingLevel: LoggingLevel;
     configuration?: GatewayConfiguration;

@@ -6156,16 +6156,11 @@ function compactWorkspaceNodeLaunch(child: string, seedWorkspace = false): strin
   return agentWithNodeEntrypoint(args, false, "combined", seedWorkspace);
 }
 
-export interface CodexLaunch {
+export interface CodexSettings {
   /** Install only the revision's local marketplace before starting the serving app-server. */
   readonly nativePlugins?: boolean;
-  readonly providerOwned: boolean;
-  readonly protected: boolean;
   readonly openShellProgram?: "pat" | "ordinary" | "account";
   readonly seedWorkspace?: boolean;
-  readonly withNode?: boolean;
-  readonly workspaceSetup?: boolean;
-  readonly nativeGit?: boolean;
   readonly strandsBox?: boolean;
   /**
    * A provider-owned launch whose Sandbox may name an explicit egress proxy in the Harness
@@ -6178,6 +6173,14 @@ export interface CodexLaunch {
    * shell_environment_policy.set so KEY, SECRET, and TOKEN placeholders reach shell tools.
    */
   readonly directCredentialShellEnv?: boolean;
+}
+
+export interface CodexLaunch extends CodexSettings {
+  readonly providerOwned: boolean;
+  readonly protected: boolean;
+  readonly nativeGit?: boolean;
+  readonly withNode?: boolean;
+  readonly workspaceSetup?: boolean;
 }
 
 export function codexLaunchEntrypoint(

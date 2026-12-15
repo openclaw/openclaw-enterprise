@@ -2017,7 +2017,7 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
       workspaceSetup: driver.options.images.gateway,
     },
     serviceAccountName: agentName,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: predecessorConfig.loggingLevel,
     configuration: predecessorConfig,
@@ -5851,7 +5851,7 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
     namespace: namespaceAddress,
     images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: "gateway-native-approvers",
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     enabledChannels: [],
@@ -6223,29 +6223,30 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     namespace: namespaceAddress,
     images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: "gateway-native-worker",
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: driver.gatewayConfiguration(revision, deviceId, namespaceAddress),
   });
+  const nativeProgram = {
+    kind: "native-worker",
+    configuration: JSON.stringify(nativeInference),
+  };
   const workerDeployment = driver.deployment({
     name: "agent-native-worker",
     ownership: { ...ownership, revisionId: revision.id },
     namespace: namespaceAddress,
     images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: "agent-native-worker",
-    role: "agent",
     environment: {},
     loggingLevel: "info",
     harnessAuth: driver.harnessAuthForRevision(revision, native.context, namespaceAddress),
     enabledChannels: [],
-    program: {
-      kind: "native-worker",
-      configuration: JSON.stringify(nativeInference),
-      providerOwned: false,
-    },
+    program: nativeProgram,
+    node: driver.harnessNode(revision, nativeProgram.kind, "kubernetes", {
+      name: "workspace-node-native-worker",
+    }),
   });
-  driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined);
   assertExecStringsWithinBudget([gatewayDeployment, workerDeployment]);
   const gateway = gatewayDeployment.spec.template.spec.containers[0];
   const worker = workerDeployment.spec.template.spec.containers[0];
@@ -6815,7 +6816,7 @@ async function exerciseEmbeddedReplacement(scenario) {
       workspaceSetup: driver.options.images.gateway,
     },
     serviceAccountName: agentName,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: predecessorConfiguration.loggingLevel,
     configuration: predecessorConfiguration,
@@ -7323,8 +7324,7 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
     namespace: { name: kubernetesNamespaceName(tenant.id), plane: "execution" },
     images: { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: "agent-projected-identity",
-    role: "agent",
-    program: { kind: "codex-app-server", providerOwned: false, protected: false },
+    program: { kind: "codex-app-server" },
     environment: {},
     loggingLevel: "info",
     harnessAuth: preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
@@ -7339,7 +7339,8 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
       environment: {},
       loggingLevel: "info",
       auth: preparedAuth(selected, kubernetesNamespaceName(tenant.id), false),
-      program: { kind: "codex-app-server", providerOwned: true, protected: false },
+      program: { kind: "codex-app-server" },
+      owner: "sandbox",
     });
   const requirements = launch(driver);
   /** @type {unknown} */
@@ -7393,7 +7394,8 @@ test("the OpenShell gateway allowlist admits every label Compute puts on a Harne
     environment: {},
     loggingLevel: "info",
     auth: preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
-    program: { kind: "codex-app-server", providerOwned: true, protected: false },
+    program: { kind: "codex-app-server" },
+    owner: "sandbox",
   });
   /** @type {unknown} */
   const requirements = driver.sandboxRequirements(launch, agentId);
@@ -7461,7 +7463,7 @@ test("provider Harness public trust rejects invalid material and composes with e
           workspaceSetup: driver.options.images.gateway,
         },
         serviceAccountName: "gateway-account",
-        role: "gateway",
+        program: { kind: "gateway" },
         environment: {},
         loggingLevel: "info",
         configuration,
@@ -7700,7 +7702,7 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
       workspaceSetup: production.options.images.gateway,
     },
     serviceAccountName: `agent-${agentHash.slice(0, 12)}`,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: production.gatewayConfiguration(embeddedRevision).loggingLevel,
     configuration: production.gatewayConfiguration(embeddedRevision),
@@ -9278,7 +9280,8 @@ test("SandboxDriver Harness Pods get transport ingress and only workspace-node e
     environment: {},
     loggingLevel: "info",
     auth: preparedAuth(driver, execution.name, false),
-    program: { kind: "codex-app-server", providerOwned: true, protected: false },
+    program: { kind: "codex-app-server" },
+    owner: "sandbox",
   });
   assert.equal(harness[ORDINARY_PROFILE_LABEL], "provider-fenced-v1");
   const gatewayLabels = profileNetworkWorkload(driver, revision, "gateway").spec.template.metadata

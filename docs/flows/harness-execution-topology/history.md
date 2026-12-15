@@ -8,6 +8,8 @@ This record preserves the dated changes to the harness execution topology flow. 
 
 ## Changelog
 
+- 2026-12-14 22:58: Trace program selection and rendering. (authoring-run/6250e2ec-d0e9-4052-a47a-506f524a3555 - dba787681304e3e7994a25ae7ce908e6c50b15e6)
+- 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 - 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
 - 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)
 - 2026-12-07 22:34: Link the per-deployment development requirements. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)

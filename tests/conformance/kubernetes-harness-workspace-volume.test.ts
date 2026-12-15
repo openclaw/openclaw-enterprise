@@ -32,27 +32,6 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
   scratch,
 ) => {
   const driver = createTestKubernetesComputeDriver("harness-workspace", { channelRuntime: true });
-  const deployment = driver["deployment"]({
-    name: "test-agent",
-    ownership: owner,
-    namespace: { name: "test", plane: "control" },
-    images: { runtime: "agent:local", workspaceSetup: driver["options"].images.gateway },
-    serviceAccountName: "agent",
-    role: "agent",
-    environment,
-    loggingLevel: "info",
-    harnessAuth: { loginMode, environment: [] },
-    enabledChannels: [],
-    workspaceSetup: initialSetup ? setup : undefined,
-    program: {
-      kind: "codex-app-server",
-      providerOwned: scratch !== undefined,
-      protected: false,
-      withNode: node === "setup-file",
-      workspaceSetup: initialSetup,
-    },
-    scratch,
-  });
   const revision: AgentRevision = {
     id: owner.revisionId,
     namespaceId: owner.namespaceId,
@@ -66,18 +45,42 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     configurationGeneration: 1,
     configuration: { agents: { defaults: {} } },
     gatewayManagedMode: true,
-    harness: { id: "codex", version: "1", mode: "dedicated", overrides: {}, configuration: {} },
+    harness: {
+      id: node === "native" ? "openclaw" : "codex",
+      version: "1",
+      mode: "dedicated",
+      overrides: {},
+      configuration: {},
+    },
     harnessAuth: { method: "runtime" },
     compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-test",
     createdAt: "2026-08-18T00:00:00.000Z",
   };
-  if (node === "setup-file") {
-    driver["addWorkspaceNode"](deployment, nodeName, undefined, revision, true);
-  }
-  if (node === "native") {
-    driver["addNativeWorker"](deployment, nodeName, undefined);
-  }
+  const program =
+    node === "native"
+      ? { kind: "native-worker" as const, configuration: "{}" }
+      : { kind: "codex-app-server" as const };
+  const deployment = driver["deployment"]({
+    name: "test-agent",
+    ownership: owner,
+    namespace: { name: "test", plane: "control" },
+    images: { runtime: "agent:local", workspaceSetup: driver["options"].images.gateway },
+    serviceAccountName: "agent",
+    environment,
+    loggingLevel: "info",
+    harnessAuth: { loginMode, environment: [] },
+    enabledChannels: [],
+    workspaceSetup: initialSetup ? setup : undefined,
+    program,
+    node: driver["harnessNode"](
+      revision,
+      program.kind,
+      "kubernetes",
+      node === "none" ? undefined : { name: nodeName },
+    ),
+    scratch,
+  });
   return { driver, pod: podTemplate(deployment).spec };
 };
 
@@ -96,7 +99,8 @@ test("scratch requirements keep the durable workspace and exact admitted writabl
       environment: {},
       loggingLevel: "info",
       auth: { loginMode: "api_key", environment: [] },
-      program: { kind: "codex-app-server", providerOwned: true, protected: false },
+      program: { kind: "codex-app-server" },
+      owner: "sandbox",
     });
     return (scratch) => driver["sandboxRequirements"](launch, ownership.agentId, scratch);
   }));

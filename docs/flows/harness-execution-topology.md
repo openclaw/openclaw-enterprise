@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-14
-last_updated_session: authoring-run/6250e2ec-d0e9-4052-a47a-506f524a3555
+updated: 2026-12-15
+last_updated_session: authoring-run/6c9788d1-cc8d-4989-b7bf-6789d1382bec
 ---
 
 # Harness Execution Topology Flow
@@ -104,12 +104,15 @@ Strands shares read-only runtime objects between supervisor and workload. `liste
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.prepareRevision`
 
-`prepareRevisionWorkloads` calls `validateExecutionOrWithdrawPublicGithubRead`;
-`validateRevisionExecution` refuses provider changes or removal before credential
-reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
+`prepareRevisionWorkloads` calls `validateExecutionOrWithdrawPublicGithubRead`.
+`validateRevisionExecution` rejects provider changes or removal before credential
+reads or execution updates. Redeploy to change providers. `runtimeAdmission`
 reads saved launch facts for cleanup and public-reader withdrawal.
+
 During preparation and activation, `dedicatedProgram` checks saved provider
-markers and passes worker configuration or Codex settings to `harnessLaunch`.
+markers. `harnessLaunch` calls
+`apps/controller/src/drivers/compute/kubernetes/harness/program.ts:harnessCommand`
+with the selected program, workload owner and current workspace inputs.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
 checks ownership, routing preconditions and Deployment authorization.
@@ -353,7 +356,6 @@ removal.
 
 ## Changelog
 
-- 2026-12-14 22:58: Trace program selection and rendering. (authoring-run/6250e2ec-d0e9-4052-a47a-506f524a3555 - dba787681304e3e7994a25ae7ce908e6c50b15e6)
-- 2026-12-13 11:45: Retain queued attachments. (authoring-run/b71da713-3574-49f3-8d00-41b31135f11c - 01fb35f3b80ad8547facf92b15ad95f548519d77)
+- 2026-12-15 08:13: Trace Harness command ownership. (authoring-run/6c9788d1-cc8d-4989-b7bf-6789d1382bec - cf96343f1887354340e6e6f076eb06b1a8dac8c0)
 
 [Earlier changes](harness-execution-topology/history.md).

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { openClawProgram } from "../../apps/controller/src/drivers/compute/openclaw-program.ts";
 import {
   createKubernetesComputeDriver,
   harnessWorkspacePreparationScript,
@@ -442,7 +443,7 @@ export function checkGatewayStoragePlacement() {
     namespace: { name: namespace, plane: "execution" },
     images: "gateway:local",
     serviceAccountName: "gateway",
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: driver["gatewayConfiguration"](
@@ -563,7 +564,7 @@ export function checkGatewayAndHarnessStorage() {
       namespace,
       images: { runtime: "gateway:local", workspaceSetup },
       serviceAccountName: "gateway",
-      role: "gateway",
+      program: { kind: "gateway" },
       environment: {},
       loggingLevel: "info",
       configuration,
@@ -650,8 +651,7 @@ export function checkGatewayAndHarnessStorage() {
     namespace,
     images: { runtime: "agent:local", workspaceSetup },
     serviceAccountName: "agent",
-    role: "agent",
-    program: { kind: "codex-app-server", providerOwned: false, protected: false },
+    program: { kind: "codex-app-server" },
     environment: {},
     loggingLevel: "info",
     harnessAuth: preparedAuth(driver, name, false),
@@ -694,7 +694,11 @@ export function checkGatewayAndHarnessStorage() {
   const withNode = (candidate: typeof revision) => {
     const workload = structuredClone(harness);
     const nodeName = driver["workspaceNodeName"](candidate);
-    driver["addWorkspaceNode"](workload, nodeName, undefined, candidate, false);
+    const program = openClawProgram(candidate.harness);
+    assert.ok(program === "native-worker" || program === "codex-app-server");
+    const nodeSetup = driver["harnessNode"](candidate, program, "kubernetes", { name: nodeName });
+    assert.ok(nodeSetup);
+    driver["addHarnessNode"](workload, nodeSetup);
     const { security, initialization, volumes, mounts } = storagePod(workload);
     assert.deepEqual(security, rendered.security);
     assert.match(initialization, /chmodSync\(path, 0o700\)/);
