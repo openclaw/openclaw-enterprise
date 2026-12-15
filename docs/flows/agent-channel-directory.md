@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-15
-last_updated_session: authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487
+last_updated_session: authoring-run/263b55ee-04ca-4630-af1c-0caeb67e7f27
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -178,7 +178,8 @@ UUID for lookup. For a new Team, lookup resolves a bare group UUID to the
 native Team ID before save. A mismatch between the link and lookup blocks
 the save. For the same Team, `updatedValues` keeps the exact saved key,
 including a group UUID or a prefixed native ID. This preserves Team and
-channel policies even if lookup fails.
+channel policies even if lookup fails. The Team keeps its tool rules even
+when its channel list is empty.
 Search and saved-name hydration use the selected app-password
 Credential Source and exact Configuration edit target. Selecting a candidate
 adds its exact ID. Manual sender entries require Entra object IDs.
@@ -229,6 +230,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 22:49: Cover saved Team rules with no selected channels. (authoring-run/263b55ee-04ca-4630-af1c-0caeb67e7f27 - 29cf73e281e74acfc183771abb3b453246d602b7)
 
 - 2026-12-15 22:03: Explain how Teams cursors fit the directory response limit. (authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487 - 64a231d0915e0f1e18587623aa224107433fa0bf)
 

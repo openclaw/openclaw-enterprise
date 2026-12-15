@@ -95,6 +95,18 @@ export function channelsScenarios({
       description:
         "Edit the SharePoint destination after General resolves. The saved Team UUID and both tool restrictions must stay in the native Configuration.",
     },
+    teamsNoChannels: {
+      group: "Components/Channels",
+      name: "Teams without selected channels",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsConfiguration: {
+        groupPolicy: "disabled",
+        teams: { "19:demo@thread.tacv2": { tools: teamWithToolRules.tools, channels: {} } },
+      },
+      actions: [click("Edit Microsoft Teams")],
+      description: "Edit only the SharePoint site. The Team must keep its tool restrictions.",
+    },
     teamsInheritedChannelAccess: {
       group: "Components/Channels",
       name: "Teams inherited channel access",

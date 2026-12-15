@@ -26,6 +26,10 @@ An empty value must not block text-only Teams configuration.
 In **Teams**, change only **SharePoint site ID** and save. Check that the native
 Configuration keeps the `msteams:` prefix on the Team key and both tool rules.
 
+In **Teams No Channels**, change only **SharePoint site ID** and save. In
+**View native Configuration**, check that the Team still denies `exec`, its
+`channels` map is empty and `groupPolicy` stays `disabled`.
+
 Also inspect **Teams Missing Source**, **Teams Unsupported**, and
 **Teams Read Only**, **Teams Sources Loading**, **Teams Save Denied**, and
 **Teams Save Pending**. Missing credentials prevent deployment; advanced native

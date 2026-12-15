@@ -503,15 +503,16 @@ export const teams = {
     const ids = uniqueList(
       body.querySelector<HTMLInputElement>("#msteams-channel-ids")!.value.split(","),
     );
-    const oldTeam = config.teams?.[teamId] ?? {};
+    const oldTeam = config.teams?.[teamId];
     const mention = body.querySelector<HTMLInputElement>("#msteams-require-mention")!.checked;
+    // A saved Team can restrict tools even when it has no selected channels.
     config.teams =
-      teamId && ids.length
+      teamId && (ids.length || oldTeam)
         ? {
             [teamId]: {
               ...oldTeam,
               channels: Object.fromEntries(
-                ids.map((id) => [id, { ...oldTeam.channels?.[id], requireMention: mention }]),
+                ids.map((id) => [id, { ...oldTeam?.channels?.[id], requireMention: mention }]),
               ),
             },
           }

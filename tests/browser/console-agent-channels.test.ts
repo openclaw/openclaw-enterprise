@@ -1878,11 +1878,12 @@ test("Teams directory selects names, saves native IDs and preserves manual entry
   assert.deepEqual(manual.data.values.channels.msteams.allowFrom, [teamsUser("7")]);
 });
 
-for (const [scenario, teamId, lookup] of [
+for (const [scenario, teamId, lookup, noChannels] of [
   ["after lookup", teamsDirectoryContext.teamId, 200],
   ["without directory consent", teamsDirectoryContext.teamId, 403],
   ["with a prefixed Team ID", `msteams:${teamsNativeId}`, undefined],
   ["after pasting the same Team's link", `teams:conversation:${teamsNativeId}`, 200],
+  ["with no selected channels", teamsNativeId, undefined, true],
 ] as const) {
   test(`Teams keeps saved tool rules ${scenario}`, async (t) => {
     const provider = await teamsDirectoryProvider(t);
@@ -1903,7 +1904,9 @@ for (const [scenario, teamId, lookup] of [
     const teams = {
       [teamId]: {
         tools: { deny: ["exec"] },
-        channels: { [teamsNativeId]: { requireMention: true, tools: { deny: ["write"] } } },
+        channels: noChannels
+          ? {}
+          : { [teamsNativeId]: { requireMention: true, tools: { deny: ["write"] } } },
       },
     };
     const msteams = {
@@ -1912,7 +1915,7 @@ for (const [scenario, teamId, lookup] of [
       tenantId: teamsDirectoryContext.tenantId,
       appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
       authType: "secret",
-      groupPolicy: "allowlist",
+      groupPolicy: noChannels ? "disabled" : "allowlist",
       groupAllowFrom: ["*"],
       teams,
     };
@@ -1942,6 +1945,7 @@ for (const [scenario, teamId, lookup] of [
       `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
     );
     assert.equal(saved.data.values.channels.msteams.sharePointSiteId, sharePointSiteId);
+    assert.equal(saved.data.values.channels.msteams.groupPolicy, msteams.groupPolicy);
     assert.deepEqual(saved.data.values.channels.msteams.teams, teams);
   });
 }
