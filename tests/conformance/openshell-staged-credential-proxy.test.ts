@@ -309,6 +309,7 @@ async function fixture(
       | "incarnation-race"
       | "detach-race",
     onNextSandboxRead: undefined as (() => void) | undefined,
+    onNextProviderStatus: undefined as (() => void) | undefined,
     detachOnNextSandboxRead: false,
   };
   const providerFor = (name: string) =>
@@ -601,6 +602,9 @@ async function fixture(
     },
     GetSandboxProviderStatus: (input) => {
       state.statusReads.push(input);
+      const onRead = state.onNextProviderStatus;
+      state.onNextProviderStatus = undefined;
+      onRead?.();
       const detach = state.detachReceipts.get(String(input.receipt_id));
       if (detach) {
         assert.equal(input.sandbox, record(detach.desired).sandbox);
@@ -1032,8 +1036,10 @@ async function fixture(
     const policy = { version: 1, network_policies: { model: rule } };
     sandbox.spec.policy = sourcePolicyFrom(policy);
     sandbox.status = {
+      phase: "SANDBOX_PHASE_READY",
       configuration_activated: true,
       main_process_instance_id: networkId,
+      main_process_started_time: time,
       configuration_admission: {
         instance_id: instanceId,
         state: 2,
@@ -3127,6 +3133,30 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   // Provider-only status asks the Gateway for a current OBSERVE receipt. The Gateway may
   // persist that receipt; this does not claim that the upstream RPC is write-free.
   assert.equal(f.state.statusReads[0]?.receipt_id, undefined);
+
+  // The Sandbox can still list the previous instance even after the phase advances.
+  // The replacement connects between the Sandbox read and the Provider observation.
+  const serving = f.sandbox.status;
+  for (const phase of ["SANDBOX_PHASE_STARTING", "SANDBOX_PHASE_READY"]) {
+    f.sandbox.status = { ...serving, phase, main_process_instance_id: randomUUID() };
+    Reflect.deleteProperty(f.sandbox.status, "main_process_started_time");
+    f.state.onNextProviderStatus = () => {
+      f.sandbox.metadata.resource_version = String(
+        BigInt(f.sandbox.metadata.resource_version) + 1n,
+      );
+      f.sandbox.status = serving;
+    };
+    assert.deepEqual(await status(), { state: "pending" });
+    assert.deepEqual(await status(), { state: "ready" });
+  }
+
+  // A stable Sandbox cannot vouch for a different process.
+  f.sandbox.status = { ...serving, main_process_instance_id: randomUUID() };
+  assert.deepEqual(await status(), {
+    state: "failed",
+    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+  });
+  f.sandbox.status = serving;
 
   // A restarting supervisor can have no acceptance yet, or lag a settings-only change.
   f.sandbox.status.configuration_admission = { state: 1, instance_id: current.instance_id };
