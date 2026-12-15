@@ -53,6 +53,7 @@ import {
 } from "./repository-policy.ts";
 import {
   openShellWorkspaceName,
+  requireOpenShellCredentialTransport,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
 import type {
@@ -359,6 +360,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     };
     const listAuthorizedRecipients = async () => {
       const recipients = await listRecipients();
+      // Check even inactive attachments before resolving the replacement value.
+      requireOpenShellCredentialTransport(recipients.length > 0);
       for (const { sandbox } of recipients) {
         if (sandbox.configurationActivated !== false) {
           await this.authorizedDeliveryTarget(
@@ -581,6 +584,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!admitted) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
+    requireOpenShellCredentialTransport(admitted.bindings.length > 0);
     this.routes(
       {
         ...admitted,
@@ -602,6 +606,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!admitted) {
       throw new DependencyUnavailableError("The native credential bindings are unavailable.");
     }
+    requireOpenShellCredentialTransport(admitted.bindings.length > 0);
     const sourceVersion = this.sourceVersionResolver;
     if (!this.nativeSourceOwner && !sourceVersion) {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -814,6 +819,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       if (!admitted || admitted.proxyDriverId !== this.id) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
+      requireOpenShellCredentialTransport(admitted.bindings.length > 0);
       const admittedRoutes = this.routes(admitted, context.revision);
       const target = await this.readSandboxTarget(context, expected);
       const attached = target.sandbox.spec?.providers;

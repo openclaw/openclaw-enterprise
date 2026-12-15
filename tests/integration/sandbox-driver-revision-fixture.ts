@@ -8,6 +8,7 @@ type Harness = AgentRevision["harness"];
 
 export type SandboxFixtureRevision = Pick<AgentRevision, "id" | "namespaceId" | "agentId"> & {
   sandboxDriverId: string;
+  sandboxPolicy?: NonNullable<AgentRevision["sandboxPolicy"]>;
   harness: Pick<Harness, "id" | "version" | "mode"> &
     Partial<Pick<Harness, "overrides" | "configuration">>;
 };
@@ -37,7 +38,7 @@ export function completeSandboxRevision(
   };
 }
 
-/** The workspace fixtures attach exactly one source for model authentication. */
+/** Workspace-only cases exercise an ordinary Sandbox without credential delivery. */
 export function completeWorkspaceRevision(
   fixture: SandboxFixtureRevision,
   {
@@ -45,6 +46,9 @@ export function completeWorkspaceRevision(
     loginMode,
   }: Pick<HarnessWorkloadRequirements, "credentialAttachments" | "loginMode">,
 ): AgentRevision {
+  if (credentialAttachments.length === 0) {
+    return completeSandboxRevision(fixture);
+  }
   assert.equal(credentialAttachments.length, 1);
   const [attachment] = credentialAttachments;
   assert.ok(attachment);

@@ -21,6 +21,10 @@ kind: reference/driver
 
 ## Overview
 
+**[Managed delivery is unavailable on both bundled Sandboxes](#limits).**
+The interface below describes the checks required for delivery. Registration
+alone does not establish that a provider can enforce them.
+
 Use `CredentialProxyDriver` with TokenService for managed Agent credentials.
 TokenService owns credential custody and lifecycle. Credential Proxy prepares
 credential delivery and enables injection only for bindings and requests admitted
@@ -213,14 +217,30 @@ same Sandbox and Gateway.
 
 ## Limits
 
-Supported models, Git, Plugin paths, and custody modes have separate
-[implementation limits](../credential-sources.md#implementation-status).
-OpenShell can inspect plaintext HTTP on a port used for HTTPS. Review the
-[credential substitution limits](../credential-sources.md#implementation-status)
-before approving a route. OpenShell's accepted temporary MCP exceptions allow bodyless legacy SSE GET and
-unsolicited JSON-RPC response POST to reach substitution without an admitted RPC
-or tool match. A successful delivery push or Provider metadata check does not
-prove that a running Harness consumed the credential.
+**OCC refuses managed credential delivery on OpenShell and stock Strands Box.**
+Neither bundled pair can enforce the full contract. This blocks managed
+model, direct API, Plugin and GitHub credentials, including recovery and
+renewed delivery. A network grant, ceiling change or delivery retry cannot
+resolve these refusals.
+
+- [OpenShell 0.1.11](openshell-sandbox.md#configuration) can substitute a
+  credential on a matching plaintext HTTP request. TLS inspection and
+  port 443 do not guarantee HTTPS. See [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138).
+- [Strands Box 0.3.3](strands-box.md#use-a-managed-openai-source) does not reject
+  every misplaced placeholder. On an allowed request without a matching
+  credential route, [Box forwards the opaque placeholder unchanged](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/docs/design/egress.md#L332-L354).
+  It supplies no real key on that route.
+
+Ordinary [network policy](../sandbox-policies.md#network-rules) and
+[Source custody](../credential-sources.md#implementation-status) remain
+separate. For existing workloads, use the original Worker to stop and
+[retire delivery](../credential-sources/withdrawal.md). A refusal does not
+revoke credentials already issued.
+
+OpenShell also permits a bodyless legacy SSE GET and an unsolicited JSON-RPC
+response POST to reach substitution without an admitted MCP method or tool
+match. A successful delivery push or Provider metadata check cannot establish
+that a running Harness consumed the credential.
 
 ## Troubleshooting
 
@@ -237,10 +257,11 @@ API returns HTTP 200.
 
 ## Implementations
 
-- [OpenShell](openshell-sandbox.md) attaches Providers for admitted HTTP and
-  managed MCP requests. See the [Source lifecycle](../../flows/credential-source-lifecycle.md).
-- [Stock Strands Box](strands-box.md#use-a-managed-openai-source) uses OCC
-  TokenService and whole-Agent grants. See [launcher startup and renewal](../../flows/strands-box-companion.md#managed-source-startup).
+Both implementations are subject to the [delivery block](#limits).
+
+- [OpenShell](openshell-sandbox.md) uses Providers. See the [Source lifecycle](../../flows/credential-source-lifecycle.md).
+- [Stock Strands Box](strands-box.md#use-a-managed-openai-source) uses OCC TokenService.
+  See [launcher startup and renewal](../../flows/strands-box-companion.md#managed-source-startup).
 
 ## Related
 

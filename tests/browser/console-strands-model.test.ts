@@ -53,6 +53,12 @@ async function boxFixture(t: TestContext) {
     ...config,
     sandboxNetworkPolicyCeiling: [
       {
+        id: "delegated-git",
+        binary: "/**",
+        host: "github.com",
+        ports: [{ from: 443, to: 443 }],
+      },
+      {
         id: "catalog",
         binary: "/**",
         host: "catalog.example.org",
@@ -313,7 +319,7 @@ test("Managed Box saves a Namespace member's draft at 390px without deploying", 
   ]);
 });
 
-test("Managed Box saves whole-Agent network rules for deployment without offering executable controls", async (t) => {
+test("Managed Box previews whole-Agent scope and refuses public Git conflicts and unsupported credential delivery", async (t) => {
   const { fixture, page: creator, namespaceId, root, state } = await setup(t, "member");
   const created = await createAgentThroughForm(creator, fixture, namespaceId);
   // The member creates a draft. Only the administrator may turn on policy editing.
@@ -332,24 +338,43 @@ test("Managed Box saves whole-Agent network rules for deployment without offerin
   assert.equal(await dialog.getByRole("textbox", { name: "Executable path" }).count(), 0);
   const host = dialog.getByRole("textbox", { name: "Destination hostname" });
   assert.equal(await host.evaluate((node) => document.activeElement === node), true);
-  await host.fill("catalog.example.org");
+  // Public Git reserves this destination even if the Installation ceiling delegates it.
+  // Show the specific grant conflict in the editor, without committing the draft.
+  await host.fill("github.com");
   await action("Add Port ranges").click();
+  await dialog.getByLabel("Start port", { exact: true }).fill("443");
+  await dialog.getByLabel("End port", { exact: true }).fill("443");
+  const preview = responseTo(page, "POST", fixture.origin + base + "/validate");
+  await action("Review changes").click();
+  const conflict = await preview;
+  assert.equal(conflict.status(), 200);
+  assert.partialDeepStrictEqual((await conflict.json()).data, {
+    success: false,
+    error: { details: [{ path: "/additions/0", code: "INVALID_VALUE" }] },
+  });
+  await dialog
+    .getByText(/conflicts with protected GitHub access/)
+    .filter({ visible: true })
+    .first()
+    .waitFor();
+  await host.fill("catalog.example.org");
   await dialog.getByLabel("Start port", { exact: true }).fill("8080");
   await dialog.getByLabel("End port", { exact: true }).fill("8080");
+  const delivery = responseTo(page, "POST", fixture.origin + base + "/validate");
   await action("Review changes").click();
+  const blocked = await delivery;
+  assert.equal(blocked.status(), 200);
+  const result = (await blocked.json()).data;
+  assert.equal(result.success, false);
+  assert.match(result.error.details[0].message, /cannot reject stale and misplaced placeholders/);
   await dialog
-    .getByText("catalog.example.org:8080", { exact: true })
+    .getByText(/cannot reject stale and misplaced placeholders/)
     .filter({ visible: true })
+    .first()
     .waitFor();
+  assert.equal(await action("Save for later").count(), 0);
   assert.equal(await action("Save and apply to current revision").count(), 0);
-  const save = responseTo(page, "PUT", fixture.origin + base);
-  await action("Save for later").click();
-  assert.equal((await save).status(), 200);
-  await page.getByText(/Deploy a new version to use the saved rules/).waitFor();
   const saved = await state.read((view) => view.sandboxPolicies.find(namespaceId, created.id));
-  assert.partialDeepStrictEqual(saved, {
-    version: 2,
-    additions: [{ binary: "/**", host: "catalog.example.org", ports: [{ from: 8080, to: 8080 }] }],
-  });
+  assert.partialDeepStrictEqual(saved, { version: 1, additions: [] });
   assert.equal(saved?.application, undefined);
 });

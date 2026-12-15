@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { derivePublicOnlyAdditions } from "../../packages/contracts/src/index.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
@@ -119,6 +120,7 @@ function harness(
     },
   };
   return {
+    driver,
     ref,
     context,
     resources,
@@ -133,19 +135,28 @@ function harness(
   };
 }
 
-function endpoint(cidr: string) {
-  return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port: 31443 }] };
+function endpoint(cidr: string, port = 31443) {
+  return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port }] };
 }
 
 test("Strands Box adopts wire policy and refreshes only stale endpoint addresses", async () => {
-  const f = harness(undefined, gatewayRouting, receiver(literal, named));
+  // A name with no matching address must not be able to borrow a literal's
+  // pin on the same port if it changes its DNS answer before the next refresh.
+  const conflict = harness(undefined, gatewayRouting, receiver(literal, named));
+  await assert.rejects(conflict.provision(), {
+    code: "SANDBOX_HARNESS_UNSUPPORTED",
+    message: /different private DNS answers on overlapping ports/u,
+  });
+  assert.deepEqual(conflict.creates, []);
+
+  const f = harness(undefined, gatewayRouting, receiver({ ...literal, ports: [31444] }, named));
   assert.deepEqual(await f.provision(), f.ref);
   const policy = f.resources.get(f.policy);
   assert.ok(policy?.spec?.egress);
   const staticEgress = structuredClone(policy.spec.egress);
   assert.deepEqual(
     staticEgress.find((rule) => rule.to?.[0]?.ipBlock?.cidr === "10.57.0.2/32"),
-    endpoint("10.57.0.2/32"),
+    endpoint("10.57.0.2/32", 31444),
   );
   assert.deepEqual(await f.provision(), f.ref);
   assert.equal(f.patches.length, 0);
@@ -610,6 +621,35 @@ test("Strands Box restricts wildcard egress by port and refuses changed exclusio
   await f.provision();
   assert.deepEqual(f.patches, []);
 
+  // An exact addition authorized only by a wildcard can share a private
+  // literal's port, but it cannot create or refresh a private pin of its own.
+  const base = harness();
+  const grant = {
+    id: "reports",
+    binary: "/**",
+    host: named.host,
+    ports: [{ from: 31443, to: 31443 }],
+  };
+  const publicOnlyAdditions = derivePublicOnlyAdditions([grant], [{ ...grant, host: "*.invalid" }]);
+  assert.ok(publicOnlyAdditions);
+  const sandboxPolicy = base.driver.admitNetworkPolicy([grant], 2, undefined, {
+    publicOnlyAdditions,
+  });
+  const delegated = harness({
+    ...base.context,
+    revision: { ...base.context.revision, sandboxPolicy },
+  });
+  await delegated.provision();
+  const delegatedPolicy = delegated.resources.get(delegated.policy);
+  assert.ok(delegatedPolicy?.spec?.egress);
+  assert.deepEqual(
+    delegatedPolicy.spec.egress.filter((rule) => rule.to?.[0]?.ipBlock?.cidr.endsWith("/32")),
+    [endpoint("10.57.0.2/32")],
+  );
+  delegatedPolicy.spec.egress.push(endpoint("10.57.0.3/32"));
+  await assert.rejects(delegated.provision(), /endpoint rule/);
+  assert.deepEqual(delegated.patches, []);
+
   // Only exact DNS grants can leave private pins eligible for refresh.
   policy.spec.egress.push({
     to: [{ ipBlock: { cidr: "10.57.0.3/32" } }],
@@ -638,7 +678,13 @@ test("Strands Box resumes an interrupted receiver only with the original network
   // The replacement Worker has broader defaults. Resume against the saved
   // literal only, including after the interrupted Deployment has been created.
   const broader = receiver(literal, named);
-  const changed = harness(f.context, gatewayRouting, broader);
+  // Reordering the same exclusions cannot change the Pod or policy identity.
+  const changed = harness(
+    f.context,
+    gatewayRouting,
+    broader,
+    [...boxCluster.excludedCidrs].reverse(),
+  );
   for (const [id, resource] of f.resources) {
     changed.resources.set(id, structuredClone(resource));
   }

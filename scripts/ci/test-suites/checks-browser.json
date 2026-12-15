@@ -99,11 +99,11 @@
       "expectedTests": [
         "Managed Box submits the admin's Codex model to guided provisioning",
         "Managed Box saves a Namespace member's draft at 390px without deploying",
-        "Managed Box saves whole-Agent network rules for deployment without offering executable controls"
+        "Managed Box previews whole-Agent scope and refuses public Git conflicts and unsupported credential delivery"
       ],
       "ownership": {
         "cases": {
-          "Managed Box saves whole-Agent network rules for deployment without offering executable controls": "network/enforce-egress"
+          "Managed Box previews whole-Agent scope and refuses public Git conflicts and unsupported credential delivery": "network/enforce-egress"
         }
       },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]

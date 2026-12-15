@@ -1,6 +1,6 @@
 # OpenShell Sandbox Driver
 
-Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
+Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. **[Managed Credential Proxy delivery is blocked](credential-proxy.md#limits).** Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
 
 OpenShell owns the Harness and persistent storage. OCE owns the Agent Gateway and revision activation.
 
@@ -103,16 +103,19 @@ grants access to every process in the Sandbox.
 
 Use DNS names, supported patterns or canonical IPv4 addresses for ordinary access.
 OpenShell rejects gateway aliases, noncanonical numeric addresses and
-wildcards that can match IP literals or gateway aliases. For managed
-requests, review the [limits on TLS and credential substitution](../credential-sources.md#implementation-status).
-Inspected port 443 alone does not guarantee HTTPS.
+wildcards that can match IP literals or gateway aliases. Inspected port 443
+alone does not guarantee HTTPS. OCC [refuses managed credential delivery](credential-proxy.md#limits).
 
 Supply the [cluster exclusions](kubernetes-compute/configuration.md#network).
-OpenShell checks the resolved address against the ranges OCC generates
-for each endpoint. These ranges count toward the
+OpenShell checks resolved addresses against the ranges OCC generates for
+each endpoint. It rejects overlapping rules that require different address
+ranges for the same hostname and port, even for different executables.
+Use separate ports or remove the overlap. See [wildcard delegation](../settings/installation-network-policy-ceiling.md).
+
+The generated address ranges count toward the
 [262,144-byte limit on a serialized OpenShell policy](https://github.com/ai-openshell/openshell/blob/v0.1.11/crates/openshell-policy/src/lib.rs#L2628-L2663).
-If OpenShell rejects the policy for size, remove unused rules. Keep the
-cluster exclusions intact.
+If admission rejects an oversized policy, reduce the number of destinations
+or port ranges. Keep the cluster exclusions intact.
 
 - Omit `tls` for automatic TLS inspection. `tls: terminate` compiles identically.
   `tls: skip` bypasses inspection. The gateway rejects explicit `terminate`

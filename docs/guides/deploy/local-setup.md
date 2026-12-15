@@ -7,7 +7,8 @@ last_verified: "2026-11-02"
 # Set up OCE locally with OpenShell and Codex
 
 Install OpenClaw Enterprise (OCE) in a private k3d cluster. The OpenShell profile
-selects OCC TokenService and native Credential Proxy delivery for dedicated Codex.
+selects OCC TokenService. **[The managed first-Agent deployment is blocked](../../reference/drivers/credential-proxy.md#limits).**
+You can inspect the Installation without supplying model credentials.
 
 ## Before you start
 

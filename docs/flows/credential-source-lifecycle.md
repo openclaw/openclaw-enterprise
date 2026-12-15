@@ -8,7 +8,10 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 
 ## Overview
 
-OpenClaw Control Plane (OCC) saves [authorized Source policies](../reference/credential-sources.md#intended-credential-flow) in Agent revisions. Compute, Worker, Sandbox and Credential Proxy prepare delivery before Harness startup; see [current limits](../reference/credential-sources.md#implementation-status).
+OpenClaw Control Plane (OCC) checks [Source policy](../reference/credential-sources.md#intended-credential-flow).
+**Both [bundled Proxies fail admission](../reference/drivers/credential-proxy.md#limits).**
+The delivery path below requires a qualified pair. Retirement remains necessary
+for existing workloads.
 
 ## Entry Points
 
@@ -118,12 +121,14 @@ restricts protected ports on both Drivers. Model and direct API requests use
 `binary: "/**"` without a saved rule or ceiling entry.
 
 - [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts)
-  rejects conflicting `HEAD` grants. The Proxy verifies `HEAD` denials for
-  direct and Plugin `GET`-only routes, including subtree bases. Public Plugin
-  discovery carries no binding.
+  rejects conflicting `HEAD` grants. For credentialed routes,
+  `apps/controller/src/backends/openshell/backend.ts:requireOpenShellCredentialTransport`
+  refuses admission, preparation and renewed delivery. Public Plugin discovery
+  carries no binding.
 - [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
-  checks the Namespace, model Source and [launcher](strands-box-companion.md#managed-source-startup)
-  and rejects overlapping bindings.
+  checks the Namespace, model Source and bindings.
+  `apps/controller/src/drivers/sandbox/strands-box/model.ts:supportsStockPolicy`
+  refuses managed delivery because Box cannot reject every misplaced placeholder.
 
 OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
 
@@ -184,7 +189,7 @@ With OCC custody, OpenShell Proxy retires copies and profiles after the last det
 
 `packages/occ/src/managed-credential-sources.ts:updateManagedCredentialSource`, `packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`
 
-OCC checks permission on the Source. Under the admission locks, [TokenService](../../apps/controller/src/composition/token-service.ts) refuses static replacement (`409`) while a protected Box revision can receive or retain a copy. Compute checks the interceptor’s startup Secret even after a failed launch. Proxy checks managed copies. A direct receiver gets the new value on redeploy. OpenShell can replace keys during use. Changing the preset requires a separate request on an unbound Source.
+OCC checks permission on the Source. Under the admission locks, [TokenService](../../apps/controller/src/composition/token-service.ts) refuses static replacement (`409`) while a protected Box revision can receive or retain a copy. Compute checks the interceptor’s startup Secret even after a failed launch. Proxy checks managed copies. A direct receiver gets the new value on redeploy. Changing the preset requires a separate request on an unbound Source.
 
 #### Deliver Source updates
 
@@ -196,7 +201,9 @@ With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each 
 
 On conflict, [Box Proxy](strands-box-companion.md#renewal-after-release) rechecks authority, the refresh Secret and the token.
 
-With OpenShell custody, TokenService updates the Workspace Provider, Proxy checks its resource version, and OpenShell updates attached Sandboxes.
+With OpenShell custody, `apps/controller/src/drivers/token-service/openshell/provider.ts:requireUnattachedProvider`
+checks recipients before replacement or renewal. Attached or unverifiable
+Providers block the operation.
 
 Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OAuth retries until renewal.
 
@@ -258,6 +265,8 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 01:03: Trace refusal on both bundled Proxies. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 
 - 2026-12-15 00:32: Trace shared model and direct API port restrictions. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 

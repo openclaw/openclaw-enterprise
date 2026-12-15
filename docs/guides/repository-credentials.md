@@ -1,6 +1,8 @@
 # Give an Agent repository access
 
-For Dedicated Codex with an OpenShell Sandbox, use [native GitHub App access](repository-credentials/openshell-git-push.md).
+**[Managed GitHub delivery is blocked](../reference/drivers/credential-proxy.md#limits).**
+The [native GitHub App workflow](repository-credentials/openshell-git-push.md)
+requires a qualified Credential Proxy.
 TokenService owns the Source. Sandbox installs each Agent's approved Repository
 network rules, and Credential Proxy prepares the token Provider. Choose an
 [access level](../reference/repository-credentials/access-levels.md) for the task.

@@ -947,10 +947,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         })),
       });
     }
-    if (pluginNetwork.length && !sandboxNetworkGrantsWithinCeiling(pluginNetwork, ceiling)) {
-      throw new ResourceStateConflictError(
-        "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy.",
-      );
+    if (pluginNetwork.length) {
+      if (!sandboxNetworkGrantsWithinCeiling(pluginNetwork, ceiling)) {
+        throw new ResourceStateConflictError(
+          "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy.",
+        );
+      }
+      // A Plugin's exact route has no saved addition ID to carry a public-only restriction.
+      // A wildcard ceiling alone must never authorize private DNS answers on that route.
+      if (
+        !sandboxNetworkGrantsWithinCeiling(
+          pluginNetwork.filter(({ host }) => !host.includes("*")),
+          ceiling.filter(({ host }) => !host.includes("*")),
+        )
+      ) {
+        throw new ResourceStateConflictError(
+          "An exact Plugin destination needs an exact hostname in the Installation network ceiling.",
+        );
+      }
     }
     const { baseNetwork, restrictions } = narrowCredentialPorts(additions, bindings, injections);
     const network: DeploymentRequestMatch[] = [...baseNetwork, ...extraNetwork];
@@ -1032,63 +1046,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     );
   }
 
-  // A policy edit changes only desired additions. On a protected execution, qualify the
-  // proposed transport rules against the frozen bindings without changing that execution.
-  function reviewFrozenNetwork(
-    active: Readonly<AgentRevision>,
-    additions: readonly SandboxNetworkGrant[],
-  ) {
-    const deployment = active.credentialDeployment;
-    const delivery = prepareCredentialDelivery(dependencies.sandboxDriver());
-    if (
-      !deployment ||
-      !active.sandboxPolicy ||
-      active.sandboxDriverId !== delivery.sandbox.id ||
-      deployment.proxyDriverId !== delivery.proxy.id ||
-      !isDeepStrictEqual(deployment.driver, delivery.owner.ref)
-    ) {
-      throw new ResourceStateConflictError(
-        "The selected Sandbox and Credential Proxy cannot review the active revision.",
-      );
-    }
-    const { bindings, injectionPolicies } = deployment;
-    const { baseNetwork, restrictions } = narrowCredentialPorts(
-      additions,
-      bindings,
-      injectionPolicies,
-    );
-    // Retain all independent requests, including the integration's public requests.
-    const prior = narrowCredentialPorts(
-      active.sandboxPolicy.additions,
-      bindings,
-      injectionPolicies,
-    );
-    const replaced = new Set(prior.baseNetwork.map(canonicalProvisioningJson));
-    const independent = deployment.networkAccessPolicy.allowed.filter(
-      (match) => !replaced.has(canonicalProvisioningJson(match)),
-    );
-    requireCredentialPolicySupport(
-      delivery,
-      {
-        bindings,
-        injectionPolicies,
-        networkAccessPolicy: { allowed: dedupeMatches([...baseNetwork, ...independent]) },
-      },
-      active.sandboxPolicy.deploymentGrants,
-    );
-    return restrictions;
-  }
-
+  // A save targets the next deployment. The running revision keeps its own policy
+  // even when the Agent draft has attached or removed a Source since activation.
   async function reviewCredentialNetwork(
     state: PlatformReadView,
     agent: Readonly<Agent>,
-    active: Readonly<AgentRevision> | undefined,
     additions: readonly SandboxNetworkGrant[],
     resolveHarness: HarnessResolver | undefined,
   ): Promise<readonly CredentialNetworkRestriction[]> {
-    if (active?.credentialDeployment) {
-      return reviewFrozenNetwork(active, additions);
-    }
     const { sources, directBindings } = await dependencies.credentialAccess.networkPolicySources(
       state,
       agent,
@@ -1131,8 +1096,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (!model && !directBindings.length) {
       return [];
     }
-    // A draft has no deployed Source grants yet. Check only existing selections, without
-    // creating grants, resolving a token or contacting any external account.
+    // Qualify the selections without creating grants or resolving a token.
     return admitCredentialPolicy(
       model ?? prepareCredentialDelivery(sandbox),
       model,

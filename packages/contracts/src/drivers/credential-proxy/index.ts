@@ -1,7 +1,8 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { startupModelSourceAuth } from "../../harness-auth.ts";
-import { validateSandboxNetworkGrants } from "../../sandbox-policy.ts";
+import { validateSandboxNetworkGrants, validSandboxPolicySelectors } from "../../sandbox-policy.ts";
+import { validatePublicOnlyAdditions } from "../../sandbox-network-authority.ts";
 import { validateSandboxDeploymentNetworkGrants } from "../../sandbox-deployment-network.ts";
 import {
   requestCovered,
@@ -351,16 +352,13 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
   // A revision is executable input. Never expand missing selectors while reading it.
   if (revision.sandboxPolicy !== undefined) {
     const snapshot = revision.sandboxPolicy;
-    if (
-      !snapshot?.defaults ||
-      typeof snapshot.defaults !== "object" ||
-      Array.isArray(snapshot.defaults)
-    ) {
-      throw new Error("Missing or unsupported Sandbox policy defaults.");
-    }
-    validateSandboxNetworkGrants(snapshot.additions);
+    validateSandboxNetworkGrants(snapshot?.additions);
+    validatePublicOnlyAdditions(snapshot);
     if (snapshot.deploymentGrants !== undefined) {
       validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants);
+    }
+    if (!validSandboxPolicySelectors(snapshot)) {
+      throw new Error("Missing or unsupported Sandbox policy defaults or selectors.");
     }
   }
   if (admission.mode === "standalone") {

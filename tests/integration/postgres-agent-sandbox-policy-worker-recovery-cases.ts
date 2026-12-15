@@ -303,7 +303,17 @@ export function registerSandboxPolicyWorkerRecovery(
         await Promise.all(workers.map((worker) => worker.stop()));
       }
 
-      const next = await inject("PUT", path, { expectedVersion: 2, additions: [] });
+      // The exact name derives its authority exclusively from a wildcard ceiling.
+      const actor = admittedPolicy.application.requestedBy;
+      const oldCeiling = await controller.getInstallationSandboxNetworkPolicyCeiling(actor);
+      const delegated = { ...grant, id: "public", host: "download.example.org" };
+      const wildcard = { ...delegated, host: "*.example.org" };
+      const ceiling = await controller.updateInstallationSandboxNetworkPolicyCeiling(
+        actor,
+        oldCeiling.version,
+        [grant, wildcard],
+      );
+      const next = await inject("PUT", path, { expectedVersion: 2, additions: [delegated] });
       assert.equal(next.statusCode, 200, next.body);
       const applying = await inject("POST", `${path}/apply`, {
         expectedVersion: 3,
@@ -313,6 +323,9 @@ export function registerSandboxPolicyWorkerRecovery(
       const applyingPolicy = readResponse(applying, SandboxPolicyResponse).data;
       const { application } = await readPolicy();
       assert.equal(application.id, applyingPolicy.application?.id);
+      assert.deepEqual(application.snapshot.publicOnlyAdditions, [
+        { id: delegated.id, ports: delegated.ports },
+      ]);
       const configurations = new DriverConfigurationRegistry();
       configurations.register({
         capability: "sandbox",
@@ -359,6 +372,12 @@ export function registerSandboxPolicyWorkerRecovery(
       assert.equal((await readPolicy()).application.expectedProviderVersion, providerCas);
       assert.equal(providerCalls.length, 0, "the first pass only persists the provider CAS");
       await rejectRemoval("provider CAS persisted", application.id);
+      // A later administrator grants private access. Retrying this application must
+      // still hand the original public-only restriction to the Sandbox Driver.
+      await controller.updateInstallationSandboxNetworkPolicyCeiling(actor, ceiling.version, [
+        grant,
+        delegated,
+      ]);
 
       const second = await waitFor("deferred policy application is claimable", () =>
         policyQueue.claim(),

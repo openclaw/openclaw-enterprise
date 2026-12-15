@@ -80,7 +80,10 @@ import type {
   StoredCredentialClient,
 } from "../ports/credential-clients.ts";
 import type { TokenServiceInstance } from "../ports/token-service.ts";
-import { validateSandboxNetworkGrants } from "@openclaw-enterprise/contracts";
+import {
+  validatePublicOnlyAdditions,
+  validateSandboxNetworkGrants,
+} from "@openclaw-enterprise/contracts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import { createPlatformReadView } from "../ports/platform-read-view.ts";
@@ -3400,6 +3403,7 @@ function repositories(
         ) {
           throw new ScopeViolationError("Invalid SandboxPolicy application ownership or snapshot.");
         }
+        validatePublicOnlyAdditions(application.snapshot);
         if (application.id === previousApplication?.id) {
           const {
             state: _state,

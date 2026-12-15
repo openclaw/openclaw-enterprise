@@ -6,6 +6,12 @@ last_verified: "2026-11-04"
 
 # Manual tests
 
+**[Managed Credential Proxy lanes are blocked](../reference/drivers/credential-proxy.md#limits).**
+A controlled OpenShell 0.1.11 check confirmed substitution of a synthetic
+credential on matching HTTP and HTTPS requests on port 443. The provider
+denied a different path. This checks the native provider only. Keep live
+credentials out of these lanes.
+
 These lanes have no configured recurring GitHub runs and are excluded from
 `ci`, `full`, and Full Integration dispatch. Select a lane explicitly after
 completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#results-and-cleanup).
@@ -197,6 +203,12 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
+- Run the [sandbox network policy scenario](ci.md#verify-sandbox-egress-on-a-disposable-installation)
+  separately for each Driver. A successful credential-free request does not
+  establish rejection of misplaced placeholders. A controlled native Box 0.3.3
+  check observed an unchanged placeholder and no real key at an unbound
+  destination. This fails the [Proxy requirement](../reference/drivers/credential-proxy.md#limits).
+  Verification through a deployed Agent remains pending.
 - [`sandbox-github-actions`](sandbox-github-actions.md): real OpenShell and Strands Box Agents download logs and artifacts with managed credentials. The runner compares bytes with independent references.
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)

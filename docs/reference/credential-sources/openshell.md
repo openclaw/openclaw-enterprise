@@ -7,8 +7,8 @@ Select OpenShell TokenService to keep each Source in a Workspace Provider.
   to read the static Source. With Embedded OpenClaw, the Gateway and Harness
   share the copy. With [plain Kubernetes Codex](../harness-execution.md#harness-authentication),
   only the Dedicated Harness gets the model key.
-- For native Dedicated delivery, the matching OpenShell Sandbox and Credential
-  Proxy attach the Provider. Without that pair, OCC refuses native delivery.
+- [Native Proxy delivery is blocked](../drivers/credential-proxy.md#limits).
+  Provider custody alone cannot authorize a deployment.
 
 **OCC must control each managed Workspace exclusively.** Both development
 and production Installations support this Driver.
@@ -144,11 +144,11 @@ but cannot use or update them.
 
 ## Direct bindings
 
-A [direct Template binding](../credential-sources.md#bind-a-source-to-an-agent)
-to a static or OAuth Source attaches the Source's own Provider. The Gateway
-delivers each rotation and renewal itself. OCC does not recheck the Agent's
-permissions then, so removing its `operate` grant does not end access.
-[Withdraw the binding](withdrawal.md) to stop it.
+For a [direct binding](../credential-sources.md#bind-a-source-to-an-agent),
+OCC refuses to replace a key or request renewal while the Provider remains
+attached or its recipients cannot be verified. A previously configured
+Gateway can still renew independently. Removing `operate` does not end access.
+[Withdraw the binding](withdrawal.md) and verify retirement.
 
 <a id="namespace-clients"></a>
 
@@ -331,11 +331,9 @@ that records only a Workspace ID still needs the original Workspace.
 
 ## Verification limits
 
-Helm validates the Installation in production mode. Verify Gateway permissions,
-delivery, rotation and withdrawal from a running Agent separately. Review the
-[native transport limits](../credential-sources.md#implementation-status).
-In particular, OpenShell 0.1.11 can substitute a credential on a matching
-plaintext request. Restrict outbound access accordingly.
+Helm validates the Installation in production mode. Check Gateway permissions
+and Provider custody separately. [Native delivery is blocked](../drivers/credential-proxy.md#limits),
+including on a verified Installation.
 
 The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, OpenShell
 0.1.11 and controlled credentials. They cover Client recovery, Template consent,

@@ -116,6 +116,13 @@ label and public addresses only. Always deny metadata, loopback, link-local and
 protected infrastructure. Check both the requested name and the address used
 for the connection.
 
+An exact addition cannot extend a wildcard ceiling to private addresses. OCC
+checks each port against the exact host and executable in the ceiling. It
+records the remaining ports under `publicOnlyAdditions` in the approved
+snapshot, by grant ID. A Sandbox must retain and enforce that restriction.
+A later broader ceiling cannot remove it during recovery. If the ceiling
+removes private authority, recheck it before any handoff.
+
 Kubernetes Compute owns the protected cluster ranges. Expose them through
 `drivers.compute.configuration.network.excludedCidrs` independently of channel
 enablement. Use the [existing cluster inventory](../../docs/reference/drivers/kubernetes-compute/channel-egress.md#configuration)
@@ -128,6 +135,13 @@ exact names. Refresh private pins before permitting new answers. Keep DNS,
 control-plane and Gateway access and ingress isolation. Overlapping Pod rules
 cannot substitute for the per-connection check in Box. If a provider cannot
 enforce a required check, refuse the affected policy.
+
+A Pod rule for one private address and port also applies to every other
+hostname that uses that port. Permit the pair only if each eligible exact
+name on that port independently resolved to the address. This also applies
+when a literal grants access to a private address. Refuse conflicting private
+answers. On refresh, remove the conflicting pins before reporting the failure.
+Public-only grants cannot use these pins.
 
 ## Interface changes
 
@@ -205,13 +219,23 @@ The [implementation](https://github.com/openclaw/openclaw-enterprise/pull/8805)
 connects the shared selector to [Agent policy](../../docs/reference/sandbox-policies.md),
 the selected Drivers and PostgreSQL. The decision remains under review.
 
-**Provider limits.** OpenShell 0.1.11 lacks a native HTTPS-only selector for
-inspected requests. Box 0.3.3 requires verification of placeholder rejection on
-credential-free routes. Do not release a combination that cannot enforce these
-requirements.
+**Release blocked.** Neither bundled Credential Proxy can meet every required
+check. Refuse managed credential deployments, recovery and renewed delivery
+until the [provider limits](../../docs/reference/drivers/credential-proxy.md#limits)
+are resolved. Keep retirement available.
 
-**Verification.** PostgreSQL checks cover edits, credential restrictions and
-recovery with the original Worker. Kubernetes fixtures cover isolation.
-Neither establishes complete AC-2 or AC-3 on the installed providers. The
-[remaining matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
-requires both real Agents.
+- OpenShell 0.1.11 substituted a synthetic credential on both plaintext HTTP
+  and HTTPS for an approved request to port 443. The receiver recorded no
+  request for the denied path.
+- Strands Box 0.3.3 refused plaintext injection on the bound route. Its native
+  gateway forwarded opaque placeholders unchanged on other allowed routes.
+  The request policy cannot inspect headers to reject them.
+
+**Verification so far.** The OpenShell API and Console saved explicit selectors,
+refused stale saves and retained policy across a controller restart. A native
+Sandbox enforced distinct public and private port ranges for the same name.
+The Box gateway checks used its real policy engine and controlled receivers.
+The DNS refresh test used real DNS with a simulated Kubernetes client.
+PostgreSQL checks covered retirement with the previous Worker and preserved
+history. These results do not establish the [complete matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
+or successful model turns on either Agent.

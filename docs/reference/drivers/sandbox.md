@@ -48,6 +48,7 @@ last_verified: "2026-10-27"
 OCC supports it with [Kubernetes Compute](kubernetes-compute.md).
 The Sandbox can provision a dedicated Harness. Compute owns the gateway,
 workload identity, baseline isolation, routing, and activation.
+Ordinary policy remains independent of [blocked managed credential delivery](credential-proxy.md#limits).
 
 ## Interface
 
@@ -228,6 +229,11 @@ repository route with a `SandboxNetworkPolicyConflictError` naming the rule.
 rules. OCC passes it for a Dedicated Codex Agent without an enabled plugin,
 or with a managed Codex account (OAuth or PAT) and no hosted plugin requests.
 Repository admission checks the same scope.
+
+For an exact name delegated through a [wildcard ceiling](../settings/installation-network-policy-ceiling.md),
+`scope.publicOnlyAdditions` lists each affected addition ID and port ranges.
+Keep this list unchanged in the snapshot. Enforce public addresses only
+on those ports or refuse admission.
 
 OCC passes up to 256 verified `SandboxDeploymentNetworkGrant` entries in
 `scope.deploymentGrants`. Each adds an HTTP constraint and a `bindingRef`

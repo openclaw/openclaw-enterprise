@@ -8,7 +8,8 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 
 ## Overview
 
-Compute prepares a Strands Box Harness for each dedicated Kubernetes Codex Agent revision. Both launchers use the pinned listener certificate for readiness and Gateway connections.
+Both Box launchers pin the listener certificate for each Dedicated Codex revision.
+[Managed delivery is blocked](../reference/drivers/credential-proxy.md#limits).
 
 ## Entry Points
 
@@ -135,8 +136,8 @@ it forwards shutdown to Box. Loss of supervision ends the workload.
 
 ### Managed Source startup
 
-In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
-only the trusted launcher mounts credentials. Over pinned TLS it reports Source
+This path requires a [qualified Proxy](../reference/drivers/credential-proxy.md#limits).
+Only the trusted launcher mounts credentials. Over pinned TLS it reports Source
 versions, policy and config hashes, and a challenge. The Worker verifies the
 challenge and model key by HMAC with a fresh Secret key. Neither the proof nor
 the key enters the release ConfigMap. Verify procfs masks separately.
@@ -236,29 +237,31 @@ The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and th
 
 ## Resource adoption and endpoint refresh
 
-Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verifies name, kind, namespace, owner, Agent, revision, input hash and deletion state on reads and creates, including conflict recovery. ConfigMaps must be immutable, match rendered files and omit binary data.
+[Provisioning](../../apps/controller/src/drivers/sandbox/strands-box/provisioning.ts)
+checks name, kind, namespace, owner, Agent, revision, input hash and deletion
+state, including after create conflicts. Immutable ConfigMaps must match the
+rendered files and omit binary data. Both Services require `ClusterIP`, the
+revision selector and one matching TCP port and target. Only the diagnostic
+Service publishes unready Pods. Discovery rechecks both routes.
 
-Both Services require `ClusterIP`, the revision selector and one TCP port matching its expected number and target. Only the diagnostic Service publishes unready Pods. Discovery rechecks each route.
-
-Both launchers compile defaults and additions from the immutable revision.
-Restart never substitutes current Installation defaults.
-
-The Driver checks the [live NetworkPolicy](../../apps/controller/src/drivers/kubernetes/network-policy.ts)
-against [rendered rules](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts).
+Both launchers compile the revision's defaults and additions.
 [Box](../../apps/controller/src/drivers/sandbox/strands-box/config.ts)
-compiles `net:connect` and `http:request` for admitted destinations.
-[Destination checks](../../apps/controller/src/drivers/sandbox/strands-box/network.ts)
+checks `net:connect` and `http:request`. [Destination checks](../../apps/controller/src/drivers/sandbox/strands-box/network.ts)
 exclude [protected ranges](../../apps/controller/src/drivers/compute/kubernetes/sandbox-destinations.ts)
-and prevent wildcard access to private answers.
+and keep wildcards and `publicOnlyAdditions` off private routes.
 
-`apps/controller/src/drivers/sandbox/strands-box/provisioning.ts:networkEndpointEgress`
-permits public ranges on hostname ports. IPv4 literals get exact rules.
-Only exact names can add private `/32` or `/128` rules. A failed lookup
-omits those pins. `refreshEndpointPolicy` replaces egress with UID and
-`resourceVersion` preconditions and verifies the result.
-See [adoption coverage](../../tests/conformance/strands-box-adoption.test.ts).
+`networkEndpointEgress` allows public ranges on hostname ports and exact IP
+literals. A private pin requires every eligible name on overlapping ports
+to resolve to the same address. This includes pins for private literals.
+Deployment rejects conflicts. Maintenance removes conflicting pins from
+the [Pod policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts)
+before reporting failure. `refreshEndpointPolicy` uses UID and `resourceVersion`
+preconditions and verifies readback.
 
-With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
+On reuse the Driver checks Deployment metadata, refreshes policy and verifies
+or recreates diagnostics. It skips ConfigMap rendering and full Pod comparison.
+Concurrent writes and extra policies remain possible. Refusal preserves
+workloads and prior writes. See [adoption checks](../../tests/conformance/strands-box-adoption.test.ts).
 
 ## Inspect standalone Git routes
 
@@ -312,6 +315,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 
 - 2026-12-15 00:32: Trace Box route compilation and cluster exclusions. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 

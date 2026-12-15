@@ -32,11 +32,11 @@ every process in the Agent's Sandbox access (`/**`). Only
 [OpenShell](drivers/openshell-sandbox.md#configuration) accepts narrower
 paths and patterns. [Box](drivers/strands-box.md#network-rules) cannot distinguish executables.
 
-An exact DNS name can resolve to a private address, including after a DNS
-change. Approve only names whose DNS you trust. A canonical IPv4 literal
-permits only that address. A DNS wildcard permits public addresses only.
-Use at most one `*` per label. It matches zero or more characters within
-that label. Cloud metadata, loopback, link-local addresses and
+Only explicit approval for an exact DNS name permits private answers,
+including after a DNS change. A [wildcard ceiling](settings/installation-network-policy-ceiling.md)
+delegates public addresses only, even for an exact addition. One `*` per
+label matches zero or more characters in that label. A canonical IPv4
+literal permits only that address. Cloud metadata, loopback, link-local addresses and
 [protected cluster ranges](drivers/kubernetes-compute/configuration.md#network)
 must remain unreachable through these rules, even for an exact name.
 
@@ -62,10 +62,11 @@ semantics, ceiling, and provider admission as save, without policy or job writes
 Invalid additions return HTTP 200 with `data.success: false` and `error.details`;
 a malformed envelope returns HTTP 400. Authorization and concurrency refusals
 keep their resource errors. Details include JSON Pointers, codes and safe messages.
-On success, review the normalized `additions` and the `restrictions` on
-[protected ports](#managed-requests). To see each method and path, you need
-`read` on the Agent and the Sources, plus the revision for deployed bindings
-or the Configuration for a draft. Otherwise `requests: []` hides the details.
+Preview and save use the draft's Configuration and Sources for the next
+deployment. The running revision keeps its frozen bindings. Success returns
+normalized `additions` and [port restrictions](#managed-requests). Seeing
+methods and paths requires `read` on the Agent, Configuration and each draft
+Source. Otherwise `requests: []` hides the details.
 Preview grants no save or apply authority.
 Ceiling refusals identify the Installation delegation limit and retain
 `OUTSIDE_CEILING` details at the rejected addition. CLI errors include these field details.
@@ -94,7 +95,8 @@ then returns `capability: null` and the cause in `unavailableReason`.
 Policy GET reports `capability.distinguishesExecutable`. If false, only
 `/**` is available. Live application needs `capability.live` and an
 eligible `unprotected` v2 revision. For a `standalone` v8 revision, GET reports `protectedExecution: true`.
-You can save compatible additions for the next deployment.
+Nonempty edits fail for an unreadable active revision or unsupported
+draft bindings. Authorized editors can still clear additions.
 
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,
@@ -106,10 +108,10 @@ Use a compatible controller and Worker to inspect or stop the workload and confi
 The root setting `sandboxNetworkPolicyDefaults` selects optional Driver rules,
 such as [public Git reads](repository-credentials/public-git-reads.md).
 
-The [persisted Installation ceiling](settings/installation-network-policy-ceiling.md)
-bounds future network additions and pending applications. Startup seeds absent
-state once; Installation administrators manage saved rules through Settings or
-the owner API. It grants no access and does not revoke running access.
+The [Installation ceiling](settings/installation-network-policy-ceiling.md)
+limits additions and pending applications. Startup seeds it once.
+Administrators use Settings or the API to change it. The ceiling grants
+no access and cannot revoke running access.
 
 The ceiling must cover each addition's executable, host and ports.
 A curl-only rule cannot authorize `/**`. Ceilings and additions each allow
@@ -132,17 +134,20 @@ Restrictions.
 
 ### Managed requests
 
-For managed credentials, a preset or Connection Template approves model or
-direct API requests. The deployer and Agent need [Source access](credential-sources.md#bind-a-source-to-an-agent).
+**Both bundled [Credential Proxy pairs are blocked](drivers/credential-proxy.md#limits).**
+These checks specify the required policy.
+
+A preset or Connection Template approves model or direct API requests.
+The deployer and Agent need [Source access](credential-sources.md#bind-a-source-to-an-agent).
 Neither an ordinary grant nor a ceiling entry is required. A network grant
 alone never authorizes [credential injection](drivers/credential-proxy.md#properties).
-Review [OpenShell's TLS limits](credential-sources.md#implementation-status).
 
 OCC removes the protected port from every exact addition for that host when
 it compiles the revision, regardless of executable or edit order. For example,
 an addition for `api.openai.com` on 443 and 8443 plus a Responses-only binding
-permits only `POST /v1/responses` on 443. Port 8443 and the saved addition stay
-unchanged. Preview lists the [restrictions](#discovery-and-preview).
+requires limiting 443 to `POST /v1/responses`. Port 8443 and the saved
+addition stay unchanged. Only a successful preview lists the
+[restrictions](#discovery-and-preview).
 Withdrawal cannot restore unrestricted access on the running revision.
 
 Remove covering wildcard rules or ambiguous overlaps before deployment.
@@ -220,9 +225,9 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
-Repository grants govern managed access. OpenShell and eligible Strands Box
-Sandboxes separately allow [public Git reads](repository-credentials/public-git-reads.md)
-by default.
+Repository grants govern managed access. The [delivery block](drivers/credential-proxy.md#limits)
+also applies to Git. [Public Git reads](repository-credentials/public-git-reads.md)
+use a separate rule.
 
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
 omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. The Sandbox

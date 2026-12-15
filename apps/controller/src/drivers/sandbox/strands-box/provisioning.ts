@@ -101,10 +101,16 @@ function admittedDestinations(
   }
   return [
     ...ordinary,
-    ...deployment.networkAccessPolicy.allowed,
+    ...deployment.networkAccessPolicy.allowed.filter((grant) => grant.requestPolicy),
     ...(hasStrandsBoxPublicGitReads(revision.sandboxPolicy?.defaults) ? [PUBLIC_GIT] : []),
   ];
 }
+
+type PrivateDestination = {
+  readonly cidr: string;
+  readonly port: number;
+  readonly endPort: number;
+};
 
 async function networkEndpointEgress(params: PolicyRefreshParams, context: ExecutionContext) {
   const { options, excludedCidrs } = params;
@@ -112,23 +118,27 @@ async function networkEndpointEgress(params: PolicyRefreshParams, context: Execu
   const ipv4 = publicExclusions.filter((cidr) => !cidr.includes(":"));
   const ipv6 = publicExclusions.filter((cidr) => cidr.includes(":"));
   const fixed = new Map<string, ReturnType<typeof strandsBoxEndpointEgress>>();
-  const pins = new Map<string, ReturnType<typeof strandsBoxEndpointEgress>>();
-  const names = new Map<string, Destination["ports"][number][]>();
-  for (const { host, ports } of admittedDestinations(context.revision, options, excludedCidrs)) {
+  const candidates = new Map<string, PrivateDestination>();
+  const names = new Map<string, { ports: Destination["ports"][number][]; answers: Set<string> }>();
+  const literals = new Set<string>();
+  for (const { host, ports, publicOnly } of admittedDestinations(
+    context.revision,
+    options,
+    excludedCidrs,
+  )) {
     for (const { from: port, to: endPort } of ports) {
       const key = `${port}-${endPort}`;
       if (isIP(host)) {
         if (blocked(host)) {
           throw new Error("Strands Box refuses a protected address.");
         }
-        fixed.set(
-          `${host}:${key}`,
-          strandsBoxEndpointEgress({
-            cidr: `${host}/${isIP(host) === 4 ? 32 : 128}`,
-            port,
-            endPort,
-          }),
-        );
+        const cidr = `${host}/${isIP(host) === 4 ? 32 : 128}`;
+        if (isPrivateAddress(host)) {
+          literals.add(`${cidr}:${key}`);
+          candidates.set(`${cidr}:${key}`, { cidr, port, endPort });
+        } else {
+          fixed.set(`${host}:${key}`, strandsBoxEndpointEgress({ cidr, port, endPort }));
+        }
         continue;
       }
       fixed.set(
@@ -139,15 +149,15 @@ async function networkEndpointEgress(params: PolicyRefreshParams, context: Execu
         `v6:${key}`,
         strandsBoxEndpointEgress({ cidr: "::/0", except: ipv6, port, endPort }),
       );
-      if (!host.includes("*")) {
-        const routes = names.get(host) ?? [];
-        routes.push({ from: port, to: endPort });
-        names.set(host, routes);
+      if (!publicOnly && !host.includes("*")) {
+        const name = names.get(host) ?? { ports: [], answers: new Set<string>() };
+        name.ports.push({ from: port, to: endPort });
+        names.set(host, name);
       }
     }
   }
   const exactPorts = new Set<string>();
-  for (const [host, ports] of names) {
+  for (const [host, { ports, answers }] of names) {
     context.signal.throwIfAborted();
     // An unavailable name loses its private pins. Public traffic still needs
     // the Box gateway's independent hostname and pinned-address decisions.
@@ -166,13 +176,36 @@ async function networkEndpointEgress(params: PolicyRefreshParams, context: Execu
           continue;
         }
         const cidr = `${address}/${family === 4 ? 32 : 128}`;
-        pins.set(`${cidr}:${key}`, strandsBoxEndpointEgress({ cidr, port, endPort }));
+        answers.add(cidr);
+        candidates.set(`${cidr}:${key}`, { cidr, port, endPort });
       }
     }
   }
+  // NetworkPolicies combine by IP and port. A private pin would also admit
+  // another exact name after a DNS change. Install it only when every name
+  // that could use it independently resolved to this address on that port.
+  const pins = [...candidates.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .filter(([, { cidr, port, endPort }]) => {
+      for (const { ports, answers } of names.values()) {
+        if (!answers.has(cidr) && ports.some(({ from, to }) => from <= endPort && port <= to)) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .map(([, pin]) => strandsBoxEndpointEgress(pin));
   return {
     fixed: [...fixed.values()],
-    pins: [...pins.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, rule]) => rule),
+    pins,
+    requireEnforceable() {
+      if (pins.length !== candidates.size) {
+        throw new SandboxRevisionUnsupportedError(
+          "SANDBOX_HARNESS_UNSUPPORTED",
+          "Strands Box cannot isolate different private DNS answers on overlapping ports. Use separate ports or remove the conflicting destination.",
+        );
+      }
+    },
     acceptsOldPin(rule: unknown) {
       const peer = asRecord(rule)?.to;
       const cidr = asRecord(asRecord(Array.isArray(peer) && peer[0])?.ipBlock)?.cidr;
@@ -190,7 +223,7 @@ async function networkEndpointEgress(params: PolicyRefreshParams, context: Execu
         !blocked(address) &&
         typeof port === "number" &&
         typeof endPort === "number" &&
-        exactPorts.has(`${port}-${endPort}`) &&
+        (exactPorts.has(`${port}-${endPort}`) || literals.has(`${cidr}:${port}-${endPort}`)) &&
         isDeepStrictEqual(rule, strandsBoxEndpointEgress({ cidr, port, endPort }))
       );
     },
@@ -393,6 +426,8 @@ export async function refreshRetainedPolicy(
     ...networkPolicy,
     egress: [...networkPolicy.egress, ...endpoints.fixed, ...endpoints.pins],
   });
+  // Withdraw stale permissions before surfacing an incompatible DNS change.
+  endpoints.requireEnforceable();
 }
 
 // An existing revision may predate the diagnostic Service. Its immutable setup
@@ -546,6 +581,7 @@ export async function provisionHarnessResources(
   const transportHash = await transportVerifier(context);
   const gateway = await resolveGatewayRoute(context);
   const endpoints = await networkEndpointEgress(params, context);
+  endpoints.requireEnforceable();
   const endpointEgress = [...endpoints.fixed, ...endpoints.pins];
   const resolvedPolicy = {
     ...networkPolicy,

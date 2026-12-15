@@ -783,6 +783,26 @@ test(
     }
 
     await t.test(
+      "managed Box refuses credential delivery before creating a revision without a placeholder guard",
+      async (subtest) => {
+        const box = await mountStockBox(subtest, stockBoxInstallation({ managed: true }));
+        const model = await createStaticSource(
+          "Model requiring placeholder isolation",
+          { config: { provider_preset: "openai" } },
+          box.app,
+        );
+        const agent = await createDedicatedAgent(
+          "Placeholder isolation",
+          { configurationId: codexConfiguration.id, sourceId: model.id },
+          box.app,
+        );
+        // The controller must enforce the proxy capability before granting access or queuing work.
+        const error = await assertRefusedBoxDeploy(agent, box.app, model.id);
+        assert.match(error.message, /cannot reject stale and misplaced placeholders/);
+      },
+    );
+
+    await t.test(
       "two Agents share a protected Source and retain independent deployment and withdrawal",
       async (subtest) => {
         const box = await mountStockBox(subtest, stockBoxInstallation({ managed: true }));

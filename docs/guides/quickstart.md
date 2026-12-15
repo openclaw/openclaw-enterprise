@@ -16,7 +16,7 @@ when no profile is selected. Other local profiles need an
 and have fewer capabilities. To install OCC itself in a cluster you already operate,
 use [Kubernetes Setup](kubernetes-setup.md).
 
-For local OpenShell with native Git or Codex plugins, start with [Setup OCE on local k3d](deploy/local-setup.md). The instructions below use the profile without OpenShell.
+The instructions below use the profile without OpenShell. [Local OpenShell](deploy/local-setup.md) has a [managed delivery block](../reference/drivers/credential-proxy.md#limits).
 
 <span id="before-you-start"></span>
 

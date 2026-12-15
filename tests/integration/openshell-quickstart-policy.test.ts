@@ -14,6 +14,7 @@ import {
 import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   openShellWorkspaceChartSkip,
+  quickstartExcludedCidrs,
   renderOpenShellQuickstartInstallation,
 } from "../fixtures/openshell-workspace-chart.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -49,6 +50,7 @@ function installation(artifactRules: readonly SandboxNetworkPolicyRule[]) {
   const image = "registry.example/runtime@sha256:" + "a".repeat(64);
   const base = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "inCluster" },
+    excludedCidrs: quickstartExcludedCidrs,
     platformNamespace: "oce-system",
     gatewayImage: image,
     codexImage: image,

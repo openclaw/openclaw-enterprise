@@ -338,7 +338,10 @@ export function validateInjectionRules(
   return [];
 }
 
-export function intersectPorts(a: PortRanges, b: PortRanges): PortRanges {
+export function intersectPorts(
+  a: readonly PortRanges[number][],
+  b: readonly PortRanges[number][],
+): PortRanges {
   return a.flatMap((x) =>
     b.flatMap((y) => {
       const from = Math.max(x.from, y.from);

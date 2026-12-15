@@ -164,6 +164,9 @@ On a direct development path, select a static Source that the provider accepts
 at the resolved destination. Agent code can copy the key. To end access to
 any copies, revoke the key at the provider.
 
+**[Managed delivery is blocked](../credential-proxy.md#limits).**
+The checks below define the request scope.
+
 For a Dedicated Harness with a managed static key, OCC checks the resolved
 request against the Source's preset or Connection Template. For inference,
 the `openai` preset permits only `POST /v1/responses` on `api.openai.com:443`.
@@ -173,8 +176,7 @@ so OCC rejects deployment with that preset.
 On OpenShell, register a Source with a
 [matching Static Template](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints)
 for Chat Completions on Dedicated OpenClaw or another supported route outside
-the preset. Any process in the Sandbox can use a permitted route. OpenShell
-can also substitute the key on a matching plaintext request.
+the preset. The route covers every process in the Sandbox.
 
 For Dedicated Codex on OpenShell, the `openai` preset supports
 [standalone web search](../../credential-sources/managed-static.md#openai-api-key).

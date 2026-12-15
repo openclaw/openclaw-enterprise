@@ -2,7 +2,7 @@ import { validHostPattern, hostPatternCovered, isLabelGlob } from "./host-patter
 import type { SandboxDeploymentNetworkGrant } from "./sandbox-deployment-network.ts";
 import { types } from "node:util";
 import { isIPv4 } from "node:net";
-import { immutableCopy } from "@openclaw-enterprise/utils";
+import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { SandboxDriver, SandboxNetworkPolicyScope } from "./drivers/sandbox/index.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -194,6 +194,12 @@ const grantList = {
 export const SandboxNetworkGrantsSchema = Type.Array(SandboxNetworkGrantSchema, grantList);
 export type SandboxNetworkGrant = Type.Static<typeof SandboxNetworkGrantSchema>;
 
+/** An exact addition's ports that only a DNS wildcard in the ceiling authorized. */
+export interface PublicOnlyAddition {
+  readonly id: string;
+  readonly ports: readonly Readonly<SandboxNetworkGrant["ports"][number]>[];
+}
+
 /** Only Agent input permits omission. Ceilings and snapshots always have an explicit selector. */
 export const SandboxNetworkAdditionsSchema = Type.Array(
   Type.Object(
@@ -203,7 +209,7 @@ export const SandboxNetworkAdditionsSchema = Type.Array(
   grantList,
 );
 
-/** The defaults are an opaque, nonsecret Driver snapshot. OCC never interprets provider syntax. */
+/** The Driver owns the nonsecret defaults and the native protocol settings. */
 export interface SandboxPolicySnapshot {
   readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly driverId: string;
@@ -211,7 +217,53 @@ export interface SandboxPolicySnapshot {
   readonly version: number;
   readonly defaults: Readonly<OpenClawConfigurationDocument>;
   readonly additions: readonly SandboxNetworkGrant[];
+  readonly publicOnlyAdditions?: readonly PublicOnlyAddition[];
   readonly repositoryNetworkPolicy?: RepositoryNetworkPolicy;
+}
+
+// The persisted implementation identifies the shared networkPolicies format.
+// Other Drivers own their opaque defaults, including any similarly named fields.
+const namedNetworkPolicyFormats = new Map([
+  ["openshell", { distinguishesExecutable: true }],
+  ["strands-box", { distinguishesExecutable: false }],
+]);
+
+export function validSandboxPolicySelectors(snapshot: SandboxPolicySnapshot): boolean {
+  const defaults = asRecord(snapshot?.defaults);
+  if (!defaults || !isNonEmptyString(snapshot.implementation)) {
+    return false;
+  }
+  const format = namedNetworkPolicyFormats.get(snapshot.implementation);
+  if (!format) {
+    return true;
+  }
+  const supports = (binary: string) => format.distinguishesExecutable || binary === ANY_EXECUTABLE;
+  if (
+    snapshot.additions.some((grant) => !supports(grant.binary)) ||
+    snapshot.deploymentGrants?.some((grant) => !supports(grant.binary))
+  ) {
+    return false;
+  }
+  return Object.entries(defaults).every(([name, value]) => {
+    const rule = asRecord(value);
+    return (
+      rule?.name === name &&
+      !("subject" in rule) &&
+      !("binary" in rule) &&
+      isSandboxNetworkPolicyBinaries(rule.binaries) &&
+      rule.binaries.every(({ path }) => supports(path)) &&
+      Array.isArray(rule.endpoints) &&
+      rule.endpoints.every((entry) => {
+        const endpoint = asRecord(entry);
+        return (
+          endpoint !== undefined &&
+          !("subject" in endpoint) &&
+          !("binary" in endpoint) &&
+          !("binaries" in endpoint)
+        );
+      })
+    );
+  });
 }
 
 function isIntrinsicPrototype(
@@ -308,7 +360,9 @@ export function admitSandboxRepositoryNetworkPolicy(
       const result: SandboxPolicySnapshot["defaults"] = Reflect.apply(admit, driver, [
         policy,
         network,
-        scope,
+        network.publicOnlyAdditions
+          ? { ...scope, publicOnlyAdditions: network.publicOnlyAdditions }
+          : scope,
       ]);
       if (types.isPromise(result)) {
         // Observe rejected native Promises across realms without reading the Driver's then method.
@@ -447,6 +501,20 @@ const storedNetworkPolicy = {
   validateConfiguration: SandboxNetworkPolicyConfiguration.validateConfiguration,
 };
 
+/** Join adjacent or overlapping inclusive ranges without mutating the caller's grants. */
+export function mergedPortRanges(ports: PublicOnlyAddition["ports"]): SandboxNetworkGrant["ports"] {
+  const result: SandboxNetworkGrant["ports"] = [];
+  for (const { from, to } of [...ports].sort((a, b) => a.from - b.from)) {
+    const previous = result.at(-1);
+    if (previous && from <= previous.to + 1) {
+      previous.to = Math.max(previous.to, to);
+    } else {
+      result.push({ from, to });
+    }
+  }
+  return result;
+}
+
 /** Snapshot a validated ceiling once; each lookup visits only its exact and single-label hosts. */
 export function createSandboxNetworkGrantChecker(
   ceiling: readonly Pick<SandboxNetworkGrant, "binary" | "host" | "ports">[],
@@ -469,23 +537,14 @@ export function createSandboxNetworkGrantChecker(
       entry = { binary: grant.binary, host: grant.host, ports: [] };
       hosts.set(grant.host, entry);
     }
-    entry.ports.push(...grant.ports.map(({ from, to }) => ({ from, to })));
+    entry.ports.push(...grant.ports);
   }
   let cacheIntervalLimit = 0;
   // Combine duplicate and adjacent ranges once, including grants with different rule IDs.
   for (const hosts of binaries.values()) {
     for (const entry of hosts.values()) {
-      const merged: SandboxNetworkGrant["ports"] = [];
-      for (const range of entry.ports.sort((a, b) => a.from - b.from)) {
-        const previous = merged.at(-1);
-        if (previous !== undefined && range.from <= previous.to + 1) {
-          previous.to = Math.max(previous.to, range.to);
-        } else {
-          merged.push(range);
-        }
-      }
-      entry.ports = merged;
-      cacheIntervalLimit += merged.length;
+      entry.ports = mergedPortRanges(entry.ports);
+      cacheIntervalLimit += entry.ports.length;
     }
   }
   const patternBinaries = new Set(
@@ -542,18 +601,7 @@ export function createSandboxNetworkGrantChecker(
     }
     if (ranges === undefined) {
       // Compile a missing union; it contains at most all ceiling intervals.
-      const merged: { from: number; to: number }[] = [];
-      for (const range of [...(exact?.ports ?? []), ...(wildcard?.ports ?? [])].sort(
-        (a, b) => a.from - b.from,
-      )) {
-        const previous = merged.at(-1);
-        if (previous !== undefined && range.from <= previous.to + 1) {
-          previous.to = Math.max(previous.to, range.to);
-        } else {
-          merged.push({ ...range });
-        }
-      }
-      ranges = merged;
+      ranges = mergedPortRanges([...(exact?.ports ?? []), ...(wildcard?.ports ?? [])]);
       // Bound total retained intervals, not just keys: many exact hosts can share
       // a large wildcard set. Evict oldest unions before retaining another copy.
       while (cachedIntervals + ranges.length > cacheIntervalLimit) {

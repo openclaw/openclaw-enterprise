@@ -215,6 +215,7 @@
       "ownership": {
         "cases": {
           "whole-Agent requests overlap executable-specific access on the same destination": "network/enforce-egress",
+          "a wildcard ceiling limits exact additions to public addresses on the delegated ports": "network/enforce-egress",
           "hostname wildcard ceilings preserve label boundaries, executables and port coverage": "network/enforce-egress"
         }
       }
@@ -393,7 +394,9 @@
       "path": "tests/conformance/openshell-staged-credential-proxy.test.ts",
       "ownership": {
         "cases": {
-          "shared GitHub admission derives routes without endpoint entries and limits new Actions grants": "drivers/repo/git-access"
+          "shared GitHub admission derives routes without endpoint entries and limits new Actions grants": "drivers/repo/git-access",
+          "staged OpenShell Proxy refuses new delivery and detaches a retained authoritative Provider": "drivers/credential-proxy/authorize",
+          "OpenShell Source notification refuses renewal even before first activation": "drivers/sandbox/openshell/rotate-credential"
         }
       }
     },
@@ -1073,7 +1076,12 @@
       ]
     },
     {
-      "path": "tests/integration/sandbox-policy-capacity.test.mjs"
+      "path": "tests/integration/sandbox-policy-capacity.test.mjs",
+      "ownership": {
+        "cases": {
+          "HTTP policy preview and save respect the full ceiling and OpenShell policy size": "network/enforce-egress"
+        }
+      }
     },
     {
       "path": "tests/integration/agent-http-chat.test.ts"

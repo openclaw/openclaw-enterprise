@@ -8,7 +8,8 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-From the repository root, use official OpenShell `v0.1.11`. See [test setup](#test-setup-and-cleanup).
+Use OpenShell `v0.1.11` from the repository root. See [test setup](#test-setup-and-cleanup).
+**[Managed credential tests are blocked](../reference/drivers/credential-proxy.md#limits).**
 
 ## Start a reusable development environment
 

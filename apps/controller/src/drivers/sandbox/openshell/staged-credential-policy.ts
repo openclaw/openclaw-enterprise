@@ -22,6 +22,9 @@ import { assertPublicGitReads, isPublicGitReadRule } from "./git-network-policy.
 import { githubRepositoryMetadataRequest } from "../../repo/github/access/registry.ts";
 import {
   AGENT_POLICY_PREFIX,
+  OPEN_SHELL_EXTRA_RULE_PREFIX,
+  OPEN_SHELL_PUBLIC_SUFFIX,
+  openShellPublicOnlyRule,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
@@ -112,7 +115,7 @@ export function stagedCredentialPolicies(
       desiredDefaults[name] = desired;
     }
   }
-  const extraPrefix = "oce-staged-extra-";
+  const extraPrefix = OPEN_SHELL_EXTRA_RULE_PREFIX;
   const trusted = Object.fromEntries(
     Object.entries(networks).filter(
       ([name]) =>
@@ -123,7 +126,10 @@ export function stagedCredentialPolicies(
         !Object.hasOwn(defaults, name),
     ),
   );
-  const additions = openShellAgentNetworkRules(snapshot.additions) as Record<string, unknown>;
+  const additions = openShellAgentNetworkRules(
+    snapshot.additions,
+    snapshot.publicOnlyAdditions,
+  ) as Record<string, unknown>;
   const original = { ...additions };
   for (const [name, rule] of Object.entries(additions)) {
     const desired = withoutHttpRoutes(rule);
@@ -132,7 +138,7 @@ export function stagedCredentialPolicies(
     }
     delete additions[name];
     if (desired !== undefined) {
-      const extraName = `${extraPrefix}${sha256Hex(name, 12)}`;
+      const extraName = `${extraPrefix}${sha256Hex(name, 12)}${openShellPublicOnlyRule(name) ? OPEN_SHELL_PUBLIC_SUFFIX : ""}`;
       if (Object.hasOwn(defaults, extraName) || Object.hasOwn(additions, extraName)) {
         credentialPolicyFailure();
       }

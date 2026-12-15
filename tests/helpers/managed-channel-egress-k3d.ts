@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isIP } from "node:net";
+import { realClusterExclusions } from "./kubernetes-real.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { parseProductionChart, renderProductionChart } from "./production-chart.ts";
 import { loadYaml } from "./kubernetes-yaml.ts";
@@ -19,37 +19,6 @@ interface Fixture {
   resource: (...args: string[]) => Promise<unknown>;
   kubectl: (...args: string[]) => Promise<string>;
   applyManifest: (value: string) => Promise<unknown>;
-}
-
-/** Share the disposable cluster's actual inventory even when managed channels are disabled. */
-export async function realClusterExclusions(kubectl: Fixture["kubectl"]) {
-  const nodes = asRecord(JSON.parse(await kubectl("get", "nodes", "-o", "json")));
-  const exclusions = new Set<string>();
-  for (const value of Array.isArray(nodes?.items) ? nodes.items : []) {
-    const node = asRecord(value);
-    const spec = asRecord(node?.spec);
-    for (const cidr of Array.isArray(spec?.podCIDRs) ? spec.podCIDRs : []) {
-      assert.equal(typeof cidr, "string");
-      exclusions.add(cidr as string);
-    }
-    const status = asRecord(node?.status);
-    for (const address of Array.isArray(status?.addresses) ? status.addresses : []) {
-      const ip = asRecord(address)?.address;
-      if (typeof ip === "string" && isIP(ip)) {
-        exclusions.add(`${ip}/${isIP(ip) === 4 ? 32 : 128}`);
-      }
-    }
-  }
-  const serviceRanges = asRecord(JSON.parse(await kubectl("get", "servicecidrs", "-o", "json")));
-  for (const value of Array.isArray(serviceRanges?.items) ? serviceRanges.items : []) {
-    const spec = asRecord(asRecord(value)?.spec);
-    for (const cidr of Array.isArray(spec?.cidrs) ? spec.cidrs : []) {
-      assert.equal(typeof cidr, "string");
-      exclusions.add(cidr as string);
-    }
-  }
-  assert.ok(exclusions.size >= 3, "the fixture must resolve real node, Pod and Service ranges");
-  return [...exclusions];
 }
 
 /** Real chart resources; callers still need API/worker deployment and runtime proof. */

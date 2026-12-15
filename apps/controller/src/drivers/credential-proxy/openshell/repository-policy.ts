@@ -279,7 +279,7 @@ export function openShellRepositoryDeploymentPolicy(
     deployment,
     snapshot.defaults,
   ).credentialRoutes.filter(({ binding }) => binding.consumer.kind !== "repository");
-  const additions = openShellAgentNetworkRules(snapshot.additions);
+  const additions = openShellAgentNetworkRules(snapshot.additions, snapshot.publicOnlyAdditions);
   // A repository overlap check considers one port at a time. Ignore the exact generic
   // rules replaced on that port, even after the non-repository binding is withdrawn.
   const replacedByPort = new Map<number, string[]>();

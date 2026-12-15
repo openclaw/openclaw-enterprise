@@ -492,6 +492,7 @@ export type {
 export type { RuntimeLogReadGrant, RuntimeLogReadAdmission } from "./agent-runtime-observations.ts";
 export type { ControllerOptions, ReconciliationOperation } from "./controller-composition.ts";
 export type { SandboxPolicyPreview } from "./sandbox-policy.ts";
+export { checkedSandboxPolicySnapshot } from "./sandbox-policy-admission.ts";
 export type {
   CredentialNetworkRestriction,
   ModelCredentialPreset,

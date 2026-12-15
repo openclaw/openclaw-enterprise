@@ -37,6 +37,11 @@ import {
   SandboxNetworkPolicyConfiguration,
   sandboxNetworkGrantsWithinCeiling,
   createSandboxNetworkGrantChecker,
+  derivePublicOnlyAdditions,
+  intersectPorts,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
   validateSandboxNetworkGrants,
   type AgentRevision,
   type PluginApprovalMode,
@@ -570,6 +575,88 @@ test("network delegation covers every requested host label and port without broa
         assert.deepEqual(error.error.details, [{ path, code, message }]);
         return true;
       },
+    );
+  }
+});
+
+test("a wildcard ceiling limits exact additions to public addresses on the delegated ports", () => {
+  const range = (from: number, to = from) => ({ from, to });
+  const addition = {
+    id: "reports",
+    binary: "/**",
+    host: "reports.example.org",
+    ports: [range(8082, 8085), range(8080, 8082), range(443)],
+  };
+  const wildcard = { ...addition, id: "public", host: "report*.example.org" };
+  const exact = { ...addition, id: "private", ports: [range(8081), range(8082, 8083)] };
+  const curl = { ...addition, id: "curl", binary: "/usr/bin/curl" };
+  const ceiling = [wildcard, exact, curl];
+  const additions = [addition];
+  const frozen = { additions, publicOnlyAdditions: derivePublicOnlyAdditions(additions, ceiling) };
+  const restricted = [range(443), range(8080), range(8084, 8085)];
+  assert.deepEqual(frozen.publicOnlyAdditions, [{ id: "reports", ports: restricted }]);
+  assert.deepEqual(splitSandboxNetworkAdditions(frozen), [
+    { ...addition, ports: [range(8081, 8083)], publicOnly: false },
+    { ...addition, ports: restricted, publicOnly: true },
+  ]);
+  // Credential admission removed 443 from the transport. Only overlapping surviving ports remain.
+  assert.deepEqual(intersectPorts(restricted, [range(8080, 8084)]), [range(8080), range(8084)]);
+  assert.deepEqual(intersectPorts([range(443)], [range(8443)]), []);
+
+  // A narrower ceiling cannot authorize the frozen private part. A broader one
+  // permits recovery but cannot turn the frozen public part into private access.
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [wildcard]), false);
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [wildcard, exact]), true);
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [addition]), true);
+  assert.deepEqual(frozen.publicOnlyAdditions, [{ id: "reports", ports: restricted }]);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions }, [wildcard]), false);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions: [wildcard] }, [wildcard]), true);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions: [wildcard] }, [addition]), false);
+
+  // Sixteen exact exceptions can split one legal range into seventeen public intervals.
+  const span = { ...addition, ports: [range(8000, 8032)] };
+  const alternate = Array.from({ length: 16 }, (_, i) => range(8001 + 2 * i));
+  const fragmented = {
+    additions: [span],
+    publicOnlyAdditions: derivePublicOnlyAdditions(
+      [span],
+      [
+        { ...wildcard, ports: span.ports },
+        { ...exact, ports: alternate },
+      ],
+    ),
+  };
+  assert.deepEqual(
+    splitSandboxNetworkAdditions(fragmented).map((part) => part.ports),
+    [alternate, Array.from({ length: 17 }, (_, i) => range(8000 + 2 * i))],
+  );
+
+  const part = { id: "reports", ports: [range(8080)] };
+  for (const publicOnlyAdditions of [
+    [],
+    [part, part],
+    [{ ...part, id: "missing" }],
+    [{ ...part, ports: [] }],
+    [{ ...part, ports: [range(8079, 8080)] }],
+    [{ ...part, ports: [range(443, 8080)] }],
+    [{ ...part, ports: [range(8081), range(8080)] }],
+    [{ ...part, ports: [range(8081), range(8082)] }],
+    [{ ...part, ports: [range(8081, 8083), range(8082)] }],
+    [{ ...part, host: "other.example.org" }],
+  ]) {
+    assert.throws(
+      () => validatePublicOnlyAdditions({ additions, publicOnlyAdditions }),
+      /public-only/,
+    );
+  }
+  for (const host of ["*.example.org", "10.57.0.2"]) {
+    assert.throws(
+      () =>
+        splitSandboxNetworkAdditions({
+          additions: [{ ...addition, host }],
+          publicOnlyAdditions: [part],
+        }),
+      /public-only/,
     );
   }
 });

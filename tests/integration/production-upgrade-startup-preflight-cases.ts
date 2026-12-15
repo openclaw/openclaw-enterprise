@@ -682,6 +682,14 @@ exec "$0.fixture" "$@"
           /MIGRATION_LEGACY_PROXY_REFERENCES.*Clear.*drafts.*settle.*provisioning.*only if a retained revision/,
         ],
         [
+          "incompatible sandbox network policy",
+          {
+            phase: "Failed",
+            log: '{"event":"migration.failed","code":"MIGRATION_SANDBOX_NETWORK_POLICY_PENDING","message":"private detail"}\n',
+          },
+          /MIGRATION_SANDBOX_NETWORK_POLICY_PENDING.*No Agent or OCC writer was stopped.*original Worker.*new revisions from reviewed settings/,
+        ],
+        [
           "credential cutover blocked",
           { phase: "Failed", log: "diagnostic\n" + cutover },
           /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
@@ -773,6 +781,7 @@ exec "$0.fixture" "$@"
             const blocksBothModes =
               scenario === "old Configuration binding" ||
               scenario === "old authenticated channel proxy" ||
+              scenario === "incompatible sandbox network policy" ||
               scenario === "credential cutover blocked" ||
               scenario === "pending device login" ||
               scenario === "confidential OAuth Client" ||

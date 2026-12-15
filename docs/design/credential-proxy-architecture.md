@@ -5,6 +5,10 @@ which requests an Agent can send and which can carry each credential. The select
 Drivers must enforce both decisions. A request can have network permission
 and still have no permission to use a credential.
 
+**[Both bundled Credential Proxies fail enforcement requirements](../reference/drivers/credential-proxy.md#limits).**
+The delivery sequence below requires a qualified pair. OCC refuses managed
+delivery on the current pairs.
+
 See [how Agent credentials work](credential-proxy.md) for other delivery paths,
 including [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw).
 
@@ -34,8 +38,7 @@ including [Gateway startup credentials](../reference/drivers/kubernetes-compute/
    custody. Sandbox enforces network access. Credential Proxy configures
    substitution only for requests that match the binding's rule, including
    caller, destination, operation and header. See the
-   [current enforcement limits](../reference/drivers/credential-proxy.md#limits),
-   including accepted OpenShell exceptions.
+   [current enforcement limits](../reference/drivers/credential-proxy.md#limits).
 
 See the [Driver contract](../reference/drivers/credential-proxy.md) and
 [current support](../reference/credential-sources.md#implementation-status).

@@ -7,6 +7,7 @@ last_verified: "2026-11-02"
 # Set up OCE on Kubernetes
 
 For development and evaluation, install OpenClaw Enterprise (OCE) with OpenShell on an existing cluster. [OpenShell production qualification is incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
+**[Managed Agent deployment is blocked](../../reference/drivers/credential-proxy.md#limits).**
 
 ## Before you start
 

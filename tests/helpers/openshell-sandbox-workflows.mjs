@@ -71,6 +71,7 @@ import {
   diagnosticDeadlineMs,
   diagnosticDeadlinePassed,
   diagnosticRequestTimeout,
+  realClusterExclusions,
   retryKubectlRead,
   withinDiagnosticDeadline,
 } from "../helpers/kubernetes-real.ts";
@@ -552,7 +553,14 @@ function throwOpenShellAbortReason(signal) {
 function createIntegrationSandboxDriverFactory(
   GrpcOpenShellGatewayClient,
   OpenShellGateway,
-  { gatewayTrustPem, observeScratchEffect, onGatewayInstall, upstreamProxy, workspaceCaPem },
+  {
+    gatewayTrustPem,
+    observeScratchEffect,
+    onGatewayInstall,
+    sandboxAddresses,
+    upstreamProxy,
+    workspaceCaPem,
+  },
 ) {
   const gatewayState = new Map();
   const endpointClients = new Map();
@@ -564,7 +572,7 @@ function createIntegrationSandboxDriverFactory(
     }
     // OCC reports gateway failures only as DEPENDENCY_UNAVAILABLE. Record which call failed and
     // its gRPC status, never request contents, so a registration regression is actionable.
-    const client = new GrpcOpenShellGatewayClient({ endpoint });
+    const client = new GrpcOpenShellGatewayClient({ endpoint, sandboxAddresses });
     const created = new Proxy(client, {
       get(target, property) {
         const value = Reflect.get(target, property, target);
@@ -750,7 +758,7 @@ function createIntegrationSandboxDriverFactory(
     const state = gatewayState.get(namespaceName);
     assert.ok(state, `OpenShell gateway for namespace ${namespaceName} was not initialized.`);
     if (auth !== undefined) {
-      return new GrpcOpenShellGatewayClient({ endpoint: state.endpoint, auth });
+      return new GrpcOpenShellGatewayClient({ endpoint: state.endpoint, auth, sandboxAddresses });
     }
     return clientForEndpoint(state.endpoint);
   };
@@ -953,6 +961,7 @@ async function prepareProductionInstallation(
         }
       : undefined;
   const kubeconfig = await validateOpenShellPrerequisites();
+  const excludedCidrs = await realClusterExclusions(kubectl);
   const identifier = randomUUID();
   const platformNamespace = `oce-openshell-${hash(identifier)}`;
   await kubectl("create", "namespace", platformNamespace);
@@ -1001,6 +1010,7 @@ async function prepareProductionInstallation(
     { composeProduction },
     { createControllerWorker },
     { kubernetesNamespaceName },
+    { openShellEndpointAddresses },
     { GrpcOpenShellGatewayClient },
     { OpenShellGateway },
     { AuthorizationV1Api, KubeConfig },
@@ -1011,6 +1021,7 @@ async function prepareProductionInstallation(
     import("../../apps/controller/src/composition/production.ts"),
     import("../../apps/controller/src/worker.ts"),
     import("../../apps/controller/src/drivers/compute/kubernetes/index.ts"),
+    import("../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts"),
     import("../../apps/controller/src/backends/openshell/gateway-client.ts"),
     import("../../apps/controller/src/backends/openshell/backend.ts"),
     import(controllerRequire.resolve("@kubernetes/client-node")),
@@ -1026,6 +1037,7 @@ async function prepareProductionInstallation(
     : createOpenShellInstallationConfiguration;
   const configuration = buildInstallation({
     authentication: controller.authentication,
+    excludedCidrs,
     platformNamespace,
     gatewayImage,
     codexImage,
@@ -1146,6 +1158,8 @@ async function prepareProductionInstallation(
     GrpcOpenShellGatewayClient,
     OpenShellGateway,
     {
+      // The loopback transport must use the same destination checks as the installed Backend.
+      sandboxAddresses: openShellEndpointAddresses(excludedCidrs),
       observeScratchEffect,
       async onGatewayInstall(workspace) {
         context.after(

@@ -134,7 +134,10 @@ const runtimeFilter = `AND NOT (${retiredRevision})`;
 
 export class RetiredRevisionError extends SavedConfigurationReadError {
   constructor() {
-    super("configuration", "This AgentRevision uses a retired execution mode.");
+    super(
+      "configuration",
+      "This AgentRevision uses a retired execution mode or sandbox network policy.",
+    );
   }
 }
 

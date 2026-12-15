@@ -96,6 +96,7 @@ import {
   preparedHarnessFixture,
   selection,
   stagedStockFixture,
+  stockDeploymentCandidate,
 } from "../fixtures/strands-box.ts";
 import {
   gatewayRouting,
@@ -3317,12 +3318,20 @@ test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores
 });
 
 test("the Box credential deployment hook returns false for a refusal it names", async () => {
-  const { sandbox, deployment } = await stagedStockFixture();
+  const { sandbox, deployment } = await stockDeploymentCandidate();
   const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
+  // Even a model-only deployment can carry a stale placeholder in another header.
+  const unsupported: string[] = [];
   assert.equal(
-    supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy: deployment }),
-    true,
+    supportsStrandsBoxCredentialDeployment({
+      sandbox,
+      proxy,
+      policy: deployment,
+      explain: (reason) => unsupported.push(reason),
+    }),
+    false,
   );
+  assert.match(unsupported[0]!, /stale and misplaced placeholders/);
   const id = "cs_unlisted";
   const request = {
     binary: "/**" as const,
@@ -3348,9 +3357,8 @@ test("the Box credential deployment hook returns false for a refusal it names", 
     ],
     networkAccessPolicy: { allowed: [...deployment.networkAccessPolicy.allowed, request] },
   };
-  // The binding itself is sufficient. A selector Box cannot enforce must
-  // still be refused when the Worker checks the staged policy.
-  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), true);
+  // An additional binding cannot supply the missing request guard.
+  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), false);
   const refusals: string[] = [];
   assert.equal(
     supportsStrandsBoxCredentialDeployment({

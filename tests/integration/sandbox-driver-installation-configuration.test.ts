@@ -206,6 +206,11 @@ test("startup refuses OpenShell Agent resources that are not objects", async (t)
 });
 
 test("OpenShell expands omitted binaries to the whole Agent and rejects empty or null selectors", async (t) => {
+  await rejectsAtStartup(
+    t,
+    (c) => Reflect.deleteProperty(c.drivers.compute.configuration.network, "excludedCidrs"),
+    /Pod, Service and node CIDRs/,
+  );
   const installation = sandboxInstallation();
   Reflect.deleteProperty(firstPolicyOf(installation), "binaries");
   const loaded = await loadInstallationFile(t, installation);

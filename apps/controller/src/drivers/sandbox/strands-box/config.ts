@@ -335,7 +335,7 @@ export function compileStockRoutes(
   policy: DeploymentPolicy,
   credentialSources?: readonly CredentialSourceSnapshot[],
   publicGitReads = false,
-  defaults: readonly Destination[] = [],
+  ordinary: readonly Destination[] = [],
 ): {
   readonly routes: readonly {
     readonly policy: string;
@@ -358,10 +358,8 @@ export function compileStockRoutes(
     string,
     { host: string; port: number; requests: StockHttpRequest[] }
   >();
-  const ordinary = [...defaults];
   for (const match of policy.networkAccessPolicy.allowed) {
     if (match.requestPolicy === undefined) {
-      ordinary.push(match);
       continue;
     }
     const port = match.ports[0]?.from;
@@ -626,10 +624,10 @@ export function compileStockPolicy(
   workspace = "/home/node/workspace",
   credentialSources?: readonly CredentialSourceSnapshot[],
   publicGitReads = false,
-  defaults: readonly Destination[] = [],
+  ordinary: readonly Destination[] = [],
   excludedCidrs: readonly string[] = [],
 ): string {
-  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads, defaults);
+  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads, ordinary);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,
@@ -679,7 +677,10 @@ secret.inject = "phantom"
 
 /** HTTP and intercepted HTTPS share the approved ports, independent of scheme. */
 export function ordinaryPermits(grants: readonly Destination[]): string[] {
-  return grants.map(({ host, ports }, index) => {
+  return grants.map(({ host, ports, publicOnly }, index) => {
+    const connect = hostPredicate(host, true);
+    const destination =
+      publicOnly && !host.includes("*") ? `(${connect} && ${PUBLIC_ANSWER})` : connect;
     const portCheck = cedarAlternatives(
       ports.map(({ from, to }) =>
         from === to
@@ -690,7 +691,7 @@ export function ordinaryPermits(grants: readonly Destination[]): string[] {
     );
     return `@id("ordinary_connect_${index}")
 permit (principal, action == Box::Action::"net:connect", resource)
-when { ${hostPredicate(host, true)} && ${portCheck} };
+when { ${destination} && ${portCheck} };
 @id("ordinary_request_${index}")
 permit (principal, action == Box::Action::"http:request", resource)
 when { ${hostPredicate(host)} && ${portCheck} };`;

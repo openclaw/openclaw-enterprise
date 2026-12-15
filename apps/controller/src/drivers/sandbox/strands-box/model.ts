@@ -24,6 +24,7 @@ import {
 import {
   hasStrandsBoxPublicGitReads,
   ordinaryDefaults,
+  executionGrants,
   overlaps,
   PUBLIC_GIT,
   type Destination,
@@ -411,77 +412,83 @@ export function supportsStockPolicy(
     }
   }
 
-  return (
-    validateDeploymentPolicy(policy, {
-      ceiling: policy.networkAccessPolicy.allowed,
-      targetMayHoldPlaceholders: true,
-      sandbox: {
-        wildcards: true,
-        portRanges: true,
-        supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),
-      },
-      authorityForBinding: (requested) => {
-        const binding = policy.bindings.find(
-          (item) =>
-            item.bindingRef === requested.bindingRef &&
-            isDeepStrictEqual(item.sourceRef, requested.sourceRef) &&
-            isDeepStrictEqual(item.consumer, requested.consumer),
-        );
-        if (!binding) {
-          return undefined;
-        }
-        const allowedRequests = injections.get(binding.bindingRef);
-        if (!allowedRequests?.length) {
-          return undefined;
-        }
-        if (binding.consumer.kind === "model") {
-          return {
-            destinations: [OPENAI_RESPONSES],
-            allowedRequests: [
-              { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
-            ],
-            projection: { environment: OPENAI_RESPONSES.key },
-          };
-        }
-        const destinations = allowedRequests.flatMap((match) => {
-          const port = match.ports[0]?.from;
-          const req = match.requestPolicy;
-          return port !== undefined && req?.type === "http"
-            ? [{ host: match.host, port, method: req.method, path: req.path }]
-            : [];
-        });
+  const issues = validateDeploymentPolicy(policy, {
+    ceiling: policy.networkAccessPolicy.allowed,
+    targetMayHoldPlaceholders: true,
+    sandbox: {
+      wildcards: true,
+      portRanges: true,
+      supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),
+    },
+    authorityForBinding: (requested) => {
+      const binding = policy.bindings.find(
+        (item) =>
+          item.bindingRef === requested.bindingRef &&
+          isDeepStrictEqual(item.sourceRef, requested.sourceRef) &&
+          isDeepStrictEqual(item.consumer, requested.consumer),
+      );
+      if (!binding) {
+        return undefined;
+      }
+      const allowedRequests = injections.get(binding.bindingRef);
+      if (!allowedRequests?.length) {
+        return undefined;
+      }
+      if (binding.consumer.kind === "model") {
         return {
-          destinations,
-          allowedRequests,
-          projection: binding.projection,
+          destinations: [OPENAI_RESPONSES],
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+          ],
+          projection: { environment: OPENAI_RESPONSES.key },
         };
-      },
-      proxy: {
-        distinguishesExecutable: false,
-        distinguishesPort: true,
-        rejectsStaleAndMisplacedPlaceholders: true,
-        supportsBindingRequest: (requested, match) => {
-          if (!isAgentHttpMatch(match)) {
-            return false;
-          }
-          if (requested.consumer.kind === "model") {
-            return isDeepStrictEqual(injectionRequestMatch(match), STOCK_RESPONSES_MATCH);
-          }
-          if (requested.consumer.kind === "repository") {
-            return isValidRepositoryMatch(match);
-          }
-          if (requested.consumer.kind === "credential_source") {
-            return (
-              match.ports[0]?.from === 443 &&
-              match.requestPolicy?.type === "http" &&
-              validRequestPath(match.requestPolicy.path, true)
-            );
-          }
+      }
+      const destinations = allowedRequests.flatMap((match) => {
+        const port = match.ports[0]?.from;
+        const req = match.requestPolicy;
+        return port !== undefined && req?.type === "http"
+          ? [{ host: match.host, port, method: req.method, path: req.path }]
+          : [];
+      });
+      return {
+        destinations,
+        allowedRequests,
+        projection: binding.projection,
+      };
+    },
+    proxy: {
+      distinguishesExecutable: false,
+      distinguishesPort: true,
+      // Box 0.3.3 checks only the bound placement. Other headers and unbound
+      // requests can carry placeholders unchanged. Cedar cannot inspect them.
+      rejectsStaleAndMisplacedPlaceholders: false,
+      supportsBindingRequest: (requested, match) => {
+        if (!isAgentHttpMatch(match)) {
           return false;
-        },
+        }
+        if (requested.consumer.kind === "model") {
+          return isDeepStrictEqual(injectionRequestMatch(match), STOCK_RESPONSES_MATCH);
+        }
+        if (requested.consumer.kind === "repository") {
+          return isValidRepositoryMatch(match);
+        }
+        if (requested.consumer.kind === "credential_source") {
+          return (
+            match.ports[0]?.from === 443 &&
+            match.requestPolicy?.type === "http" &&
+            validRequestPath(match.requestPolicy.path, true)
+          );
+        }
+        return false;
       },
-    }).length === 0
-  );
+    },
+  });
+  if (issues[0]?.path === "/injectionPolicies") {
+    capabilities.explain?.(
+      "Strands Box 0.3.3 cannot reject stale and misplaced placeholders on every request. Managed credential delivery is unavailable.",
+    );
+  }
+  return issues.length === 0;
 }
 
 type Revision = SandboxHarnessContext["revision"];
@@ -545,6 +552,9 @@ export function validateStockRevision(
       version: sandboxPolicy.version,
       defaults: sandboxPolicy.defaults,
       additions: sandboxPolicy.additions,
+      ...(sandboxPolicy.publicOnlyAdditions && {
+        publicOnlyAdditions: sandboxPolicy.publicOnlyAdditions,
+      }),
       ...(sandboxPolicy.deploymentGrants?.length && {
         deploymentGrants: sandboxPolicy.deploymentGrants,
       }),
@@ -618,7 +628,7 @@ export function validateStockRevision(
     policy,
     revision.credentialSources,
     publicGitReads,
-    defaults,
+    executionGrants(revision, excludedCidrs ?? []),
   );
   if (policy.bindings.length === 1 && !hasRepository) {
     return { sourceId: auth.sourceId, configurationId: revision.configurationId };

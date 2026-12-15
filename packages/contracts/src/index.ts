@@ -107,6 +107,7 @@ export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandb
 import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
+  PublicOnlyAddition,
   SandboxNetworkEndpoint,
   SandboxNetworkGrant,
   SandboxNetworkPolicyDefault,
@@ -131,6 +132,13 @@ export {
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
 } from "./sandbox-policy.ts";
+export {
+  derivePublicOnlyAdditions,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
+  type ScopedSandboxNetworkGrant,
+} from "./sandbox-network-authority.ts";
 export {
   maxRepositoryNetworkGrants,
   parseRepositoryApiLimits,
@@ -2070,6 +2078,7 @@ export {
   executablesOverlap,
   injectionRequestMatch,
   intersectCredentialRequests,
+  intersectPorts,
   requestCovered,
   validateInjectionRules,
   validateMatches,

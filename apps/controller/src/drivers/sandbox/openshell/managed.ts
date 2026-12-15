@@ -610,14 +610,19 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (client.getPolicyStatus === undefined) {
       throw new Error("Managed replacement requires current Sandbox policy observation.");
     }
-    const current = await client.getPolicyStatus(request, context.signal);
+    const replacing = stopped(existing) && existing.annotations[REVISION] !== context.revision.id;
+    const current = await client.getPolicyStatus(
+      request,
+      context.signal,
+      replacing ? "replace-stopped" : undefined,
+    );
     if (
       !sameOpenShellPolicy(fixedPolicy(existing.spec?.policy), fixedPolicy(desired.policy)) ||
       !sameOpenShellPolicy(fixedPolicy(current.policy), fixedPolicy(desired.policy))
     ) {
       throw new Error("Managed replacement cannot change static policy or middleware bindings.");
     }
-    if (sameOpenShellPolicy(current.policy, desired.policy)) {
+    if (!current.requiresReplacement && sameOpenShellPolicy(current.policy, desired.policy)) {
       return existing;
     }
     if (!stopped(existing)) {

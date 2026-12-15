@@ -61,6 +61,7 @@
     "tests/integration/postgres-controller-work-targets.test.ts",
     "tests/integration/postgres-transaction-commit.test.ts",
     "tests/integration/postgres-agent-sandbox-policy.test.mjs",
+    "tests/integration/postgres-agent-sandbox-policy-draft.test.ts",
     "tests/integration/postgres-prepared-repository-git-broker.test.ts",
     "tests/integration/postgres-prepared-receipt-restart.test.ts",
     "tests/integration/postgres-prepared-standing-expiry.test.ts",
@@ -231,7 +232,13 @@
     },
     {
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
+      "ownership": {
+        "cases": {
+          "managed Box refuses credential delivery before creating a revision without a placeholder guard": "network/enforce-egress"
+        }
+      },
       "expectedTests": [
+        "managed Box refuses credential delivery before creating a revision without a placeholder guard",
         "Strands Box admitted credentials preserve exact Agent and Source authority",
         "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",
         "the ARM64 receiver delivers the selected model only with development enabled",
@@ -613,6 +620,13 @@
       "path": "tests/integration/postgres-prepared-git-route-selection.test.ts",
       "expectedTests": [
         "prepared Git keeps the reserved route and rechecks a withdrawn grant before origin I/O"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-sandbox-policy-draft.test.ts",
+      "ownership": { "scenario": "network/enforce-egress" },
+      "expectedTests": [
+        "Agent network edits check draft Sources during withdrawal without changing the selected revision"
       ]
     },
     {

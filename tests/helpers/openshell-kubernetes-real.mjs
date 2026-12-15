@@ -666,6 +666,7 @@ function createOpenShellSandboxConfiguration({
   gatewayImage,
   codexImage,
   cluster,
+  excludedCidrs,
 }) {
   const configuration = createKubernetesInstallationConfiguration({
     authentication,
@@ -676,6 +677,7 @@ function createOpenShellSandboxConfiguration({
   });
   configuration.drivers.configuration.id = "configuration-kubernetes-production";
   configuration.drivers.compute.id = "compute-kubernetes-production";
+  configuration.drivers.compute.configuration.network.excludedCidrs = excludedCidrs;
   // The real Gateway loads its plugins and installs the native worker bundle during the first turn.
   configuration.drivers.compute.configuration.resources.gateway.limits.memory =
     productionGatewayMemoryLimit;

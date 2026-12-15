@@ -20,6 +20,7 @@ import {
   type DeploymentRequestMatch,
   type DeploymentRequestPolicy,
   type HarnessAuthSnapshot,
+  type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
 
 function calendarAccount(connection: string, environment: string) {
@@ -282,6 +283,56 @@ export function registerDeploymentPolicyCases(): void {
           sandboxPolicy: missing as typeof sandboxPolicy,
         }),
       /Sandbox policy defaults/,
+    );
+    // The reader must refuse corrupt selectors before handing the revision to a Driver.
+    const readDefaults = (implementation: string, defaults: OpenClawConfigurationDocument) =>
+      assertExecutionAdmission({
+        executionAdmission: { version: 2, mode: "unprotected" },
+        sandboxPolicy: { ...sandboxPolicy, implementation, defaults },
+      });
+    const endpoint = { host: "reports.example.org", ports: [8443] };
+    const rule = { name: "reports", endpoints: [endpoint] };
+    const explicit = { ...rule, binaries: [{ path: ANY_EXECUTABLE }] };
+    for (const implementation of ["openshell", "strands-box"]) {
+      assert.doesNotThrow(() => readDefaults(implementation, { reports: explicit }));
+      for (const reports of [
+        rule,
+        { ...rule, binaries: null },
+        { ...rule, binaries: [] },
+        { ...rule, binaries: [{ path: null }] },
+        { ...rule, binaries: [{ path: "/usr/../bin/curl" }] },
+        { ...explicit, subject: "agent" },
+        { ...explicit, binary: ANY_EXECUTABLE },
+        { ...explicit, endpoints: [{ ...endpoint, subject: "agent" }] },
+      ]) {
+        assert.throws(() => readDefaults(implementation, { reports }), /Sandbox policy defaults/);
+      }
+    }
+    assert.doesNotThrow(() =>
+      readDefaults("openshell", {
+        reports: { ...rule, binaries: [{ path: "/usr/bin/*" }] },
+      }),
+    );
+    assert.throws(
+      () =>
+        readDefaults("strands-box", {
+          reports: { ...rule, binaries: [{ path: "/usr/bin/curl" }] },
+        }),
+      /Sandbox policy defaults/,
+    );
+    // Other Drivers own the contents of their opaque defaults.
+    assert.doesNotThrow(() => readDefaults("external", { reports: { subject: "opaque" } }));
+    // A detached restriction cannot protect any addition on replay.
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          sandboxPolicy: {
+            ...sandboxPolicy,
+            publicOnlyAdditions: [{ id: "missing", ports: storage.ports }],
+          },
+        }),
+      /public-only/,
     );
     assert.throws(
       () =>

@@ -8,7 +8,7 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 
 ## Overview
 
-OCC pins grants at deployment. OpenShell and Box enforce Source-backed access.
+**[Both bundled Proxies block Source-backed Git](../reference/drivers/credential-proxy.md#limits).**
 [Prepared Git](#prepared-repository-sessions) uses a broker.
 Credential Design 1.0 excludes branch protection.
 [Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
@@ -24,8 +24,7 @@ Credential Design 1.0 excludes branch protection.
 
 ### TokenService Git
 
-Box and new OpenShell revisions admit Git routes for every Sandbox process.
-Older OpenShell revisions retain executable restrictions.
+This path requires a qualified Proxy. Earlier revisions keep their executable restrictions.
 
 ```mermaid
 graph TD
@@ -402,6 +401,8 @@ and Pod generation without printing credentials.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 
 - 2026-12-15 00:32: Trace shared GitHub admission and metadata access. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 

@@ -10,6 +10,8 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 
 OCC previews and saves network additions for one Agent. Deployment freezes
 a revision. Eligible OpenShell workloads can also apply changes live.
+The [managed delivery block](../reference/drivers/credential-proxy.md#limits)
+prevents both bundled pairs from reaching the credentialed paths below.
 
 ## Entry Points
 
@@ -101,12 +103,15 @@ require explicit selectors in stored grants. See [limits](../reference/sandbox-p
 After authorization, editing, version and pending-work checks, it supplies
 `/**` for omitted `binary`. `networkGrantAdmissionDetails` in
 `packages/contracts/src/deployment-policy.ts` checks executable, host and ports
-against the Installation ceiling and Driver capabilities. The Driver validates
-the proposed snapshot.
+against the Installation ceiling and Driver capabilities. For exact names,
+`packages/contracts/src/sandbox-network-authority.ts:derivePublicOnlyAdditions`
+records ports covered only by wildcard delegations in `publicOnlyAdditions`.
+The Driver must preserve that restriction.
 
+Nonempty edits need a readable active revision if one exists.
 `packages/occ/src/agent-deployment-admission.ts:reviewCredentialNetwork`
-checks additions against the running revision's saved bindings or the draft's
-model and direct Sources. `narrowCredentialPorts` rejects covering wildcards.
+uses the draft's Configuration and Sources for the next deployment.
+Running bindings remain frozen. `narrowCredentialPorts` rejects covering wildcards.
 It removes each protected port from all exact additions in the compiled policy.
 The saved additions keep those ports. `canReviewRequests` limits preview details
 to [authorized readers](../reference/sandbox-policies.md#discovery-and-preview).
@@ -115,10 +120,11 @@ Preview writes nothing. Save takes the shared ceiling lock, then locks Namespace
 and Agent. A stale version or refused edit leaves the policy unchanged.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details.
 
-Deployment checks additions, Sources and repository grants again.
-`admitCredentialPolicy` checks Plugin grants against the ceiling. The model
-preset or Template approves model and direct requests. Repository grants
-authorize the exact metadata GET. The Drivers check the combined policy.
+Deployment rechecks authority. `admitCredentialPolicy` requires exact
+ceiling coverage for exact Plugin hosts. The preset or Template approves
+model and direct requests. Repository grants authorize the metadata GET. `requireCredentialPolicySupport` checks the
+combined policy before saving nonempty edits or admitting deployment.
+Unsupported credential delivery returns a refusal without preview restrictions.
 
 `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` derives
 repository access from verified Sources and grants. The integration declares
@@ -219,10 +225,11 @@ CLI `--file` sends checked JSON.
 
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
 same lifecycle owners and rechecks current authority, ceiling, Driver identity,
-and Compute placement. Shared definition and provider admission are rerun before
-provider effects. One pass records the provider CAS version; a later pass
-can mutate with that fixed version and operation ID. Provider reads and effects
-are bounded by the claim lease. A database transaction failure rolls back the pass.
+and Compute placement. `sandboxNetworkAuthorityRetained` requires exact ceiling coverage
+for ports that allow private answers. A broader ceiling cannot expand a
+pending request. The Worker rechecks Driver admission, records the provider
+version and reuses it with the operation ID. The claim lease bounds reads
+and writes. Transaction failure rolls back the pass.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
@@ -339,6 +346,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-15 01:03: Distinguish policy admission from blocked credential delivery. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 
 - 2026-12-15 00:32: Trace shared network admission, protected ports and GitHub defaults. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 

@@ -761,8 +761,8 @@ export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictErr
  * repository route. OCC returns the message; the policy worker fails the application at once.
  */
 export class SandboxNetworkPolicyConflictError extends ResourceStateConflictError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, path?: string) {
+    super(message, path === undefined ? undefined : [{ path, code: "INVALID_VALUE", message }]);
     this.name = "SandboxNetworkPolicyConflictError";
   }
 }

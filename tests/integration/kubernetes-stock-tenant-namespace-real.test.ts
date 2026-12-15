@@ -6,7 +6,7 @@ import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compu
 import type { Namespace } from "../../packages/contracts/src/index.ts";
 import { selection as stockBoxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { realClusterExclusions } from "../helpers/managed-channel-egress-k3d.ts";
+import { realClusterExclusions } from "../helpers/kubernetes-real.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import {
   assertKubernetesFixtureAvailable,

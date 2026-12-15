@@ -2,6 +2,7 @@ import {
   ConfigurationValidationError,
   hostPatternsMayOverlap,
   isSandboxNetworkPolicyBinaries,
+  splitSandboxNetworkAdditions,
 } from "@openclaw-enterprise/contracts";
 import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -14,6 +15,16 @@ import type { OpenShellSandboxResponse } from "../../../backends/openshell/gatew
 export const AGENT_POLICY_PREFIX = "oce-agent-";
 export const OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX = "oce-proxy-credential-";
 export const OPEN_SHELL_STAGED_HTTP_RULE_PREFIX = "oce-staged-http-";
+export const OPEN_SHELL_EXTRA_RULE_PREFIX = "oce-staged-extra-";
+// An ordinary rule ID cannot contain a dot. Keep both address scopes distinct
+// when only part of the saved port range has explicit private access.
+export const OPEN_SHELL_PUBLIC_SUFFIX = ".public";
+export function openShellPublicOnlyRule(name: string): boolean {
+  return (
+    (name.startsWith(AGENT_POLICY_PREFIX) || name.startsWith(OPEN_SHELL_EXTRA_RULE_PREFIX)) &&
+    name.endsWith(OPEN_SHELL_PUBLIC_SUFFIX)
+  );
+}
 export const MANAGED_POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1";
 
 const { allowsHost } = destinationLimits([]);
@@ -92,11 +103,14 @@ export function openShellNetworkRouteMayOverlap(
 
 export function openShellAgentNetworkRules(
   additions: readonly SandboxNetworkGrant[],
+  publicOnlyAdditions?: SandboxPolicySnapshot["publicOnlyAdditions"],
   allowed = allowsHost,
 ) {
   validateSandboxNetworkGrants(additions);
+  const scoped = splitSandboxNetworkAdditions({ additions, publicOnlyAdditions });
+  const counts = new Map<string, number>();
   return Object.fromEntries(
-    additions.map((grant) => {
+    scoped.map((grant) => {
       if (!validOpenShellNetworkHost(grant.host, allowed)) {
         throw new Error(
           "OpenShell requires an approved IP address or an unambiguous DNS label pattern.",
@@ -112,10 +126,13 @@ export function openShellAgentNetworkRules(
           }),
         ),
       ];
-      if (ports.length > 1024) {
+      const total = (counts.get(grant.id) ?? 0) + ports.length;
+      if (total > 1024) {
         throw new Error("OpenShell grants support at most 1024 ports.");
       }
-      const name = `${AGENT_POLICY_PREFIX}${grant.id}`;
+      counts.set(grant.id, total);
+      const suffix = grant.publicOnly && !grant.host.includes("*") ? OPEN_SHELL_PUBLIC_SUFFIX : "";
+      const name = `${AGENT_POLICY_PREFIX}${grant.id}${suffix}`;
       return [
         name,
         {
@@ -144,11 +161,14 @@ export function requireDistinctOpenShellDestinations(
   type Endpoint = { host: string; ports: number[] };
   const patterns: Endpoint[] = [];
   const exact: Endpoint[] = [];
-  for (const rule of Object.values(networks)) {
+  for (const [name, rule] of Object.entries(networks)) {
     const endpoints = asRecord(rule)?.endpoints;
     if (Array.isArray(endpoints)) {
       for (const { host, ports } of endpoints as Endpoint[]) {
-        (host.includes("*") ? patterns : exact).push({ host, ports });
+        (host.includes("*") || openShellPublicOnlyRule(name) ? patterns : exact).push({
+          host,
+          ports,
+        });
       }
     }
   }
@@ -165,7 +185,7 @@ export function requireDistinctOpenShellDestinations(
           path,
           code: "INVALID_VALUE",
           message:
-            "OpenShell cannot combine wildcard and exact hosts on an overlapping destination port.",
+            "OpenShell cannot combine public-only and private access to the same host and port.",
         },
       ]);
     }
@@ -300,6 +320,9 @@ export function openShellPolicyCandidate(
   }
   return immutableCopy({
     ...baseline,
-    network_policies: { ...baseRules, ...openShellAgentNetworkRules(snapshot.additions) },
+    network_policies: {
+      ...baseRules,
+      ...openShellAgentNetworkRules(snapshot.additions, snapshot.publicOnlyAdditions),
+    },
   });
 }

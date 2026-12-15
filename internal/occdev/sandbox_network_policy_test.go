@@ -176,6 +176,8 @@ assert.deepEqual(Object.keys(defaults).sort(), process.argv.slice(4));
 			if err := json.Unmarshal(data, restored, json.RejectUnknownMembers(true)); err != nil {
 				t.Fatal(err)
 			}
+			// Local Setup discovers fresh cluster ranges after loading its saved state.
+			restored.clusterExclusions = []string{"10.42.0.0/24", "10.43.0.0/16", "172.30.42.3/32"}
 			if err := writeInstallation(restored, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 				t.Fatal(err)
 			}

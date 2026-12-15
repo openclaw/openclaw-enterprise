@@ -30,10 +30,9 @@ image. Verify that `source` is `https://github.com/openclaw/openclaw` and
 Gateway readiness does not verify image provenance.
 Pin the image by digest and use it as the base for the companion image.
 
-The first Gateway issues workspace-node setup. The trusted file node reports
-migration or baseline failures through a private socket. The supervisor exposes
-that failure on the authenticated diagnostic Service and starts Box only after
-workspace setup succeeds.
+Box starts after the first Gateway requests workspace setup and the file
+node confirms success. The node reports failures over a private socket to
+the supervisor's authenticated diagnostic Service.
 
 ## Gateway and transport
 
@@ -79,10 +78,18 @@ With [managed credentials](#use-a-managed-openai-source), OCC
 [restricts exact additions](../sandbox-policies.md#managed-requests)
 to approved requests. GitHub and direct API bindings require managed stock Box.
 
-For a private DNS destination, the Worker must resolve
-the name and update the [Pod policy](../../flows/strands-box-companion.md#resource-adoption-and-endpoint-refresh)
-before Box can use a new private address. Confirm that the Worker and Box
-use the same DNS records.
+**[Managed delivery is blocked on Box 0.3.3](credential-proxy.md#limits).**
+Review the separate risks of the receiver and dedicated-key launcher.
+
+Box requires a private address pin for each exact name and port. On a shared
+port, every name eligible for private access must resolve to each pinned
+address, including a private literal. Wildcards and public-only rules cannot
+supply pins. Incompatible overlaps cause `SANDBOX_HARNESS_UNSUPPORTED` at
+deployment. Use separate ports. On stock Box, choose a different private
+service port from the fixed model port 443.
+[Maintenance](../../flows/strands-box-companion.md#resource-adoption-and-endpoint-refresh)
+removes conflicting pins before reporting failure. Keep Worker and Box DNS
+consistent.
 
 ## Default container receiver
 
@@ -268,28 +275,26 @@ Select development mode on each deployment and redeploy to use a replacement.
 
 ### Use a managed OpenAI Source
 
-Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
+**Unavailable.** The following settings describe the managed profile.
+OCC [refuses deployment](credential-proxy.md#limits), including GitHub and direct
+API access. [Retire managed revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+before changing controller versions.
 
-Apply the current database migrations. Configure the Installation once.
-Select the `occ` TokenService and the
+The managed profile requires the `occ` TokenService and the
 [Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with
 the Sandbox ID. Use an OCE-managed Namespace and pin the same companion
 image in the Installation and admission policy. Managed requests need no
 ordinary rule or network ceiling entry.
 
-OCC rejects `stockLauncher.agentGrants` at startup. **Review existing grants
-before you remove that list.** Any Agent with the required permissions can
-now use a Source within the Installation limits. Every process in its Box
-can use the approved routes.
+OCC rejects `stockLauncher.agentGrants` at startup. Review Agent and Source
+permissions before removing the list.
 
 For each dedicated Codex Agent, [register or select a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
 Grant the deployer and Agent principal `credential_source:operate` on each
 attached Source. Save the model Source in `harnessAuth` and
-`credentialSources`, then deploy. Adding an Agent requires no OCC restart.
+`credentialSources`. These settings do not override the delivery block.
 
-The managed launcher does not support Plugins.
-[Additional model routes and renewal](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
-are proposed.
+The managed launcher excludes Plugins.
 
 #### Repository access and direct API Sources
 

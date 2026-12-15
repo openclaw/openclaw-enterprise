@@ -1,7 +1,9 @@
 # Public Git reads
 
-By default, any process in an OpenShell or eligible Strands Box Sandbox can
-clone and fetch public GitHub dependencies over HTTPS without an App. Use a `.git` URL for
+The default rule lets any process in an eligible Sandbox clone and fetch
+public GitHub dependencies over HTTPS without an App. OpenShell can use
+the rule without Credential Proxy. The [Box deployment block](../drivers/credential-proxy.md#limits)
+also affects this default. Use a `.git` URL for
 [managed private access](access-levels.md#native-git-delivery): a selected
 private repository addressed without `.git` is sent without the credential, so
 Git asks for a username or reports 401. The public rule
@@ -50,7 +52,8 @@ governs managed access only.
 
 ## Strands Box
 
-Strands Box needs the managed stock launcher and its Credential Proxy.
+**Unavailable on Box 0.3.3.** The default needs the managed stock launcher
+and its [Credential Proxy](../drivers/credential-proxy.md#limits).
 Other Box configurations skip the default and reject `[github-public-git]`
 at startup. To use the default, omit overlapping rules in `policy.networkPolicies`.
 Box admits the same clone and fetch paths, with

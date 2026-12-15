@@ -64,7 +64,8 @@ the cluster's ServiceCIDRs. Missing inventory stops setup, even with a
 custom ceiling or managed channel egress off. `internal/occdev/kubernetes.go:writeInstallation`
 writes the list to `network.excludedCidrs`. Enabled channel egress reuses it.
 `scripts/first-agent.ts:ensureModelCredentialGrant` authorizes the model Source.
-The first deployment needs no generated ceiling or saved Agent addition.
+This step needs no generated ceiling or saved Agent addition. A Source grant
+cannot override the [managed delivery block](../reference/drivers/credential-proxy.md#limits).
 
 `writeInstallation` selects the GitHub Backend and Repo Driver only for the
 Kubernetes-only profile (`authenticatedOpenShell()`). The bundled Gateway uses
@@ -119,11 +120,17 @@ mutation. OpenShell allows 32 KiB per command argument and 256 KiB total.
 
 `apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts:openShellEndpointAddresses`
 derives the IP ranges outside the [protected destinations](../../apps/controller/src/drivers/compute/kubernetes/sandbox-destinations.ts).
-DNS wildcards also exclude private addresses. An IPv4 literal allows only
-itself. `apps/controller/src/backends/openshell/gateway-client.ts:sandboxPolicyAddresses`
-sets `allowed_ips` on outgoing rules and checks the list on readback.
-The generated Workspace enrollment route has its own checks. OCC rejects
-an unexpected list instead of using it as an operator default.
+DNS wildcards and exact additions authorized only by a wildcard exclude
+private addresses. An IPv4 literal allows only itself. `apps/controller/src/backends/openshell/gateway-client.ts:sandboxPolicyAddresses`
+sets `allowed_ips` on outgoing policies. The generated Workspace enrollment
+route has its own checks. `GetSandbox` retains the original creation spec.
+OCC checks the current addresses through `GetSandboxPolicyStatus`.
+
+`apps/controller/src/drivers/sandbox/openshell/managed.ts:reconcilePolicy`
+refuses an unverified address list for execution. When a new revision reuses
+a stopped Sandbox, OCC checks the fixed policy and replaces unverified
+network rules. Before starting the Sandbox, it rereads the policy and
+verifies the new addresses and unchanged ownership.
 
 The managed request includes the Workspace, stable Agent Sandbox name,
 Agent ownership labels and revision annotations. It sends sizing in
@@ -239,6 +246,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 01:05: Distinguish Source authorization from blocked delivery. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 
 - 2026-12-15 00:47: Trace local cluster exclusions and address checks at the OpenShell Gateway. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 

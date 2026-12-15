@@ -55,7 +55,7 @@ import type {
   Metadata,
   ServiceClientConstructor,
 } from "@grpc/grpc-js";
-import type { PackageDefinition } from "@grpc/proto-loader";
+import { loadSync, type PackageDefinition } from "@grpc/proto-loader";
 import { OpenShellOidcTokenSource } from "./openshell-oidc-token.ts";
 
 export {
@@ -89,7 +89,7 @@ type GatewayAuth =
 
 export interface OpenShellGatewayClientOptions {
   /** The Sandbox and Credential Proxy share this installation's destination restrictions. */
-  readonly sandboxAddresses?: (host: string) => readonly string[];
+  readonly sandboxAddresses?: (host: string, ruleName: string) => readonly string[];
   readonly endpoint: string;
   readonly auth?: GatewayAuth;
   readonly requestTimeoutMs?: number;
@@ -468,6 +468,7 @@ export interface OpenShellPolicyRequest {
   readonly sandbox: string;
 }
 export interface OpenShellPolicyStatus {
+  readonly requiresReplacement?: true;
   readonly version: number;
   readonly activeVersion: number;
   readonly state: string;
@@ -529,6 +530,7 @@ export interface OpenShellGatewayClient
   getPolicyStatus?(
     request: OpenShellPolicyRequest,
     signal: AbortSignal,
+    purpose?: "replace-stopped",
   ): Promise<OpenShellPolicyStatus>;
   updatePolicy?(
     request: OpenShellPolicyRequest & {
@@ -1370,6 +1372,33 @@ export function normalizeServiceUrl(value: unknown, endpoint: string): string {
   return normalized.toString();
 }
 
+// OpenShell v0.1.11 MAX_AUTHORED_POLICY_SIZE is a byte limit on the protobuf.
+const MAX_POLICY_BYTES = 262_144;
+let serializePolicy: ((policy: object) => Buffer) | undefined;
+
+function policyBytes(policy: RecordValue): number {
+  if (!serializePolicy) {
+    const path = join(dirname(fileURLToPath(import.meta.url)), "proto", "gateway.proto");
+    const definition = loadSync(path, { keepCase: true })["openshell.v1.SandboxPolicy"];
+    if (!definition || !("serialize" in definition) || typeof definition.serialize !== "function") {
+      throw new OpenShellGatewayFailure("The OpenShell policy descriptor is unavailable.");
+    }
+    serializePolicy = definition.serialize;
+  }
+  return serializePolicy(policy).length;
+}
+
+export function requireOpenShellNetworkCapacity(
+  networks: RecordValue,
+  addresses: NonNullable<OpenShellGatewayClientOptions["sandboxAddresses"]>,
+): void {
+  sandboxPolicyAddresses(
+    { policy: { version: 1, network_policies: networks } },
+    addresses,
+    "write",
+  );
+}
+
 // Keep the cluster inventory out of user-visible defaults. Verify each generated
 // allowlist before decoding a policy, including the effective policy after attachment.
 function sandboxPolicyAddresses(
@@ -1395,7 +1424,7 @@ function sandboxPolicyAddresses(
       if (!endpoint || typeof endpoint.host !== "string") {
         throw new OpenShellGatewayFailure("Invalid OpenShell network destination.");
       }
-      const expected = addresses(endpoint.host);
+      const expected = addresses(endpoint.host, name);
       const { allowed_ips: supplied, ...rest } = endpoint;
       if (operation === "read" && isDeepStrictEqual(supplied, expected)) {
         return rest;
@@ -1405,7 +1434,7 @@ function sandboxPolicyAddresses(
         // one tag and one length byte. Gateway enforces the complete policy limit.
         for (const address of expected) {
           addressBytes += address.length + 2;
-          if (addressBytes > 262_144) {
+          if (addressBytes > MAX_POLICY_BYTES) {
             throw new OpenShellGatewayFailure(
               "Destination addresses exceed OpenShell's 262144-byte policy limit.",
             );
@@ -1419,13 +1448,17 @@ function sandboxPolicyAddresses(
     });
     return [name, { ...rule, endpoints }];
   });
-  return { ...document, policy: { ...policy, network_policies: Object.fromEntries(policies) } };
+  const result = { ...policy, network_policies: Object.fromEntries(policies) };
+  if (operation === "write" && policyBytes(result) > MAX_POLICY_BYTES) {
+    throw new OpenShellGatewayFailure("OpenShell's 262144-byte policy limit is exceeded.");
+  }
+  return { ...document, policy: result };
 }
 
 function sandboxResponse(
   response: RecordValue,
   operation: string,
-  options: OpenShellGatewayClientOptions,
+  endpoint: string,
   requireServiceUrls: boolean,
 ): OpenShellSandboxResponse {
   const sandbox = asRecord(response.sandbox);
@@ -1454,9 +1487,9 @@ function sandboxResponse(
       : {}),
     labels: stringMap(metadata?.labels, "Sandbox labels"),
     annotations: stringMap(metadata?.annotations, "Sandbox annotations"),
-    ...(spec === undefined
-      ? {}
-      : { spec: Object.freeze(sandboxPolicyAddresses(spec, options.sandboxAddresses, "read")) }),
+    // GetSandbox carries its original creation spec even after stopped replacement.
+    // Stop and Delete require ownership. GetPolicyStatus verifies execution.
+    ...(spec === undefined ? {} : { spec: Object.freeze({ ...spec }) }),
     ...(typeof status?.configuration_activated === "boolean" && {
       configurationActivated: status.configuration_activated,
     }),
@@ -1473,7 +1506,7 @@ function sandboxResponse(
       Object.fromEntries(
         Object.entries(serviceUrls ?? {}).map(([service, value]) => [
           service,
-          normalizeServiceUrl(value, options.endpoint),
+          normalizeServiceUrl(value, endpoint),
         ]),
       ),
     ),
@@ -1766,8 +1799,13 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
   async getPolicyStatus(
     request: OpenShellPolicyRequest,
     signal: AbortSignal,
+    purpose?: "replace-stopped",
   ): Promise<OpenShellPolicyStatus> {
-    const response = await this.getSandboxPolicyStatus(request.workspace, request.sandbox, signal);
+    const response = await this.unary(
+      "GetSandboxPolicyStatus",
+      { sandbox: request.sandbox, workspace_scope: { workspace: request.workspace } },
+      signal,
+    );
     const revision = asRecord(response.revision);
     const policy = asRecord(revision?.policy);
     if (
@@ -1777,12 +1815,23 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     ) {
       throw new OpenShellGatewayFailure("Invalid Sandbox policy status.");
     }
-    return {
+    const status = {
       version: revision!.version as number,
       activeVersion: Number(response.active_version ?? 0),
       state: revision!.status as string,
-      policy,
     };
+    try {
+      const verified = sandboxPolicyAddresses(revision!, this.options.sandboxAddresses, "read");
+      return { ...status, policy: asRecord(verified.policy)! };
+    } catch (error) {
+      if (purpose !== "replace-stopped") {
+        throw error;
+      }
+      // A stopped successor can compare static restrictions. It must replace
+      // unverified network rules and confirm strict readback before starting.
+      const { network_policies: _retired, ...fixed } = policy;
+      return { ...status, policy: fixed, requiresReplacement: true };
+    }
   }
 
   async updatePolicy(
@@ -2183,7 +2232,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     return sandboxResponse(
       response,
       "CreateSandbox",
-      this.options,
+      this.options.endpoint,
       request.serviceExposures.length !== 0,
     );
   }
@@ -2199,7 +2248,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         signal,
       ),
       "StopSandbox",
-      this.options,
+      this.options.endpoint,
       false,
     );
   }
@@ -2215,7 +2264,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         signal,
       ),
       "StartSandbox",
-      this.options,
+      this.options.endpoint,
       false,
     );
   }
@@ -2242,7 +2291,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         signal,
       ),
       "UpdateSandbox",
-      this.options,
+      this.options.endpoint,
       false,
     );
   }
@@ -2259,7 +2308,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
           signal,
         ),
         "GetSandbox",
-        this.options,
+        this.options.endpoint,
         false,
       );
     } catch (error) {
@@ -2301,7 +2350,12 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         throw new OpenShellGatewayFailure("OpenShell ListSandboxes returned an invalid page.");
       }
       for (const value of page) {
-        const sandbox = sandboxResponse({ sandbox: value }, "ListSandboxes", this.options, false);
+        const sandbox = sandboxResponse(
+          { sandbox: value },
+          "ListSandboxes",
+          this.options.endpoint,
+          false,
+        );
         if (
           !sandbox.id ||
           sandbox.workspace !== selectedWorkspace ||
@@ -3022,7 +3076,12 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     }
     let attachedSandbox: OpenShellSandboxResponse;
     try {
-      attachedSandbox = sandboxResponse(response, "AttachSandboxProvider", this.options, false);
+      attachedSandbox = sandboxResponse(
+        response,
+        "AttachSandboxProvider",
+        this.options.endpoint,
+        false,
+      );
     } catch {
       return undefined;
     }

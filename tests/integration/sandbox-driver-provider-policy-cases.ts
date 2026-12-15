@@ -110,7 +110,7 @@ export function registerManagedPluginPolicyCases(): void {
     } = runtimeSandboxFixture(enabled, {
       harnessId: "openclaw",
     });
-    const legacy = completeSandboxRevision(fixture);
+    const { sandboxPolicy: _omitted, ...legacy } = completeSandboxRevision(fixture);
     // Native OpenShell requires one address allowlist per connection. An
     // overlapping wildcard and exact hostname disagree on private answers.
     const wildcard = { id: "parent", host: "*.openai.com", binary: "/**" };
@@ -135,10 +135,11 @@ export function registerManagedPluginPolicyCases(): void {
     const workerExecution = () =>
       observedRecord([...client.sandboxes.values()][0]?.spec?.environment, "launch environment")
         .OPENCLAW_NODE_WORKER_EXECUTION;
-    await enabled.provisionHarness({ ...context, revision: legacy, requirements });
-    assert.equal(launched()[name], undefined);
-    assert.equal(workerExecution(), undefined);
-    client.sandboxes.clear();
+    await assert.rejects(
+      enabled.provisionHarness({ ...context, revision: legacy, requirements }),
+      /requires a frozen Sandbox policy/,
+    );
+    assert.equal(client.sandboxes.size, 0);
 
     // Only configuration input can omit a selector. Replay must reject malformed
     // snapshots before the Gateway creates a Sandbox or changes the running policy.
@@ -178,6 +179,10 @@ export function registerManagedPluginPolicyCases(): void {
     client.updatePolicy = async ({ policy }) => {
       writes.push(policy);
     };
+    await assert.rejects(
+      disabled.applyNetworkPolicy({ ...context, revision: legacy }, update),
+      /requires a frozen Sandbox policy/,
+    );
     for (const changed of malformed) {
       await assert.rejects(
         disabled.applyNetworkPolicy({ ...context, revision }, { ...update, snapshot: changed }),
@@ -221,7 +226,7 @@ export function registerManagedPluginPolicyCases(): void {
         revision,
         requirements: { ...requirements, credentialAttachments: [{ sourceId, ref }] },
       }),
-      { code: "SANDBOX_HARNESS_UNSUPPORTED", message: /staged Credential Proxy delivery/ },
+      { code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" },
     );
     assert.equal(client.providers.size, 0);
 

@@ -5,6 +5,8 @@ See [setup](../guides/repository-credentials.md) and [credential delivery](../de
 
 ## Native OpenShell Git with TokenService
 
+**[Native Git delivery is blocked](drivers/credential-proxy.md#limits).** The following rules describe the managed contract.
+
 Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived
 token. The Credential Proxy enforces [each Agent’s operations](repository-credentials/access-levels.md).
 

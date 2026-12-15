@@ -11,10 +11,17 @@ BEGIN
   -- receiver ID, so also require the bundled provider launch and direct delivery.
   WITH affected AS (
     SELECT namespace_id, agent_id, id, revision_number FROM occ.agent_revisions
-    WHERE admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*].subject'
+    -- Old OpenShell policies lack the protected CIDR complements. Its bundled
+    -- Provider also cannot require HTTPS for credential injection. Retire live
+    -- delivery on the installed Worker, preserving closed revision history.
+    WHERE admitted_spec #>> '{sandbox_policy,implementation}' IN ('openshell','strands-box')
+       OR admitted_spec #>> '{credential_deployment,driver,implementation}' = 'openshell'
+       OR admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*].subject'
        OR admitted_spec @? '$.credential_deployment.injectionPolicies[*].allowedRequests[*].subject'
        OR admitted_spec @? '$.sandbox_policy.deploymentGrants[*].subject'
-       OR admitted_spec @? '$.sandbox_policy.defaults.*.subject'
+       OR (NOT (admitted_spec ? 'sandbox_policy') AND admitted_spec ? 'sandbox_driver_id'
+           AND admitted_spec #>> '{compute,implementation}' = 'occ/kubernetes'
+           AND admitted_spec #>> '{compute,admission}' ~ 'openshell-(managed:v1|codex-launch:v[12]):')
        OR (NOT (admitted_spec ? 'sandbox_policy') AND COALESCE(
            admitted_spec->>'sandbox_driver_id' IN ('strands-box-sandbox-stock-model-credential-preview-v1',
                                                     'strands-box-sandbox-stock-model-source-v1')
@@ -273,15 +280,124 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
+-- A wildcard ceiling can cover some ports of an exact addition. Preserve
+-- the original grant verbatim and freeze only its public-address restrictions.
+CREATE FUNCTION occ.sandbox_public_only_additions_are_valid(snapshot jsonb) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
+DECLARE
+  restrictions jsonb := snapshot->'publicOnlyAdditions';
+  restriction jsonb;
+  addition jsonb;
+  ports int4multirange;
+  span jsonb;
+  last_port integer;
+  first_port integer;
+BEGIN
+  IF restrictions IS NULL THEN RETURN true; END IF;
+  IF jsonb_typeof(restrictions) IS DISTINCT FROM 'array'
+    OR jsonb_typeof(snapshot->'additions') IS DISTINCT FROM 'array' THEN RETURN false; END IF;
+  IF jsonb_array_length(restrictions) NOT BETWEEN 1 AND jsonb_array_length(snapshot->'additions')
+    OR (SELECT count(DISTINCT item->>'id') FROM jsonb_array_elements(restrictions) item)
+       <> jsonb_array_length(restrictions) THEN RETURN false; END IF;
+
+  FOR restriction,addition IN
+    SELECT r.value,a.value FROM jsonb_array_elements(restrictions) r
+    LEFT JOIN jsonb_array_elements(snapshot->'additions') a ON a.value->'id' = r.value->'id'
+  LOOP
+    IF addition IS NULL OR addition->>'host' ~ '\*|(^|\.)[0-9]+$'
+      OR jsonb_typeof(restriction) IS DISTINCT FROM 'object'
+      OR restriction - 'id' - 'ports' <> '{}'::jsonb
+      OR jsonb_typeof(restriction->'ports') IS DISTINCT FROM 'array'
+      OR restriction->'ports' = '[]'::jsonb THEN RETURN false; END IF;
+
+    SELECT range_agg(int4range((value->>'from')::int,(value->>'to')::int,'[]'))
+      INTO ports FROM jsonb_array_elements(addition->'ports');
+    -- Subtracting exact authorities can split an input range many times.
+    -- Require sorted, merged subranges within the addition's port union.
+    last_port := -1;
+    FOR span IN SELECT value FROM jsonb_array_elements(restriction->'ports') LOOP
+      IF jsonb_typeof(span) IS DISTINCT FROM 'object'
+        OR span - 'from' - 'to' <> '{}'::jsonb
+        OR jsonb_typeof(span->'from') IS DISTINCT FROM 'number'
+        OR jsonb_typeof(span->'to') IS DISTINCT FROM 'number'
+        OR (span->>'from') !~ '^[1-9][0-9]{0,4}$'
+        OR (span->>'to') !~ '^[1-9][0-9]{0,4}$' THEN RETURN false; END IF;
+      first_port := (span->>'from')::int;
+      IF first_port <= last_port + 1 THEN RETURN false; END IF;
+      last_port := (span->>'to')::int;
+      IF first_port > last_port OR last_port > 65535
+        OR NOT COALESCE(ports @> int4range(first_port,last_port,'[]'),false) THEN RETURN false; END IF;
+    END LOOP;
+  END LOOP;
+  RETURN true;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.sandbox_public_only_additions_are_valid(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION occ.sandbox_public_only_additions_are_valid(jsonb) TO occ_app;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION occ.sandbox_policy_is_valid(document jsonb, id text, namespace_id text, agent_id text, version integer) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$ SELECT COALESCE(
+  jsonb_typeof(document) = 'object' AND document ?& ARRAY['id','namespaceId','agentId','version','additions']
+  AND document - 'id' - 'namespaceId' - 'agentId' - 'version' - 'additions' - 'application' - 'applied' = '{}'::jsonb
+  AND document->>'id' = id AND id = 'sbp_' || substring(agent_id FROM 5)
+  AND document->>'namespaceId' = namespace_id AND document->>'agentId' = agent_id
+  AND document->'version' = to_jsonb(version) AND version > 0
+  AND occ.sandbox_network_grants_are_valid(document->'additions')
+  AND (NOT (document ? 'application') OR (
+    jsonb_typeof(document->'application') = 'object'
+    AND document->'application' ?& ARRAY['id','revisionId','policyVersion','snapshot','state','requestedBy','requestedAt']
+    AND (document->'application') - 'id' - 'revisionId' - 'policyVersion' - 'snapshot' - 'state' - 'requestedBy' - 'requestedAt' - 'expectedProviderVersion' - 'providerVersion' - 'reason' = '{}'::jsonb
+    AND document#>>'{application,id}' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    AND document#>>'{application,revisionId}' ~ '^rev_[0-9a-f-]{36}$'
+    AND jsonb_typeof(document#>'{application,requestedBy}') = 'string'
+    AND char_length(document#>>'{application,requestedBy}') > 0
+    AND jsonb_typeof(document#>'{application,requestedAt}') = 'string'
+    AND document#>>'{application,requestedAt}' ~ '^\d{4}-\d{2}-\d{2}T'
+    AND document#>>'{application,state}' IN ('pending','applied','failed')
+    AND document#>'{application,policyVersion}' = to_jsonb(version)
+    AND jsonb_typeof(document#>'{application,snapshot}') = 'object'
+    AND document#>'{application,snapshot,additions}' = document->'additions'
+    AND document#>'{application,snapshot,version}' = to_jsonb(version)
+    AND document#>'{application,snapshot}' ?& ARRAY['driverId','implementation','version','defaults','additions']
+    AND (document#>'{application,snapshot}') - 'driverId' - 'implementation' - 'version' - 'defaults' - 'additions' - 'publicOnlyAdditions' = '{}'::jsonb
+    AND occ.sandbox_public_only_additions_are_valid(document#>'{application,snapshot}')
+    AND jsonb_typeof(document#>'{application,snapshot,defaults}') = 'object'
+    AND jsonb_typeof(document#>'{application,snapshot,driverId}') = 'string'
+    AND jsonb_typeof(document#>'{application,snapshot,implementation}') = 'string'
+    AND (NOT (document->'application' ? 'expectedProviderVersion') OR (jsonb_typeof(document#>'{application,expectedProviderVersion}') = 'string' AND char_length(document#>>'{application,expectedProviderVersion}') BETWEEN 1 AND 256))
+    AND (document#>>'{application,state}' <> 'applied' OR (jsonb_typeof(document#>'{application,providerVersion}') = 'string' AND char_length(document#>>'{application,providerVersion}') > 0))
+  ))
+  AND (NOT (document ? 'applied') OR (
+    jsonb_typeof(document->'applied') = 'object'
+    AND document->'applied' ?& ARRAY['revisionId','policyVersion','providerVersion','appliedAt']
+    AND (document->'applied') - 'revisionId' - 'policyVersion' - 'providerVersion' - 'appliedAt' = '{}'::jsonb
+    AND document#>>'{applied,revisionId}' ~ '^rev_[0-9a-f-]{36}$'
+    AND jsonb_typeof(document#>'{applied,policyVersion}') = 'number'
+    AND (document#>>'{applied,policyVersion}')::numeric BETWEEN 1 AND version
+    AND mod((document#>>'{applied,policyVersion}')::numeric,1) = 0
+    AND jsonb_typeof(document#>'{applied,providerVersion}') = 'string'
+    AND char_length(document#>>'{applied,providerVersion}') > 0
+    AND jsonb_typeof(document#>'{applied,appliedAt}') = 'string'
+  )), false) $$;
+--> statement-breakpoint
 -- Exclude superseded selectors from execution and predecessor cleanup. In
 -- particular, an earlier executable-specific metadata request must never
 -- acquire whole-Agent access during recovery.
 CREATE FUNCTION occ.sandbox_revision_network_is_current(admitted_spec jsonb) RETURNS boolean
-LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
-  SELECT NOT (admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*].subject'
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
+DECLARE
+  policy jsonb := admitted_spec->'sandbox_policy';
+  implementation text := policy->>'implementation';
+  rule_name text;
+  rule jsonb;
+  executable jsonb;
+BEGIN
+  IF admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*].subject'
        OR admitted_spec @? '$.credential_deployment.injectionPolicies[*].allowedRequests[*].subject'
        OR admitted_spec @? '$.sandbox_policy.deploymentGrants[*].subject'
-       OR admitted_spec @? '$.sandbox_policy.defaults.*.subject'
+       OR (NOT (admitted_spec ? 'sandbox_policy') AND admitted_spec ? 'sandbox_driver_id'
+           AND admitted_spec #>> '{compute,implementation}' = 'occ/kubernetes'
+           AND admitted_spec #>> '{compute,admission}' ~ 'openshell-(managed:v1|codex-launch:v[12]):')
        OR (NOT (admitted_spec ? 'sandbox_policy') AND COALESCE(
            admitted_spec->>'sandbox_driver_id' IN ('strands-box-sandbox-stock-model-credential-preview-v1',
                                                     'strands-box-sandbox-stock-model-source-v1')
@@ -296,7 +412,45 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
        OR (admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}' IS NOT NULL
            AND admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*] ? (
              @.host == "api.github.com" && @.binary != "/**" && @.requestPolicy.method == "GET"
-             && @.requestPolicy.path like_regex "^/repos/[^/]+/[^/]+$")'))
+             && @.requestPolicy.path like_regex "^/repos/[^/]+/[^/]+$")') THEN
+    RETURN false;
+  END IF;
+
+  -- Only the bundled Sandbox Drivers share the named defaults format. Leave
+  -- a packaged Driver's opaque snapshot to its own admission and recovery.
+  IF policy IS NOT NULL AND (NOT occ.sandbox_public_only_additions_are_valid(policy)
+    OR jsonb_typeof(policy->'defaults') IS DISTINCT FROM 'object'
+    OR jsonb_typeof(policy->'implementation') IS DISTINCT FROM 'string'
+    OR btrim(implementation) = '') THEN RETURN false; END IF;
+  IF implementation IN ('openshell','strands-box') THEN
+    IF implementation = 'strands-box' AND (
+      policy @? '$.additions[*] ? (@.binary != "/**")' OR
+      policy @? '$.deploymentGrants[*] ? (@.binary != "/**")'
+    ) THEN RETURN false; END IF;
+    FOR rule_name,rule IN SELECT key,value FROM jsonb_each(policy->'defaults') LOOP
+      IF jsonb_typeof(rule) IS DISTINCT FROM 'object'
+        OR rule->'name' IS DISTINCT FROM to_jsonb(rule_name)
+        OR jsonb_typeof(rule->'endpoints') IS DISTINCT FROM 'array'
+        OR rule ?| ARRAY['binary','subject']
+        OR jsonb_typeof(rule->'binaries') IS DISTINCT FROM 'array'
+        OR rule->'binaries' = '[]'::jsonb
+        OR rule @? '$.endpoints[*] ? (@.type() != "object" || exists(@.subject) ||
+                                      exists(@.binary) || exists(@.binaries))'
+      THEN RETURN false; END IF;
+      FOR executable IN SELECT value FROM jsonb_array_elements(rule->'binaries') LOOP
+        IF jsonb_typeof(executable) IS DISTINCT FROM 'object'
+          OR executable - 'path' <> '{}'::jsonb
+          OR jsonb_typeof(executable->'path') IS DISTINCT FROM 'string'
+          OR char_length(executable->>'path') NOT BETWEEN 2 AND 512
+          OR executable->>'path' !~ '^/[^[:space:][:cntrl:]]+$'
+          OR executable->>'path' ~ '//|/\.{1,2}(/|$)|/$'
+          OR (implementation = 'strands-box' AND executable->>'path' <> '/**')
+        THEN RETURN false; END IF;
+      END LOOP;
+    END LOOP;
+  END IF;
+  RETURN true;
+END;
 $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION occ.sandbox_revision_network_is_current(jsonb) FROM PUBLIC;

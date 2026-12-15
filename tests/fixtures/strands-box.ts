@@ -114,7 +114,7 @@ export async function preparedHarnessFixture(
   return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
 }
 
-export async function stagedStockFixture(
+export async function stockDeploymentCandidate(
   issuer?: {
     instanceId: string;
     registerSource: (namespace: Context["namespace"]) => Promise<string>;
@@ -179,6 +179,37 @@ export async function stagedStockFixture(
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];
+  return {
+    stagedOptions,
+    context,
+    route,
+    allowed,
+    deployment,
+    sourceId,
+    configurationId,
+    sandbox,
+    revision,
+  };
+}
+
+export async function stagedStockFixture(
+  issuer?: {
+    instanceId: string;
+    registerSource: (namespace: Context["namespace"]) => Promise<string>;
+  },
+  identity?: RevisionIdentity,
+) {
+  const {
+    stagedOptions,
+    context,
+    route,
+    allowed,
+    deployment,
+    sourceId,
+    configurationId,
+    sandbox,
+    revision,
+  } = await stockDeploymentCandidate(issuer, identity);
   // Capture Compute's actual staged transport delivery and launch requirements.
   // Unprotected inputs can carry a different kind of credential projection.
   const proxy = new StrandsBoxCredentialProxyDriver(sandbox);

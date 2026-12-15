@@ -11,6 +11,7 @@ import {
   ConfigurationValidationError,
   ANY_EXECUTABLE,
   validateSandboxNetworkGrants,
+  validatePublicOnlyAdditions,
   SandboxNetworkPolicyConfiguration,
   requireConfiguration,
   validateSandboxDeploymentNetworkGrants,
@@ -50,7 +51,13 @@ import type {
   KubernetesWorkloadPeer,
 } from "../../compute/kubernetes/index.ts";
 import { validateClusterExclusions } from "../../compute/kubernetes/channel-egress-policy.ts";
-import { ordinaryDefaults, strandsBoxDefaults, overlaps, PUBLIC_GIT } from "./network.ts";
+import {
+  ordinaryDefaults,
+  strandsBoxDefaults,
+  executionGrants,
+  overlaps,
+  PUBLIC_GIT,
+} from "./network.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
 import {
   currentComputeAbortSignal,
@@ -257,7 +264,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     requireConfiguration(StrandsBoxSandboxDriver, options);
     this.options = immutableCopy(options);
     validateClusterExclusions(selection.excludedCidrs);
-    this.excludedCidrs = immutableCopy(selection.excludedCidrs);
+    this.excludedCidrs = immutableCopy([...selection.excludedCidrs].sort());
     this.routing = immutableCopy(selection.routing);
     this.dns = immutableCopy(selection.dns);
     this.id = selection.id;
@@ -308,6 +315,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const deploymentGrants = scope?.deploymentGrants ?? [];
     validateSandboxDeploymentNetworkGrants(deploymentGrants);
     validateSandboxNetworkGrants(additions);
+    const publicOnly = scope?.publicOnlyAdditions
+      ? { publicOnlyAdditions: scope.publicOnlyAdditions }
+      : {};
+    validatePublicOnlyAdditions({ additions, ...publicOnly });
     const { allowsHost } = destinationLimits(this.excludedCidrs);
     const resolvedDefaults = defaults === undefined ? this.defaults : defaults;
     const ordinary = ordinaryDefaults(resolvedDefaults, this.excludedCidrs);
@@ -322,18 +333,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       ) {
         throw new SandboxNetworkPolicyConflictError(
           "An ordinary rule cannot cover the dedicated-key stock model port.",
+          "/additions",
         );
       }
     }
-    const repositoryRoute = additions.find(
+    const conflict = additions.findIndex(
       (grant) =>
         ((hasPublicGit || scope?.repositoryCredentials) && overlaps(grant, PUBLIC_GIT)) ||
         (scope?.repositoryCredentials &&
           overlaps(grant, { ...PUBLIC_GIT, host: "api.github.com" })),
     );
-    if (repositoryRoute) {
+    if (conflict >= 0) {
       throw new SandboxNetworkPolicyConflictError(
-        `Grant ${repositoryRoute.id} conflicts with protected GitHub access on port 443. Remove or narrow the grant.`,
+        `Grant ${additions[conflict]!.id} conflicts with protected GitHub access on port 443. Remove or narrow the grant.`,
+        `/additions/${conflict}`,
       );
     }
     if (
@@ -361,6 +374,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       version,
       defaults: resolvedDefaults,
       additions,
+      ...publicOnly,
       ...(deploymentGrants.length && { deploymentGrants }),
     });
   };
@@ -535,7 +549,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       !saved ||
       !isDeepStrictEqual(
         saved,
-        this.admitNetworkPolicy(saved.additions, saved.version, saved.defaults),
+        this.admitNetworkPolicy(saved.additions, saved.version, saved.defaults, saved),
       )
     ) {
       throw new SandboxRevisionUnsupportedError(
@@ -633,7 +647,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       undefined,
       context.revision.credentialSources,
       hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults),
-      ordinaryDefaults(context.revision.sandboxPolicy!.defaults, this.excludedCidrs),
+      executionGrants(context.revision, this.excludedCidrs),
       this.excludedCidrs,
     );
     if (

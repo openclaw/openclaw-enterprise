@@ -67,8 +67,27 @@ authorize a whole-Agent addition. For conflict checks, `/**` includes curl.
 
 Each host pattern must cover the whole requested name or pattern.
 `*.example.com` covers one DNS label, excluding the apex and deeper names.
-A DNS wildcard cannot authorize an IP literal. Adjacent port ranges can
-combine. Gaps remain unauthorized. See [network rules](../sandbox-policies.md#network-rules)
+A wildcard never authorizes an IP literal or a private DNS answer. For
+example, a ceiling for `*.example.com` on port 443 can authorize an exact
+addition for `docs.example.com` on 443. That addition remains limited to
+public addresses. Private answers require explicit ceiling coverage for
+`docs.example.com` on that port with the same `binary`. This also applies
+after DNS changes. Protected addresses remain excluded.
+
+If the ceiling names `docs.example.com` on 8443 but covers 443 only via
+`*.example.com`, a single addition for both ports permits private addresses
+only on 8443. The revision keeps that distinction even if an administrator
+expands the ceiling. [OpenShell](../drivers/openshell-sandbox.md#configuration)
+and [Box](../drivers/strands-box.md#network-rules) refuse combinations they
+cannot enforce.
+
+For a Plugin route subject to the ceiling, an exact host needs exact ceiling
+coverage for the same executable and every requested port. A wildcard alone
+cannot authorize that route, even if the host currently resolves to a public
+address. The public-only restriction for Agent additions cannot apply to an
+independent Plugin request.
+
+Adjacent port ranges can combine. Gaps remain unauthorized. See [network rules](../sandbox-policies.md#network-rules)
 and [capacity limits](../sandbox-policies.md#installation-ceiling).
 
 For a policy change, [review and save the limits](../../guides/topics/agent-sandbox-policy.md#manage-installation-network-limits).

@@ -1580,6 +1580,16 @@ async function composeInstallationConfiguration(
   const excludedCidrs =
     openShellNetwork?.network.excludedCidrs ??
     openShellNetwork?.runtime?.channelEgress?.excludedCidrs;
+  if (bundledSandboxPackage && openShellBackend && kubernetesCompute && !excludedCidrs) {
+    throw new InstallationFieldError([
+      {
+        path: "/drivers/compute/configuration/network/excludedCidrs",
+        code: "REQUIRED",
+        message:
+          "OpenShell requires the protected Pod, Service and node CIDRs in Kubernetes Compute.",
+      },
+    ]);
+  }
   // Members share one Gateway. A process-local mount must not change the installed Driver identity.
   const openShell =
     openShellBackend === undefined

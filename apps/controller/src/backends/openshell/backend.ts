@@ -4,6 +4,7 @@ import type {
   OpenShellBackendDefinition,
   OpenShellBackendConfiguration,
 } from "@openclaw-enterprise/contracts";
+import { CredentialDeploymentFailedError } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString, publicCaBundle, sha256Hex } from "@openclaw-enterprise/utils";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -28,6 +29,18 @@ const OCC_PROVIDER_NAME = /^oce-cs-[0-9a-f]{24}$/;
 
 export class OpenShellBackendConfigurationFailure extends Error {}
 
+// TODO: Qualify an explicit transport requirement at the Gateway and Supervisor
+// when a released OpenShell supports it (ai-openshell/openshell#6138).
+// Automatic TLS detection also forwards matching HTTP requests on port 443.
+export const OPEN_SHELL_CREDENTIAL_TRANSPORT_REFUSAL =
+  "OpenShell 0.1.11 cannot enforce HTTPS-only credential delivery. Retire affected workloads with the original Worker.";
+
+export function requireOpenShellCredentialTransport(credentialed: boolean): void {
+  if (credentialed) {
+    throw new CredentialDeploymentFailedError("NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED");
+  }
+}
+
 /** The gateway's Service name and the Kubernetes namespace its Pods run in. */
 export interface OpenShellGatewayPlacement {
   readonly service: string;
@@ -49,7 +62,7 @@ export interface OpenShellGatewaySelection {
 export class OpenShellGateway {
   private readonly configuration: OpenShellBackendConfiguration;
   private readonly operatorMounted: boolean;
-  private readonly sandboxAddresses: OpenShellGatewayClientOptions["sandboxAddresses"];
+  readonly sandboxAddresses: OpenShellGatewayClientOptions["sandboxAddresses"];
   private readonly injectedClient: OpenShellGatewayClient | undefined;
   private readonly clients = new Map<string, OpenShellGatewayClient>();
   private readonly credentialClients = new Map<string, OpenShellGatewayClient>();

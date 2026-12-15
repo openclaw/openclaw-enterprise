@@ -1,5 +1,9 @@
 # GitHub access levels
 
+**[Managed GitHub delivery is unavailable](../drivers/credential-proxy.md#limits).**
+These levels specify the requests that OCC checks during admission.
+They cannot enable a deployment on a blocked pair.
+
 For Credential Design 1.0, choose repository **Read** or **Read/write**.
 TokenService supplies credentials for admitted Git operations. Both levels
 permit [public repository metadata](#public-repository-metadata). Read/write can
@@ -9,9 +13,8 @@ Design 1.0.
 
 ## Public Git reads
 
-OpenShell and eligible Strands Box Sandboxes allow [public Git reads](public-git-reads.md)
-by default, independent of these access levels and unaffected by a `none`
-repository limit.
+[Public Git reads](public-git-reads.md) are independent of these access levels
+and unaffected by a `none` repository limit.
 
 ## Console-managed access
 
@@ -68,8 +71,7 @@ headers. Issue and pull request creation keep their own checks.
 
 Renewal cannot add these reads to a running Agent. Box applies
 the grant to the [whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
-Configured registries keep their current routes. Stock OpenShell does not yet require TLS on inspected read
-routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
+Configured registries keep their current routes.
 
 ### Optional Installation limit across Clients
 
@@ -207,9 +209,8 @@ repositoryNetworkPolicyCeiling:
 
 ### Native Git delivery
 
-Use Kubernetes Compute and a Dedicated Agent with a supported TokenService
-model Source. Pair the Sandbox and Credential Proxy for OpenShell or
-[managed stock Box](../drivers/strands-box.md#repository-access-and-direct-api-sources).
+Native Git requires Kubernetes Compute, a Dedicated Agent, a supported
+TokenService model Source and a [qualified Sandbox and Credential Proxy](../drivers/credential-proxy.md#limits).
 [Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 Box supports Dedicated Codex. OpenShell also supports Dedicated OpenClaw.
@@ -278,8 +279,7 @@ GitHub storage authorizes downloads.
 
 [OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) restricts
 API and storage requests to `/usr/local/bin/gh`, with HTTP inspection and HEAD
-denial. Use verified HTTPS: [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
-tracks plaintext HTTP accepted on inspected port 443.
+denial. See [delivery limits](../drivers/credential-proxy.md#limits).
 
 [Managed stock Box](../drivers/strands-box.md) applies GET-only Cedar rules
 to every process (`/**`). Both Drivers honor `policy.deploymentNetworkGrants: false`
@@ -320,10 +320,6 @@ On OpenShell, any Sandbox process can send it (`/**`, like issue creation);
 earlier revisions keep `/usr/local/bin/gh` until redeployed. Use `gh api` or
 another HTTP client with an authorized head and base, or pass `issue` to
 convert an issue in the target repository.
-
-Stock OpenShell can inject the token on matching plaintext HTTP port 443 on
-this exact route (temporary exception; stock `gh` uses verified TLS).
-[RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
 
 On [managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
 any Sandbox process can send an approved request. Box separately limits shell programs.

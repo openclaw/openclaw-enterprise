@@ -2,7 +2,7 @@ import { isIPv4 } from "node:net";
 import ipaddr from "ipaddr.js";
 import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
-import { validOpenShellNetworkHost } from "./policy.ts";
+import { openShellPublicOnlyRule, validOpenShellNetworkHost } from "./policy.ts";
 
 // OpenShell accepts positive CIDRs only. Split a prefix only when an exclusion
 // falls inside it, keeping every other address available across DNS changes.
@@ -45,7 +45,7 @@ export function openShellEndpointAddresses(excludedCidrs: readonly string[]) {
   const limits = destinationLimits(excludedCidrs);
   const exact = complement(limits.protectedRanges);
   const wildcard = complement(limits.publicExclusions);
-  return (host: string): readonly string[] => {
+  return (host: string, ruleName = ""): readonly string[] => {
     if (!validOpenShellNetworkHost(host, limits.allowsHost)) {
       throw new OpenShellSandboxConfigurationFailure(
         "OpenShell cannot allow this network destination.",
@@ -54,6 +54,6 @@ export function openShellEndpointAddresses(excludedCidrs: readonly string[]) {
     if (isIPv4(host)) {
       return [host];
     }
-    return host.includes("*") ? wildcard : exact;
+    return host.includes("*") || openShellPublicOnlyRule(ruleName) ? wildcard : exact;
   };
 }

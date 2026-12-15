@@ -51,7 +51,7 @@ test("Installation startup accepts 16,384 ceiling rules and refuses 16,385", asy
   );
 });
 
-test("HTTP policy preview and save preserve 16,384 rules and reject excess entries", async (t) => {
+test("HTTP policy preview and save respect the full ceiling and OpenShell policy size", async (t) => {
   const sandboxDriver = new ManagedOpenShellSandbox(
     {
       gateway: {},
@@ -120,9 +120,24 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
   );
   assert.equal(unknownFacet.status, 400, JSON.stringify(unknownFacet.body));
   assert.equal(unknownFacet.body.error.code, "INVALID_REQUEST");
-  const additions = grants(16_384);
+  // The HTTP contract accepts the complete ceiling. OpenShell must reject
+  // an oversized native policy before saving it or handing any work to the Worker.
+  const full = grants(16_384);
+  const oversized = { expectedVersion: previous.data.policy.version, additions: full };
+  assert.ok(Buffer.byteLength(JSON.stringify(oversized)) > 64 * 1024);
+  const refused = await fixture.request("POST", `${path}/validate`, {
+    body: oversized,
+    timeout: 30_000,
+  });
+  assert.equal(refused.status, 200);
+  assert.equal(refused.data.success, false);
+  assert.match(refused.data.error.details[0].message, /262144 bytes/);
+  assert.equal(
+    (await fixture.request("PUT", path, { body: oversized, timeout: 30_000 })).status,
+    409,
+  );
+  const additions = full.slice(0, 8);
   const body = { expectedVersion: previous.data.policy.version, additions };
-  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 64 * 1024);
   const preview = await fixture.request("POST", `${path}/validate`, { body, timeout: 30_000 });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   assert.equal(preview.data.success, true, JSON.stringify(preview.body));
@@ -131,10 +146,10 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
   assert.deepEqual(saved.data.additions, additions);
   const read = await fixture.request("GET", path, { timeout: 30_000 });
   assert.deepEqual(read.data.policy.additions, additions);
-  // The public Git default remains available alongside a full ceiling and all 16,384 additions.
-  assert.equal(read.data.ceiling.length, additions.length);
+  // The public Git default remains available alongside a full ceiling.
+  assert.equal(read.data.ceiling.length, full.length);
   assert.equal(read.data.defaults["oce-public-git-reads"].endpoints[0].host, "github.com");
-  const excess = [...additions, { ...additions[0], id: "one-too-many" }];
+  const excess = [...full, { ...full[0], id: "one-too-many" }];
   const invalid = await fixture.request("PUT", path, {
     timeout: 30_000,
     body: { expectedVersion: saved.data.version, additions: excess },

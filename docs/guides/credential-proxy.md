@@ -1,5 +1,9 @@
 # Set up and operate Credential Proxy
 
+**[Managed delivery is blocked](../reference/drivers/credential-proxy.md#limits).**
+Do not start the deployment procedures below on the bundled pairs.
+Use the withdrawal steps to retire existing access with the original Worker.
+
 OCC admits each Credential Source binding. TokenService owns the credential,
 Credential Proxy prepares and updates its delivery, and Sandbox enforces the
 network policy when the Agent sends a request. See the

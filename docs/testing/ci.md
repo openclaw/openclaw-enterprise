@@ -141,6 +141,11 @@ It does not establish CI test coverage or staging installation readiness.
 
 ### Verify sandbox egress on a disposable installation
 
+**Blocked by [Credential Proxy limits](../reference/drivers/credential-proxy.md#limits).**
+Both cases require managed model delivery. Provider checks in isolation do
+not qualify the deployed Agent. Do not use live credentials for these cases
+while delivery is blocked.
+
 Run [`sandbox-network-policy`](../../tests/helpers/qa-sandbox-network-policy.ts)
 once for OpenShell and once for managed stock Strands Box. This manual QA
 scenario uses two real model turns per Driver. Hosted jobs do not select it.

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { BlockList } from "node:net";
+import { derivePublicOnlyAdditions } from "../../packages/contracts/src/index.ts";
+import { openShellAgentNetworkRules } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import { openShellEndpointAddresses } from "../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts";
 import test from "node:test";
 import {
@@ -197,6 +199,7 @@ export function registerPolicyCases(): void {
       /262144-byte policy limit/,
     );
     assert.equal(calls.length, 4);
+    const transmitted = new Map<string, string[]>();
     for (const host of ["example.org", "*.example.org", "10.24.37.66"]) {
       await send(host);
       const sent = calls.at(-1);
@@ -206,6 +209,7 @@ export function registerPolicyCases(): void {
       const endpoint = asRecord(current.endpoints[0]);
       const ips = endpoint?.allowed_ips;
       assert.ok(Array.isArray(ips));
+      transmitted.set(host, ips);
       if (host === "10.24.37.66") {
         assert.deepEqual(ips, [host]);
         continue;
@@ -231,11 +235,62 @@ export function registerPolicyCases(): void {
           network_policies: { api: { ...policy.network_policies.api, endpoints: [route] } },
         });
         expectedEndpoint.allowed_ips = [];
+        // An old creation spec remains usable for exact Stop/Delete ownership. A stopped
+        // replacement can compare static fields, but cannot adopt the unverified network.
+        const retiring = await guarded.getSandbox(
+          { name: target.sandbox, workspace: target.workspace },
+          AbortSignal.timeout(2000),
+        );
+        assert.equal(retiring?.name, target.sandbox);
+        assert.equal(retiring?.resourceVersion, update.expectedResourceVersion);
+        const retiringPolicy = await guarded.getPolicyStatus(
+          target,
+          AbortSignal.timeout(2000),
+          "replace-stopped",
+        );
+        assert.equal(retiringPolicy.requiresReplacement, true);
+        assert.equal(retiringPolicy.policy.network_policies, undefined);
+        assert.deepEqual(retiringPolicy.policy.process, policy.process);
         await assert.rejects(
           guarded.getPolicyStatus(target, AbortSignal.timeout(2000)),
           /destination addresses differ/,
         );
       }
+    }
+
+    // The same exact name can have private authority on only one port. Verify
+    // the actual wire allowlists against the protected addresses checked above.
+    const addition = {
+      id: "mixed",
+      host: "api.example.org",
+      binary: "/**",
+      ports: [{ from: 8080, to: 8081 }],
+    };
+    const scope = derivePublicOnlyAdditions(
+      [addition],
+      [
+        { ...addition, id: "all", host: "*.example.org" },
+        { ...addition, id: "private", ports: [{ from: 8080, to: 8080 }] },
+      ],
+    );
+    const mixed = openShellAgentNetworkRules([addition], scope);
+    await guarded.updatePolicy(
+      { ...update, policy: { ...status.policy, network_policies: mixed } },
+      AbortSignal.timeout(2000),
+    );
+    const sent = calls.at(-1);
+    assert.ok(sent?.[0] === "update");
+    const limits = Object.values(sent[1].policy?.network_policies ?? {}).flatMap(
+      ({ endpoints }) => endpoints ?? [],
+    );
+    assert.equal(limits.length, 2);
+    for (const [port, expected] of [
+      [8080, "example.org"],
+      [8081, "*.example.org"],
+    ] as const) {
+      const endpoint = limits.find(({ ports }) => ports?.includes(port));
+      assert.equal(endpoint?.host, addition.host);
+      assert.deepEqual(endpoint.allowed_ips, transmitted.get(expected));
     }
   });
 }

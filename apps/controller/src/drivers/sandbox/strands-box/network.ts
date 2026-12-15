@@ -2,6 +2,8 @@ import { isIPv4 } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
+  intersectPorts,
+  splitSandboxNetworkAdditions,
   hostPatternsMayOverlap,
   sandboxNetworkPolicyBinaries,
   SandboxNetworkPoliciesSchema,
@@ -47,7 +49,9 @@ export function hasStrandsBoxPublicGitReads(
   );
 }
 
-export type Destination = Pick<DeploymentRequestMatch, "host" | "ports">;
+export type Destination = Pick<DeploymentRequestMatch, "host" | "ports"> & {
+  readonly publicOnly?: boolean;
+};
 
 export function overlaps(left: Destination, right: Destination): boolean {
   return (
@@ -86,14 +90,29 @@ export function executionGrants(
     throw new Error("Missing or mismatched Strands Box network policy.");
   }
   const defaults = ordinaryDefaults(policy.defaults, excludedCidrs);
-  if (revision.credentialDeployment) {
-    return defaults;
-  }
   validateSandboxNetworkGrants(policy.additions);
   if (policy.additions.some((grant) => grant.binary !== ANY_EXECUTABLE)) {
     throw new Error("Strands Box requires whole-Agent network rules.");
   }
-  return [...defaults, ...policy.additions];
+  const additions = splitSandboxNetworkAdditions(policy);
+  if (!revision.credentialDeployment) {
+    return [...defaults, ...additions];
+  }
+  // Preserve the ceiling's address restriction on each transport range left
+  // after OCC removes the exact ports reserved for credentialed requests.
+  const ports = new Map<string, Destination["ports"][number][]>();
+  for (const request of revision.credentialDeployment.networkAccessPolicy.allowed) {
+    if (!request.requestPolicy) {
+      const current = ports.get(request.host) ?? [];
+      current.push(...request.ports);
+      ports.set(request.host, current);
+    }
+  }
+  const remaining = additions.flatMap((grant) => {
+    const allowed = intersectPorts(grant.ports, ports.get(grant.host) ?? []);
+    return allowed.length ? [{ ...grant, ports: allowed }] : [];
+  });
+  return [...defaults, ...remaining];
 }
 
 /** Read only explicit selectors from snapshots, including the derived Git rule. */

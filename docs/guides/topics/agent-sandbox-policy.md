@@ -2,10 +2,10 @@
 
 ## Repository access
 
-For OpenShell or managed stock Strands Box Git, open the Agent draft's **Repositories** settings.
+**[Managed Git delivery is blocked](../../reference/drivers/credential-proxy.md#limits).**
+Review saved Git settings in the Agent draft's **Repositories** tab.
 Select its GitHub App Client, repositories, and **Read-only Git** or
-**Read/write Git** for each. Save the draft, then stop any active managed
-revision before deploying. OCC derives the Git rules from those choices.
+**Read/write Git** for each. These choices determine the Git rules.
 Clear the selections to withdraw managed Git access. Network policy may
 still allow public Git reads.
 
@@ -54,7 +54,8 @@ instead, and policy changes, including turning editing on, are refused. Policy r
    to narrow access. Box rejects executable-specific rules. The draft stays
    local. **Done** closes without saving and retains the proposal on this page.
 5. Select **Review changes** after editing a rule. A batch opens this review
-   directly. Check the rules and **Restricted ports**.
+   directly. Review the policy against the draft Configuration and Sources
+   for the next deployment. Check the rules and any **Restricted ports**.
    [Read permissions](../../reference/sandbox-policies.md#discovery-and-preview)
    determine whether you can see the allowed requests.
    For example, a model binding can restrict port 443 to one POST while
@@ -99,9 +100,10 @@ refresh and review the current additions. After a timeout or unconfirmed
 application, refresh and inspect the recorded state before submitting another
 request.
 
-For Strands Box or any revision that uses Credential Proxy, save for the next
-deployment. To remove running access, stop the Agent and wait for Stop to
-complete. Deploy a new version with the reviewed rules.
+For ordinary Strands Box rules, save for the next deployment. A revision
+with managed credentials cannot apply rules live. A nonempty edit can fail
+when the [Proxy cannot enforce the combined policy](../../reference/drivers/credential-proxy.md#limits).
+To remove running access, stop the Agent and wait for Stop to complete.
 
 Deployment checks the rules against the Installation ceiling and the Sandbox
 Driver's policy. For native Git, the Credential Proxy also rejects any rule
@@ -117,6 +119,9 @@ policy admission and pending applications use the saved limits.
 1. Read the current rules and version. Add, edit or remove a rule. Supply
    the executable path, destination and ports. Use `/**` for the whole Agent.
    A ceiling entry for `/usr/bin/curl` cannot authorize that scope.
+   To allow private DNS answers, specify the exact host and ports in
+   the ceiling. A [wildcard ceiling](../../reference/settings/installation-network-policy-ceiling.md)
+   delegates public addresses only, even when the Agent addition names one host.
 2. Select **Review changes** and inspect the complete proposal. Removing rules or
    clearing the ceiling reduces future delegation; check the warning before saving.
 3. Save and wait for the confirmed version. A later Agent policy change still
@@ -213,7 +218,8 @@ for defaults and operator ceiling inputs.
 
 ## Set GitHub access before the first deployment
 
-In **Create Agent → Repository access**, choose the registered GitHub App
+The following selections require [working managed delivery](../../reference/drivers/credential-proxy.md#limits)
+at deployment. In **Create Agent → Repository access**, choose the registered GitHub App
 Client and the repositories the dedicated Codex Agent needs. Use **Read-only
 Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
 access. Review the [metadata GET and other API permissions](../../reference/repository-credentials/access-levels.md#public-repository-metadata) that accompany each selection.

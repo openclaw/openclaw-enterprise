@@ -10,6 +10,7 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
+import { openShellEndpointAddresses } from "./endpoint-addresses.ts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import {
   reduceStagedCredentialPolicy,
@@ -145,6 +146,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   OpenShellBackendConfigurationFailure,
+  requireOpenShellCredentialTransport,
   isOpenShellProviderName,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
@@ -156,6 +158,7 @@ import {
   gatewayIdentityRefusal,
   openShellSandboxLogReader,
   openShellSandboxObserver,
+  requireOpenShellNetworkCapacity,
   type OpenShellGatewayClient,
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
@@ -1365,8 +1368,7 @@ function networkPolicies(options: OpenShellSandboxDriverOptions) {
   );
 }
 
-// Only new revisions get the generated rule. Snapshotless revisions still use
-// networkPolicies() at launch, and live edits keep their frozen defaults.
+// Only new revisions get the generated rule. Live edits retain their frozen defaults.
 function deploymentNetworkPolicies(
   options: OpenShellSandboxDriverOptions,
   defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
@@ -1437,11 +1439,12 @@ function sandboxLaunchSpec(
   workspaceNodeBinding?: WorkspaceNodeBinding,
   mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
 ) {
-  const defaults =
-    revision.sandboxPolicy === undefined
-      ? networkPolicies(options)
-      : revision.sandboxPolicy.defaults;
-  const additions = openShellAgentNetworkRules(revision.sandboxPolicy?.additions ?? []);
+  const snapshot = revision.sandboxPolicy;
+  if (!snapshot) {
+    throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
+  }
+  const defaults = snapshot.defaults;
+  const additions = openShellAgentNetworkRules(snapshot.additions, snapshot.publicOnlyAdditions);
   for (const { install } of mcpPolicies) {
     assertNoManagedMcpRouteOverlap(defaults, install);
     assertNoManagedMcpRouteOverlap(additions, install);
@@ -1958,6 +1961,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   });
   protected readonly options: OpenShellSandboxDriverOptions;
   private readonly allowsHost: (host: string) => boolean;
+  private readonly addresses: NonNullable<OpenShellGateway["sandboxAddresses"]>;
   private readonly backend: Backend<OpenShellGateway>;
   private readonly sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
 
@@ -1996,6 +2000,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     }
     this.options = options;
     this.allowsHost = destinationLimits(selection.excludedCidrs ?? []).allowsHost;
+    this.addresses =
+      selection.backend.client.sandboxAddresses ??
+      openShellEndpointAddresses(selection.excludedCidrs ?? []);
     if (
       options.policy.networkPolicies.some((rule) =>
         rule.endpoints.some((endpoint) => !this.allowsHost(openShellNetworkHost(endpoint.host))),
@@ -2271,6 +2278,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     ) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness revision is invalid.");
     }
+    requireOpenShellCredentialTransport(context.revision.credentialDeployment.bindings.length > 0);
     if (this.nativeSourceOwner) {
       compileOpenShellCredentialPolicy(
         context.revision.credentialDeployment,
@@ -2290,9 +2298,14 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     } catch {
       credentialPolicyFailure();
     }
-    if (context.revision.sandboxPolicy !== undefined) {
-      requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
+    if (!context.revision.sandboxPolicy) {
+      throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
     }
+    requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
+    requireOpenShellCredentialTransport(
+      context.revision.credentialDeployment !== undefined ||
+        context.requirements.credentialAttachments.length > 0,
+    );
     assertNoRepositoryEnrollment(context);
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
     const stagedRepository =
@@ -2997,7 +3010,11 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     requireConfiguration(SandboxNetworkPolicyConfiguration, { additions });
     let agentRules;
     try {
-      agentRules = openShellAgentNetworkRules(additions, this.allowsHost);
+      agentRules = openShellAgentNetworkRules(
+        additions,
+        scope?.publicOnlyAdditions,
+        this.allowsHost,
+      );
     } catch {
       throw new ConfigurationValidationError([
         {
@@ -3026,6 +3043,18 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     }
     const combined = { ...rules, ...agentRules };
     assertPublicGitReads(rules, combined);
+    try {
+      requireOpenShellNetworkCapacity(combined, this.addresses);
+    } catch {
+      throw new ConfigurationValidationError([
+        {
+          path: "/additions",
+          code: "INVALID_VALUE",
+          message:
+            "OpenShell cannot encode this network policy within 262144 bytes. Reduce its destinations or port ranges.",
+        },
+      ]);
+    }
     requireDistinctOpenShellDestinations(combined, "/additions");
     if (Object.keys(rules).some((name) => name.startsWith(AGENT_POLICY_PREFIX))) {
       throw new Error("Default policy uses a reserved Agent policy name.");
@@ -3036,6 +3065,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       version,
       defaults: rules as OpenClawConfigurationDocument,
       additions,
+      ...(scope?.publicOnlyAdditions?.length && { publicOnlyAdditions: scope.publicOnlyAdditions }),
       ...(deploymentGrants.length && { deploymentGrants }),
     });
   }
@@ -3285,6 +3315,11 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
     assertExecutionAdmission(context.revision);
+    if (!context.revision.sandboxPolicy) {
+      throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
+    }
+    requireOpenShellCredentialTransport(context.revision.credentialDeployment !== undefined);
+    requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
     requireOpenShellDefaults(input.snapshot.defaults, this.allowsHost);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.updatePolicy === undefined) {

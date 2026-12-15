@@ -8,6 +8,7 @@ import {
   SandboxNetworkPolicyConfiguration,
   assertExecutionAdmission,
   ConfigurationValidationError,
+  derivePublicOnlyAdditions,
   networkGrantAdmissionDetails,
   requireConfiguration,
   validateSandboxNetworkGrants,
@@ -29,7 +30,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { DriverConfigurationRegistry } from "./configuration-registry.ts";
-import type { AuthorizationTarget, ControllerAuthority } from "./controller-authority.ts";
+import type { ControllerAuthority } from "./controller-authority.ts";
 import type { CredentialNetworkRestriction } from "./agent-deployment-admission.ts";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
@@ -72,7 +73,6 @@ interface SandboxPolicyDependencies {
   readonly reviewCredentialNetwork: (
     state: PlatformReadView,
     agent: Readonly<Agent>,
-    active: Readonly<AgentRevision> | undefined,
     additions: readonly SandboxNetworkGrant[],
     resolveHarness: HarnessResolver | undefined,
   ) => Promise<readonly CredentialNetworkRestriction[]>;
@@ -607,7 +607,14 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
           : "The selected Sandbox Driver cannot enforce the requested network rule.";
         throw new ConfigurationValidationError(details as [ErrorDetail, ...ErrorDetail[]]);
       }
-      return checkedSandboxPolicySnapshot(driver, additions, version, defaults, scope);
+      const publicOnlyAdditions = derivePublicOnlyAdditions(additions, ceiling);
+      return checkedSandboxPolicySnapshot(
+        driver,
+        additions,
+        version,
+        defaults,
+        publicOnlyAdditions ? { ...scope, publicOnlyAdditions } : scope,
+      );
     } catch (error) {
       if (error instanceof SandboxNetworkPolicyConflictError) {
         throw error;
@@ -658,23 +665,14 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
   }
 
   // Editing policy never grants read access to the Agent's Configuration or attached Sources.
-  async function canReviewRequests(
-    principalId: string,
-    agent: Readonly<Agent>,
-    active: Readonly<AgentRevision> | undefined,
-  ) {
+  async function canReviewRequests(principalId: string, agent: Readonly<Agent>) {
     const { namespaceId } = agent;
-    const targets: AuthorizationTarget[] = [{ kind: "agent", namespaceId, id: agent.id }];
-    if (active?.credentialDeployment) {
-      targets.push(
-        { kind: "agent_revision", namespaceId, id: active.id, parentAgentId: agent.id },
-        ...active.credentialDeployment.bindings.map(({ sourceRef }) => sourceRef),
-      );
-    } else {
-      targets.push({ kind: "configuration", namespaceId, id: agent.configurationId });
-      for (const { sourceId } of agent.credentialSources ?? []) {
-        targets.push({ kind: "credential_source", namespaceId, id: sourceId });
-      }
+    const targets: ResourceRef[] = [
+      { kind: "agent", namespaceId, id: agent.id },
+      { kind: "configuration", namespaceId, id: agent.configurationId },
+    ];
+    for (const { sourceId } of agent.credentialSources ?? []) {
+      targets.push({ kind: "credential_source", namespaceId, id: sourceId });
     }
     for (const target of targets) {
       if (!(await authorizationDecision(principalId, "read", target)).decision.allowed) {
@@ -731,15 +729,14 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         throw new ResourceStateConflictError(unreadableRevisionReason);
       }
     }
-    if (!active?.credentialDeployment && !agent.credentialSources?.length) {
+    if (!agent.credentialSources?.length) {
       return { additions: snapshot.additions, restrictions: [] };
     }
-    const inspect = await canReviewRequests(principalId, agent, active);
+    const inspect = await canReviewRequests(principalId, agent);
     try {
       const restrictions = await dependencies.reviewCredentialNetwork(
         state,
         agent,
-        active,
         snapshot.additions,
         resolveHarness,
       );
