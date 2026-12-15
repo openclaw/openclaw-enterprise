@@ -2436,7 +2436,7 @@ export class ControllerWorker {
     this.requireDeploymentAuthorization(
       claim,
       revision,
-      await this.authorizeDeploymentActor(claim, agent, revision, "reconcile"),
+      await this.authorizeDeploymentActor(claim, agent, revision, "reconcile", unit),
     );
     return agent;
   }
@@ -2589,12 +2589,10 @@ export class ControllerWorker {
       throw new Error(`The selected production Compute Driver requires ${operation}.`);
     }
     if (operation === "activateRevision") {
-      if (revision.platform?.length) {
-        if (!context?.authorizePlatform) {
-          throw new DependencyUnavailableError("Platform execution unavailable.");
-        }
-        await context.authorizePlatform();
+      if (revision.platform?.length && !context?.authorizePlatform) {
+        throw new DependencyUnavailableError("Platform execution unavailable.");
       }
+      await context?.authorizePlatform?.();
       if (!this.revisionPluginDriverAvailable(revision)) {
         throw new Error("PLUGIN_DRIVER_MISMATCH");
       }
@@ -2682,7 +2680,14 @@ export class ControllerWorker {
       ? Math.max(100, Math.min(10_000, (this.repositoryCredentials.validate(revision) ?? 1) * 100))
       : undefined;
     const intervals = [
-      revision.platform?.length ? 60_000 : undefined,
+      // Kubernetes has no general maintenance interval. Recheck independently
+      // revocable credential grants, never the deployer's continued ability to deploy.
+      revision.platform?.length &&
+      (revisionCredentialSourceIds(revision).length ||
+        revisionStartupSourceIds(revision).size ||
+        isServiceAccountHarnessAuth(revision.harnessAuth))
+        ? 60_000
+        : undefined,
       this.maintenanceIntervalMs,
       repositoryInterval,
       standingInterval,
@@ -2898,6 +2903,24 @@ export class ControllerWorker {
     revision: AgentRevision,
   ) {
     try {
+      // Disabling a human account invalidates pending work even when its IAM
+      // bindings remain. Completed work uses the revision's resource checks.
+      if (
+        isCandidateDeployment(claim) &&
+        !(await this.state.transact((unit) =>
+          unit.installations.holdPrincipalAccount(claim.actorId),
+        ))
+      ) {
+        return {
+          outcome: "permanent" as const,
+          code: "ACTOR_REVOKED",
+          authorization: {
+            principalId: claim.actorId,
+            action: "deploy" as const,
+            resource: { kind: "agent" as const, id: agent.id, namespaceId: agent.namespaceId },
+          },
+        };
+      }
       return await this.authorizeRevision(claim, agent, revision, "reconcile");
     } catch (error) {
       if (error instanceof WorkClaimLostError) {
@@ -3772,7 +3795,11 @@ export class ControllerWorker {
     const authorize = async (
       view: PlatformReadView,
     ): Promise<RevisionDispatchResult | undefined> => {
-      if (unit !== undefined && !(await unit.installations.holdPrincipalAccount(claim.actorId))) {
+      if (
+        unit !== undefined &&
+        !(await this.servingPlatformRevision(claim, agent, revision, unit)) &&
+        !(await unit.installations.holdPrincipalAccount(claim.actorId))
+      ) {
         return { outcome: "permanent", code: "ACTOR_REVOKED" };
       }
       return this.authorizeRevision(claim, agent, revision, "withdraw", view);
@@ -6001,7 +6028,9 @@ export class ControllerWorker {
         if (
           result.outcome === "permanent" &&
           this.untouchedCandidate === claim &&
-          (isScopedDeployment(claim, revision) ||
+          (revision.platform?.length ||
+            previous?.platform?.length ||
+            isScopedDeployment(claim, revision) ||
             this.compute.requiresStoppedPredecessors?.(revision) !== true)
         ) {
           await this.finalizeRevision(claim, { ...result, candidateNotStarted: true });
@@ -6060,7 +6089,20 @@ export class ControllerWorker {
           : undefined;
       if (maintenance) {
         const original = await this.queue.findWork(`agent_revision:${revision.id}:reconcile`);
-        if (original === undefined) {
+        if (
+          original === undefined ||
+          (revision.platform?.length &&
+            (!matchesRevisionDeployment(original, revision) || original.actorId !== claim.actorId))
+        ) {
+          await this.finalizeRevision(claim, { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" });
+          return;
+        }
+        if (
+          revision.platform?.length &&
+          (original.state === "queued" || original.state === "claimed")
+        ) {
+          // Publishing the active pointer can precede activation. Only the original
+          // deployment may finish those effects, with its deploy permission intact.
           await this.finalizeRevision(claim, { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" });
           return;
         }
@@ -6239,7 +6281,14 @@ export class ControllerWorker {
       const context = this.withStartupCredentials(
         claim,
         revision,
-        this.withGatewayStartupCredentials(claim, revision, secretContext.context),
+        this.withGatewayStartupCredentials(claim, revision, {
+          ...secretContext.context,
+          // Detaching the last registration still replaces a protected Gateway.
+          ...(previous?.platform?.length &&
+            !revision.platform?.length && {
+              authorizePlatform: () => this.authorizePlatform(claim, revision),
+            }),
+        }),
       );
       if (activeMaintenance && revision.repositoryCredentials?.standingApprovalId) {
         // Verify Git before any preparation or binding can repair the running execution.
@@ -6958,11 +7007,38 @@ export class ControllerWorker {
     );
   }
 
+  private async servingPlatformRevision(
+    claim: ClaimedWork,
+    agent: Readonly<Agent>,
+    revision: Readonly<AgentRevision>,
+    view?: PlatformReadView,
+  ): Promise<boolean> {
+    if (
+      !revision.platform?.length ||
+      isCandidateDeployment(claim) ||
+      agent.activeRevisionId !== revision.id ||
+      agent.id !== revision.agentId ||
+      agent.namespaceId !== revision.namespaceId ||
+      agent.servicePrincipalId !== revision.servicePrincipalId
+    ) {
+      return false;
+    }
+    // A published pointer alone is insufficient. In particular, staged activation
+    // and crash recovery can still be executing the original deployment.
+    const key = `agent_revision:${revision.id}:reconcile`;
+    const original = view ? await view.operations.findWork(key) : await this.queue.findWork(key);
+    return (
+      matchesRevisionDeployment(original, revision) &&
+      controllerWorkDeploymentStatus(original) === "succeeded"
+    );
+  }
+
   private async authorizeDeploymentActor(
     claim: ClaimedWork,
     agent: Readonly<Agent>,
     revision: Readonly<AgentRevision>,
     operation: "reconcile" | "withdraw",
+    view?: PlatformReadView,
   ): Promise<RevisionDispatchResult | undefined> {
     const state = await this.loadIAMState();
     const driver = this.iam;
@@ -6971,8 +7047,9 @@ export class ControllerWorker {
       action: "deploy",
       resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
     };
+    const serving = await this.servingPlatformRevision(claim, agent, revision, view);
     const actor = state.identities.find((identity) => identity.id === claim.actorId);
-    if (actor === undefined) {
+    if (!serving && actor === undefined) {
       // A successful authoritative read already proved revocation. Preserve IAM evidence
       // when available, but an unavailable decision cannot turn that fact into uncertainty.
       let decision: AuthorizationDecision | undefined;
@@ -6997,6 +7074,9 @@ export class ControllerWorker {
     );
     if (identity === undefined) {
       return { outcome: "permanent", code: "INVALID_AGENT_PRINCIPAL" };
+    }
+    if (serving) {
+      return undefined;
     }
     const refusal = await this.checkGrant(driver, authorization);
     if (refusal !== undefined) {
@@ -7038,7 +7118,7 @@ export class ControllerWorker {
     operation: "reconcile" | "withdraw",
     view?: PlatformReadView,
   ): Promise<RevisionDispatchResult | undefined> {
-    const denied = await this.authorizeDeploymentActor(claim, agent, revision, operation);
+    const denied = await this.authorizeDeploymentActor(claim, agent, revision, operation, view);
     if (denied !== undefined) {
       return denied;
     }
@@ -9680,7 +9760,12 @@ export class ControllerWorker {
           deployment?.state === "failed_permanent" &&
           deployment.reasonCode !== undefined &&
           HELD_RUNTIME_DEPLOYMENT_CODES.has(deployment.reasonCode);
-        if (candidate.sandboxPolicy?.repositoryNetworkPolicy === undefined) {
+        // A queued Platform replacement (including detach) cannot end the serving
+        // revision's maintenance. A refusal before launch permits its repair again.
+        if (
+          candidate.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
+          !(active && (revision.platform?.length || candidate.platform?.length))
+        ) {
           // Keep legacy exclusive replacement and the newest shared failure's
           // existing behavior for an older, unpublished deployment.
           if (

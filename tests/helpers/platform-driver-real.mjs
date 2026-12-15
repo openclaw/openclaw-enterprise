@@ -331,7 +331,8 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   );
   await select(agent, [...ids].reverse());
   await setMode("pause");
-  const deploying = f.deployAndWait(agent);
+  const deployer = await createDeployer(f, agent, api);
+  const deploying = f.deployAndWait(agent, deployer.request);
   const gated = await Promise.race([
     until("sidecar startup gate", async () => {
       const p = (await pods(agent))[0];
@@ -485,11 +486,18 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   await api("DELETE", path(sibling), undefined, 202);
   await until("sibling cleanup", async () => !(await pods(sibling)).length);
   const late = { id: "late", manifestPath: registrations[1].manifestPath };
-  let recoveryStarted;
+  let pendingId;
   const duringOutage = async () => {
     const started = performance.now();
-    // A second Agent just lost deploy authority. Neither workload can
-    // depend on Worker heartbeats. Verify the unaffected Agent through Codex.
+    // Queue a detach while the deployer is still authorized. Revoke only
+    // deploy before the Worker can stop the serving Gateway.
+    const pending = await deployer.request("POST", path(agent) + "/deploy", { development: true });
+    assert.equal(pending.status, 202, JSON.stringify(pending.error));
+    pendingId = pending.data.id;
+    await deployer.revokeDeploy();
+    const refused = await deployer.request("POST", path(agent) + "/deploy", { development: true });
+    assert.equal(refused.status, 403, JSON.stringify(refused.error));
+    assert.equal((await deployer.request("GET", path(agent))).status, 200);
     await delay(160000);
     const healthy = await running();
     assert.ok(ready(healthy));
@@ -504,7 +512,36 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     );
     await writeFile(registrations[0].manifestPath, JSON.stringify({ version: 1 }));
     registrations.push(late);
-    recoveryStarted = new Date();
+  };
+  const confirmServing = async (candidateId) => {
+    await until(
+      "pending replacement refused",
+      async () => (await f.getDeploymentStatus(agent.id, candidateId)).status === "failed",
+    );
+    const refusal = await f.pool.query(
+      "SELECT reason_code FROM occ.controller_work WHERE idempotency_key=$1",
+      ["agent_revision:" + candidateId + ":reconcile"],
+    );
+    assert.ok(["ACTOR_REVOKED", "AUTHORIZATION_DENIED"].includes(refusal.rows[0].reason_code));
+    // A Ready Pod alone cannot show that maintenance reauthorized resources
+    // and repaired this version after the original deployer's grant changed.
+    await until(
+      "serving revision reconciled after refusal",
+      async () =>
+        (
+          await f.pool.query(
+            `SELECT 1 FROM occ.controller_work m JOIN occ.controller_work d ON d.idempotency_key=$2
+        WHERE m.revision_id=$1 AND m.completed_at>d.completed_at AND m.state='succeeded'
+        AND m.reason_code='REVISION_ALREADY_ACTIVE' AND m.idempotency_key LIKE 'agent_revision:%:maintenance:%'`,
+            [deployed.revision.id, "agent_revision:" + candidateId + ":reconcile"],
+          )
+        ).rows.length,
+    );
+    assert.equal((await f.getAgent(agent.id)).activeRevisionId, deployed.revision.id);
+    const current = await running();
+    assert.equal(current.metadata.uid, pod.metadata.uid);
+    assert.equal(agentState(current).containerID, agentState(pod).containerID);
+    await verifyChat();
   };
   await verifyWithdrawal({
     create,
@@ -516,25 +553,34 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     until,
     registrations,
     duringOutage,
+    afterRecovery: async () => {
+      await confirmServing(pendingId);
+      t.diagnostic(
+        "Lost deploy permission denied new deployment and pending detach. Original Gateway reconciled and served Codex.",
+      );
+      // Account departure is independent of IAM grant removal. Disable the
+      // human account with its restored grant while another deployment waits.
+      await deployer.grantDeploy();
+      await f.stopWorker();
+      await select(agent, ["observer"]);
+      const pending = await deployer.request("POST", path(agent) + "/deploy", {
+        development: true,
+      });
+      assert.equal(pending.status, 202, JSON.stringify(pending.error));
+      await deployer.disable();
+      assert.equal(
+        (await deployer.request("POST", path(agent) + "/deploy", { development: true })).status,
+        401,
+      );
+      await f.restartWorker();
+      await confirmServing(pending.data.id);
+      await select(agent, []);
+      t.diagnostic(
+        "Disabled deployer could not deploy. Reconciliation preserved the serving Agent.",
+      );
+    },
   });
   await until("existing Namespace setup", async () => (await readyIds()).includes(late.id));
-  // Readiness alone cannot prove that the restarted Worker rechecked the
-  // frozen manifest and copies after the source ConfigMap was removed.
-  await until(
-    "frozen revision maintenance",
-    async () =>
-      (
-        await f.pool.query(
-          "SELECT 1 FROM occ.controller_work WHERE revision_id=$1 AND completed_at>$2 AND state='succeeded' AND reason_code='REVISION_ALREADY_ACTIVE'",
-          [deployed.revision.id, recoveryStarted],
-        )
-      ).rows.length,
-  );
-  assert.equal((await running()).metadata.uid, pod.metadata.uid);
-  assert.equal(
-    (await shell(await running(), "gateway", consume)).trim(),
-    (await status()).last.receipt,
-  );
   const detached = await f.deployAndWait(agent);
   await isolated((await pods(agent))[0], "gateway");
   assert.deepEqual(detached.revision.platformDrivers, []);
@@ -559,6 +605,61 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   );
 }
 
+async function createDeployer(f, agent, api) {
+  const admin = await f.signIn();
+  const credentials = {
+    email: "deployer-" + randomUUID() + "@example.test",
+    password: randomUUID(),
+  };
+  const created = await admin("POST", "/api/auth/accounts", {
+    ...credentials,
+    name: "Platform deployer",
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.error));
+  const principalId = created.data.principalId;
+  const iam = "/namespaces/" + f.namespaceId + "/iam";
+  const grant = async (resourceKind, resourceId, action) => {
+    const role = await api(
+      "POST",
+      iam + "/roles",
+      { permissions: [{ resourceKind, action }] },
+      201,
+    );
+    return api(
+      "POST",
+      iam + "/access-bindings",
+      {
+        roleId: role.id,
+        subjectKind: "identity",
+        subjectId: principalId,
+        resourceKind,
+        resourceId,
+      },
+      201,
+    );
+  };
+  await grant("namespace", f.namespaceId, "read");
+  await grant("agent", agent.id, "read");
+  await grant("configuration", agent.configurationId, "read");
+  await grant("credential_source", (await f.getAgent(agent.id)).harnessAuth.sourceId, "operate");
+  const grantDeploy = () => grant("agent", agent.id, "deploy");
+  const binding = await grantDeploy();
+  return {
+    request: await f.signIn(credentials),
+    grantDeploy,
+    revokeDeploy: () => api("DELETE", iam + "/access-bindings/" + binding.id, undefined, 204),
+    async disable() {
+      const path = "/api/auth/accounts/" + created.data.id;
+      const account = await admin("GET", path);
+      assert.equal(account.status, 200, JSON.stringify(account.error));
+      const disabled = await admin("POST", path + "/disable", {
+        expectedVersion: account.data.version,
+      });
+      assert.equal(disabled.status, 200, JSON.stringify(disabled.error));
+    },
+  };
+}
+
 async function verifyWithdrawal({
   create,
   f,
@@ -569,6 +670,7 @@ async function verifyWithdrawal({
   until,
   registrations,
   duringOutage,
+  afterRecovery,
 }) {
   const a = await create("revoked");
   await select(a, ["observer"]);
@@ -589,7 +691,7 @@ async function verifyWithdrawal({
   const iam = "/namespaces/" + f.namespaceId + "/iam";
   // Grant the deployer only ordinary Agent, Configuration and model Source
   // rights. Revocation must still allow the Worker to release the revision.
-  let deployBinding;
+  let sourceBinding;
   for (const [resourceKind, resourceId, actions] of [
     ["agent", a.id, ["deploy", "read"]],
     ["namespace", f.namespaceId, ["read"]],
@@ -614,15 +716,17 @@ async function verifyWithdrawal({
       },
       201,
     );
-    if (resourceKind === "agent") {
-      deployBinding = binding.id;
+    if (resourceKind === "credential_source") {
+      sourceBinding = binding.id;
     }
   }
   await f.deployAndWait(a, f.requestAs(key.key));
   const pod = (await pods(a))[0];
   await f.stopWorker();
-  assert.ok(deployBinding);
-  await api("DELETE", iam + "/access-bindings/" + deployBinding, undefined, 204);
+  // Revoke a separate credential grant. This must still drain only this
+  // revision even though losing deploy on the other Agent does not.
+  assert.ok(sourceBinding);
+  await api("DELETE", iam + "/access-bindings/" + sourceBinding, undefined, 204);
   await duringOutage();
   const retained = (await pods(a))[0];
   assert.equal(retained.metadata.uid, pod.metadata.uid);
@@ -641,11 +745,24 @@ async function verifyWithdrawal({
       ).rows.length,
   );
   assert.equal((await pods(a)).length, 0);
-  await select(a, []);
   await f.stopWorker();
   await f.restartWorker();
+  await afterRecovery();
   const successor = await f.deployAndWait(a);
   assert.equal((await f.getAgent(a.id)).activeRevisionId, successor.revision.id);
+  // Authorized Stop remains independent of deployment and Source permissions.
+  await api("POST", path(a) + "/stop", undefined, 202);
+  await until(
+    "explicit Stop releases the exact revision",
+    async () =>
+      !(await pods(a)).length &&
+      (
+        await f.pool.query(
+          "SELECT 1 FROM occ.agents WHERE id=$1 AND active_revision_id IS NULL AND (platform_state->'cleaned') ? $2",
+          [a.id, successor.revision.id],
+        )
+      ).rows.length,
+  );
   // A failing restartable init must never leave a live deployment behind.
   await select(a, ["blocked"]);
   await f.stopWorker();

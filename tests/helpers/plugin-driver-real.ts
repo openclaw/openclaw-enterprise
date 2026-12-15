@@ -45,6 +45,7 @@ import type {
 } from "../../packages/occ/src/state/postgres-state.ts";
 import type { PostgresQueryClient } from "../../packages/occ/src/state/postgres-work-queue.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { createAuthenticatedControllerRequest } from "./auth-session.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 import {
@@ -926,12 +927,32 @@ export async function createPluginDriverRealFixture(
     serviceKey = await readFile(bootstrap.environment.OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE, "utf8");
   }
 
+  // Enable real account lifecycle controls for the departure proof. All
+  // sessions use the local password path. No external sign-in is attempted.
+  const recovery = platform
+    ? (
+        await databasePool.query<{ id: string }>('SELECT id FROM occ."user" WHERE email=$1', [
+          credentials.email,
+        ])
+      ).rows[0]
+    : undefined;
+  if (platform) {
+    assert.ok(recovery, "Platform acceptance requires a fresh bootstrap account.");
+  }
   const app = await composeProduction({
     mode: "production",
     host: "127.0.0.1",
     databaseUrl: selectedDatabaseUrl,
     authSecret,
     authBaseURL,
+    ...(recovery && {
+      google: {
+        clientId: "platform-acceptance",
+        clientSecret: randomUUID(),
+        allowedDomains: [],
+        recoveryUserId: recovery.id,
+      },
+    }),
     nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
     drivers: apiDrivers,
     ...(serviceAccountDriverFactory === undefined ? {} : { serviceAccountDriverFactory }),
@@ -1441,6 +1462,8 @@ export async function createPluginDriverRealFixture(
     resource,
     waitFor,
     requestAs: (key: string) => createServiceKeyControllerRequest(app, key),
+    signIn: (account = credentials) =>
+      createAuthenticatedControllerRequest(app, account, authBaseURL),
     stopWorker: () => cleanupState.worker!.stop(),
     restartWorker: async (
       registrations = platform?.registrations,

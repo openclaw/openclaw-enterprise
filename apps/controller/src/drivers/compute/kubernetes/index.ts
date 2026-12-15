@@ -19534,7 +19534,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await this.preparePlatform(revision, namespace, deployment, context);
     await this.withdrawObsoleteGatewayRoutes(revision, ownership, namespace);
     await this.reconcile(deployment, ownership, namespace, {
-      authorizePlatform: revision.platform?.length ? context?.authorizePlatform : undefined,
+      authorizePlatform: context?.authorizePlatform,
       gatewayStartupCredentials: context?.gatewayStartupCredentials,
       networkProxyCredential: input.enabledChannels && context?.networkProxyCredential,
     });
