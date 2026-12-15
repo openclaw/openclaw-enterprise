@@ -8,7 +8,6 @@ import {
   limitRepositoryApi,
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
-  type RepositoryGitDeliveryResolver,
   type RepositoryGitRestAuthority,
 } from "../../access/delivery.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -1078,107 +1077,6 @@ function standingApprovalScope(
     installationPolicyAllowsStanding: true,
     namespacePolicyAllowsStanding: true,
   });
-}
-
-/** Repo owns the policy ceiling; OCC still owns approval validity and withdrawal. */
-export function createGitHubRepositoryDeliveryResolver(
-  registry: GitHubRepositoryRegistry,
-): RepositoryGitDeliveryResolver {
-  return (revision) => {
-    const state = revision.repositoryCredentials;
-    const binding = state?.bindings[0];
-    if (
-      state?.standingApprovalId !== undefined &&
-      (state.bindings.length !== 1 ||
-        !binding ||
-        !resolveGitHubStandingApprovalScope(registry, {
-          namespaceId: revision.namespaceId,
-          binding,
-        }))
-    ) {
-      throw new Error("Standing repository policy is unavailable.");
-    }
-    const savedPolicy = revision.sandboxPolicy?.repositoryNetworkPolicy;
-    const agentLimited = savedPolicy?.grants.some((grant) => grant.apiLimits !== undefined);
-    if (state?.bindings.length && state.bindings.every((b) => b.profile === "github-repository")) {
-      const scope = resolveSelectedRepositoryScope(registry, revision.namespaceId, state.bindings);
-      const repositories = requireRepositoryIds(scope.repositories);
-      if (savedPolicy !== undefined && scope.mixedNativeGit) {
-        throw new Error("selected-repository-native-git-differs");
-      }
-      const nativeGit = savedPolicy !== undefined && scope.nativeGit === "v1";
-      if (
-        (scope.requiresNetworkPolicy || agentLimited) &&
-        (!nativeGit || revision.egressPlan?.repositoryGitAuthorization !== "network-policy")
-      ) {
-        throw new Error("API limits require a native repository network policy.");
-      }
-      if (nativeGit && (state.standingApprovalId !== undefined || !savedPolicy.grants.length)) {
-        throw new Error(
-          "Native Git requires finite repository access with a nonempty network policy.",
-        );
-      }
-      const scopedRest =
-        nativeGit && scope.scopedRest.length > 0
-          ? restrictRepositoryPullRequestCreation(
-              scope.scopedRest,
-              repositories,
-              savedPolicy.grants,
-            )
-          : undefined;
-      const permissions = nativeGit
-        ? narrowNativeGitPermissions(scope.permissions, savedPolicy.grants, scopedRest)
-        : scope.permissions;
-      return Object.freeze({
-        binding: state.bindings[0]!,
-        delivery: Object.freeze({
-          scope: "github-repository" as const,
-          installationId: registry.githubInstallationId,
-          repositories,
-          permissions,
-          ...(nativeGit && { nativeGit: "v1" as const }),
-          ...(scopedRest !== undefined && { scopedRest }),
-        }),
-      });
-    }
-    if (agentLimited) {
-      throw new Error("API limits require a native repository network policy.");
-    }
-    if (!state || state.bindings.length !== 1 || !binding) {
-      throw new Error("Repository Git delivery requires one admitted binding.");
-    }
-    const resolved = resolveCurrentGitHubRepositoryBinding(registry, revision.namespaceId, binding);
-    if (!resolved) {
-      throw new Error("Repository Git delivery requires the current exact registry grant.");
-    }
-    if (binding.profile === githubInstallationProfile) {
-      return Object.freeze({
-        binding: resolved,
-        delivery: Object.freeze({ installationId: registry.githubInstallationId }),
-      });
-    }
-    const repository = registry.repositories.find((r) => r.repositoryRef === binding.repositoryRef);
-    const policy = repository?.namespaces.find((p) => p.namespaceId === revision.namespaceId);
-    if (
-      binding.profile !== "git-write" ||
-      !repository ||
-      policy?.pushRefAllowlist?.length !== 1 ||
-      !["git-only", "git-and-draft-pr"].includes(policy.transport ?? "")
-    ) {
-      throw new Error("Repository Git delivery requires one explicit review ref and transport.");
-    }
-    return Object.freeze({
-      binding: resolved,
-      delivery: Object.freeze({ repository: repository.repository }),
-      repository: Object.freeze({
-        pushRef: policy.pushRefAllowlist[0]!,
-        draftPullRequest: policy.transport === "git-and-draft-pr",
-        ...(policy.pullRequestBase === undefined
-          ? {}
-          : { pullRequestBase: policy.pullRequestBase }),
-      }),
-    });
-  };
 }
 
 function capRepositoryPermission(

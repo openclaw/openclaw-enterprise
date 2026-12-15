@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
 updated: 2026-12-15
-last_updated_session: authoring-run/6c9788d1-cc8d-4989-b7bf-6789d1382bec
+last_updated_session: authoring-run/7d92f423-372c-4647-884d-e39a533ff4b4
 ---
 
 # Harness Execution Topology Flow
@@ -79,7 +79,7 @@ For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the
 
 `apps/controller/src/worker.ts:ControllerWorker`
 
-On claim, the worker rechecks authority and Harness. Dedicated Kubernetes replacement stops all predecessors, including embedded ones, before `ComputeDriver.prepareRevision`. Yield leaves the candidate untouched.
+On claim, the worker rechecks authority and Harness. Before `ComputeDriver.prepareRevision`, dedicated Kubernetes replacements stop all predecessors, including embedded revisions. Yield preserves the candidate.
 
 Worker caches confirmed stops for one claim lease, twice on repeat success. Failed
 preparation or predecessor reactivation clears the cache; returning predecessors
@@ -99,23 +99,28 @@ authentication bindings, blocking Agent deployment.
 `dockerGatewayConfigurationDocument` checks [authentication settings](../reference/drivers/docker-compute.md#gateway-authentication).
 `reconcileGateway` generates `OPENCLAW_GATEWAY_PASSWORD` only for new containers.
 
-Strands shares read-only runtime objects between supervisor and workload. `listenerCertificate` binds the supervisor certificate and Pod UID to the revision.
+The Strands supervisor and workload share read-only runtime objects. `listenerCertificate` binds the supervisor certificate and Pod UID to the revision.
 [SSH](pr-24-ssh-compute.md) supports runtime authentication for unmanaged embedded OpenClaw. Operator credentials stay on the host. OCC checks Gateway readiness without model validation.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.prepareRevision`
 
-`prepareRevisionWorkloads` calls `validateExecutionOrWithdrawPublicGithubRead`.
-`validateRevisionExecution` rejects provider changes or removal before credential
-reads or execution updates. Redeploy to change providers. `runtimeAdmission`
-reads saved launch facts for cleanup and public-reader withdrawal.
+`validateRevisionExecution` requires redeployment for provider changes or removal
+before credential reads or execution updates. Cleanup and public-reader withdrawal
+use `runtimeAdmission`.
 
-During preparation and activation, `dedicatedProgram` checks saved provider
-markers. `harnessLaunch` calls
+Preparation and activation verify the provider via `dedicatedProgram`.
 `apps/controller/src/drivers/compute/kubernetes/harness/program.ts:harnessCommand`
-with the selected program, workload owner and current workspace inputs.
+combines program, owner and workspace settings.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
 checks ownership, routing preconditions and Deployment authorization.
+
+Compute rejects newer or conflicting Gateway revisions. Deployment and
+Service updates require the observed UID and `resourceVersion`. The same
+read determines the Service selector. Compute creates missing objects with
+POST and transfers its fields to the Apply manager before caching a later
+Apply. Conflicts require a fresh read.
+
 `apps/controller/src/drivers/compute/kubernetes/applied-manifests.ts:AppliedManifests.apply`
 skips writes when canonical digest and fresh UID match a verified apply for that
 plane/resource, and either
@@ -205,7 +210,6 @@ Missing or inconsistent saved settings refuse execution before workload effects.
 Source authorization cannot override routing.
 `pluginRuntimeConfigMapData` in `apps/controller/src/drivers/compute/plugin-runtime.ts`
 writes Codex's provider and optional standalone-search declaration.
-Protected `providerTools: none` still disables search.
 Nested Codex omits native helpers (`runtime-entrypoints.ts:pluginRuntimeHelpers`).
 OpenShell compresses preludes with `node-program.ts:prependNodeProgramArguments`.
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:writeCodexConfigToml`
@@ -217,12 +221,8 @@ Login, authentication probes and app-server launch override native log and metri
 uses CLI overrides because the probe ignores user configuration. Account login and
 other Harnesses keep their endpoints; only the Harness holds model credentials.
 
-Compute records inference launch settings in new protected Codex revisions. The authentication probe and app-server disable unbounded
-native connection retries, avoiding indefinite reconnects. Stored revisions retain
-original retry settings.
-
 For a new dedicated Codex revision on a provider-owned Sandbox other than OpenShell,
-Kubernetes Compute also records which probe command to use. That probe inherits the
+Kubernetes Compute records which probe command to use. That probe inherits the
 Harness's nonempty `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` settings in either case, just
 as the serving Codex process already did. Codex decides how to use them; the Sandbox
 still enforces egress. Retrying a revision admitted before this change reuses its
@@ -322,6 +322,8 @@ removal.
 
 - Placement, immutable policy and conflicts:
   `node --test tests/conformance/configuration-occ.test.ts`.
+- Check delayed Gateway writes with
+  `node --test --test-name-pattern='delayed Gateway writes' tests/conformance/kubernetes-compute.test.mjs`.
 - Guarded activation and recovery:
   `node --test tests/integration/postgres-worker-agent-revision.test.mjs` with an explicitly
   provisioned application-role PostgreSQL database.
@@ -356,6 +358,6 @@ removal.
 
 ## Changelog
 
-- 2026-12-15 08:13: Trace Harness command ownership. (authoring-run/6c9788d1-cc8d-4989-b7bf-6789d1382bec - cf96343f1887354340e6e6f076eb06b1a8dac8c0)
+- 2026-12-15 12:19: Trace program selection and workspace setup. (authoring-run/7d92f423-372c-4647-884d-e39a533ff4b4 - 11a3661e61c16a2929f62c7bf065d9b9b67fbc54)
 
 [Earlier changes](harness-execution-topology/history.md).

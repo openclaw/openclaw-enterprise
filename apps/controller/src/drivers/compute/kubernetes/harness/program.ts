@@ -65,7 +65,6 @@ export function harnessCommand(
       codexLaunchEntrypoint({
         ...codex,
         providerOwned,
-        protected: false,
         withNode: node !== undefined,
         workspaceSetup: node !== undefined && workspaceSetup !== undefined,
       }),

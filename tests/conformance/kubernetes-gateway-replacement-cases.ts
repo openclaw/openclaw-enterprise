@@ -211,6 +211,7 @@ export async function checkCandidateGatewayReplacement(t: TestContext) {
   predecessor.metadata.annotations["openclaw.dev/agent-revision"] = String(oldRevision.revision);
   predecessor.metadata.annotations["openclaw.dev/agent-revision-id"] = oldRevision.id;
   predecessor.metadata.generation = 1;
+  predecessor.metadata.resourceVersion = "1";
   predecessor.metadata.uid = `${gatewayName}-uid`;
   save({
     ...predecessor,
@@ -497,6 +498,108 @@ export async function checkCandidateGatewayReplacement(t: TestContext) {
       save(original);
     }
   });
+}
+
+export async function checkGatewayWriteRaces(t: TestContext) {
+  for (const missing of [false, true]) {
+    await t.test(
+      `activation wins over preparation that saw ${missing ? "no" : "an inactive"} Service`,
+      async () => {
+        const { driver, revision, state, namespace, objects, clients } =
+          workspaceSetupFixture(true);
+        state.ready = true;
+        const name = `gateway-${digest(revision.agentId)}`;
+        const key = `Service:${namespace}:${name}`;
+        const context = computeAuthContext(revision);
+        await driver.prepareRevision(revision, context);
+        const inactive = await clients.core.readNamespacedService({ name, namespace });
+        await driver.activateRevision(revision, context);
+        const active = structuredClone(objects.get(key));
+        const read = clients.core.readNamespacedService;
+        clients.core.readNamespacedService = async () => {
+          clients.core.readNamespacedService = read;
+          if (missing) {
+            throw Object.assign(new Error("Not found"), { statusCode: 404 });
+          }
+          return inactive;
+        };
+        await assert.rejects(driver.prepareRevision(revision, context), { statusCode: 409 });
+        assert.deepEqual(objects.get(key), active);
+      },
+    );
+  }
+  for (const resource of ["Deployment", "Service"] as const) {
+    for (const observed of ["newer", "previous", "absent"] as const) {
+      await t.test(`${resource} observed as ${observed} before write`, async () => {
+        const embedded = resource === "Service";
+        const { driver, clients, state, namespace, revision, objects } =
+          workspaceSetupFixture(embedded);
+        state.ready = true;
+        const successor = {
+          ...revision,
+          id: "revision-successor",
+          revision: revision.revision + 1,
+        };
+        const name = `gateway-${digest(revision.agentId)}`;
+        const key = `${resource}:${namespace}:${name}`;
+        const deploy = async (candidate: AgentRevision) => {
+          await driver.prepareRevision(candidate, computeAuthContext(candidate));
+          await driver.activateRevision(candidate, computeAuthContext(candidate));
+        };
+        await deploy(revision);
+        const previous = structuredClone(objects.get(key));
+        assert.ok(previous);
+        const oldGateway = await clients.apps.readNamespacedDeployment({ name, namespace });
+        await deploy(successor);
+        const winner = structuredClone(objects.get(key));
+        // During cutover the old routes can be gone before the new routes are published.
+        for (const [route, value] of objects) {
+          if (value.kind === "HTTPRoute" || value.kind === "SecurityPolicy") {
+            objects.delete(route);
+          }
+        }
+        assert.equal(
+          winner?.metadata.annotations?.["openclaw.dev/agent-revision-id"],
+          successor.id,
+        );
+
+        // Replay the observation held by a delayed Worker. The API server already
+        // stores the successor when the old request arrives, with the same name.
+        const delayedRead = async () => {
+          if (observed === "absent") {
+            throw Object.assign(new Error("Not found"), { statusCode: 404 });
+          }
+          return structuredClone(observed === "previous" ? previous : winner!);
+        };
+        if (resource === "Deployment") {
+          const read = clients.apps.readNamespacedDeployment;
+          clients.apps.readNamespacedDeployment = (request) =>
+            request.name === name ? delayedRead() : read(request);
+          await assert.rejects(
+            driver.activateRevision(revision, computeAuthContext(revision)),
+            observed === "previous"
+              ? /Object changed/
+              : observed === "absent"
+                ? /Already exists/
+                : /newer or conflicting/,
+          );
+        } else {
+          clients.apps.readNamespacedDeployment = async () => oldGateway;
+          clients.core.readNamespacedService = delayedRead;
+          const deactivate = driver.deactivateRevision(revision);
+          if (observed === "absent") {
+            await deactivate;
+          } else {
+            await assert.rejects(
+              deactivate,
+              observed === "previous" ? /Object changed/ : /newer or conflicting/,
+            );
+          }
+        }
+        assert.deepEqual(objects.get(key), winner);
+      });
+    }
+  }
 }
 
 export async function checkDedicatedHarnessServiceCutover() {
