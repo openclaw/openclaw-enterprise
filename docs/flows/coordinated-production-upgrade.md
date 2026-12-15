@@ -109,7 +109,9 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+and live mappings. The helper disables Bash `nocasematch` for case-sensitive
+cache keys and comparisons. [Check Bash before resuming older upgrades](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
+Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
 before plan, apply or preflight. A changed controller reference also blocks
 `stockLauncher.agentGrants` in either Strands Box Installation.
@@ -414,6 +416,10 @@ requires no Agents or Secrets.
 
 - 2026-12-07 22:56: Recheck the run directory. (authoring-run/dfe91d90-d549-46bf-8d83-c1cd1d654dd6 - 5ce686733db72428e47ebf5463d77c98e08c14d5)
 
+- 2026-12-07 19:00: Link Bash prerequisites. (authoring-run/a0eb1bd3-b07d-49a9-b98d-4bd7589d397e - 05e929a7471626c5fed146aa25c9f904c02de1fb)
+
+- 2026-12-07 16:30: Keep YAML comparisons case-sensitive. (authoring-run/609cc6fe-5cb3-40af-bcde-ad38f0836523 - cdf084cd9894a6ee37da411de13b249b88014dd1)
+
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
 
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
@@ -437,9 +443,5 @@ requires no Agents or Secrets.
 - 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
 
 - 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
-
-- 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
 
 [History](coordinated-production-upgrade/history.md)

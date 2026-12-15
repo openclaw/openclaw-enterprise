@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# An exported BASHOPTS can make distinct YAML cache keys and settings compare equal.
+shopt -u nocasematch
 
 usage() {
   cat >&2 <<'EOF'
