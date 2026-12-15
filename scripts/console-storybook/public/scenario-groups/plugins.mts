@@ -583,7 +583,7 @@ export function pluginImportScenarios(draft: string) {
       actions: [click("Import plugin")],
       description: "Choose a scope and import one or more plugins from a marketplace.",
       steps: [
-        "Preview any .tgz file to simulate a marketplace archive, or load https://github.com/example/plugins from GitHub.",
+        "Check that the GitHub URL field describes plugin folders. Preview any .tgz file to simulate a marketplace archive, or load https://github.com/example/plugins from GitHub.",
         "Search for weekly-reports, select it, clear the search and select all available plugins.",
         "Expand weekly-reports, edit its display name and description, and clear the reports server checkbox.",
         "Preview both plugins. Publish and confirm weekly-reports kept its skill and omitted the server.",

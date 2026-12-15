@@ -21,7 +21,7 @@ export const PLUGIN_ARCHIVE_CONFLICT =
   "This release was already published from a different package archive.";
 
 export const PLUGIN_ID_CONFLICT =
-  "This plugin name and version already exist. Publish a new version.";
+  "This plugin name and version already exist. To change components, unpublish the current release and import the same package again. For a different package, publish a new version.";
 
 export function catalogRelease(
   release: PluginRelease,

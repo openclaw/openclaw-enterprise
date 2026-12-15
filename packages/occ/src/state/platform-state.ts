@@ -1732,7 +1732,10 @@ function repositories(
           item.document.summary.id === summary.id &&
           item.document.summary.digest !== release.digest &&
           ((item.published && overlaps) ||
-            (sameScope && item.document.summary.version !== undefined))
+            (sameScope &&
+              item.document.summary.version !== undefined &&
+              (item.document.archiveSha256 !== release.archiveSha256 ||
+                item.document.marketplaceEntry !== release.marketplaceEntry)))
         ) {
           throw new ResourceStateConflictError(PLUGIN_ID_CONFLICT);
         }

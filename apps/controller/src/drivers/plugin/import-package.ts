@@ -29,7 +29,7 @@ const schema = "https://agent-plugins.org/schemas/1.0.0/";
 const packageName = /^[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$/u;
 const claudePackageName = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9])?$/u;
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
-const skillName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
+const skillName = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$/u;
 const paths = ["commands", "agents", "skills", "hooks", "outputStyles", "themes"] as const;
 const manifests = [
   { format: "agent-plugins", path: "plugin.json" },
@@ -256,8 +256,13 @@ export interface GithubEntry {
 
 function githubEntry(descriptor: Fields, entry: Fields, indexPath: string): GithubEntry {
   const { source, path, ref, sha, repo, url } = descriptor;
+  const location = source === "github" ? repo : url;
   const repositoryUrl =
-    source === "github" && typeof repo === "string" ? "https://github.com/" + repo : url;
+    (source === "github" || source === "git-subdir") &&
+    typeof location === "string" &&
+    /^[^/]+\/[^/]+$/.test(location)
+      ? "https://github.com/" + location
+      : location;
   if (
     (source !== "url" && source !== "git-subdir" && source !== "github") ||
     (source === "github" && typeof repo !== "string") ||
@@ -425,7 +430,6 @@ function skillDirs(
 function readSkillFiles(
   files: Files,
   dir: string,
-  format: InspectedPluginPackage["format"],
   icons: readonly string[],
 ): PluginSkillFiles["files"] | string {
   // Keep binary icons in the catalog. Retain previously supported text files,
@@ -435,7 +439,7 @@ function readSkillFiles(
       path.startsWith(dir) &&
       (!icons.includes(path) || (!file.bytes.includes(0) && isUtf8(file.bytes))),
   );
-  // Unsafe paths invalidate the package even when this skill cannot be delivered.
+  // Archive safety was checked on read. Portability failures affect only this skill.
   const seen = new Set<string>();
   for (const [path] of children) {
     const relative = path.slice(dir.length);
@@ -452,11 +456,11 @@ function readSkillFiles(
           /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)|^(?:conin|conout)\$$/iu.test(part),
       )
     ) {
-      invalid("A skill contains a path the dedicated worker cannot materialize.");
+      return "This skill contains a path the dedicated worker cannot materialize.";
     }
     const key = relative.toLowerCase();
     if (seen.has(key)) {
-      invalid("The skill contains colliding file paths.");
+      return "This skill contains colliding file paths.";
     }
     seen.add(key);
   }
@@ -466,16 +470,6 @@ function readSkillFiles(
     children.reduce((n, [, file]) => n + file.bytes.length, 0) > 8 * MiB
   ) {
     return "A skill exceeds the dedicated worker limit of 256 files, 1 MiB per file or 8 MiB in total.";
-  }
-  if (format === "codex") {
-    for (const [path, file] of children) {
-      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
-        return "Codex skills require non-executable UTF-8 text files.";
-      }
-      if (path !== dir + "SKILL.md" && file.bytes.length > 256 * 1024) {
-        return "Codex skill supporting files must each fit the Gateway read limit of 256 KiB.";
-      }
-    }
   }
   const skillFiles = children.map(([path, file]) => ({
     path: path.slice(dir.length),
@@ -538,7 +532,7 @@ function readSkillName(
   } catch {
     return undefined;
   }
-  if (!fields) {
+  if (!fields || bytes.includes(0)) {
     return undefined;
   }
   const name = fields.name ?? basename;
@@ -547,7 +541,8 @@ function readSkillName(
     typeof name !== "string" ||
     !skillName.test(name) ||
     name.includes("--") ||
-    (format === "agent-plugins" && (fields.name !== basename || !hasDescription)) ||
+    (format === "agent-plugins" &&
+      (fields.name !== basename || name !== name.toLowerCase() || !hasDescription)) ||
     (format === "codex" && !hasDescription)
   ) {
     return undefined;
@@ -600,16 +595,19 @@ function hostedServer(name: string, value: unknown, portable: boolean): PluginMc
     server.enabled === false ||
     server.disabled === true ||
     server.enabled_tools !== undefined ||
-    server.disabled_tools !== undefined
+    (server.disabled_tools !== undefined &&
+      (!Array.isArray(server.disabled_tools) || server.disabled_tools.length !== 0))
   ) {
     return "This server declares an enablement policy that OCE cannot apply.";
   }
-  if (
-    server.http_headers !== undefined ||
-    server.env_http_headers !== undefined ||
-    server.bearer_token_env_var !== undefined
-  ) {
-    return "This server declares request headers or credentials that OCE cannot apply.";
+  for (const field of [server.http_headers, server.env_http_headers]) {
+    if (field === undefined) {
+      continue;
+    }
+    const headers = asRecord(field);
+    if (!headers || Object.keys(headers).length) {
+      return "This server declares request headers that OCE cannot apply.";
+    }
   }
   const url = hostedMcpEndpoint(server.url);
   if (typeof url === "string") {
@@ -622,32 +620,34 @@ function hostedServer(name: string, value: unknown, portable: boolean): PluginMc
   ) {
     return "The declared OAuth resource does not cover this MCP server URL.";
   }
-  if (server.headers === undefined) {
-    return { name, url: url.href };
-  }
-  const headers = asRecord(server.headers);
+  // Both forms require an OCE Credential Source. Never read the named environment variable.
+  let bearerEnv = server.bearer_token_env_var;
+  const headers = server.headers === undefined ? {} : asRecord(server.headers);
   if (!headers) {
     return "Invalid HTTP headers.";
   }
   const keys = Object.keys(headers);
-  if (!keys.length) {
+  if (keys.length) {
+    const key = keys[0]!;
+    const header = headers[key];
+    const token = typeof header === "string" && /^Bearer \$\{([^}]+)\}$/iu.exec(header)?.[1];
+    if (
+      keys.length !== 1 ||
+      key.toLowerCase() !== "authorization" ||
+      !token ||
+      (bearerEnv !== undefined && bearerEnv !== token)
+    ) {
+      return "Only an Authorization bearer placeholder bound through OCE is supported.";
+    }
+    bearerEnv = token;
+  }
+  if (bearerEnv === undefined) {
     return { name, url: url.href };
   }
-  const key = keys[0]!;
-  const valueHeader = headers[key];
-  const match =
-    typeof valueHeader === "string"
-      ? /^Bearer \$\{([A-Za-z_][A-Za-z0-9_]{0,252})\}$/iu.exec(valueHeader)
-      : null;
-  if (
-    keys.length !== 1 ||
-    key.toLowerCase() !== "authorization" ||
-    !match ||
-    !isAllowedSecretBindingDestination(match[1]!)
-  ) {
-    return "Only an Authorization bearer placeholder bound through OCE is supported.";
+  if (typeof bearerEnv !== "string" || !isAllowedSecretBindingDestination(bearerEnv)) {
+    return "Invalid bearer token environment variable.";
   }
-  return { name, url: url.href, bearerEnv: match[1]! };
+  return { name, url: url.href, bearerEnv };
 }
 
 function packageMetadata(
@@ -731,12 +731,12 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     !declaredRoots.length &&
     ![...files.keys()].some((path) => path.startsWith(root + "skills/")) &&
     files.has(root + "SKILL.md");
-  for (const value of declaredRoots) {
+  for (const [index, value] of declaredRoots.entries()) {
+    const component = `skillRoots[${index}]`;
     if (value === "." || value === "./") {
       if (codex) {
-        invalid("Codex skill roots must be subdirectories of the package.");
-      }
-      if (files.has(root + "SKILL.md")) {
+        omit(component, "A root skill would include unrelated files from the package.");
+      } else if (files.has(root + "SKILL.md")) {
         rootSkill = true;
       } else {
         roots.add("");
@@ -744,22 +744,24 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
       continue;
     }
     if (typeof value !== "string" || !value.startsWith("./")) {
-      invalid("Skill roots must be package-relative directories.");
+      omit(component, "Skill roots must be package-relative directories.");
+      continue;
     }
     const dir = safePath(value);
     if (!roots.has(dir) && ![...files.keys()].some((path) => path.startsWith(root + dir + "/"))) {
-      invalid("A declared skill directory is unavailable in this package.");
+      omit(component, "A declared skill directory is unavailable in this package.");
+      continue;
     }
     roots.add(dir);
   }
   if (!rootIsSelection && !(codex && declaredRoots.length)) {
     roots.add("skills");
   }
-  const skills: PluginSkillFiles[] = [];
+  const skillsByName = new Map<string, PluginSkillFiles | undefined>();
   const icons = new Map<string, string[]>();
   function addSkill(dir: string, index: number, source = files, basename = posix.basename(dir)) {
     const skillIcons = skillIconPaths(files, dir);
-    const material = readSkillFiles(source, dir, format, skillIcons);
+    const material = readSkillFiles(source, dir, skillIcons);
     const component = skillName.test(basename) ? "skill:" + basename : `skills[${index}]`;
     if (typeof material === "string") {
       omit(component, material);
@@ -767,20 +769,18 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     }
     const skill = readSkillName(source.get(dir + "SKILL.md")!.bytes, basename, format);
     if (!skill) {
-      if (!portable) {
-        invalid("The skill needs valid metadata and a portable name.");
-      }
-      omit(
-        component,
-        "The skill has invalid metadata. Its name must match its directory and it needs a description.",
-      );
+      omit(component, "The skill has invalid SKILL.md metadata or an invalid name.");
       return;
     }
-    if (skills.some((item) => item.name === skill)) {
-      invalid("Package includes two skills with the same effective name.");
+    if (skillsByName.has(skill)) {
+      // Keep the name reserved so a third copy cannot win by archive order.
+      skillsByName.set(skill, undefined);
+      icons.delete(skill);
+      omit("skill:" + skill, "Multiple skills declare the same name.");
+      return;
     }
     icons.set(skill, skillIcons);
-    skills.push({ name: skill, files: material });
+    skillsByName.set(skill, { name: skill, files: material });
   }
   if (rootSkill) {
     // A root skill can carry arbitrary supporting files, but sibling plugin components have separate semantics.
@@ -816,11 +816,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
   }
   const servers = new Map<string, unknown>();
   let remainingDeclarations = maxEntries;
-  function addDescriptor(descriptor: unknown) {
-    const map = asRecord(descriptor);
-    if (!map) {
-      invalid("An MCP declaration must be a map of server names.");
-    }
+  function addDescriptor(map: Fields) {
     remainingDeclarations -= Object.keys(map).length;
     if (remainingDeclarations < 0) {
       invalid("A package can declare at most 4096 MCP servers across its descriptors.");
@@ -831,23 +827,26 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
       }
     }
   }
+  function readDescriptor(path: string) {
+    const file = files.get(path);
+    return file && file.bytes.length <= MiB ? jsonObject(files, path) : undefined;
+  }
   if (portable && files.has(root + "mcp.json")) {
-    const mcp = jsonObject(files, root + "mcp.json");
+    const mcp = readDescriptor(root + "mcp.json");
+    const map = asRecord(mcp?.mcpServers);
     if (
       !mcp ||
       mcp.$schema !== schema + "mcp.schema.json" ||
-      !asRecord(mcp.mcpServers) ||
+      !map ||
       Object.keys(mcp).some((k) => !["$schema", "mcpServers"].includes(k))
     ) {
       omit("mcp.json", "Unsupported Agent Plugins MCP descriptor.");
     } else {
-      addDescriptor(mcp.mcpServers);
+      addDescriptor(map);
     }
-  }
-  if (!portable) {
-    if (codex && Array.isArray(manifest.mcpServers)) {
-      invalid("Codex mcpServers must be a single JSON path or server map.");
-    }
+  } else if (codex && Array.isArray(manifest.mcpServers)) {
+    omit("mcpServers", "Codex mcpServers must be a single JSON path or server map.");
+  } else if (!portable) {
     const defaults =
       files.has(root + ".mcp.json") && (!codex || manifest.mcpServers === undefined)
         ? ["./.mcp.json"]
@@ -855,21 +854,22 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     // Walk backwards so the last declaration wins, reading each file once across aliases.
     const seenPaths = new Set<string>();
     for (const source of [...defaults, ...list(manifest.mcpServers)].reverse()) {
-      if (typeof source !== "string") {
-        addDescriptor(unwrapMcpServers(source));
-      } else if (source.startsWith("./") && source.endsWith(".json")) {
+      let descriptor = source;
+      if (typeof source === "string" && source.startsWith("./") && source.endsWith(".json")) {
         const path = root + safePath(source);
         if (seenPaths.has(path)) {
           continue;
         }
         seenPaths.add(path);
-        addDescriptor(unwrapMcpServers(json(files, path)));
-      } else {
-        omit(
-          "mcpServers",
-          "Only in-package JSON descriptors and inline server maps are supported.",
-        );
+        descriptor = readDescriptor(path);
       }
+      const map = asRecord(unwrapMcpServers(descriptor));
+      if (!map) {
+        // A missing override could disable a lower-priority server. Don't revive it.
+        omit("mcpServers", "Expected an in-package JSON descriptor or inline server map.");
+        break;
+      }
+      addDescriptor(map);
     }
   }
   const mcpServers: PluginMcpServer[] = [];
@@ -932,7 +932,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     ...(typeof description === "string" ? { description } : {}),
     ...(marketplaceEntry ? { marketplaceEntry } : {}),
     ...(presentation && { presentation }),
-    skills,
+    skills: [...skillsByName.values()].filter((skill) => skill !== undefined),
     mcpServers,
     unsupported: [...omissions.values()],
   };

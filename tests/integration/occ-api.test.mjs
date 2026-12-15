@@ -1153,7 +1153,7 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
         name: "nested",
         source: {
           source: "git-subdir",
-          url: "https://github.com/example/tools.git",
+          url: "example/tools",
           path: "plugins/nested",
           ref: "main",
           sha: childSha,
@@ -1444,6 +1444,37 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   assert.deepEqual(childrenPublish.data.results[0], reviewedNested);
   assert.match(childrenPublish.data.results[1].error, /differs from the preview/);
 
+  // Pasting a plugin folder bypasses the surrounding marketplace. Publish the
+  // same folder at the pinned commit even when the branch is no longer available.
+  const folder = await gitSnapshotArchive(
+    [
+      [".agents/plugins/marketplace.json", JSON.stringify(codexIndex)],
+      ["plugins/docs/.codex-plugin/plugin.json", JSON.stringify({ name: "docs" })],
+      ["plugins/docs/skills/help/SKILL.md", "---\ndescription: Read docs.\n---\nHelp.\n"],
+      ["plugins/docs/.mcp.json", JSON.stringify({ docs: { url: "https://docs.example.org/mcp" } })],
+      ["plugins/docs-other/link", "", { type: "symlink", linkname: "../README.md" }],
+    ],
+    "team-plugins",
+    commit,
+  );
+  reply = (req, res) => (req.url.endsWith("/main") ? res.end(folder) : res.writeHead(404).end());
+  const tree = "https://github.com/example/team-plugins/tree/";
+  const preview = await post("/preview", { repositoryUrl: tree + "main/plugins/docs" });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.equal(preview.data.repositoryUrl, tree + commit + "/plugins/docs");
+  assert.deepEqual(preview.data.skills, ["help"]);
+  assert.equal(preview.data.mcpServers[0].name, "docs");
+  reply = (req, res) =>
+    req.url.endsWith("/" + commit) ? res.end(folder) : res.writeHead(404).end();
+  const publishedDocs = await post("", {
+    repositoryUrl: preview.data.repositoryUrl,
+    commit: preview.data.commit,
+    digest: preview.data.digest,
+    archiveSha256: preview.data.archiveSha256,
+  });
+  assert.equal(publishedDocs.status, 200, JSON.stringify(publishedDocs.body));
+  assert.deepEqual(publishedDocs.data, preview.data);
+
   // Agent selection and deployment must use only the retained release without contacting GitHub.
   const readsAtPublish = reads.length;
   reply = () => {
@@ -1590,6 +1621,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         mcpServers: {
           mcpServers: {
             remote: { url: "https://api.openai.com/mcp" },
+            notes: { url: "https://other.example.org/mcp" },
             extra: { url: "https://extra.example.org/mcp" },
           },
         },
@@ -1616,6 +1648,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
           notes: {
             type: "streamable_http",
             url: "https://NOTES.example.org:443/mcp",
+            disabled_tools: [],
+            http_headers: {},
+            env_http_headers: {},
             oauth: { client_id: "package-client", client_secret: randomUUID() },
             scopes: ["read"],
             note: "Requires an account.",
@@ -1624,6 +1659,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
           share: {
             url: "https://share.example.org/mcp",
             oauth_resource: "https://share.example.org",
+            headers: { Authorization: "Bearer ${SHARE_TOKEN}" },
           },
           unrelated: {
             url: "https://notes.example.org/mcp",
@@ -1631,8 +1667,14 @@ test("a publisher selects a local Codex marketplace package and retains its revi
           },
           private: {
             url: "https://private.example.org/mcp",
+            bearer_token_env_var: "NOTES_TOKEN",
+          },
+          conflicting: {
+            url: "https://private.example.org/mcp",
+            bearer_token_env_var: "ANOTHER_TOKEN",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
           },
+          denyAll: { url: "https://notes.example.org/mcp", enabled_tools: [] },
           "idle.docs v2": { url: "https://api.openai.com/mcp" },
           local: { command: "unavailable" },
         },
@@ -1665,7 +1707,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   }
   const selections = [
     { marketplaceEntry: "portable", displayName: "Draft checks" },
-    { marketplaceEntry: "remote-only", components: { skills: [], mcpServers: ["remote"] } },
+    {
+      marketplaceEntry: "remote-only",
+      components: { skills: [], mcpServers: ["notes", "remote"] },
+    },
   ];
   const batch = await controller.request("POST", path + "/preview", {
     body: { archiveBase64, selections },
@@ -1676,7 +1721,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(portable.format, "agent-plugins");
   assert.deepEqual(portable.skills, ["check"]);
   assert.deepEqual(remote.skills, []);
-  assert.deepEqual(remote.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
+  assert.deepEqual(remote.mcpServers, [
+    { name: "notes", url: "https://other.example.org/mcp" },
+    { name: "remote", url: "https://api.openai.com/mcp" },
+  ]);
   const reviewed = await preview("notes");
   assert.equal(reviewed.status, 200, JSON.stringify(reviewed.body));
   assert.equal(reviewed.data.format, "codex");
@@ -1685,10 +1733,12 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     { name: "idle.docs v2", url: "https://api.openai.com/mcp" },
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
-    { name: "share", url: "https://share.example.org/mcp" },
+    { name: "share", url: "https://share.example.org/mcp", bearerEnv: "SHARE_TOKEN" },
   ]);
   assert.deepEqual(reviewed.data.unsupported.map(({ component }) => component).sort(), [
     "apps",
+    "mcp:conflicting",
+    "mcp:denyAll",
     "mcp:local",
     "mcp:unrelated",
   ]);
@@ -1799,9 +1849,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   // An empty public slot on the model origin creates no route. An active one below must conflict.
   openClaw[pluginId].driverPolicy.servers["idle.docs v2"] = { sourceId: null, tools: {} };
   const remoteId = "occ-plugin:remote-only@unversioned";
+  // Both plugins name a different public server "notes". Slot names stay plugin-local.
+  const sibling = importedMcp(remoteId, remoteDigest, "notes", publicTool);
   for (const [harness, plugins] of [
-    ["openclaw", openClaw],
-    ["codex", importedMcp(pluginId, digest, "notes", publicTool)],
+    ["openclaw", { ...openClaw, ...sibling }],
+    ["codex", { ...importedMcp(pluginId, digest, "notes", publicTool), ...sibling }],
   ]) {
     const values = createHarnessConfiguration(harness, "gpt-5.1");
     const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
@@ -1847,7 +1899,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     assert.equal(revision.plugins.importedReleases[pluginId].digest, digest);
     assert.deepEqual(
       revision.plugins.plugins,
-      harness === "openclaw" ? importedMcp(pluginId, digest, "notes", approval) : plugins,
+      harness === "openclaw"
+        ? { ...importedMcp(pluginId, digest, "notes", approval), ...sibling }
+        : plugins,
     );
     assert.ok(
       !revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "plugin"),
@@ -2075,7 +2129,7 @@ test("an Installation-wide public MCP-only release deploys on standalone API-key
   assert.equal(revision.credentialDeployment, undefined);
 });
 
-test("Codex upload honors declared paths and refuses unsafe or unreadable skill files", async () => {
+test("Codex upload honors declared paths and isolates invalid skills from other components", async () => {
   const { controller, fixture, namespace } = await readyNamespaceFixture("plugin-codex-paths");
   fixture.controller.installPluginDrivers([new OCCPluginDriver(), new CodexPluginDriver()]);
   const preview = async (overrides, ...extra) => {
@@ -2153,44 +2207,39 @@ test("Codex upload honors declared paths and refuses unsafe or unreadable skill 
   assert.equal(portable.data.format, "agent-plugins");
   assert.deepEqual(portable.data.mcpServers, []);
   // A root skill would give unrelated repository files the same visibility as supporting text.
-  assertApiError(
-    await preview({ skills: "./" }, ["SKILL.md", "---\ndescription: Read the repository.\n---\n"]),
-    422,
-    "INVALID_REQUEST",
-  );
-  assertApiError(await preview({ mcpServers: ["./conf/servers.json"] }), 422, "INVALID_REQUEST");
-  // Codex skills require a nonblank description in the frontmatter.
-  for (const invalidSkill of [
-    "Edit the draft without frontmatter.",
-    "---\nname: missing-desc\n---\nNo description.\n",
-    '---\nname: blank-desc\ndescription: "   "\n---\nBlank description.\n',
-  ]) {
-    assertApiError(
-      await preview({}, ["guides/bad/SKILL.md", invalidSkill]),
-      422,
-      "INVALID_REQUEST",
-    );
+  const root = await preview({ skills: "./" }, [
+    "SKILL.md",
+    "---\ndescription: Read the repository.\n---\n",
+  ]);
+  assert.deepEqual(root.data.skills, []);
+  assert.deepEqual(root.data.mcpServers, inspected.data.mcpServers);
+  for (const mcpServers of [["./conf/servers.json"], "./missing.json"]) {
+    const skillsOnly = await preview({ mcpServers });
+    assert.deepEqual(skillsOnly.data.skills, ["edit"]);
+    assert.deepEqual(skillsOnly.data.mcpServers, []);
+    assert.equal(skillsOnly.data.unsupported[0].component, "mcpServers");
   }
   assertApiError(
     await preview({}, [".claude-plugin/plugin.json", JSON.stringify({ name: "other" })]),
     422,
     "INVALID_REQUEST",
   );
-  for (const entry of [
+  const partial = await preview(
+    {},
+    ["guides/missing/SKILL.md", "Edit the draft without frontmatter."],
+    ["guides/blank/SKILL.md", '---\nname: blank\ndescription: "   "\n---\n'],
+    ["guides/bad/SKILL.md", "---\nname: toolkit/web\ndescription: UI toolkit.\n---\n"],
     ["guides/edit/reference.txt", "é".repeat(128 * 1024) + "x"],
     ["guides/edit/binary", Buffer.from([0xff])],
-    ["guides/edit/embedded-zero.txt", Buffer.from([0])],
     ["guides/edit/run", "#!/bin/sh", { mode: 0o755 }],
-  ]) {
-    const { status, data } = await preview({}, entry);
-    assert.equal(status, 200);
-    assert.deepEqual(data.skills, []);
-    assert.deepEqual(data.mcpServers, inspected.data.mcpServers);
-    assert.deepEqual(
-      data.unsupported.map(({ component }) => component),
-      ["skill:edit"],
-    );
-  }
+  );
+  assert.equal(partial.status, 200, JSON.stringify(partial.body));
+  assert.deepEqual(partial.data.skills, ["edit"]);
+  assert.deepEqual(partial.data.mcpServers, inspected.data.mcpServers);
+  assert.deepEqual(
+    partial.data.unsupported.map(({ component }) => component),
+    ["skill:bad", "skill:blank", "skill:missing"],
+  );
 });
 
 test("plugin preview preserves marketplace precedence and resolves unique entries across coexisting indexes", async () => {
@@ -2301,9 +2350,12 @@ test("plugin preview checks PAX skill directory and file names against the Linux
   const allowed = await preview("é".repeat(127) + "x");
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
   for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt", "nul"]) {
-    const rejected = await preview(invalid);
-    assertApiError(rejected, 422, "INVALID_REQUEST");
-    assert.match(rejected.body.error.message, /path the dedicated worker cannot materialize/u);
+    const excluded = await preview(invalid);
+    assert.deepEqual(excluded.data.skills, []);
+    assert.match(
+      excluded.data.unsupported[0].reason,
+      /path the dedicated worker cannot materialize/u,
+    );
   }
 });
 
@@ -2525,12 +2577,11 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     });
   };
   assert.equal((await create(other.id)).status, 400);
-  // This package includes an executable helper. Only the OpenClaw Agent can use it.
-  const wrongHarness = await create(ns.id, "codex", {
+  // Codex projects the helper as text without granting execution.
+  const codex = await create(ns.id, "codex", {
     [pluginId]: { enabled: true, releaseSha256: reviewed.data.digest },
   });
-  assert.equal(wrongHarness.status, 400, JSON.stringify(wrongHarness.body));
-  assert.match(wrongHarness.body.error.message, /text-only skills/);
+  assert.equal(codex.status, 201, JSON.stringify(codex.body));
   const agent = await create(ns.id);
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
   // A disabled imported selection still belongs to the Namespace catalog. It must not be
@@ -2660,10 +2711,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     assertApiError(await list({}), 403, "FORBIDDEN");
     assert.deepEqual((await list({ catalog: "namespace", q: "no-such-release" })).data.plugins, []);
     const local = await list({ catalog: "namespace" });
-    assert.deepEqual(
-      local.data.plugins.map((plugin) => plugin.id),
-      [id],
-    );
+    assert.deepEqual(local.data.plugins.map((plugin) => plugin.id).sort(), [pluginId, id].sort());
     const slackId = "occ-plugin:slack@1.0.1";
     const combined = await list({ catalog: "combined" });
     for (const pluginId of [id, slackId]) {

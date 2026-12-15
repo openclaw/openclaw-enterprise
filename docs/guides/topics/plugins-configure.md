@@ -57,10 +57,10 @@ and [runtime proof limits](../../reference/drivers/plugin-bundled.md#native-mapp
 Use Kubernetes Compute and enable `occ-plugin` for imports. The Agent catalog includes releases from both scopes.
 Review the package before publication. On OpenClaw, scripts can run with the Agent’s permissions.
 
-1. Open **Plugins** → **Import plugin**. If both scopes are available, choose **Installation** (Installation `administer`) to share across Namespaces or your Namespace (`publish_plugins`) for local use. Under **Import from**, choose a source.
+1. Open **Plugins** → **Import plugin**. Choose **Installation** (`administer`) or your Namespace (`publish_plugins`), then a source.
 
    - **Package archive** — Upload a `.tar`, `.tgz` or `.tar.gz` up to 16 MiB. Select **Preview package**.
-   - **GitHub marketplace** — Paste a public repository or marketplace file URL. Select **Load marketplace** and check the commit.
+   - **GitHub marketplace** — Paste a public repository, plugin folder or marketplace file URL. For a branch with a slash, enter its full name in **Branch, tag or commit**. Select **Load marketplace** and check the commit.
    - **MCP server URL** — Enter a fixed HTTPS endpoint without credentials.
 
 2. Check individual plugins or **Select all available**. Search to select matching plugins. Expand a row to edit **Display name** and **Description** and choose skills and MCP servers. Preview the selection before publishing. Open a release to **Discover public tools** or **Create connection template** for OAuth.

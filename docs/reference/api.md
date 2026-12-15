@@ -6823,6 +6823,7 @@ Example request
 | `data.entries[].description` | `string` | No | — |
 | `data.entries[].name` | `string` | Yes | — |
 | `data.entries[].unavailableReason` | `string` | No | — |
+| `data.repositoryUrl` | `string` | No | min length: 1; max length: 1024; Public GitHub repository, plugin folder or marketplace file URL. |
 | `data.standalone` | `true` | No | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -7963,6 +7964,7 @@ Example request
 | `data.entries[].description` | `string` | No | — |
 | `data.entries[].name` | `string` | Yes | — |
 | `data.entries[].unavailableReason` | `string` | No | — |
+| `data.repositoryUrl` | `string` | No | min length: 1; max length: 1024; Public GitHub repository, plugin folder or marketplace file URL. |
 | `data.standalone` | `true` | No | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |

@@ -36,7 +36,7 @@ Use `POST` with the chosen base path. OCC checks publication permission before r
 
 All sources accept optional `displayName` (up to 128 characters) and `description` (up to 4,096). Both affect the reviewed digest. Neither changes the manifest name, catalog ID, skill names or MCP endpoints. Direct MCP imports default to the hostname for display.
 
-1. Send the repository URL and optional `ref` to `/marketplace`. A GitHub tree or `marketplace.json` link can supply the ref. File links select a single index. Choose entries and save the returned commit. For a root package, skip listing and omit `marketplaceEntry`.
+1. Send the repository URL and optional `ref` to `/marketplace`. A folder link such as `https://github.com/openai/plugins/tree/main/plugins/linear` selects one package. Specify `ref` for branch names containing slashes. A `marketplace.json` link selects one index. Reuse the returned `commit` and, when present, `repositoryUrl` for subsequent requests. Omit `marketplaceEntry` for a standalone package.
 2. Send the selection to `/preview`. Review skills, endpoints and omissions. Save the returned `id`, `digest`, `archiveSha256` and GitHub `commit` when present. Direct MCP IDs combine the hostname and an endpoint hash. Their archive hash covers the normalized URL and display name. Preview neither contacts MCP servers nor configures authentication.
 3. Publish at the base path with the reviewed input and both hashes. For GitHub, send the commit instead of a branch or tag. OCC retrieves the pinned archive again and verifies the reviewed bytes and content. A mismatch requires a new preview. Deployment reads the retained release without contacting GitHub.
 
@@ -79,9 +79,9 @@ OCC downloads from `codeload.github.com` without credentials or redirects (64 Mi
 
 Preview an Agent Plugins, Claude or Codex package or archived marketplace entry. Select at least one skill or fixed HTTPS Streamable HTTP MCP server to publish. Packages can declare up to 4,096 servers.
 
-Preview lists exclusions. File limit or Codex text violations exclude only the affected skill. Unsafe paths or oversized archives block the entire upload. OCC never runs package code and excludes hooks, commands, provider-specific agents and local MCP launchers.
+Preview lists exclusions. Invalid metadata, duplicate skill names, incompatible file names or exceeding 256 files, 1 MiB per file or 8 MiB per skill exclude the affected skills. Unsafe archive paths or oversized archives block the upload. Import never runs package code. It skips hooks, commands, provider-specific agents and local MCP launchers.
 
-The [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) defines the fields for a portable `mcp.json` server. Claude and Codex packages can also use `http`, `streamable_http` or omit the transport for a remote URL. OCC ignores client metadata such as inline OAuth registrations. It excludes local commands and server policies or headers it cannot enforce. Publishers can keep names such as `CRM v2.1`. The runtime uses an alias when needed.
+The [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) defines portable `mcp.json` servers. Claude and Codex packages can also use `http`, `streamable_http` or omit the transport. OCC ignores inline OAuth registrations. A `bearer_token_env_var` or `Authorization: Bearer ${TOKEN}` placeholder requires an OCE Credential Source. Empty header maps and empty deny lists have no effect. OCC excludes servers with policies or headers it cannot enforce. Runtime aliases distinguish conflicting server names.
 
 Use query options only for public values such as `?client=desktop`. The full URL appears in the preview and the published release. OCC keeps the query for discovery, Connection Template matching and MCP requests. A credential route covers all queries on the approved path. Keep secrets in Credential Sources and omit URL fragments.
 
@@ -89,7 +89,7 @@ A Claude or Codex server can declare an `oauth_resource` that covers its HTTPS e
 
 For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must match the Codex manifest name. When a package includes both Claude and Codex manifests, OCC uses the selected marketplace’s format. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 
-Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each skill needs a `SKILL.md` with a description. OCC rejects executable files, invalid UTF-8 and NUL bytes in Codex skills. Each supporting file can contain up to 256 KiB. OCC preserves its path relative to `SKILL.md`.
+Codex packages use `skills/` and `.mcp.json` by default. The manifest can specify other package-relative paths in `skills` and `mcpServers`. Each Codex skill needs a `SKILL.md` with a description.
 
 A release retains the selected skills with their files and modes, plus server names and endpoints. Deleting a Namespace removes only its retained archives after all its Agents are gone.
 
@@ -100,7 +100,7 @@ Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125
 
 The directory lists each publication. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Missing versions use `@unversioned`. Enable each release with its catalog ID and `releaseSha256`. OCC verifies the pin on save and deployment.
 
-Bundled IDs are reserved. Overlapping publications must agree on the digest for each ID. Within a scope, declared versions remain immutable after unpublishing. For changed content, publish a new version or replace an unversioned package after removal. Select and deploy the new release.
+Bundled IDs are reserved. Overlapping publications must agree on the digest for each ID. To revise a component selection, unpublish the previous release and reimport the same archive and marketplace entry. Changed selections get a new digest. A different source needs a new version unless the package was unversioned. Select and deploy the new release.
 
 Publishers can send `DELETE` to `{base}/{digest}` to unpublish in one scope. Other scopes, deployed files, credentials and drafts stay unchanged.
 
@@ -110,7 +110,7 @@ Publishers can send `DELETE` to `{base}/{digest}` to unpublish in one scope. Oth
 
 With a model API key or Codex account, [combine](drivers/plugin.md#package-import) [Google Workspace and Slack](drivers/openclaw-plugin.md#configuration) with imported skills and MCP servers. Clear all selections, including disabled entries, before switching Drivers.
 
-- For skills alone, set `{"enabled": true, "releaseSha256": "<digest>"}`. Use unique names and non-executable UTF-8 text without NUL bytes. Codex uploads allow 256 KiB per companion file.
+- For skills alone, set `{"enabled": true, "releaseSha256": "<digest>"}`. Codex receives UTF-8 text files without NUL bytes as read-only files. It skips binary companions. The Gateway can read up to 256 KiB per companion. Larger text files remain in the native cache.
 - For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.
 
 Compute verifies the digest and builds `oce-imports` locally with manifests, skills and `.mcp.json` for connected servers. Claude skills get their inspected name and any missing description. Compute omits `agents/openai.yaml` display and invocation settings because that file can declare dependencies.

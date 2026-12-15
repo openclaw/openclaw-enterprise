@@ -265,7 +265,7 @@ export function registerKubernetesDeployment(): void {
     mkdirSync(input);
     mkdirSync(output);
     const skillInstructions =
-      "---\nname: draft\ndescription: Draft notes using the style guide.\n---\nRead references/guide.txt.\n";
+      "---\nname: Draft\ndescription: Draft notes using the style guide.\n---\nRead references/guide.txt.\n";
     writeFileSync(join(source, ".codex-plugin/plugin.json"), JSON.stringify({ name: "notes" }));
     writeFileSync(join(source, "skills/draft/SKILL.md"), skillInstructions);
     writeFileSync(join(source, "skills/draft/references/guide.txt"), "Use concise prose.\n");
@@ -275,7 +275,7 @@ export function registerKubernetesDeployment(): void {
     assert.equal(release.format, "codex");
     assert.deepEqual(
       release.skills.map(({ name }) => name),
-      ["draft"],
+      ["Draft"],
     );
     const id = publishedPluginId(release);
     const driver = dedicatedPluginDriver(nativeModel);
@@ -319,7 +319,7 @@ export function registerKubernetesDeployment(): void {
     const launch = projectedPluginInit(deployment, prepared, input, output);
     const materialized = launch();
     assert.equal(materialized.status, 0, materialized.stderr);
-    const name = "oce-" + release.digest.slice(0, 24) + ":draft";
+    const name = "oce-" + release.digest.slice(0, 24) + ":Draft";
     const skillDir = join(output, "skills", name);
     assert.equal(
       readFileSync(join(skillDir, "SKILL.md"), "utf8"),

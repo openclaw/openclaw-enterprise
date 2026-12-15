@@ -340,6 +340,11 @@ function managedInstallHelpers(role: "gateway" | "harness", inlineMcp: boolean):
     ? "!manifestName.trim() || manifestName.length > 128"
     : "!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName)";
   const bindingUrl = inlineMcp ? 'url.split("?", 1)[0]' : "url";
+  const shortName = "/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName)";
+  const qualified = '"import_" + suffix.slice(0,16)';
+  const invalidAlias = inlineMcp
+    ? `(server !== ${qualified} && (server !== manifestName || !${shortName}))`
+    : `server !== (${shortName} ? manifestName : ${qualified})`;
   const credential = '"PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN"';
   const invalidAccess = inlineMcp
     ? `(anonymous === true
@@ -384,7 +389,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
     if (typeof releaseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(releaseSha256) ||
         (${invalidId}) ||
         typeof manifestName !== "string" || ${invalidName} || Object.hasOwn(Object.prototype, manifestName) ||
-        server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
+        ${invalidAlias} ||
         ${invalidAccess} ||
         !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
         ${inlineMcp ? "" : "endpoint.search || "}endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");

@@ -101,22 +101,29 @@ export function createPluginMarketplace(
       if ("archiveBase64" in source) {
         return listPluginMarketplaceEntries(decodePluginArchive(source.archiveBase64));
       }
-      const { archive, commit } = await fetchSnapshot({ ...source, listOnly: true }, signal);
-      return { commit, ...(await listPluginMarketplaceEntries(await archive(), "github")) };
+      const { archive, commit, repositoryUrl } = await fetchSnapshot(
+        { ...source, listOnly: true },
+        signal,
+      );
+      return {
+        commit,
+        repositoryUrl,
+        ...(await listPluginMarketplaceEntries(await archive(), "github")),
+      };
     },
     async resolve(
       source: Omit<Source, "listOnly" | "marketplaceEntries"> & { marketplaceEntry?: string },
       signal?: AbortSignal,
     ) {
       const { marketplaceEntry, ...repository } = source;
-      const { archive, commit, sourceUrl } = await fetchSnapshot(
+      const { archive, commit, sourceUrl, repositoryUrl } = await fetchSnapshot(
         {
           ...repository,
           ...(marketplaceEntry && { marketplaceEntries: [marketplaceEntry] }),
         },
         signal,
       );
-      return { archive: await archive(marketplaceEntry), commit, sourceUrl };
+      return { archive: await archive(marketplaceEntry), commit, sourceUrl, repositoryUrl };
     },
     async resolveBatch(
       source: Extract<InspectPluginPackageBody, { selections: unknown }>,

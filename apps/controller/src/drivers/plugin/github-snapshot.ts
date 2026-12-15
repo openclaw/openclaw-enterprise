@@ -26,6 +26,7 @@ interface Selection {
   readonly marketplaceEntries?: readonly string[];
   readonly listOnly?: boolean;
   readonly indexPath?: string;
+  readonly root?: string;
   readonly child?: { source: GithubEntry; marketplace: string; budget: { remaining: number } };
 }
 
@@ -98,7 +99,13 @@ function packageReader(
 
 async function selectFiles(
   tar: Extract,
-  { listOnly, marketplaceEntries, indexPath: requestedIndex, child }: Selection,
+  {
+    listOnly,
+    marketplaceEntries,
+    indexPath: requestedIndex,
+    child,
+    root = child?.source.root ?? "",
+  }: Selection,
   knownRoots?: readonly string[],
 ) {
   const files = new Map<string, PackageFile>();
@@ -110,7 +117,7 @@ async function selectFiles(
   const entries = new Map<string, string | PluginPackageInspectionError>();
   const external = new Map<string, GithubEntry>();
   const batch = (marketplaceEntries?.length ?? 0) > 1;
-  let packageRoots = marketplaceEntries ? knownRoots : [child?.source.root ?? ""];
+  let packageRoots = marketplaceEntries ? knownRoots : [""];
   let retryRoots: readonly string[] | undefined;
   let wrapper: string | undefined;
   let retained = 0;
@@ -127,12 +134,13 @@ async function selectFiles(
     if (!full.startsWith(wrapper + "/") && !(type === "directory" && full === wrapper)) {
       invalid("The GitHub archive must have a single root directory.");
     }
-    const path = full.slice(wrapper.length + 1);
+    const relative = full.slice(wrapper.length + 1);
     paths.add(full);
-    if (child && !path.startsWith(child.source.root)) {
+    if (!relative.startsWith(root)) {
       stream.resume();
       continue;
     }
+    const path = relative.slice(root.length);
     if (type === "directory" && size === 0) {
       directories.add(path);
       stream.resume();
@@ -172,7 +180,7 @@ async function selectFiles(
     }
     const bytes = await buffer(stream);
     // Child content lives below the selected package root, never at the index path.
-    files.set(child ? "package/" + path.slice(child.source.root.length) : path, {
+    files.set(child ? "package/" + path : path, {
       bytes,
       executable: (mode & 0o111) !== 0,
     });
@@ -214,10 +222,10 @@ async function selectFiles(
       }
     }
   }
+  if ((child || root) && !files.size && !retryRoots) {
+    invalid("The selected package directory is missing from the referenced repository.");
+  }
   if (child) {
-    if (!files.size) {
-      invalid("The selected package directory is missing from the referenced repository.");
-    }
     // Keep the original marketplace metadata and bind the reviewed archive to both commits.
     // A child is a package only. Its own marketplace declarations are never resolved.
     return {

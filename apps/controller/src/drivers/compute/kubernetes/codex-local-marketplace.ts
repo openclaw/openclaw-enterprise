@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { parseDocument } from "yaml";
 import type {
@@ -59,7 +60,7 @@ function skillInstructions(name: string, text: string): string {
   const summary =
     typeof description === "string" && description.trim()
       ? description
-      : "Imported Claude skill " + name + ".";
+      : "Imported skill " + name + ".";
   return (
     "---\nname: " +
     JSON.stringify(name) +
@@ -97,21 +98,23 @@ export function codexMarketplaceFiles(
         if (file.path === "agents/openai.yaml") {
           continue;
         }
-        const path = root + "/skills/" + skill.name + "/" + file.path;
-        const text = Buffer.from(file.contentBase64, "base64").toString("utf8");
-        files[path] =
-          release?.format === "claude" && file.path === "SKILL.md"
-            ? skillInstructions(skill.name, text)
-            : text;
-        if (file.path === "SKILL.md") {
-          const instructions = skillInstructions(qualified, files[path]);
-          gatewayFiles.push({
-            ...file,
-            contentBase64: Buffer.from(instructions).toString("base64"),
-          });
-        } else {
-          gatewayFiles.push(file);
+        // The native marketplace transports text. A binary companion does not
+        // prevent the rest of the skill or the plugin's MCP servers from loading.
+        const bytes = Buffer.from(file.contentBase64, "base64");
+        if (bytes.includes(0) || !isUtf8(bytes)) {
+          continue;
         }
+        const path = root + "/skills/" + skill.name + "/" + file.path;
+        const text = bytes.toString("utf8");
+        const instructions = file.path === "SKILL.md";
+        files[path] = instructions ? skillInstructions(skill.name, text) : text;
+        gatewayFiles.push({
+          path: file.path,
+          executable: false,
+          contentBase64: instructions
+            ? Buffer.from(skillInstructions(qualified, text)).toString("base64")
+            : file.contentBase64,
+        });
       }
       gatewaySkills.push({ name: qualified, files: gatewayFiles });
     }

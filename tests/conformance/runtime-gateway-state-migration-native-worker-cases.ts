@@ -235,7 +235,10 @@ test("Native worker requires a matching placeholder or explicit public access fo
     const child = result.spawned.find(({ name }) => name === "connect");
     assert.ok(child?.env.OPENCLAW_CONFIG_PATH);
     const config = JSON.parse(await readFile(child.env.OPENCLAW_CONFIG_PATH, "utf8"));
-    return { server: config.nodeHost.mcp.servers.oce_mcp_inventory, env: child.env[environment] };
+    return {
+      server: config.nodeHost.mcp.servers["oce_mcp_" + entry.server],
+      env: child.env[environment],
+    };
   };
   const base = { transport: "streamable-http", url: server.url };
   assert.deepEqual(await activate(managed, marker), {
@@ -263,16 +266,21 @@ test("Native worker requires a matching placeholder or explicit public access fo
   const anonymous = { ...descriptor, public: true };
   const restart = (entry: Record<string, unknown>) => activate(entry, marker);
   await activate(managed, marker);
-  assert.deepEqual(await restart(anonymous), {
+  const publicServer = await restart(anonymous);
+  assert.deepEqual(publicServer, {
     env: undefined,
     server: { ...base, enabled: true, toolFilter: { include: ["inventory_read"] } },
   });
+  // A second plugin can claim the same short name. Only this endpoint's qualified alias is valid.
+  assert.equal(install.delivery, "inline");
+  assert.deepEqual(await restart({ ...anonymous, server: install.qualifiedServer }), publicServer);
   assert.deepEqual(await activate(managed), {
     env: undefined,
     server: { ...base, enabled: false },
   });
   for (const invalid of [
     descriptor,
+    { ...anonymous, server: "import_0123456789abcdef" },
     { ...managed, public: true },
     { ...anonymous, toolNames: [] },
   ]) {

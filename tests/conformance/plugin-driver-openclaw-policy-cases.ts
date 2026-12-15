@@ -345,7 +345,10 @@ test("managed MCP bindings preserve both servers' credentials and require unambi
   );
   // The node host disambiguates these aliases. The two routes remain distinct.
   assert.equal(resolve(second, "READ").servers.length, 2);
-  assert.throws(() => resolve(slack.server, "write"), /same worker server name/);
+  const [bundled, imported] = resolve(slack.server, "write").servers;
+  assert.equal(bundled?.install.server, slack.server);
+  assert.equal(imported?.install.slotId, slack.server);
+  assert.notEqual(imported?.install.server, slack.server);
 });
 
 test("only active MCP servers reserve worker names when an Agent combines Google and an import", () => {
@@ -379,11 +382,14 @@ test("only active MCP servers reserve worker names when an Agent combines Google
       drive: { sourceId: "cs_google", tools },
     }),
   });
-  driver.validatePolicies(select({}), undefined, releases, "deployment");
-  assert.throws(
-    () => driver.validatePolicies(select({ list_files: {} }), undefined, releases, "deployment"),
-    /same worker server name: drive/,
-  );
+  const importedName = (tools: Record<string, unknown>) => {
+    const plan = planPluginDeployment(select(tools), releases, "deployment");
+    const binding = plan.find(({ release }) => release.id === imported.id)?.servers[0];
+    assert.ok(binding);
+    return binding.install.server;
+  };
+  assert.equal(importedName({}), "drive");
+  assert.notEqual(importedName({ list_files: {} }), "drive");
 });
 
 test("OpenClaw plugin startup translation renders native install and enablement", () => {

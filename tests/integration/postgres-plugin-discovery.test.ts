@@ -1810,7 +1810,7 @@ test(
     );
 
     await t.test(
-      "Codex filters releases and routes only selected tools for bundled and imported MCPs",
+      "Codex preserves mixed releases and routes only selected tools for bundled and imported MCPs",
       async () => {
         // Native Codex reads the published skill directly, outside the Gateway read limit.
         const mixed = await publishImport("1.0.4", {
@@ -1818,7 +1818,7 @@ test(
           executable: false,
           referencePages: ["x".repeat(256 * 1024 + 1)],
         });
-        await publishImport("1.0.5", {
+        const binaryCompanion = await publishImport("1.0.5", {
           mcpUrl: importedUrl,
           executable: false,
           referencePages: ["binary\0companion"],
@@ -1892,10 +1892,10 @@ test(
         const entries = listed.json().data.plugins;
         assert.deepEqual(
           entries.map(({ id }: { id: string }) => id).sort(),
-          [mixed.id, oauthImport.id, pair.id].sort(),
+          [custom.id, mixed.id, binaryCompanion.id, oauthImport.id, pair.id].sort(),
         );
         for (const entry of entries) {
-          assert.equal(entry.selectableWithoutTools, entry.id === mixed.id);
+          assert.equal(entry.selectableWithoutTools, ![oauthImport.id, pair.id].includes(entry.id));
         }
 
         const removed = await inject(
@@ -2022,7 +2022,22 @@ test(
           const pinned = await pluginReleases.findPinned(namespaceId, mixed.digest);
           assert.equal(pinned?.archiveSha256, mixed.body.archiveSha256);
         });
-        assert.equal((await publishSubset()).statusCode, 409);
+        // A publisher can reselect components from the same source. The previous
+        // revision must retain the complete package even while the subset is live.
+        const republished = await publishSubset();
+        assert.equal(republished.statusCode, 200, republished.body);
+        await state.read(async ({ pluginReleases }) => {
+          assert.deepEqual((await pluginReleases.findPublished(null, mixed.id))?.skills, []);
+          assert.equal(
+            (await pluginReleases.findPinned(namespaceId, mixed.digest))?.skills.length,
+            1,
+          );
+        });
+        assert.equal((await publishShared()).statusCode, 409);
+        assert.equal(
+          (await inject("DELETE", "/plugin-releases/" + digest, undefined, app)).statusCode,
+          204,
+        );
         assert.equal((await publishShared()).statusCode, 200);
         // The application role can restore publication, but cannot replace the pinned package.
         await assert.rejects(

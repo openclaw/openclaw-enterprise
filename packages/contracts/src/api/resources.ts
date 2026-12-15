@@ -160,7 +160,7 @@ export const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const githubRepository = Type.String({
   minLength: 1,
   maxLength: 1024,
-  description: "Public GitHub repository or marketplace file URL.",
+  description: "Public GitHub repository, plugin folder or marketplace file URL.",
 });
 const githubRef = Type.String({ minLength: 1, maxLength: 255 });
 const commit = Type.String({ pattern: "^[0-9a-f]{40}$" });
@@ -288,6 +288,7 @@ export const PluginMarketplaceResponse = Type.Object(
     data: Type.Object(
       {
         commit: Type.Optional(commit),
+        repositoryUrl: Type.Optional(githubRepository),
         standalone: Type.Optional(Type.Literal(true)),
         entries: Type.Array(
           Type.Object(
@@ -350,6 +351,7 @@ const pluginPackagePreview = Type.Object(
       Type.Literal("mcp-url"),
     ]),
     commit: Type.Optional(commit),
+    repositoryUrl: Type.Optional(githubRepository),
     digest: pluginDigest,
     archiveSha256: pluginDigest,
     skills: Type.Array(Type.String()),
