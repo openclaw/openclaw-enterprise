@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-14 14:17"
-last_updated_session: "authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5"
+updated: "2026-12-14 15:49"
+last_updated_session: "authoring-run/6ab832e4-cf2a-49e4-a8ad-a43aac31d665"
 ---
 
 # GitHub Actions testing flow
@@ -62,8 +62,7 @@ graph TD
 `selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
 `scripts/ci/check-test-ownership.ts:checkRegistrations` compares [new tests](../testing/ci.md#register-a-test-under-a-scenario)
-with the first parent, push base or group base. Static checks also verify all
-[baseline owners](../testing/ci.md#when-baseline-tests-run).
+against the PR, push or group base, including installed and Smoke owners.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) uses the event checkout without external service credentials.
 Kubernetes runners require kernel NetworkPolicy enforcement.
 
@@ -134,11 +133,11 @@ Only the native IAM barrier test gets a disposable migrated database and both ro
 and Docker Model Runtime, and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 Aggregates check producer and consumers.
 
-`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry before handoff
-and waits for parallel commands before reporting failure.
+`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and waits for parallel builds.
+`first-agent-smoke.ts:smoke` records three outcomes per installation.
 
 [run-ci-lane](../../.github/actions/run-ci-lane/action.yml) runs tests and uploads sanitized results.
-Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
+Callers supply source, credentials, environment and timeout. Reserve five minutes.
 
 PR merge-ref and main dependency caches exclude results and credential-bearing state. Protected jobs never promote PR artifacts.
 
@@ -194,6 +193,8 @@ image pulls and again when creating the
 
 `scripts/ci/run-tests.ts:runFile` calls `runner-process.ts:runNode`.
 `runner-reporter-output.ts:readFileEvidence` reads `reporter.ts:jsonLinesReporter` output.
+`installedOwners` matches [installed results](../testing/ci.md#read-installed-test-results)
+by title and parent ID. Missing owners fail the file.
 `runner-lifecycle.ts:runCompleteLifecycle` forks each phase from the checkout.
 
 `tests/integration/qa-matrix-real.test.mjs:runScenario` shares installation and catalogs.
@@ -217,8 +218,7 @@ HTTP diagnostics keep numeric actual/expected statuses, allowlisted OCC codes an
 [Receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof) retain installation ordinals and millisecond offsets outside live logs.
 Parent byte limits precede partial-record limits. Failure tails omit markers/separators.
 
-Coverage requires final reporter results. Skipped or TODO cases fail required
-checks. Results retain failures, timeouts and cleanup.
+Missing, skipped and TODO results fail required checks.
 
 <a id="4-clean-up-and-publish-the-bounded-result" class="anchor-alias"></a>
 
@@ -229,20 +229,16 @@ file checks, OIDC subtests and cleanup. `checkMatrix` matches [outcomes](../test
 by path, cell and Agent. `scripts/ci/qa-phase-timing.ts:summarize` records
 [each job's phases](../testing/ci.md#measure-qa-advisory-time).
 
-`.github/actions/run-ci-lane/action.yml` replaces the retried lane’s sanitized result.
+`.github/actions/run-ci-lane/action.yml` checks [demo views](../testing/ci/observability-demo.md#results-and-limits) and replaces retried lane results.
 `attempt-<run attempt>-<artifact-prefix>-<lane>` keeps failed `--failed` attempts outside aggregation.
 
-Every 15 seconds, `scripts/ci/memory-sampler.sh` records only memory pressure,
-RSS, process IDs, containers and disk.
-`k3d-fixture-configuration` logs live test summaries.
-Runtime startup and browser lanes sample from setup through cleanup.
-Attempts upload `memory-<artifact-prefix>-<lane>-attempt-<run attempt>` (about 1 MiB maximum).
-Sampling/upload failures are advisory. Only live summaries survive runner loss.
+`scripts/ci/memory-sampler.sh` samples memory pressure, RSS, process IDs, containers and disk every 15 seconds.
+Runtime startup and browser lanes sample through cleanup.
+Uploads of `memory-<artifact-prefix>-<lane>-attempt-<run attempt>` (about 1 MiB) and sampling are advisory.
+Only live `k3d-fixture-configuration` summaries survive runner loss.
 
-`scripts/ci/export-image-reconciliation.ts` retains only `images-packaging` controller
-and runtime tag cleanup records. Plans cannot prove creation. Tags grant no
-access. Missing state or empty inventories cannot prove cleanup. Export, upload
-or runner failure can prevent retention.
+`scripts/ci/export-image-reconciliation.ts` retains `images-packaging` controller and runtime tag cleanup records.
+Plans cannot prove creation. Tags grant no access. Missing or empty records cannot prove cleanup.
 
 `diagnostics-<artifact-prefix>-<lane>-attempt-<N>` preserves fixture bootstrap
 diagnostics through cluster/private-state cleanup.
@@ -284,7 +280,7 @@ awaits an approved resource ledger.
 ## Debugging and Verification
 
 - `node scripts/ci/run-tests.ts audit` verifies suite membership.
-- `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks preparation, outcomes, cleanup, redaction and OpenShell reporting.
+- `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks preparation, outcomes, cleanup, redaction and OpenShell reports.
 - Serialize unstable Kubernetes lanes only locally. Never skip required tests or substitute fixtures.
 - Keep sanitized results seven days without private state or credentials.
   Recover via the original host's state path.
@@ -302,6 +298,7 @@ awaits an approved resource ledger.
 
 ## Changelog
 
+- 2026-12-14 15:49: Report installed scenarios and verify dashboard views. (authoring-run/6ab832e4-cf2a-49e4-a8ad-a43aac31d665 - 3cdb9fc5d47ed16294988b9749e94dfa767fe125)
 - 2026-12-14 14:17: Check baseline ownership and require fresh Full Integration results. (authoring-run/52ce57c7-61e9-43ef-9abc-39c2905d2bb5 - d41b1ba0a142ae967045ecc4f581b57bda7f5710)
 
 - 2026-12-14 10:13: Check scenario registration and shared installations. (authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640 - d825db029830d42101dc39b699bfd759c2341a5c)

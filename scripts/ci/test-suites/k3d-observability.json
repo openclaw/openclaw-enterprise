@@ -33,26 +33,38 @@
       "path": "tests/integration/production-separate-migration-k3d.test.ts",
       "expectedTests": [
         "separate migration Helm upgrades keep writers stopped until the database passes verification"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/production-observability-k3d.test.ts",
       "expectedTests": [
         "Helm defaults expose private OCC metrics and operational logs through real collection",
         "worker observer retains two real restartable-init worker exits"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/read-controller-logs"
+      }
     },
     {
       "path": "tests/integration/worker-termination-observer.test.ts",
       "expectedTests": [
         "worker observer retains distinct exits through kubectl and OTLP without Pod payloads"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/read-controller-logs"
+      }
     },
     {
       "path": "tests/integration/installation-receipt-k3d-real.test.ts",
       "expectedTests": [
         "production installation receipts survive interruption before and after Job capture"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     }
   ]
 }

@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–6 merged. PR 7 is in progress. See the [delivery record](#delivery-record) for outstanding verification.
+- **Delivery status** PRs 1–6 merged. PRs 7 and 8 are in progress. See the [delivery record](#delivery-record) for outstanding verification.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Source baseline** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -159,10 +159,15 @@ The merges do not establish the 20-minute target. Before PR 10 enables all
 paths, measure cold setup, queue time and final cleanup for seven overlapping
 pushes. Include local k3d coverage, which Advisory omits on push.
 
-PR 7 starts stage 4 with baseline ownership and fresh Full Integration results.
-Keep each caller's shared setup and teardown. PRs 8–10 still cover installed
-features, remaining callers and the merge switch. PRs 11–14 cover End2End
-and the release switch.
+[PR 7](https://github.com/openclaw/openclaw-enterprise/pull/8795) starts
+stage 4 with baseline ownership and fresh Full Integration results.
+PR 8 assigns [installed tests](../../docs/testing/ci.md#read-installed-test-results)
+and the three Smoke flows to scenarios. Compare each installed variant with
+the same caller on PR 7, including required cases, shared setup and cleanup.
+Keep the dashboard images with the demo run.
+
+PRs 9 and 10 cover the remaining callers and the merge switch. PRs 11–14
+cover End2End and the release switch.
 
 ## Manual Notes
 
