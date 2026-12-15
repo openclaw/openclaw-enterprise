@@ -186,6 +186,12 @@ Backend locators and value bytes are not stored in the Agent revision. Subsequen
 Configuration edits increment its generation but affect only later explicit
 deployments; historical Agent revisions and their admitted snapshots remain unchanged.
 
+After any required runtime credential provisioning,
+[`prepareComputeRevision`](../../../packages/occ/src/deployment-revision.ts)
+calls the optional `admitRevision` hook. Kubernetes Compute
+[refuses oversized Gateway ConfigMaps](../../reference/drivers/compute-admission.md#gateway-configmap-size)
+before OCC saves the revision or queues replacement.
+
 OCC saves the selected Driver's optional `snapshotRuntimeInputs` result in
 `compute.runtimeInputs`. For locally managed dedicated Codex without protected
 egress, Kubernetes uses the admitted Gateway and Agent images during preparation
@@ -208,6 +214,9 @@ starts OpenClaw with `OPENCLAW_CONFIG_READONLY=1` whenever that file's directory
 is not writable, so OpenClaw skips its last-known-good backup. It never mounts
 the mutable Configuration Driver ConfigMap; each changed admitted generation
 selects a new immutable snapshot and rolls the stable Agent gateway.
+
+[`KubernetesComputeDriver.reconcile`](../../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+rechecks the rendered size at `gateway_config_map` only when creating a missing snapshot.
 
 During embedded repair or activation, Compute can update the gateway Deployment
 template. It can remove the predecessor revision's gateway ConfigMap only after
