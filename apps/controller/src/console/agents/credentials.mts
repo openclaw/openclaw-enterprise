@@ -12,14 +12,20 @@ import {
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
 import { sameValue } from "../carry.mjs";
-import { element, button, setUnavailable, focusSaveOutcome, validateFields } from "../dom.mjs";
+import {
+  element,
+  button,
+  setText,
+  setUnavailable,
+  focusSaveOutcome,
+  validateFields,
+} from "../dom.mjs";
 import {
   environmentReferenceNames,
   secretInputShorthandName,
   wholeEnvironmentReferenceName,
 } from "../environment-references.mjs";
 import {
-  askInstallationAdministrator,
   CHANNEL_BINDING_PLACES,
   channelBindingRefusal,
   channelMissingBindingRefusal,
@@ -350,83 +356,12 @@ function credentialSaveError(error: SaveFailure) {
   return text + (error.requestId ? ` Request ID: ${error.requestId}` : "");
 }
 
-// Why a saved authentication Source still waits for an Agent access grant:
-// the grant was refused (403), its outcome could not be confirmed, the Namespace's IAM policy
-// shows none, or a session known not to administer the Installation sent no grant, so nothing
-// verified it (findings 1920, 2259).
-export type CredentialGrantProblem = "refused" | "unconfirmed" | "missing" | "unverified";
+export type CredentialGrantProblem = "refused" | "unconfirmed";
 
-// The words one grant path's warnings use: what saved (null after a retry, which saves nothing),
-// the credential the Agent waits for, what a refused grant means, the control an Installation
-// administrator selects to grant it, and the retry this page offers.
-export interface GrantWarningSubject {
-  saved: string | null;
-  credential: string;
-  refusal: string;
-  access: string;
-  bound: string;
-  administratorStep: string;
-  retry: string;
-}
-
-// Granting an Agent a credential writes Namespace IAM policy, which needs Installation
-// administration (UX plan A2): a refused or unverified grant names who finishes it and how. The
-// Harness authentication grant paths share these words (findings 1920, 2259).
-const ADMINISTRATOR_STEP = (step: string) =>
-  askInstallationAdministrator(`open this Agent's Credentials and select ${step}`);
-// A retry saved nothing, so its outcome names only the grant problem (finding 3023).
-const savedBut = (saved: string | null, problem: string) =>
-  saved === null
-    ? `${problem.charAt(0).toUpperCase()}${problem.slice(1)}`
-    : `${saved} saved, but ${problem}`;
-const GRANT_WARNINGS: Record<CredentialGrantProblem, (subject: GrantWarningSubject) => string> = {
-  refused: ({ saved, refusal, administratorStep }) =>
-    `${savedBut(saved, refusal)}. Granting it ${ADMINISTRATOR_STEP(administratorStep)}`,
-  unconfirmed: ({ saved, access, retry }) =>
-    `${savedBut(saved, `${access} could not be confirmed`)}. Select ${retry}${saved === null ? " again" : ""}; if it is refused, ask an Installation administrator.`,
-  // Only an Installation administrator's console reads a missing grant, so it names the
-  // administrator's step (finding 2260).
-  missing: ({ bound, administratorStep }) =>
-    `This Agent has no access to ${bound}, so deploying it would be refused. Select ${administratorStep} to grant it.`,
-  unverified: ({ saved, credential, administratorStep }) =>
-    `${savedBut(saved, `this session did not verify that this Agent can use ${credential}`)}. Granting access ${ADMINISTRATOR_STEP(administratorStep)}`,
-};
-
-// A reader this page offers no Retry, such as an administrator whose access ended after the policy
-// read or after a grant request failed, is told who grants a missing or unconfirmed grant instead
-// of a step they cannot take (finding 2949). Refused and unverified grants already name them.
-const NO_RETRY_GRANT_WARNINGS: Partial<
-  Record<CredentialGrantProblem, (subject: GrantWarningSubject) => string>
-> = {
-  unconfirmed: ({ saved, access, administratorStep }) =>
-    `${savedBut(saved, `${access} could not be confirmed`)}. Confirming access ${ADMINISTRATOR_STEP(administratorStep)}`,
-  missing: ({ bound, administratorStep }) =>
-    `This Agent has no access to ${bound}, so deploying it would be refused. Granting it ${ADMINISTRATOR_STEP(administratorStep)}`,
-};
-
-export function grantWarning(
-  problem: CredentialGrantProblem,
-  subject: GrantWarningSubject,
-  canRetry = true,
-) {
-  return ((!canRetry && NO_RETRY_GRANT_WARNINGS[problem]) || GRANT_WARNINGS[problem])(subject);
-}
-
-// The harness authentication source's grant. A refusal reports the refused request, not the
-// Agent's access, which nothing read. An administrator saves the source again, which grants it;
-// their console reads the IAM policy and names that step when the grant is missing (findings
-// 2259, 2260).
-export function harnessGrantSubject(): GrantWarningSubject {
-  const noun = "credential source";
-  return {
-    saved: "Authentication source",
-    credential: `the selected ${noun}`,
-    refusal: `the request to grant this Agent access to the selected ${noun} was refused`,
-    access: `this Agent's ${noun} access`,
-    bound: `its authentication ${noun}`,
-    administratorStep: "Save authentication source",
-    retry: "Retry credential access",
-  };
+export function grantWarning(problem: CredentialGrantProblem) {
+  return problem === "refused"
+    ? "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused."
+    : "Authentication source saved, but this Agent's credential source access could not be confirmed.";
 }
 
 // A definite answer to a grant request is a known outcome: 403 is refused (only an Installation
@@ -454,7 +389,7 @@ interface ChannelState {
   values: OpenClawConfigurationDocument;
   saving: boolean;
   saveError: SaveFailure | null;
-  saveMessage: string;
+  bindingsSaved: boolean;
   outcomeUnknown: boolean;
   reloadRequired: boolean;
   draftSeed: SourceDraft | null;
@@ -550,10 +485,6 @@ function renderSlackBindings(state: ChannelState) {
   }
   return list;
 }
-
-// The deploy status while a grant read runs; the page shows it only after 250 ms (finding 2576).
-export const CHECKING_CREDENTIAL_ACCESS =
-  "Checking this Agent's credential access before deploying.";
 
 export const CREDENTIALS_READY = "Credentials ready.";
 
@@ -689,6 +620,7 @@ export function createChannelCredentialsPanel({
   readOnly = () => false,
   readOnlyReason = () => CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   bindingsToReplace = () => null,
+  accessAtDeploy,
   onReadDenied,
   onConfigurationChange,
   onChange,
@@ -705,6 +637,7 @@ export function createChannelCredentialsPanel({
   readOnly?(): boolean;
   readOnlyReason?(): string;
   bindingsToReplace?(): readonly string[] | null;
+  accessAtDeploy(): string;
   onReadDenied(error: unknown, receipt: HTMLElement): void;
   onConfigurationChange?(configuration: Configuration): void;
   onChange(): void;
@@ -716,7 +649,7 @@ export function createChannelCredentialsPanel({
     values,
     saving: false,
     saveError: null,
-    saveMessage: "",
+    bindingsSaved: false,
     outcomeUnknown: false,
     reloadRequired: false,
     draftSeed: null,
@@ -813,11 +746,7 @@ export function createChannelCredentialsPanel({
       { className: "status", "data-tone": "danger", role: "alert" },
       saveErrorText(),
     );
-    const status = element(
-      "p",
-      { className: "hint", role: "status" },
-      state.saveMessage || state.carriedNote,
-    );
+    const status = element("p", { className: "hint", role: "status" }, state.carriedNote);
     const saveHint = element("p", { className: "hint", hidden: true });
     const readOnlyNote = element("p", { className: "hint" }, readOnlyReason());
     const replaceNote = element("p", { className: "hint" });
@@ -869,7 +798,7 @@ export function createChannelCredentialsPanel({
               delete draft.secretBindings[binding.key];
             }
             state.saveError = null;
-            state.saveMessage = "";
+            state.bindingsSaved = false;
             state.carriedNote = "";
             error.textContent = "";
             status.textContent = "";
@@ -883,6 +812,9 @@ export function createChannelCredentialsPanel({
       form.append(picker.field);
     }
     updateControls = () => {
+      if (state.bindingsSaved) {
+        setText(status, `Channel credential bindings saved. ${accessAtDeploy()}`);
+      }
       state.unsavedSources = formBindings.some(
         ({ key }) =>
           slackSourceForBinding(draft.secretBindings[key], context.namespaceId)?.id !==
@@ -933,7 +865,7 @@ export function createChannelCredentialsPanel({
       }
       state.saving = true;
       state.saveError = null;
-      state.saveMessage = "";
+      state.bindingsSaved = false;
       state.carriedNote = "";
       status.textContent = "Saving channel credential bindings...";
       error.textContent = "";
@@ -991,8 +923,7 @@ export function createChannelCredentialsPanel({
         onConfigurationChange?.(state.configuration);
         state.draftSeed = null;
         state.outcomeUnknown = false;
-        state.saveMessage =
-          "Channel credential bindings saved. Deploy the new version to deliver them.";
+        state.bindingsSaved = true;
       } catch (cause) {
         if (!context.isCurrent()) {
           return;
@@ -1056,7 +987,9 @@ export function createChannelCredentialsPanel({
           })
         : null;
     reloadButton = reload;
-    outcome = state.saveError ? error : (reloadMessage ?? (status.textContent ? status : null));
+    outcome = state.saveError
+      ? error
+      : (reloadMessage ?? (state.bindingsSaved || status.textContent ? status : null));
     section.hidden = false;
     section.replaceChildren(
       ...[
