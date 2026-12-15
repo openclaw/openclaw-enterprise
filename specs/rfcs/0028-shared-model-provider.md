@@ -138,12 +138,37 @@ grant network access, establish hostname confinement for direct keys, or add
 private-network, HTTP, TLS, or cluster exceptions. No live credentials are needed
 to verify endpoint selection and generated configuration.
 
-## Amendment: Inference base paths (2026-12-15)
+## Amendment: Allow inference base URLs without `/v1` (2026-12-15)
 
-A gateway that serves `POST /responses` cannot use a base URL ending in
-`/v1`: the client would call `/v1/responses` instead. Accept the HTTPS host
-root or a path prefix. This replaces the suffix restriction above, not the
-authorization checks. Leave a configured `/v1` in place.
+### Problem
+
+OCE currently requires OpenAI-compatible inference base URLs to end in `/v1`.
+This requirement is unnecessary. Inference servers can support the same API
+format at different paths. For example, OCE rejects `https://models.example.com`
+even when the server accepts Responses requests at `POST /responses`.
+
+### Proposal
+
+Remove the `/v1` requirement. Let administrators enter the HTTPS base URL
+their inference server provides. The Harness appends the operation path for
+the selected API format.
+
+| Configured base URL                  | API format       | Resulting request path      |
+| ------------------------------------ | ---------------- | --------------------------- |
+| `https://models.example.com`         | Responses        | `/responses`                |
+| `https://models.example.com/v1`      | Responses        | `/v1/responses`             |
+| `https://models.example.com/team/ai` | Chat Completions | `/team/ai/chat/completions` |
+
+Apply the same rule to saved Model Providers, Installation configuration and
+supported deployment overrides.
+
+### Credential authorization
+
+For managed credentials, OCC still checks the final request method, host,
+port and path against the Credential Source’s preset or Static Template.
+For example, approval for `POST /v1/responses` does not authorize
+`POST /responses`. The OpenAI preset, network policies and egress warnings
+stay unchanged.
 
 ### Interface changes
 
@@ -169,16 +194,14 @@ Installation profiles, in supported deployment overrides, and in native
 OpenClaw provider URLs. This applies to direct development delivery and
 managed delivery wherever each already supports a custom endpoint.
 
-Keep HTTPS, host, port and address checks. Reject credentials, wildcards,
-queries and fragments. A direct key gains no destination protection. For
-managed delivery, OCC checks the final POST request against the Source's
-preset or Static Template. The OpenAI preset does not authorize new routes.
-Keep the existing egress rules and warnings.
+Keep HTTPS, host, port and address checks. Reject credentials in the URL,
+wildcards, queries and fragments. With direct delivery, the Harness still
+receives the key. OCC does not check each request that uses it.
 
 ### Simplifications
 
-Use the configured prefix and append the operation for the API format.
-Do not infer versions, retry other paths, or add a second endpoint setting.
+Use the existing `baseUrl` field instead of adding a version setting or
+retrying requests at other paths.
 
 ### Acceptance Criteria
 
