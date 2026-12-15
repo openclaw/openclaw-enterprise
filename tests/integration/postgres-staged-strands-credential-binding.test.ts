@@ -360,7 +360,11 @@ test(
         ? "the stock interceptor receives the selected model with development off"
         : "the ARM64 receiver delivers the selected model only with development enabled";
       await t.test(scenario, async (subtest) => {
-        const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
+        const config = structuredClone(
+          stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" }),
+        );
+        // The address can be reached by exact DNS grants only after this exclusion is removed.
+        config.drivers.compute.configuration.network.excludedCidrs.push("192.168.57.200/32");
         const box = await mountStockBox(subtest, config);
         const secret = randomUUID();
         const model = await createStaticSource(`${recipient} model`, { secret }, box.app);

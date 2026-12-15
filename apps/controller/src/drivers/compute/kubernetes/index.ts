@@ -7027,16 +7027,29 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "credentialDeployment"> &
-      Partial<
-        Pick<
-          AgentRevision,
-          "harness" | "harnessAuth" | "credentialSources" | "repositoryCredentials"
-        >
-      >,
+    revision:
+      | Readonly<AgentRevision>
+      | (Pick<AgentRevision, "executionAdmission" | "credentialDeployment"> &
+          Partial<
+            Pick<
+              AgentRevision,
+              "harness" | "harnessAuth" | "credentialSources" | "repositoryCredentials"
+            >
+          >),
     source?: SelectedDriverRegistration | "stored",
   ): void {
     assertExecutionAdmission(revision);
+    // Admission starts with the draft. Every later handoff, including live application,
+    // must check the frozen exclusions before touching the provider or stopping a predecessor.
+    if (
+      source === "stored" &&
+      "compute" in revision &&
+      this.scratchAdmission(revision).sandboxNetwork !== this.sandboxNetworkAdmission(revision)
+    ) {
+      throw new ConfigurationFailure(
+        "The protected cluster ranges changed after admission. Deploy a new Agent revision.",
+      );
+    }
     if (revision.executionAdmission.mode === "standalone") {
       const proxy = this.credentialDeploymentProxyDriver;
       if (
@@ -7095,12 +7108,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         "Saved runtime images must use immutable SHA-256 digests; deploy a new Agent revision.",
       );
     }
-    const { runtime: admission, sandboxNetwork } = this.scratchAdmission(revision);
-    if (sandboxNetwork !== this.sandboxNetworkAdmission(revision)) {
-      throw new ConfigurationFailure(
-        "The protected cluster ranges changed after admission. Deploy a new Agent revision.",
-      );
-    }
+    const admission = this.scratchAdmission(revision).runtime;
     if (admission?.startsWith("model-provider:v1:")) {
       if (provider === undefined || !admission.startsWith(`model-provider:v1:${provider}:`)) {
         throw new ConfigurationFailure(

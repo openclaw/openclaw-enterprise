@@ -3827,6 +3827,9 @@ exec "$0.fixture" "$@"
           },
         });
         const candidate = join(f.directory, "channel-candidate");
+        // The new channel fleet must exclude the same Pods, Services and nodes as Compute.
+        const { excludedCidrs } =
+          createCredentialProxyInstallationConfiguration().drivers.compute.configuration.network;
         await execute(
           "python3",
           [
@@ -3842,10 +3845,7 @@ exec "$0.fixture" "$@"
             "oce",
             "--out-dir",
             candidate,
-            "--excluded-cidr",
-            "10.42.0.0/16",
-            "--excluded-cidr",
-            "10.43.0.0/16",
+            ...excludedCidrs.flatMap((cidr) => ["--excluded-cidr", cidr]),
           ],
           { cwd: repository },
         );

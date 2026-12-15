@@ -435,7 +435,7 @@ test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDr
   });
   // Recovery must not widen a frozen deployment after an operator removes an exclusion.
   const narrower = structuredClone(configuration);
-  narrower.drivers.compute.configuration.network.excludedCidrs.push("192.0.2.200/32");
+  narrower.drivers.compute.configuration.network.excludedCidrs.push("192.168.57.200/32");
   const protectedCluster = await loadInstallationFile(t, narrower);
   assert.ok(protectedCluster?.sandboxRegistration);
   assert.notEqual(

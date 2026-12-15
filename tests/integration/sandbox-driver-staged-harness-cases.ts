@@ -1498,13 +1498,18 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     backend: occBackend,
     sandbox: driver,
   });
+  let refusal: string | undefined;
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: driver,
       proxy,
       policy: credentialDeployment,
+      explain: (reason) => {
+        refusal = reason;
+      },
     }),
     true,
+    refusal,
   );
   const nativeBackend = {
     ...occBackend,

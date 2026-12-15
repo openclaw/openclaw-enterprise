@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { validateExecutionAdmission } from "./revision-inputs.ts";
 import type { WorkOutcome } from "../metrics/index.ts";
 import type {
   AuditEvent,
@@ -220,6 +221,7 @@ export async function reconcileSandboxPolicy(
         return "permanent";
       }
       try {
+        validateExecutionAdmission(options.compute, revision);
         const { contribution } = options.configurations.resolve(
           "sandbox",
           driver.id,

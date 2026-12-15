@@ -120,8 +120,8 @@ and Agent. A stale version or refused edit leaves the policy unchanged.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:sandboxNetworkAdmission`
-pins the sorted exclusion list. `validateRevisionExecution` checks it before
-the first workload effect and on recovery. Cleanup still uses the saved inputs.
+pins the sorted exclusion list. `validateExecutionAdmission` checks it before
+predecessor Stop, launch, live apply and recovery. Cleanup uses the saved inputs.
 
 Deployment rechecks authority. `admitCredentialPolicy` requires exact
 ceiling coverage for exact Plugin hosts. The preset or Template approves
