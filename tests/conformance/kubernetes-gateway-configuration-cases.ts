@@ -81,6 +81,30 @@ export function enforceDedicatedGatewayToolAllowlist() {
   assert.ok(denied);
   assert.deepEqual(asRecord(denied.gatewayPolicy)?.allow, ["exec"]);
   assert.equal(denied.alsoAllow, undefined);
+
+  // A policy saved before upstream replaced the `wait` action of `subagents` with the
+  // `agents_wait` tool (openclaw/openclaw#215501) keeps its remaining reviewed grants
+  // instead of failing the whole saved Configuration, which would stop an existing
+  // Agent from preparing or starting. The retired action grants nothing.
+  const saved = {
+    tools: {
+      gatewayPolicy: {
+        allow: ["subagents"],
+        actions: { subagents: ["list", "wait", "cancel"] },
+      },
+    },
+  };
+  const narrowed = asRecord(
+    asRecord(managedGatewayConfiguration(saved, saved, false).tools)?.gatewayPolicy,
+  );
+  assert.deepEqual(asRecord(narrowed?.actions)?.subagents, ["list", "cancel"]);
+  const waitOnly = {
+    tools: { gatewayPolicy: { allow: ["subagents"], actions: { subagents: ["wait"] } } },
+  };
+  const nothing = asRecord(
+    asRecord(managedGatewayConfiguration(waitOnly, waitOnly, false).tools)?.gatewayPolicy,
+  );
+  assert.deepEqual(asRecord(nothing?.actions)?.subagents, []);
   assert.throws(
     () => managedGatewayConfiguration(standard, standard, false, undefined, ["gateway_exec"]),
     /must not grant Gateway administrative tools/,

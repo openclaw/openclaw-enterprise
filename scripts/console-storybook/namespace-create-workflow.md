@@ -5,7 +5,10 @@ They do not prove authorization, persistence, worker provisioning, or runtime
 readiness. The browser integration suite uses the real controller and IAM with
 in-memory storage for those API boundaries.
 
-1. Open **Pages/Namespaces → Ready and provisioning**. Select **Create Namespace**.
+1. Open **Pages/Namespaces → Ready and provisioning**. Check that rows have no
+   **Import plugin** action. Plugin imports start on **Plugins**; use
+   **Pages/Plugins → Publish a Namespace plugin** to review that workflow.
+   Select **Create Namespace**.
    Enter a unique name, create it, and inspect **Namespace created**. Select
    **Done**: its card reads **Provisioning**. Repeat with another name and select
    **Open Agents** to see the new Namespace in the selector. While the

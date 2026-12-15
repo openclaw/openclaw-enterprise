@@ -11,7 +11,9 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
 
-const versionColumns = `v.template_id, v.version, v.issuer, v.mode, v.observed_metadata, v.callback_path, v.revocation_url,
+// Template versions are immutable. Omit the retired grant group from historical discovery metadata.
+const versionColumns = `v.template_id, v.version, v.issuer, v.mode,
+  v.observed_metadata - 'sharedGrantGroup' AS observed_metadata, v.callback_path, v.revocation_url,
   v.authorization_url, v.token_url, v.scopes, v.authorization_parameters, v.destinations, v.created_at AS version_created_at`;
 
 function invalid(): never {
@@ -31,6 +33,21 @@ function timestamp(row: Row, key: string): string {
 function integer(row: Row, key: string): number {
   const value = Number(row[key]);
   return Number.isSafeInteger(value) ? value : invalid();
+}
+
+function discoveredServers(metadata: unknown) {
+  if (metadata === null) {
+    return {};
+  }
+  const { mcpServers, ...observed } = metadata as NonNullable<
+    OAuthConnectionTemplateVersion["observed"]
+  > &
+    Pick<OAuthConnectionTemplateVersion, "mcpServers">;
+  return {
+    observed,
+    mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
+    ...(mcpServers && { mcpServers }),
+  };
 }
 
 function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
@@ -53,17 +70,7 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     configured: row.callback_path !== null,
     useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
     ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
-    ...(row.observed_metadata === null
-      ? {}
-      : {
-          observed: row.observed_metadata as NonNullable<
-            OAuthConnectionTemplateVersion["observed"]
-          >,
-          mcp: {
-            serverUrl: text(row.observed_metadata as Row, "serverUrl"),
-            resource: text(row.observed_metadata as Row, "resource"),
-          },
-        }),
+    ...discoveredServers(row.observed_metadata),
     issuer: text(row, "issuer"),
     authorizationUrl: text(row, "authorization_url"),
     tokenUrl: text(row, "token_url"),
@@ -136,7 +143,9 @@ async function insertVersion(
       version.scopes,
       JSON.stringify(version.authorizationParameters),
       JSON.stringify(version.destinations),
-      version.observed ?? null,
+      version.mcpServers
+        ? { ...version.observed, mcpServers: version.mcpServers }
+        : (version.observed ?? null),
       version.configured ? connectionCallbackPath(version) : null,
       version.createdAt,
     ],

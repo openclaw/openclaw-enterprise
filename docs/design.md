@@ -105,7 +105,9 @@ These approved requirements are not established by the implemented architecture:
 
 Dedicated OpenClaw MCP tools can require human approval for native Gateway-dispatched
 calls; scripts using the credential directly are outside that approval boundary.
-Agent and Plugin Directories, broader plugin approval workflows, audit export and retention, Budgets, and Routers remain future work. Existing logging
+Installation administrators can [monitor PostgreSQL audit storage and set metadata retention](guides/topics/audit-storage.md).
+OCC can [export approved Agent audit metadata](guides/topics/audit-export.md) to a separate OpenTelemetry Collector.
+Agent and Plugin Directories, broader plugin approval workflows, Budgets, and Routers remain future work. Existing logging
 and metrics integrations have their own [operational contracts](guides/observability.md).
 
 ## Control Plane
@@ -236,9 +238,10 @@ In direct model authentication paths, the credential reaches the executing Harne
 
 <a id="openclaw-as-the-open-enterprise-agent-platform"></a>
 
-The Worker and Compute refuse saved revisions that require the retired protected
-execution path before preparing the workload. See the [current credential
-workflow](design/credential-proxy.md) for supported delivery.
+OCC keeps [revision metadata](reference/agents.md#unreadable-saved-settings)
+for retired protected execution and blocks those revisions before Compute
+receives them. See the [current credential workflow](design/credential-proxy.md)
+for supported delivery.
 
 ### Native admin pilot exception
 

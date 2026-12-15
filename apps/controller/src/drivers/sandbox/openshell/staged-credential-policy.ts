@@ -18,6 +18,7 @@ import {
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellPublicRoute,
 } from "./credential-policy.ts";
+import { assertPublicGitReads, isPublicGitReadRule } from "./git-network-policy.ts";
 import { githubRepositoryMetadataRequest } from "../../repo/github/access/registry.ts";
 import {
   AGENT_POLICY_PREFIX,
@@ -60,6 +61,7 @@ export function stagedCredentialPolicies(
     deployment,
     snapshot.defaults,
     nativeSourceOwner,
+    revision,
   );
   const httpDestinations = [...routes, ...publicRoutes];
   const networks = asRecord(policy.network_policies);
@@ -95,7 +97,9 @@ export function stagedCredentialPolicies(
   };
   const desiredDefaults: Record<string, unknown> = {};
   for (const [name, rule] of Object.entries(defaults)) {
-    const desired = withoutHttpRoutes(rule);
+    // The public Git rule belongs to the revision even while the Proxy stages or
+    // withdraws the narrower credentialed routes on the same host.
+    const desired = isPublicGitReadRule(name, rule) ? rule : withoutHttpRoutes(rule);
     if (
       !sameOpenShellPolicy(networks[name], rule) &&
       !sameOpenShellPolicy(networks[name], desired)
@@ -136,6 +140,7 @@ export function stagedCredentialPolicies(
     }
   }
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
+  assertPublicGitReads(defaults, idleNetworks);
   const admitted: Record<string, unknown> = { ...idleNetworks };
   const repositoryPublicRuleNames = new Set<string>();
   const deploymentRuleBindings = new Map<string, string>();
@@ -490,7 +495,7 @@ export function reduceStagedCredentialPolicy(
   const overlapsSelected = (policies: Record<string, unknown>) =>
     selected.some((route) =>
       openShellNetworkRouteMayOverlap(
-        openShellNetworksOverlappingCredentialPath(policies, route.path),
+        openShellNetworksOverlappingCredentialPath(policies, route),
         route,
       ),
     ) ||

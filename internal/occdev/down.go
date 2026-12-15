@@ -24,10 +24,15 @@ func Down(ctx context.Context, opts Options) error {
 	}
 	stateSetting := r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"]
 	choice, err := chooseDownStack(r.env, len(opts.ComposeArgs) > 0, func() (string, bool, error) {
-		return recordedStateDirectory(stateSetting)
+		return recordedStateDirectoryFor(stateSetting, opts.Repository)
 	})
 	if err != nil {
 		return err
+	}
+	// Standalone mode has no source checkout or Compose files; without recorded
+	// state it still targets the standalone Kubernetes stack instead of Docker.
+	if opts.Repository == "" && choice.Reason == downNoRecordedState {
+		choice = downChoice{Profile: profile, Reason: downKubernetesSelected, StateDirectory: choice.StateDirectory}
 	}
 	if err := choice.Profile.CheckControlPlane(); err != nil {
 		return err
@@ -36,6 +41,9 @@ func Down(ctx context.Context, opts Options) error {
 	case "docker":
 		if err := choice.Profile.CheckDockerCompute(); err != nil {
 			return err
+		}
+		if opts.Repository == "" {
+			return fmt.Errorf("Docker Compose preview (OCC_DEVELOPMENT_COMPUTE_DRIVER=docker) requires an OpenClaw Enterprise source checkout; default Kubernetes mode works standalone")
 		}
 		// Docker Compute stacks are started by scripts/dev-up with standalone
 		// podman-compose; stop them with the same provider or compose down
@@ -100,11 +108,15 @@ func Down(ctx context.Context, opts Options) error {
 		unusable := func(err error) error {
 			if choice.Reason != downRecordedState {
 				if errors.Is(err, fs.ErrNotExist) {
-					if path, pathErr := stateDirectoryPath(stateSetting); pathErr == nil {
+					if path, pathErr := stateDirectoryPathFor(stateSetting, opts.Repository); pathErr == nil {
 						return fmt.Errorf("no recorded Kubernetes development state in %s: %w", path, err)
 					}
 				}
 				return err
+			}
+			if opts.Repository == "" {
+				return fmt.Errorf("development state directory %s exists but is not usable Kubernetes development state: %w; "+
+					"occ dev down stopped nothing; repair it and retry", choice.StateDirectory, err)
 			}
 			return fmt.Errorf("development state directory %s exists but is not usable Kubernetes development state: %w; "+
 				"occ dev down stopped nothing; repair it and retry, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=docker to stop a Docker-compatible stack", choice.StateDirectory, err)
@@ -122,12 +134,29 @@ func Down(ctx context.Context, opts Options) error {
 		if err != nil {
 			return unusable(err)
 		}
+		if state.Repository == "" {
+			if err := checkExistingStateAncestors(filepath.Dir(directory)); err != nil {
+				return unusable(err)
+			}
+		}
 		// A state directory can be shared across checkouts, even when set explicitly.
 		if (choice.Reason == downRecordedState || choice.Reason == downStateDirectorySelected) && !sameCheckout(state.Repository, opts.Repository) {
-			return fmt.Errorf("development state directory %s records the Kubernetes development stack %s of checkout %s, not this checkout %s; "+
-				"occ dev down stopped nothing; run occ dev down from %s, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes to stop that stack from here "+
-				"(OCC_DEVELOPMENT_COMPUTE_DRIVER=docker stops this checkout's Docker-compatible stack)",
-				directory, state.Cluster, state.Repository, opts.Repository, state.Repository)
+			switch {
+			case state.Repository == "":
+				return fmt.Errorf("development state directory %s records the standalone Kubernetes development stack %s, not this checkout %s; "+
+					"occ dev down stopped nothing; run occ dev down outside a source checkout, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes to stop that stack from here "+
+					"(OCC_DEVELOPMENT_COMPUTE_DRIVER=docker stops this checkout's Docker-compatible stack)",
+					directory, state.Cluster, opts.Repository)
+			case opts.Repository == "":
+				return fmt.Errorf("development state directory %s records the Kubernetes development stack %s of checkout %s, not a standalone stack; "+
+					"occ dev down stopped nothing; run occ dev down from %s, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes to stop that stack from here",
+					directory, state.Cluster, state.Repository, state.Repository)
+			default:
+				return fmt.Errorf("development state directory %s records the Kubernetes development stack %s of checkout %s, not this checkout %s; "+
+					"occ dev down stopped nothing; run occ dev down from %s, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes to stop that stack from here "+
+					"(OCC_DEVELOPMENT_COMPUTE_DRIVER=docker stops this checkout's Docker-compatible stack)",
+					directory, state.Cluster, state.Repository, opts.Repository, state.Repository)
+			}
 		}
 		r.env["KUBECONFIG"] = filepath.Join(directory, "kubeconfig")
 		r.engine = state.ContainerEngine
@@ -137,11 +166,15 @@ func Down(ctx context.Context, opts Options) error {
 		if err := r.cleanup(cleanupCtx, state, true); err != nil {
 			var setupErr k3dDeleteSetupError
 			if errors.As(err, &setupErr) {
-				repository, pathErr := filepath.Abs(opts.Repository)
-				if pathErr != nil {
-					err = errors.Join(err, fmt.Errorf("resolve checkout for cleanup retry: %w", pathErr))
+				if opts.Repository == "" {
+					err = fmt.Errorf("%w\n  %s", err, kubernetesDownCommand(directory, state.SandboxDriver, ""))
 				} else {
-					err = fmt.Errorf("%w\n  %s", err, kubernetesDownCommand(directory, state.SandboxDriver, repository))
+					repository, pathErr := filepath.Abs(opts.Repository)
+					if pathErr != nil {
+						err = errors.Join(err, fmt.Errorf("resolve checkout for cleanup retry: %w", pathErr))
+					} else {
+						err = fmt.Errorf("%w\n  %s", err, kubernetesDownCommand(directory, state.SandboxDriver, repository))
+					}
 				}
 			}
 			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
@@ -183,9 +216,13 @@ func (r *runner) verifyK3dImageVolumeAbsent(ctx context.Context, state *developm
 	return nil
 }
 
-// sameCheckout reports whether two checkout paths name the same directory,
-// including through a symlinked path.
+// sameCheckout reports whether two checkout ownership values refer to the same
+// source checkout (including through a symlinked path), or both represent a
+// standalone stack (empty string). An empty string never matches a checkout.
 func sameCheckout(recorded, current string) bool {
+	if recorded == "" || current == "" {
+		return recorded == current
+	}
 	if filepath.Clean(recorded) == filepath.Clean(current) {
 		return true
 	}

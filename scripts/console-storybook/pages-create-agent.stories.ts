@@ -38,13 +38,32 @@ export const CreateInvalidPluginSelections = {
 };
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
-  name: "Plugin discovery needs a service account credential",
+  name: "Imported skills with an API key",
+};
+export const CodexMixed = {
+  ...story("createCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("createCodexMcp"),
+  name: "Remote MCP with an API key",
+};
+export const CodexPublicMcp = {
+  ...story("createCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
+export const CodexPublicMcpRejected = {
+  ...story("createCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
+export const OpenClawPublicMcp = {
+  ...story("createOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
 };
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
   name: "Edit existing plugin policies",
 };
-export const PluginsCurated = story("createPluginsCurated");
 export const PluginAccountConsent = story("createPluginAccountConsent");
 export const PluginsDiscovered = story("createPluginsDiscovered");
 export const PluginsShortWindow = {
@@ -141,6 +160,7 @@ export const InterceptorPlainCredentialSource = story("createInterceptorPlainCre
 export const ExistingSourceDestinationMismatch = story(
   "createExistingSourceUnsupportedDestination",
 );
+export const CreateModelCredentialDialog = story("createModelCredentialDialog");
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
 export const GatewayBindingEmbedded = story("createGatewayBindingEmbedded");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");

@@ -947,7 +947,14 @@ test("the Agent sources answer matches what a real Agent update checks", async (
 test("console static routes expose only public assets and preserve API JSON failures", async (t) => {
   const fixture = await createConsoleAppFixture(t);
 
+  for (const method of ["GET", "HEAD"]) {
+    const result = await fixture.rawRequest(method, "/");
+    assert.equal(result.response.status, 302, method);
+    assert.equal(result.response.headers.get("location"), "/console", method);
+  }
+
   for (const path of [
+    "/console",
     "/console/",
     "/console/login",
     "/console/agents",
@@ -1512,7 +1519,7 @@ async function setDesiredRepositoryPolicy(
   agentId: string,
   repositoryNetworkPolicy: readonly RepositoryNetworkGrant[],
 ) {
-  // Use persisted policy to exercise deployment independently of first-save admission.
+  // Model a separately saved policy from an earlier controller.
   return controller.transact(async (unit) => {
     await unit.namespaces.lockNamespace(namespaceId);
     await unit.agents.lockAgent(namespaceId, agentId);
@@ -1760,6 +1767,17 @@ test("Console hides foreign Repository delegation and checks saved policy author
   invalidApproval.mock.restore();
 
   const desired = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, []);
+  // The former reset request cannot remove a deny-all list even on a never-deployed draft.
+  const reset = await fixture.request("PUT", policyPath, {
+    body: {
+      expectedVersion: desired.version,
+      additions: desired.additions,
+      repositoryNetworkPolicy: [],
+      resetLegacyRepositoryPolicy: true,
+    },
+  });
+  checkedRefusal(fixture, reset, 400, "INVALID_REQUEST");
+  assert.deepEqual((await readPolicy(policyPath)).policy, desired);
   const intent = {
     key: "saved-repository-policy",
     expectedConfigurationId: agent.configurationId,

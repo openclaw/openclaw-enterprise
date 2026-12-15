@@ -132,6 +132,12 @@ rules:
   - apiGroups: [""]
     resources: [pods/proxy]
     verbs: [get]
+  {{- if .Values.agentNativeAdmin.enabled }}
+  # Agent browser access: OCC checks that the Agent's route carries its browser rules.
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [get]
+  {{- end }}
   {{- if .Values.agentRuntimeLogs.enabled }}
   # Runtime log reads: OCC re-checks revision ownership of every named Pod.
   - apiGroups: [""]

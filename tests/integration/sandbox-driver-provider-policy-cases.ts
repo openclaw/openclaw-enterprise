@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import test from "node:test";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   managedMcpInstalls,
+  bundledReleases,
   type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import type {
@@ -14,8 +14,10 @@ import type {
 import type { AgentRevision, SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
+import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { verifyManagedMcpProjection } from "./sandbox-driver-managed-mcp-rules-cases.ts";
-import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
@@ -92,7 +94,60 @@ function admitSlackProvider(
 }
 
 export function registerManagedPluginPolicyCases(): void {
-  test("OpenShell refuses legacy CLI account delivery and policy changes on a retained Sandbox", async () => {
+  test("OpenShell launch and live updates keep public Git reads scoped to the admitted revision without an App", async () => {
+    const client = workspaceGatewayClient();
+    const options = openShellWorkspaceHarnessConfiguration();
+    const selection = { id: "openshell-sandbox", backend: backendFor(client) };
+    const enabled = new ManagedOpenShellSandbox(options, selection);
+    const disabled = new ManagedOpenShellSandbox(options, {
+      ...selection,
+      sandboxNetworkPolicyDefaults: [],
+    });
+    const {
+      context,
+      revision: fixture,
+      requirements,
+    } = runtimeSandboxFixture(enabled, {
+      harnessId: "openclaw",
+    });
+    const legacy = completeSandboxRevision(fixture);
+    const snapshot = enabled.admitNetworkPolicy([], 1);
+    const revision = { ...legacy, sandboxPolicy: snapshot };
+    const name = "oce-public-git-reads";
+    const launched = () => {
+      const [sandbox] = client.sandboxes.values();
+      return networkPolicies(observedRecord(sandbox?.spec?.policy, "launch policy"));
+    };
+    client.createSandbox = async (request) => {
+      const sandbox = storedSandbox(request, { resourceVersion: "1", serviceUrls: {} });
+      client.sandboxes.set(request.name, sandbox);
+      return sandbox;
+    };
+    await enabled.ensureNamespace(context);
+    const workerExecution = () =>
+      observedRecord([...client.sandboxes.values()][0]?.spec?.environment, "launch environment")
+        .OPENCLAW_NODE_WORKER_EXECUTION;
+    await enabled.provisionHarness({ ...context, revision: legacy, requirements });
+    assert.equal(launched()[name], undefined);
+    assert.equal(workerExecution(), undefined);
+    client.sandboxes.clear();
+
+    const provision = () => disabled.provisionHarness({ ...context, revision, requirements });
+    await provision();
+    assert.deepEqual(launched()[name], snapshot.defaults[name]);
+    assert.deepEqual(JSON.parse(String(workerExecution() ?? "null")), {
+      gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
+    });
+    const update = { snapshot, expectedProviderVersion: "1", operationId: "update" };
+    const writes: Record<string, unknown>[] = [];
+    client.updatePolicy = async ({ policy }) => {
+      writes.push(policy);
+    };
+    await disabled.applyNetworkPolicy({ ...context, revision }, update);
+    assert.deepEqual(networkPolicies(writes[0]!)[name], snapshot.defaults[name]);
+  });
+
+  test("OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox", async () => {
     const client = workspaceGatewayClient();
     const driver = openShellDriver(client);
     const {
@@ -102,6 +157,8 @@ export function registerManagedPluginPolicyCases(): void {
     } = runtimeSandboxFixture(driver, {
       harnessId: "openclaw",
     });
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
     const sourceId = "cs_00000000-0000-4000-8000-000000000005";
     const ref = openShellProviderName(sourceId);
     const revision: AgentRevision = {
@@ -109,12 +166,10 @@ export function registerManagedPluginPolicyCases(): void {
       plugins: {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
         plugins: {
-          [managedGoogleInstall.id]: {
+          [graph.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: managedGoogleInstall.releaseSha256,
-              credentials: { account: sourceId },
-            },
+            releaseSha256: graph.digest,
+            driverPolicy: { credentials: { account: sourceId } },
           },
         },
       },
@@ -170,7 +225,7 @@ export function registerManagedPluginPolicyCases(): void {
 
   test("OpenShell limits Slack to exact MCP tools and refuses live launch changes after detach", async () => {
     const managedSlackInstall = managedMcpInstalls.find(
-      ({ id }) => id === "occ-plugin:slack@1.0.0",
+      ({ id }) => id === "occ-plugin:slack@1.0.1",
     );
     assert.ok(managedSlackInstall);
     const client = workspaceGatewayClient();
@@ -194,10 +249,11 @@ export function registerManagedPluginPolicyCases(): void {
     };
     const selection = {
       enabled: true,
+      releaseSha256: managedSlackInstall.digest,
       driverPolicy: {
-        releaseSha256: managedSlackInstall.releaseSha256,
-        credentials: { account: sourceId },
-        toolNames: ["slack_search_public", "slack_search_emojis"],
+        servers: {
+          account: { sourceId, tools: { slack_search_public: {}, slack_search_emojis: {} } },
+        },
       },
     };
     revision.plugins = {

@@ -234,7 +234,11 @@ version fail it early too: `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_STATE_LOCK_UNVERIFIED`, and a workspace setup refusal (`WORKSPACE_SETUP_REFUSED`). A dedicated gateway that refuses its own in-Pod CLI as
 unauthorized fails activation at once with `AGENT_GATEWAY_UNAUTHORIZED`, and a `403` on a
 private Secret write fails preparation or activation at once with
-[`KUBERNETES_SECRET_WRITE_FORBIDDEN`](../../guides/operate/troubleshooting.md#a-deployment-fails-because-kubernetes-refused-a-secret). A Sandbox Driver that cannot run
+[`KUBERNETES_SECRET_WRITE_FORBIDDEN`](../../guides/operate/troubleshooting.md#a-deployment-fails-because-kubernetes-refused-a-secret).
+A new version's immutable ConfigMap that differs from what Compute renders for it
+fails preparation or activation at once with
+[`REVISION_SNAPSHOT_CONFLICT`](../../guides/topics/agent-troubleshoot.md#deployment-is-blocked-or-has-no-selected-version).
+A Sandbox Driver that cannot run
 the version fails it on the first attempt with its
 [closed code](../drivers/sandbox.md), such as
 `SANDBOX_SECRET_ENVIRONMENT_UNSUPPORTED`, and two credential sources that share

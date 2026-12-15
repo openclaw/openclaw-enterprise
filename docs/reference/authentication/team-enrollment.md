@@ -1,10 +1,15 @@
 # OIDC account enrollment
 
-Configure `auth.oidc.enrollment` to admit selected identities and optionally create
-OCE accounts at first sign-in. The same object is available as installation
-profile `controlPlane.oidc.enrollment` or JSON in `OCC_AUTH_OIDC_ENROLLMENT`.
-Without it, OIDC sign-in requires an explicitly attached account or an eligible
-[SCIM directory User](../../guides/deploy/scim-users.md#user-provisioning-and-sign-in).
+Set an enrollment policy for each provider that must check admission or
+create accounts at first sign-in. Without a policy, that provider requires an
+explicitly attached identity or, for flat OIDC, an eligible [SCIM directory User](../../guides/deploy/scim-users.md#user-provisioning-and-sign-in). A policy on one provider does not restrict
+sign-in through another method.
+
+For flat settings, use `auth.oidc.enrollment` as shown below, profile
+`controlPlane.oidc.enrollment` or JSON in `OCC_AUTH_OIDC_ENROLLMENT`.
+For [named providers](../settings/oidc.md#multiple-oidc-providers), put
+`enrollment` inside the provider entry or use `OCC_AUTH_OIDC_<KEY>_ENROLLMENT`.
+
 See [OIDC setup](../../guides/deploy/oidc-sign-in.md) and the
 [upgrade from direct GitHub sign-in](../../guides/deploy/oidc-upgrade.md).
 

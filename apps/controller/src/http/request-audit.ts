@@ -375,6 +375,7 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
     context?: RequestContext,
     evidence?: AuthorizationEvidence,
     result?: {
+      readonly id?: string;
       readonly outcome: "success" | "denied" | "failure";
       readonly reasonCode?: string;
       // A route's own denial explanation. It passes through the factory with the rest of the
@@ -414,6 +415,7 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
         ? evidenceDetails
         : { ...evidenceDetails, ...result?.details, ...actorKeyDetails };
     return factory.create({
+      ...(result?.id === undefined ? {} : { id: result.id }),
       installationId,
       ...(resource.namespaceId === undefined ? {} : { namespaceId: resource.namespaceId }),
       kind,

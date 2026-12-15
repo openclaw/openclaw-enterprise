@@ -47,6 +47,13 @@ function checkoutWithoutDependencies() {
   return root;
 }
 
+const oidcEndpoints = {
+  issuer: "https://tenant.idp.example.test/",
+  authorizationUrl: "https://tenant.idp.example.test/authorize",
+  tokenUrl: "https://tenant.idp.example.test/oauth/token",
+  jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
+};
+
 export function registerSignInCases(): void {
   test(
     "profiles carry external sign-in and trusted proxy settings through rerenders",
@@ -214,10 +221,15 @@ export function registerSignInCases(): void {
     },
   );
 
-  test("profiles require the public suffix list for shared browser sessions", async (t) => {
+  test("profiles report missing shared-session and OIDC dependencies", async (t) => {
     const root = checkoutWithoutDependencies();
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    for (const input of [baseInput(), externalSignInInput()]) {
+    const withOidc = externalSignInInput({ google: undefined, oidc: oidcEndpoints });
+    for (const [input, needsOidc] of [
+      [baseInput(), false],
+      [externalSignInInput(), false],
+      [withOidc, true],
+    ] as const) {
       const directory = temporaryDirectorySync(t, "oce-profile-shared-session-");
       const error = await renderError(() => renderCli("openclaw", input, directory, root));
       assert.match(
@@ -226,7 +238,14 @@ export function registerSignInCases(): void {
       );
       const preflight = readPreflight(directory);
       assert.equal(preflight.ok, false);
+      assert.equal(
+        preflight.errors.includes(
+          "OIDC sign-in validation needs installed dependencies: run pnpm install first.",
+        ),
+        needsOidc,
+      );
       assert.equal(existsSync(join(directory, "values.yaml")), false);
+      assert.equal(existsSync(join(directory, "installation.yaml")), false);
     }
   });
 
@@ -255,15 +274,9 @@ export function registerSignInCases(): void {
   });
 
   test("preflight rejects external sign-in Secret names Kubernetes refuses", async () => {
-    const oidc = {
-      issuer: "https://tenant.idp.example.test/",
-      authorizationUrl: "https://tenant.idp.example.test/authorize",
-      tokenUrl: "https://tenant.idp.example.test/oauth/token",
-      jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
-    };
     for (const [provider, signIn] of [
       ["google", { google: { secretName: "Bad_Name" } }],
-      ["oidc", { google: undefined, oidc: { ...oidc, secretName: "Bad_Name" } }],
+      ["oidc", { google: undefined, oidc: { ...oidcEndpoints, secretName: "Bad_Name" } }],
     ] as const) {
       await assertPreflightFailure(
         "openclaw",
@@ -273,7 +286,7 @@ export function registerSignInCases(): void {
     }
     for (const signIn of [
       { google: { secretName: "google.login-v2" } },
-      { google: undefined, oidc: { ...oidc, secretName: "oidc.login-v2" } },
+      { google: undefined, oidc: { ...oidcEndpoints, secretName: "oidc.login-v2" } },
     ]) {
       assert.equal((await render("openclaw", externalSignInInput(signIn))).summary.ok, true);
     }
@@ -332,16 +345,7 @@ export function registerSignInCases(): void {
         "openclaw",
         externalSignInInput({
           google: undefined,
-          [provider]:
-            provider === "oidc"
-              ? {
-                  issuer: "https://tenant.idp.example.test/",
-                  authorizationUrl: "https://tenant.idp.example.test/authorize",
-                  tokenUrl: "https://tenant.idp.example.test/oauth/token",
-                  jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
-                  [key]: value,
-                }
-              : { [key]: value },
+          [provider]: { ...(provider === "oidc" ? oidcEndpoints : {}), [key]: value },
         }),
         new RegExp(`controlPlane\\.${provider}\\.${key} must be a Kubernetes Secret key`),
       );
@@ -352,18 +356,12 @@ export function registerSignInCases(): void {
     ]) {
       assert.equal((await render("openclaw", externalSignInInput(signIn))).summary.ok, true);
     }
-    const oidc = {
-      issuer: "https://tenant.idp.example.test/",
-      authorizationUrl: "https://tenant.idp.example.test/authorize",
-      tokenUrl: "https://tenant.idp.example.test/oauth/token",
-      jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
-    };
     const split = await render(
       "openclaw",
       externalSignInInput({
         google: undefined,
         oidc: {
-          ...oidc,
+          ...oidcEndpoints,
           tokenUrl: "https://oauth2.idp.example.test/token",
           jwksUrl: "https://www.idp.example.test/oauth2/v3/certs",
         },
@@ -422,13 +420,13 @@ export function registerSignInCases(): void {
     ] satisfies [Record<string, unknown>, RegExp][]) {
       await assertPreflightFailure(
         "openclaw",
-        externalSignInInput({ google: undefined, oidc: { ...oidc, ...override } }),
+        externalSignInInput({ google: undefined, oidc: { ...oidcEndpoints, ...override } }),
         message,
       );
     }
     await assertPreflightFailure(
       "openclaw",
-      externalSignInInput({ google: undefined, oidc: { ...oidc, jwksUrl: undefined } }),
+      externalSignInInput({ google: undefined, oidc: { ...oidcEndpoints, jwksUrl: undefined } }),
       /controlPlane.oidc.jwksUrl must be a nonempty string/,
     );
     await assertPreflightFailure(
