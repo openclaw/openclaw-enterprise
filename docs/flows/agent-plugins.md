@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-14
-last_updated_session: authoring-run/dd1ed940-60d6-4b40-a3c1-1deacbfa2262
+last_updated_session: authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2
 ---
 
 # Agent Plugin Deployment Flow
@@ -103,7 +103,7 @@ Discovery and saved connections share `sourceId`. Null means [anonymous access](
 
 [Console](../../apps/controller/src/console/agents/plugins.mts) stages the [popup](../../apps/controller/src/console/agents/plugin-connection.mts) Source by nonce or rechecks Agent and slot before PATCH. GET confirms attachments without saving drafts. Retry, switching accounts or Save cancels attachment.
 
-The [picker](../../apps/controller/src/console/agents/plugin-fields.mts) edits matching tools together. Disabling tools clears their approvals.
+The [picker](../../apps/controller/src/console/agents/plugin-fields.mts) shows a switch per server for multi-server plugins. Disconnecting one server removes its account and tools. Other servers keep their settings. Bulk edits apply to matching tools. Disabling a tool clears its approval.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
@@ -137,8 +137,8 @@ OCC checks `operate`, Template and slot eligibility for [selected Sources](../..
 The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) omits idle servers from credentials and revisions. [Both stores](../../packages/occ/src/state/platform-state.ts) check active selections against the locked draft. MCP-only plugins require a tool. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
 
 - **Microsoft Graph.** [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects Graph methods and paths with Template destinations. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) checks the binding against the release. `binary: "/**"` lets any process use the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
-- **Google.** Gateway loads the skill. [Discovery](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) stays public. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
-- **Skills and MCP.** OpenClaw loads Gateway skills with [native precedence](../reference/namespace-plugin-releases.md#skill-selection). The [Codex adapter](../../apps/controller/src/drivers/compute/kubernetes/codex-local-marketplace.ts) packages Slack and imports. [Startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) verifies skills and tools. Public `notLoggedIn` requires matching origin and tools.
+- **Shared MCP.** [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) groups tools and assigns placeholders per server, even with one [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md) Source.
+- **Skills and MCP.** OpenClaw loads Gateway skills with [native precedence](../reference/namespace-plugin-releases.md#skill-selection). The [Codex adapter](../../apps/controller/src/drivers/compute/kubernetes/codex-local-marketplace.ts) packages bundled and imported releases. [Startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) verifies skills and tools. Public `notLoggedIn` requires matching origin and tools.
 - **OpenClaw MCP.** Worker advertises selected tools. Gateway checks server, tool and policy. Hooks and cross-node calls return Code Mode results or denials. Managed servers get placeholders. OpenShell enforces tool names. OCC rejects public routes that could receive credentials.
 - **Hosted Codex.** [`prepareHostedAccountRequests`](../../packages/occ/src/plugin-discovery.ts) resolves [exact paths](../reference/drivers/codex-plugin.md#hosted-plugin-requests) via OAuth or PAT. OCC rechecks Driver, selections and Source under lock. OpenShell denies `HEAD`. Codex verifies installations.
 
@@ -327,7 +327,6 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
-- 2026-12-14 18:26: Trace idle servers. (authoring-run/dd1ed940-60d6-4b40-a3c1-1deacbfa2262 - f1bb067bf578939e4693e9fe26f1cd76bd89d42e)
-- 2026-12-14 18:11: Trace imported Codex skills to the Gateway reader. (authoring-run/600455b5-4074-4620-8a8b-98224ab96d87 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
+- 2026-12-14 21:33: Trace server selection and deployment for shared accounts. (authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2 - d01869112459201b5ee0c172aeda3c7b04d60434)
 
 [Earlier entries](agent-plugins/history.md)

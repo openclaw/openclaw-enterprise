@@ -1066,27 +1066,29 @@ cases.revisionTest(
     assert.equal(grant.rowCount, 1);
 
     const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
-    const patchDeployment = clients.apps.patchNamespacedDeployment!;
     const readSecret = clients.core.readNamespacedSecret!;
     let applies = 0;
     let gatewayDeploymentName: string | undefined;
     let reuseReads = 0;
-    clients.apps.patchNamespacedDeployment = async (request) => {
-      if (!request.body.metadata.name.startsWith("gateway-")) {
-        return patchDeployment(request);
-      }
-      applies += 1;
-      gatewayDeploymentName = request.body.metadata.name;
-      const applied = await patchDeployment(request);
-      if (applies === 1) {
-        assert.ok(
-          transport.objects.has(transport.key("Deployment", gatewayDeploymentName, namespace)),
-        );
-        // An uncertain apply creates the real candidate Deployment and stage, then causes a retry.
-        throw new Error("controlled Gateway Deployment apply failure");
-      }
-      return applied;
-    };
+    for (const method of ["createNamespacedDeployment", "patchNamespacedDeployment"] as const) {
+      const write = clients.apps[method]!;
+      clients.apps[method] = async (request) => {
+        if (!request.body.metadata.name.startsWith("gateway-")) {
+          return write(request);
+        }
+        applies += 1;
+        gatewayDeploymentName = request.body.metadata.name;
+        const applied = await write(request);
+        if (applies === 1) {
+          assert.ok(
+            transport.objects.has(transport.key("Deployment", gatewayDeploymentName, namespace)),
+          );
+          // An uncertain write creates the real candidate Deployment and stage, then causes a retry.
+          throw new Error("controlled Gateway Deployment apply failure");
+        }
+        return applied;
+      };
+    }
     clients.core.readNamespacedSecret = async (request) => {
       const secret = await readSecret(request);
       if (applies === 1 && request.name === stagedWrites[0] && reuseReads === 0) {
@@ -1361,22 +1363,24 @@ test(
       scenario,
     );
     const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
-    const patchDeployment = clients.apps.patchNamespacedDeployment!;
     const deleteDeployment = clients.apps.deleteNamespacedDeployment!;
     const deleteSecret = clients.core.deleteNamespacedSecret!;
     const order: string[] = [];
     let applies = 0;
     let gatewayDeleted = false;
     let podObserved = false;
-    clients.apps.patchNamespacedDeployment = async (request) => {
-      if (!request.body.metadata.name.startsWith("gateway-")) {
-        return patchDeployment(request);
-      }
-      applies += 1;
-      // An uncertain apply can create the Deployment even though the client receives an error.
-      await patchDeployment(request);
-      throw new Error("controlled Gateway Deployment apply failure");
-    };
+    for (const method of ["createNamespacedDeployment", "patchNamespacedDeployment"] as const) {
+      const write = clients.apps[method]!;
+      clients.apps[method] = async (request) => {
+        if (!request.body.metadata.name.startsWith("gateway-")) {
+          return write(request);
+        }
+        applies += 1;
+        // An uncertain write can create the Deployment even though the client receives an error.
+        await write(request);
+        throw new Error("controlled Gateway Deployment apply failure");
+      };
+    }
     clients.apps.deleteNamespacedDeployment = async (request) => {
       if (request.name.startsWith("gateway-")) {
         gatewayDeleted = true;
@@ -1477,17 +1481,19 @@ test(
     };
     try {
       const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
-      const patchDeployment = clients.apps.patchNamespacedDeployment!;
       let gatewayName: string | undefined;
-      clients.apps.patchNamespacedDeployment = async (request) => {
-        if (!request.body.metadata.name.startsWith("gateway-")) {
-          return patchDeployment(request);
-        }
-        gatewayName = request.body.metadata.name;
-        await patchDeployment(request);
-        invalid = true;
-        throw new Error("controlled Gateway Deployment apply failure");
-      };
+      for (const method of ["createNamespacedDeployment", "patchNamespacedDeployment"] as const) {
+        const write = clients.apps[method]!;
+        clients.apps[method] = async (request) => {
+          if (!request.body.metadata.name.startsWith("gateway-")) {
+            return write(request);
+          }
+          gatewayName = request.body.metadata.name;
+          await write(request);
+          invalid = true;
+          throw new Error("controlled Gateway Deployment apply failure");
+        };
+      }
       await fixture.start(compute, { transformDrivers: () => runtime });
       const deployment = {
         id: revision.id,

@@ -88,6 +88,109 @@ async function assertNativeReceipt(f, request, material, used) {
 }
 
 test(
+  "prepared Git waits for unsettled tokens from an earlier sender before issuing or authorizing use",
+  requiresPostgres,
+  async (t) => {
+    const f = await fixture(t);
+    // A disabled family can outlive its session and its revision. This finite broker
+    // session has no standing approval and cannot take over the former issuer's custody.
+    const admissionId = "admission-" + randomUUID();
+    const familyId = "repository-git:" + admissionId;
+    const revisionId = "rev_" + randomUUID();
+    const grant = {
+      id: f.binding.grant.grantId,
+      isolationId: revisionId,
+      appId: f.registry.appId,
+      installationId: f.registry.githubInstallationId,
+      repositoryId: f.binding.grant.repositoryId,
+      repository: fixtureRepository,
+      profile: "git-ref-write",
+      pushRef: f.request().pushRef,
+    };
+    const source = {
+      adoption: "credential_proxy_repository_git",
+      key: { source: { id: familyId } },
+      session: {
+        namespaceId: f.agent.namespaceId,
+        agentId: f.agent.id,
+        revisionId,
+        admissionId,
+        sessionId: "session-" + randomUUID(),
+        grant: f.binding.grant,
+        binding: f.binding,
+        credentialProxyExecution: { driver: { id: "previous-proxy", generation: 1 } },
+      },
+      grant,
+    };
+    const admission = {
+      familyId,
+      issuerAuthority: "https://api.github.com#default-https-trust",
+      generation: 1,
+      ownerEpoch: 1,
+      inputVersion: "v1",
+      grant,
+    };
+    await f.pool.query(
+      `INSERT INTO occ.prepared_github_families(source_id,source,issuer,admission,enabled)
+       VALUES ($1,$2,'{"kind":"worker-mounted-github-app-key"}',$3,false)`,
+      [familyId, source, admission],
+    );
+    // The provider expiry has passed, but the conservative issuance bound has not.
+    await f.pool.query(
+      `INSERT INTO occ.prepared_github_attempts
+         (id,source_id,admission,state,custody,material_version,started_at,provider_expires_at,usable_until,sealed)
+       VALUES ($1,$2,$3,'committed','unknown',$4,now()-interval '65 minutes',
+         now()-interval '5 minutes',now()-interval '6 minutes',decode('deadbeef','hex'))`,
+      [randomUUID(), familyId, admission, randomUUID()],
+    );
+    await f.owner.maintain();
+    assert.equal(f.gh.issuesOfTokens.length, 0, "a lost revocation still blocks issuance");
+    await f.pool.query(
+      "UPDATE occ.prepared_github_attempts SET started_at=now()-interval '2 hours' WHERE source_id=$1",
+      [familyId],
+    );
+    await prepare(f);
+
+    // A late record of current custody must also block a warm send, even after both clocks.
+    const prepared = await currentNativeMetadata(f);
+    const calls = f.gh.trace.length;
+    async function recordEarlierToken() {
+      const attemptId = randomUUID();
+      await f.pool.query(
+        `INSERT INTO occ.prepared_github_attempts
+           (id,source_id,admission,state,custody,material_version,started_at,provider_expires_at,usable_until,sealed)
+         VALUES ($1,$2,$3,'committed','current',$4,now()-interval '2 hours',
+           now()-interval '1 hour',now()-interval '61 minutes',decode('deadbeef','hex'))`,
+        [attemptId, familyId, admission, randomUUID()],
+      );
+      return attemptId;
+    }
+    const attemptId = await recordEarlierToken();
+    await assertUseGuarded(f);
+    await f.owner.maintain();
+    await assertUseGuarded(f);
+    assert.deepEqual(await nativeReceipts(f), []);
+    await f.pool.query(
+      "UPDATE occ.prepared_github_attempts SET custody='revoked',sealed=NULL WHERE id=$1",
+      [attemptId],
+    );
+    await f.owner.maintain();
+    const request = f.request();
+    const used = await f.owner.use(request);
+    await assertNativeReceipt(f, request, prepared, used);
+    assert.equal(f.gh.trace.length, calls, "the wait must not revoke or replace the live token");
+    assert.equal(await f.providerStatus(used.value), 200);
+
+    // A real withdrawal still retires the token during a wait.
+    await recordEarlierToken();
+    await assertUseGuarded(f);
+    await f.withdraw();
+    await f.owner.maintain();
+    assert.equal(await f.providerStatus(used.value), 401);
+  },
+);
+
+test(
   "prepared Git use binds durable admission, exact ref, session and one exchange before retirement",
   {
     ...requiresPostgres,

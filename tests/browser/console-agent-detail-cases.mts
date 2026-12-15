@@ -2665,7 +2665,7 @@ export function registerSharingCredentialsAndChannelsCases(
       ).map((item) => item.id),
       [agent.id],
     );
-    await panel.getByRole("button", { name: "Refresh sharing" }).click();
+    await panel.getByRole("button", { name: "Retry" }).click();
     await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
     assert.equal(writes().length, 4);
     await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
@@ -2677,10 +2677,10 @@ export function registerSharingCredentialsAndChannelsCases(
       records((await fixture.request("GET", `${policyPath}/access-bindings`)).data).length,
       2,
     );
-    // A sharing read must preserve global expiry handling, including private panel removal. A late
-    // read that found the expiry first would remove the panel before the Refresh click.
+    // Returning to Access must preserve global expiry handling, including private panel removal.
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
     await expireSessionsWhenSettled(page, fixture);
-    await panel.getByRole("button", { name: "Refresh sharing" }).click();
+    await page.getByRole("tab", { name: "Access", exact: true }).click();
     await page.getByText("Your session has expired").waitFor();
     await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
     assert.equal(await panel.count(), 0);
@@ -3361,6 +3361,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await panel.getByRole("checkbox").check();
     await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
     await panel.getByText("not an email address", { exact: false }).waitFor();
+    assert.equal(await panel.getByRole("button", { name: "Retry", exact: true }).count(), 0);
     assert.equal(writes().length, 0);
 
     await principal.fill("prn_00000000-0000-4000-8000-000000000000");
@@ -3465,12 +3466,10 @@ export function registerSharingCredentialsAndChannelsCases(
       broaderDiscoveryRole,
       () => share.click(),
     );
-    await panel
-      .getByText(/Refresh sharing to inspect current policy before another change/)
-      .waitFor();
+    await panel.getByText(/Select Retry to read current policy before another change/).waitFor();
     assert.equal(await share.isDisabled(), true);
     // An explicit refresh and retry can reuse the narrow role that actually committed.
-    await panel.getByRole("button", { name: "Refresh sharing" }).click();
+    await panel.getByRole("button", { name: "Retry" }).click();
     await share.click();
     await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
 

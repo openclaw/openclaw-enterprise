@@ -1,11 +1,9 @@
 import { RuntimeLogLimiter } from "./runtime-logs.ts";
 import type {
-  RepositoryNetworkGrant,
   SandboxNetworkGrant,
   SandboxPolicy,
   SandboxFacet,
 } from "@openclaw-enterprise/contracts";
-import type { PlatformUnitOfWork } from "@openclaw-enterprise/occ";
 import { clientRepositoryAssignment } from "./agents.ts";
 import type { ResourceHandlers } from "./types.ts";
 
@@ -78,14 +76,12 @@ export const sandboxPolicyHandlers = {
     reply,
     request,
     setAuditReadTarget,
-    resolveHarness,
   }) {
     const view = await controller.getAgentSandboxPolicy(
       context.actorId,
       namespaceId,
       params.agentId!,
       params.facet as SandboxFacet,
-      resolveHarness,
     );
     setAuditReadTarget({
       kind: "sandbox_policy",
@@ -138,46 +134,34 @@ export const sandboxPolicyHandlers = {
     reply,
     request,
     mutationEvent,
-    resolveHarness,
   }) {
-    const repositoryNetworkPolicy = body!.repositoryNetworkPolicy as
-      readonly RepositoryNetworkGrant[] | undefined;
-    const resetLegacyRepositoryPolicy = body!.resetLegacyRepositoryPolicy === true;
-    const save = async (unit: PlatformUnitOfWork) => {
-      const updated = await controller.updateAgentSandboxPolicy(
-        context.actorId,
-        namespaceId,
-        params.agentId!,
-        params.facet as SandboxFacet,
-        body!.expectedVersion as number,
-        body!.additions as readonly SandboxNetworkGrant[],
-        repositoryNetworkPolicy,
-        resolveHarness,
-        resetLegacyRepositoryPolicy,
-      );
-      await unit.audit.append(
-        mutationEvent(
-          { kind: "sandbox_policy", id: updated.id, namespaceId },
-          {
-            policyVersion: updated.version,
-            agentId: updated.agentId,
-            additions: updated.additions,
-            ...(resetLegacyRepositoryPolicy && { resetLegacyRepositoryPolicy: true }),
-            ...(repositoryNetworkPolicy === undefined
-              ? {}
-              : { repositoryGrantCount: updated.repositoryNetworkPolicy?.length }),
-          },
-        ),
-      );
-      return updated;
-    };
-    // The save and its audit share this transaction, including the IAM lock wait.
-    const policy = await controller.transact(save, {
-      readCommitted: true,
-    });
+    const policy = await controller.transact(
+      async (unit) => {
+        const updated = await controller.updateAgentSandboxPolicy(
+          context.actorId,
+          namespaceId,
+          params.agentId!,
+          params.facet as SandboxFacet,
+          body!.expectedVersion as number,
+          body!.additions as readonly SandboxNetworkGrant[],
+        );
+        await unit.audit.append(
+          mutationEvent(
+            { kind: "sandbox_policy", id: updated.id, namespaceId },
+            {
+              policyVersion: updated.version,
+              agentId: updated.agentId,
+              additions: updated.additions,
+            },
+          ),
+        );
+        return updated;
+      },
+      { readCommitted: true },
+    );
     // An additions-only writer may lack permission to read the saved repository grants.
     reply.send({
-      data: policyBody(policy, repositoryNetworkPolicy !== undefined),
+      data: policyBody(policy, false),
       meta: { requestId: request.id },
     });
   },

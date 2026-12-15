@@ -718,6 +718,31 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
         );
         assert.deepEqual(await assertHelmIntent(f, 1, 2), intent);
         assert.equal((await f.state()).helmStatus, "absent");
+
+        const statePath = join(f.directory, "state.json");
+        const resume = ["--resume", "--migration-history-checked"];
+        const restored = { ...state, version: 1, helmStatus: "deployed" };
+        const other = { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "unrelated" } };
+        await writeFile(
+          statePath,
+          JSON.stringify({ ...restored, recoveryBaselineResources: [other] }),
+        );
+        await assert.rejects(f.run(...resume), /recorded Helm predecessor/);
+        assert.deepEqual(await assertHelmIntent(f, 1, 2), intent);
+        assert.deepEqual(await readdir(join(f.evidence, "helm-attempts")), [intent.attempt.nonce]);
+        const held = await f.state();
+        assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+
+        // Helm 4 live observations alone must still allow a fresh submission.
+        const predecessor = requiredRecord(asRecord(intent)?.predecessor, "recorded predecessor");
+        const info = { ...asRecord(predecessor.info), resources: { "v1/ConfigMap": [other] } };
+        await writeFile(
+          statePath,
+          JSON.stringify({ ...restored, recoveryRelease: { ...predecessor, info } }),
+        );
+        await runWithInjectedFault(f, "reject-helm-submission", ...resume);
+        assert.equal((await f.state()).helmSubmissions, 1);
+        assert.notEqual((await assertHelmIntent(f, 1, 2)).attempt.nonce, intent.attempt.nonce);
       }
     });
   }

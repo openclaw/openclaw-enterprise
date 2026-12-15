@@ -189,9 +189,16 @@ def record_submission(directory, nonce):
 def predecessor_matches(directory):
     attempt(directory)
     predecessor = load(directory / "helm-started")["predecessor"]
-    require(predecessor == load(directory / "current-helm-status.json")
-            and predecessor["config"] == documents(read(directory / "current-live-values.yaml"))[0],
-            "live Helm values do not match the exact recorded predecessor")
+    current = load(directory / "current-helm-status.json")
+    # As in require_unchanged_helm_status, Helm 4 reports changing live
+    # resources alongside the release. Exclude only those observations.
+    for status in (predecessor, current):
+        status["info"].pop("resources", None)
+    values = documents(read(directory / "current-live-values.yaml"))
+    require(isinstance(predecessor.get("manifest"), str) and predecessor["manifest"].strip()
+            and json.dumps(predecessor, sort_keys=True) == json.dumps(current, sort_keys=True)
+            and json.dumps([predecessor["config"]], sort_keys=True) == json.dumps(values, sort_keys=True),
+            "the release or live Helm values do not match the exact recorded predecessor")
 
 
 ATTEMPT_ANNOTATION = "openclaw.dev/upgrade-attempt"
@@ -332,6 +339,12 @@ def workload_changes(submission, candidate, namespace):
     return changes
 
 
+def env_var(entry):
+    # Kubernetes omits EnvVar.value when empty. Keep the entry: even an empty
+    # variable overrides envFrom. None here means the whole entry is absent.
+    return {"value": "", **entry} if entry is not None else None
+
+
 def verify_workload_changes(changes, kubeconfig, context, namespace, retired_only=False):
     for resource, field, container_name, selections in changes:
         selected = None if selections is None else {
@@ -348,7 +361,7 @@ def verify_workload_changes(changes, kubeconfig, context, namespace, retired_onl
         entries = matches[0].get("env", [])
         actual = {item["name"]: item for item in entries}
         require(len(actual) == len(entries), "duplicate live environment selections")
-        require(all(actual.get(name) == value for name, value in selected.items()),
+        require(all(env_var(actual.get(name)) == env_var(value) for name, value in selected.items()),
                 "live environment differs from a changed candidate selection; reconcile before recovery")
 
 
@@ -384,9 +397,15 @@ def pod_matches(actual, expected):
             if not same_security_context(live, candidate):
                 return False
             candidate.pop("securityContext", None)
+            if "env" in live or "env" in candidate:
+                observed, desired = live.get("env"), candidate.pop("env", None)
+                if not isinstance(observed, list) or not isinstance(desired, list):
+                    return False
+                if [env_var(item) for item in observed] != [env_var(item) for item in desired]:
+                    return False
             # These fields are not harmless API defaults: additions change
             # executed code, its inputs, filesystem or execution location.
-            for key in ("command", "args", "env", "envFrom", "volumeMounts", "volumeDevices",
+            for key in ("command", "args", "envFrom", "volumeMounts", "volumeDevices",
                         "workingDir", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe"):
                 if live.get(key) != candidate.get(key):
                     return False

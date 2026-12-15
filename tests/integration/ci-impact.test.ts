@@ -2038,17 +2038,19 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
     );
   }
   const images = present(jobs["image-lanes-same-sha"]);
-  // The four-vCPU Startup 2 qualification used the ordinary shared runtime.
-  // Full Integration can also build from source on its qualified eight-vCPU runner.
+  // Full Integration can build from source on its qualified eight-vCPU runner.
+  const sharedRuntimeStartup = ["images-runtime-startup", "images-runtime-startup-2"];
   for (const { lane } of array(images.strategy.matrix.include).map(record)) {
     const name = text(lane);
     assert.equal(
       runnerFor(images, name),
-      name === "images-runtime-startup-2" ? "blacksmith-8vcpu-ubuntu-2404" : ciRunners.get(name),
+      sharedRuntimeStartup.includes(name) ? "blacksmith-8vcpu-ubuntu-2404" : ciRunners.get(name),
       name,
     );
   }
-  assert.equal(ciRunners.get("images-runtime-startup-2"), "blacksmith-4vcpu-ubuntu-2404");
+  for (const lane of sharedRuntimeStartup) {
+    assert.equal(ciRunners.get(lane), "blacksmith-4vcpu-ubuntu-2404", lane);
+  }
 });
 
 test("Suite Audit and Static Checks runs the audit and every check the lanes skip", () => {

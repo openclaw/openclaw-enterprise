@@ -10,6 +10,8 @@ import type {
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { createStrandsCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -449,4 +451,40 @@ test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDr
     omitted.sandboxRegistration.ref.configurationId,
     disabled.sandboxRegistration.ref.configurationId,
   );
+});
+
+test("stock Box refuses a projected service account token before deployment", async (t) => {
+  const harness = { id: "codex", version: "1.0.0", mode: "dedicated" } as const;
+  const values = createHarnessConfiguration("codex", "gpt-5");
+  const base = createStrandsCredentialProxyInstallationConfiguration();
+  const dedicated = structuredClone(base);
+  Reflect.deleteProperty(dedicated.drivers, "credential_proxy");
+  const direct = structuredClone(dedicated);
+  const k = direct.drivers.sandbox.configuration.kubernetes;
+  Reflect.deleteProperty(k, "stockLauncher");
+  Object.assign(k, { nodeSelector: { ...k.nodeSelector, "kubernetes.io/arch": "arm64" } });
+  const disabled = structuredClone(base);
+  Object.assign(disabled.drivers.compute.configuration, {
+    servicePrincipalCredentials: { mode: "disabled" },
+  });
+  for (const [config, auth, refused] of [
+    [base, { method: "planned" }, true],
+    [
+      dedicated,
+      { ...apiKeyAuth, startup: { delivery: "interceptor", loginMode: "api_key" } },
+      true,
+    ],
+    [direct, apiKeyAuth, false],
+    [disabled, { method: "planned" }, false],
+  ] as const) {
+    const runtime = await loadInstallationFile(t, config);
+    const compute = runtime?.computeDriver;
+    assert.ok(compute?.validateHarnessAuth);
+    const validate = compute.validateHarnessAuth.bind(compute, harness, auth, values, null);
+    if (refused) {
+      assert.throws(validate, /stock Strands Box.*servicePrincipalCredentials.mode to disabled/);
+    } else {
+      assert.doesNotThrow(validate);
+    }
+  }
 });

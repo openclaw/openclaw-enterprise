@@ -86,7 +86,10 @@
       "expectedTests": ["development bootstrap mount copies support a different reader UID"]
     },
     {
-      "path": "tests/integration/production-image-upgrade-recovery.test.ts"
+      "path": "tests/integration/production-image-upgrade-recovery.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/production-image-upgrade-writer-handoff.test.ts"
