@@ -1,6 +1,12 @@
-import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
+import {
+  ConfigurationValidationError,
+  hostPatternsMayOverlap,
+  isSandboxNetworkPolicyBinaries,
+} from "@openclaw-enterprise/contracts";
+import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
 import { isDeepStrictEqual } from "node:util";
-import { asRecord, immutableCopy, numericLastLabel, sha256Hex } from "@openclaw-enterprise/utils";
+import { isIPv4 } from "node:net";
+import { asRecord, immutableCopy, sha256Hex } from "@openclaw-enterprise/utils";
 import { validateSandboxNetworkGrants } from "@openclaw-enterprise/contracts";
 import type { SandboxNetworkGrant, SandboxPolicySnapshot } from "@openclaw-enterprise/contracts";
 import type { OpenShellSandboxResponse } from "../../../backends/openshell/gateway-client.ts";
@@ -10,11 +16,30 @@ export const OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX = "oce-proxy-credential-";
 export const OPEN_SHELL_STAGED_HTTP_RULE_PREFIX = "oce-staged-http-";
 export const MANAGED_POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1";
 
-/** Unknown native selectors or numeric destinations cannot be proved disjoint. */
+const { allowsHost } = destinationLimits([]);
+// OpenShell can exempt these backend aliases from its link-local address check.
+const hostGatewayAliases = [
+  "host.openshell.internal",
+  "host.containers.internal",
+  "host.docker.internal",
+];
+
+export function openShellNetworkHost(host: string): string {
+  return host.toLowerCase().replace(/\.$/, "");
+}
+
+export function validOpenShellNetworkHost(host: string, allowed = allowsHost): boolean {
+  const pattern = openShellNetworkHost(host);
+  return (
+    (!isIPv4(pattern) || pattern === host) &&
+    allowed(pattern) &&
+    !hostGatewayAliases.some((alias) => hostPatternsMayOverlap(pattern, alias))
+  );
+}
+
+/** Unknown native selectors cannot be proved disjoint. */
 export function openShellHostMayOverlap(candidate: string, host: string): boolean {
-  const selector = candidate.toLowerCase().replace(/\.$/, "");
-  const target = host.toLowerCase().replace(/\.$/, "");
-  return numericLastLabel(selector) || hostPatternsMayOverlap(selector, target);
+  return hostPatternsMayOverlap(openShellNetworkHost(candidate), openShellNetworkHost(host));
 }
 
 /** OpenShell allowances compose, so another route must be provably disjoint. */
@@ -22,6 +47,7 @@ export function openShellNetworkRouteMayOverlap(
   policies: unknown,
   target: { readonly host: string; readonly port: number },
   exactRoutes: readonly string[] = [],
+  replaceExactHost = false,
 ): boolean {
   const network = asRecord(policies);
   if (!network) {
@@ -47,6 +73,9 @@ export function openShellNetworkRouteMayOverlap(
       if (typeof endpoint?.host !== "string") {
         return true;
       }
+      if (replaceExactHost && endpoint.host.toLowerCase() === target.host.toLowerCase()) {
+        continue;
+      }
       const ports =
         Array.isArray(endpoint.ports) && endpoint.ports.length
           ? endpoint.ports
@@ -61,13 +90,16 @@ export function openShellNetworkRouteMayOverlap(
   return false;
 }
 
-export function openShellAgentNetworkRules(additions: readonly SandboxNetworkGrant[]) {
+export function openShellAgentNetworkRules(
+  additions: readonly SandboxNetworkGrant[],
+  allowed = allowsHost,
+) {
   validateSandboxNetworkGrants(additions);
   return Object.fromEntries(
     additions.map((grant) => {
-      if (!isLabelGlob(grant.host)) {
+      if (!validOpenShellNetworkHost(grant.host, allowed)) {
         throw new Error(
-          "OpenShell grants support a single * within each DNS label; recursive and ambiguous globs are unsupported.",
+          "OpenShell requires an approved IP address or an unambiguous DNS label pattern.",
         );
       }
       const ports = [
@@ -101,6 +133,43 @@ export function openShellAgentNetworkRules(additions: readonly SandboxNetworkGra
       ];
     }),
   );
+}
+
+// The Gateway requires overlapping endpoints to have identical allowed_ips,
+// even for different executables. Exact names and globs have different limits.
+export function requireDistinctOpenShellDestinations(
+  networks: Readonly<Record<string, unknown>>,
+  path: string,
+): void {
+  type Endpoint = { host: string; ports: number[] };
+  const patterns: Endpoint[] = [];
+  const exact: Endpoint[] = [];
+  for (const rule of Object.values(networks)) {
+    const endpoints = asRecord(rule)?.endpoints;
+    if (Array.isArray(endpoints)) {
+      for (const { host, ports } of endpoints as Endpoint[]) {
+        (host.includes("*") ? patterns : exact).push({ host, ports });
+      }
+    }
+  }
+  for (const pattern of patterns) {
+    if (
+      exact.some(
+        ({ host, ports }) =>
+          hostPatternsMayOverlap(host, pattern.host) &&
+          ports.some((port) => pattern.ports.includes(port)),
+      )
+    ) {
+      throw new ConfigurationValidationError([
+        {
+          path,
+          code: "INVALID_VALUE",
+          message:
+            "OpenShell cannot combine wildcard and exact hosts on an overlapping destination port.",
+        },
+      ]);
+    }
+  }
 }
 
 /** Ignore protobuf default values; preserve every non-default field and array element. */
@@ -177,6 +246,39 @@ export function hasAdmittedFailClosedSandboxConfig(
   );
 }
 
+/** Revision defaults are native rules. Never apply YAML omission semantics on replay. */
+export function requireOpenShellDefaults(
+  defaults: SandboxPolicySnapshot["defaults"],
+  allowed = allowsHost,
+): void {
+  if (
+    !asRecord(defaults) ||
+    Object.entries(defaults).some(([name, value]) => {
+      const rule = asRecord(value);
+      return (
+        !rule ||
+        rule.name !== name ||
+        name === "workspace-node-enrollment" ||
+        "subject" in rule ||
+        "binary" in rule ||
+        !isSandboxNetworkPolicyBinaries(rule.binaries) ||
+        !Array.isArray(rule.endpoints) ||
+        rule.endpoints.some((entry) => {
+          const endpoint = asRecord(entry);
+          return (
+            !endpoint ||
+            "subject" in endpoint ||
+            typeof endpoint.host !== "string" ||
+            !validOpenShellNetworkHost(endpoint.host, allowed)
+          );
+        })
+      );
+    })
+  ) {
+    throw new Error("Invalid stored OpenShell network policy defaults.");
+  }
+}
+
 /** The create-time policy carries static restrictions and generated workspace access. */
 export function openShellPolicyCandidate(
   baseline: Readonly<Record<string, unknown>>,
@@ -186,10 +288,8 @@ export function openShellPolicyCandidate(
   if (network === undefined) {
     throw new Error("Missing Sandbox baseline policy.");
   }
-  const defaults = asRecord(snapshot.defaults);
-  if (defaults === undefined) {
-    throw new Error("Invalid policy snapshot.");
-  }
+  const defaults = snapshot.defaults;
+  requireOpenShellDefaults(defaults);
   const baseRules = Object.fromEntries(
     Object.entries(network).filter(([name]) => !name.startsWith(AGENT_POLICY_PREFIX)),
   );

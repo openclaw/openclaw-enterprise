@@ -13,6 +13,7 @@ import {
   SandboxPolicyViewResponse,
   SandboxPolicyUpdateBody,
   SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
   SandboxPolicyApplyBody,
   SandboxPolicyEditingBody,
   SandboxPolicyRecommendationsResponse,
@@ -2298,12 +2299,14 @@ export const occApiRoutes = [
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary: "Preview Agent network policy admission without saving or applying",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). A successful preview returns explicit selectors and any request restrictions on protected ports.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
       querystring: EmptyQuery,
       body: SandboxPolicyValidateBody,
-      response: { 200: ConfigurationValidationResponse, ...createErrors },
+      response: { 200: SandboxPolicyValidateResponse, ...createErrors },
     },
   },
   {
@@ -2330,7 +2333,9 @@ export const occApiRoutes = [
     iamAction: "manage_policy",
     resourceKind: "agent",
     authorizationTarget: "agent",
-    summary: "Replace one Agent network policy additions",
+    summary: "Replace an Agent's network policy additions",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). Saving preserves the running policy until deployment or a successful live application.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
@@ -2349,6 +2354,8 @@ export const occApiRoutes = [
     authorizationTarget: "agent",
     summary:
       "Queue policy application to the running Agent revision, optionally replacing saved additions",
+    description:
+      "For a Sandbox that supports live application, omit binary in an addition to select every process in the Agent's sandbox (/**).",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,

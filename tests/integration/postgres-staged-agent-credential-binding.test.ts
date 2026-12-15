@@ -69,7 +69,6 @@ import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
-import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 import {
@@ -1026,7 +1025,7 @@ test(
     );
     const session = await signInToControllerApp(app, { email, password });
     const memberRequest = (
-      method: "GET" | "POST" | "PATCH" | "DELETE",
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
       url: string,
       payload?: object,
       selectedApp = app,
@@ -2158,27 +2157,85 @@ test(
       },
     );
 
-    await setNetworkingAdditions(dedicatedId, [grant, wildcardGrant], 1, true);
+    const dedicatedNetwork = `${base}/agents/${dedicatedId}/sandbox-policy/networking`;
+    await request("PATCH", `${dedicatedNetwork}/editing`, { enabled: true }, 200);
+    // With a bound Source, preview and save must refuse a wildcard before deployment.
+    const wildcardEdit = { expectedVersion: 1, additions: [grant, wildcardGrant] };
+    const wildcardPreview = await request(
+      "POST",
+      `${dedicatedNetwork}/validate`,
+      wildcardEdit,
+      200,
+    );
+    assert.equal(wildcardPreview.success, false);
+    const wildcardSave = await inject("PUT", dedicatedNetwork, wildcardEdit, nativeApp);
+    assert.equal(wildcardSave.statusCode, 409, wildcardSave.body);
+    assert.equal(
+      wildcardSave.json().error.message,
+      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
+    );
+    const initialPolicy = (await request("GET", dedicatedNetwork, undefined, 200)).policy;
+    assert.deepEqual(initialPolicy.additions, []);
+    assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
+    // Port 443 belongs to the model for every executable. The saved rules keep that port.
+    const modelEdit = { expectedVersion: 1, additions: [grant, ambiguousGrant] };
+    const modelPreview = await request("POST", `${dedicatedNetwork}/validate`, modelEdit, 200);
+    const responsesOnly = [
+      { host: grant.host, port: 443, requests: [{ method: "POST", path: "/v1/responses" }] },
+    ];
+    assert.deepEqual(modelPreview.data, {
+      additions: modelEdit.additions,
+      restrictions: responsesOnly,
+    });
+    // Policy editors can still see which submitted port narrows when Source read is denied.
+    // The approved method and path remain private.
+    const editor = await request(
+      "POST",
+      `${base}/iam/roles`,
+      {
+        name: "Agent network editor",
+        permissions: [
+          { action: "read", resourceKind: "agent" },
+          { action: "manage_policy", resourceKind: "agent" },
+          { action: "update", resourceKind: "sandbox_policy" },
+        ],
+      },
+      201,
+    );
+    for (const [resourceKind, resourceId] of [
+      ["agent", dedicatedId],
+      ["sandbox_policy", initialPolicy.id],
+    ]) {
+      await request(
+        "POST",
+        `${base}/iam/access-bindings`,
+        {
+          subjectKind: "identity",
+          subjectId: authorId,
+          roleId: editor.id,
+          resourceKind,
+          resourceId,
+        },
+        201,
+      );
+    }
+    const hidden = await memberRequest(
+      "POST",
+      `${dedicatedNetwork}/validate`,
+      modelEdit,
+      nativeApp,
+    );
+    assert.equal(hidden.statusCode, 200, hidden.body);
+    assert.deepEqual(hidden.json().data.data.restrictions, [
+      { host: grant.host, port: 443, requests: [] },
+    ]);
+    const editorSave = await memberRequest("PUT", dedicatedNetwork, modelEdit, nativeApp);
+    assert.equal(editorSave.statusCode, 200, editorSave.body);
     const persistedPolicy = await pool.query(
       "SELECT document->'additions' AS additions FROM occ.sandbox_policies WHERE namespace_id=$1 AND agent_id=$2",
       [namespaceId, dedicatedId],
     );
-    assert.deepEqual(persistedPolicy.rows[0]?.additions, [grant, wildcardGrant]);
-    const refusedGrant = await inject(
-      "POST",
-      `${base}/agents/${dedicatedId}/deploy`,
-      {},
-      nativeApp,
-    );
-    assert.equal(refusedGrant.statusCode, 409, refusedGrant.body);
-    assert.equal(
-      refusedGrant.json().error.message,
-      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
-      refusedGrant.body,
-    );
-    assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
-    // Saved exact rules for other executables on the model host lose port 443 to the model route.
-    await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 2);
+    assert.deepEqual(persistedPolicy.rows[0]?.additions, modelEdit.additions);
     // The saved Agent still needs a Proxy. Only the paired controller may deploy it.
     const noProxy = await inject(
       "POST",
@@ -2355,11 +2412,30 @@ test(
       { kind: "agent", values: codexValues },
       201,
     );
-    const codexAgent = await createDedicatedAgent(`Native Codex ${randomUUID()}`, {
-      configurationId: codexConfiguration.id,
-    });
-    // A saved wildcard covering the model host is refused by name.
+    // The reverse edit order can leave an older wildcard in saved policy. Deployment
+    // must recheck the new model binding before it provisions any resources.
+    const codexAgent = await request(
+      "POST",
+      `${base}/agents`,
+      {
+        name: `Native Codex ${randomUUID()}`,
+        configurationId: codexConfiguration.id,
+        executionMode: "dedicated",
+        harnessAuth: null,
+      },
+      201,
+    );
     await setNetworkingAdditions(codexAgent.id, [wildcardGrant], 1, true);
+    await request(
+      "PATCH",
+      `${base}/agents/${codexAgent.id}`,
+      {
+        configurationId: codexConfiguration.id,
+        harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+        credentialSources: [{ sourceId: nativeSource.id }],
+      },
+      200,
+    );
     const codexDeploymentBeforeRefusal = await deploymentEffects(nativeSource.id, codexAgent);
     const wildcardDeployment = await inject(
       "POST",
@@ -2687,6 +2763,24 @@ test(
     for (const candidate of [revision, siblingRevision]) {
       await activateRevisionDirectly(candidate);
     }
+    // A protected policy edit is for the next deployment. The active revision and
+    // its frozen credential requests must remain unchanged through a stale write.
+    const future = { expectedVersion: 2, additions: [rangedGrant] };
+    const activePreview = await request("POST", `${dedicatedNetwork}/validate`, future, 200);
+    assert.deepEqual(activePreview.data.restrictions, responsesOnly);
+    await request("PUT", dedicatedNetwork, future, 200);
+    await request("PUT", dedicatedNetwork, { expectedVersion: 2, additions: [] }, 409);
+    const activeView = await request("GET", dedicatedNetwork, undefined, 200);
+    assert.deepEqual(activeView.policy.additions, future.additions);
+    assert.equal(activeView.configuration.actions.apply.available, false);
+    assert.deepEqual(
+      (
+        await state.read((view) =>
+          view.revisions.findRevision(namespaceId, dedicatedId, revision.id),
+        )
+      )?.sandboxPolicy,
+      revision.sandboxPolicy,
+    );
     // The original test selected this TokenService owner directly. Give worker composition the
     // same private-store identity that production startup reads before selecting that owner.
     await driver.create(
@@ -3973,7 +4067,7 @@ test(
         const crmWildcardGrant = {
           id: "crm-wildcard",
           binary: "/usr/bin/curl",
-          host: "*.crm.example",
+          host: "a*i.crm.example",
           ports: [{ from: 443, to: 443 }],
         };
         const crmGlobGrant = {
@@ -4043,9 +4137,6 @@ test(
           readonly supportsCredentialDeployment?: NonNullable<
             ConstructorParameters<typeof OpenClawController>[1]
           >["supportsCredentialDeployment"];
-          readonly agentModelGrant?: NonNullable<
-            ConstructorParameters<typeof OpenClawController>[1]
-          >["agentModelGrant"];
         }) {
           const staged = new OpenClawController(controller.installation, {
             state,
@@ -4058,9 +4149,6 @@ test(
             ...(overrides.supportsCredentialDeployment === undefined
               ? {}
               : { supportsCredentialDeployment: overrides.supportsCredentialDeployment }),
-            ...(overrides.agentModelGrant === undefined
-              ? {}
-              : { agentModelGrant: overrides.agentModelGrant }),
           });
           for (const capability of ["iam", "configuration", "secret"] as const) {
             const selected = controller.selectedDriver(capability);
@@ -4104,31 +4192,12 @@ test(
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
 
-        const admissionController = buildStagedController({
-          supportsCredentialDeployment: () => true,
-        });
-        assert.equal(
-          await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
-          instanceId,
-        );
-        const admissionApp = createApp(admissionController);
-
-        const wholeAgentController = buildStagedController({
-          agentModelGrant: () => STOCK_RESPONSES_MATCH,
-          supportsCredentialDeployment: () => true,
-        });
-        assert.equal(
-          await wholeAgentController.activateTokenServiceInstance(owner.id, storeIdentity),
-          instanceId,
-        );
-        const wholeAgentApp = createApp(wholeAgentController);
-
         const directRequest = async (
           method: string,
           path: string,
           body: object | undefined,
           expectedStatus: number,
-          targetApp = admissionApp,
+          targetApp = defaultOpenShellApp,
         ) => {
           const res = remember(await inject(method, path, body, targetApp));
           assert.equal(res.statusCode, expectedStatus, `${method} ${path}: ${res.body}`);
@@ -4511,11 +4580,11 @@ test(
           "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
           [`binding-${randomUUID()}`, directNamespaceId, memberAccount.principalId, directRoleId],
         );
-        const memberSession = await signInToControllerApp(admissionApp, {
+        const memberSession = await signInToControllerApp(defaultOpenShellApp, {
           email: memberEmail,
           password: memberPassword,
         });
-        const unauthorizedDraft = await admissionApp.inject({
+        const unauthorizedDraft = await defaultOpenShellApp.inject({
           method: "POST",
           url: `${directBase}/agents`,
           headers: {
@@ -4572,7 +4641,7 @@ test(
             ],
           ],
         ] as const) {
-          const orderedDenial = await admissionApp.inject({
+          const orderedDenial = await defaultOpenShellApp.inject({
             method: "POST",
             url: `${directBase}/agents`,
             headers: {
@@ -5117,17 +5186,12 @@ test(
           },
         ]);
 
-        await directRequest(
+        const wildcardDenied = await directRequest(
           "PUT",
           networkingPath,
           { expectedVersion: 2, additions: [crmWildcardGrant, billingGrant] },
-          200,
-        );
-        const wildcardDenied = await directRequest(
-          "POST",
-          `${directBase}/agents/${openclawAgent.id}/deploy`,
-          {},
           409,
+          defaultOpenShellApp,
         );
         assert.equal(
           wildcardDenied.error.message,
@@ -5137,7 +5201,7 @@ test(
         await directRequest(
           "PUT",
           networkingPath,
-          { expectedVersion: 3, additions: [crmGrant, billingGrant] },
+          { expectedVersion: 2, additions: [crmGrant, billingGrant] },
           200,
         );
 
@@ -5417,7 +5481,7 @@ test(
 
         // Pause after the model and CRM reads. Billing is last, and its Source lock
         // lets an independent session edit either earlier Template before the recheck.
-        const deploySession = await signInToControllerApp(admissionApp, adminAccount);
+        const deploySession = await signInToControllerApp(defaultOpenShellApp, adminAccount);
         const expectTemplateRace = async (
           target: { id: string; servicePrincipalId: string },
           modelId: string,
@@ -5443,7 +5507,7 @@ test(
               [billingSource.id],
             );
             deploying = Promise.resolve(
-              admissionApp.inject({
+              defaultOpenShellApp.inject({
                 method: "POST",
                 url: `${directBase}/agents/${target.id}/deploy`,
                 headers: {
@@ -5520,7 +5584,7 @@ test(
               "POST",
               `${directBase}/agents/${openclawAgent.id}/deploy`,
               {},
-              admissionApp,
+              defaultOpenShellApp,
             );
             await within(deploying, "deployment must not wait on the editing transaction");
             const conflict = remember(await deploying);
@@ -5697,70 +5761,6 @@ test(
           2,
         );
 
-        // 10. Strands Box whole-Agent admission (subject: "agent") into real PostgreSQL 18.6.
-        const boxAgent = (
-          await directRequest(
-            "POST",
-            `${directBase}/agents`,
-            {
-              name: `Direct Strands Box ${randomUUID()}`,
-              configurationId: codexConfigurationId,
-              executionMode: "dedicated",
-              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-              credentialSources: [
-                { sourceId: modelSource.id },
-                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
-                { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
-              ],
-            },
-            201,
-            wholeAgentApp,
-          )
-        ).data;
-        const admittedBox = (
-          await directRequest(
-            "POST",
-            `${directBase}/agents/${boxAgent.id}/deploy`,
-            {},
-            202,
-            wholeAgentApp,
-          )
-        ).data;
-        const storedBox = await state.read((view) =>
-          view.revisions.findRevision(directNamespaceId, boxAgent.id, admittedBox.id),
-        );
-        assert.ok(storedBox?.credentialDeployment);
-        assert.deepEqual(
-          storedBox.credentialDeployment.injectionPolicies.find(
-            ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
-          ),
-          {
-            bindingRef: `credential_source:${crmSource.id}`,
-            allowedRequests: [
-              {
-                subject: "agent",
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method: "POST", path: "/v1/contacts" },
-                presentation: { header: "authorization" },
-              },
-              {
-                subject: "agent",
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/**" },
-                presentation: { header: "authorization" },
-              },
-            ],
-          },
-        );
-        assert.equal(
-          storedBox.credentialDeployment.networkAccessPolicy.allowed.every(
-            (rule) => rule.subject === "agent",
-          ),
-          true,
-        );
-
         // Agent Service Principal missing credential_source:operate is denied at deploy (403)
         // when the IAM Driver does not auto-grant missing bindings on deploy.
         const selectedIam = controller.selectedDriver("iam");
@@ -5777,7 +5777,6 @@ test(
           namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
           backends: directRuntime.installation.backend,
           recordOperations: true,
-          supportsCredentialDeployment: () => true,
         });
         manualGrantController.registerDriver(manualGrantIam);
         manualGrantController.selectDriver("iam", manualGrantIam.id);
@@ -6079,7 +6078,7 @@ test(
         );
         assert.equal(leavingRefused.error.code, "NOT_FOUND");
 
-        // 11. Embedded OpenClaw on OpenShell (400) & No-Sandbox Kubernetes (409) fail closed.
+        // Embedded OpenClaw on OpenShell and Kubernetes without a Sandbox must fail closed.
         const embeddedAgent = (
           await directRequest(
             "POST",
@@ -6103,7 +6102,7 @@ test(
           `${directBase}/agents/${embeddedAgent.id}/deploy`,
           {},
           400,
-          admissionApp,
+          defaultOpenShellApp,
         );
         assert.match(embeddedSandboxRefused.error.message, /only dedicated Harness execution/i);
         const unsupportedGateway = await directRequest(
@@ -6263,35 +6262,6 @@ test(
               target.agentId,
               overlapping.revisionId,
               target.revisionId,
-            ),
-          );
-        }
-
-        // The whole-Agent fixture above overrides admission on the OpenShell pair.
-        // Its saved row decodes, but the executable-scoped OpenShell compiler rejects it.
-        const unsupported = { ...target, agentId: storedBox.agentId, revisionId: storedBox.id };
-        const selected = await state.transact((unit) =>
-          unit.agents.compareAndSetActiveRevision(
-            directNamespaceId,
-            storedBox.agentId,
-            undefined,
-            storedBox.id,
-          ),
-        );
-        assert.equal(selected?.activeRevisionId, storedBox.id);
-        try {
-          assert.deepEqual(checkRender(unsupported, 1), {
-            check,
-            result: "rejected",
-            target: unsupported,
-            modes: { occ: "compile-rejected", openshell: "compile-rejected" },
-          });
-        } finally {
-          await state.transact((unit) =>
-            unit.agents.compareAndClearActiveRevision(
-              directNamespaceId,
-              storedBox.agentId,
-              storedBox.id,
             ),
           );
         }

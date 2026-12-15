@@ -25,13 +25,10 @@ export type DeploymentRequestPolicy =
       readonly toolName?: string;
     };
 
-/** An Agent grant permits every process in the bound Sandbox execution. */
-export type DeploymentRequestMatch = Pick<SandboxNetworkGrant, "host" | "ports"> & {
+/** Every request selects an executable path or pattern in one Sandbox execution. */
+export type DeploymentRequestMatch = Pick<SandboxNetworkGrant, "binary" | "host" | "ports"> & {
   readonly requestPolicy?: DeploymentRequestPolicy;
-} & (
-    | { readonly binary: string; readonly subject?: never }
-    | { readonly subject: "agent"; readonly binary?: never }
-  );
+};
 
 export interface NetworkAccessPolicy {
   readonly allowed: readonly DeploymentRequestMatch[];

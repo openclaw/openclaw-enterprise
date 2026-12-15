@@ -767,16 +767,6 @@ export class SandboxNetworkPolicyConflictError extends ResourceStateConflictErro
   }
 }
 
-/** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */
-export class ProtectedExecutionNetworkPolicyError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "The active version has a fixed network policy. Clear the saved additions before deploying again.",
-    );
-    this.name = "ProtectedExecutionNetworkPolicyError";
-  }
-}
-
 /**
  * Finding 2199: the selected Credential Proxy has no qualified enforcement for protected
  * repository Git delivery (the `git-write` profile), so a revision admitted with it could only

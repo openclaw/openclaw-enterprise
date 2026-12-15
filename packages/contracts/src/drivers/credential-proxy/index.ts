@@ -1,6 +1,8 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { startupModelSourceAuth } from "../../harness-auth.ts";
+import { validateSandboxNetworkGrants } from "../../sandbox-policy.ts";
+import { validateSandboxDeploymentNetworkGrants } from "../../sandbox-deployment-network.ts";
 import {
   requestCovered,
   validateInjectionRules,
@@ -332,7 +334,7 @@ type ExecutionAdmissionRevision = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment"
 > &
-  Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>;
+  Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources" | "sandboxPolicy">>;
 
 /** Check current admission before writing a revision or handing it to Compute. */
 export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): void {
@@ -345,6 +347,21 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
     Object.keys(admission).some((key) => key !== "version" && key !== "mode")
   ) {
     throw new Error("Missing or unsupported durable execution admission.");
+  }
+  // A revision is executable input. Never expand missing selectors while reading it.
+  if (revision.sandboxPolicy !== undefined) {
+    const snapshot = revision.sandboxPolicy;
+    if (
+      !snapshot?.defaults ||
+      typeof snapshot.defaults !== "object" ||
+      Array.isArray(snapshot.defaults)
+    ) {
+      throw new Error("Missing or unsupported Sandbox policy defaults.");
+    }
+    validateSandboxNetworkGrants(snapshot.additions);
+    if (snapshot.deploymentGrants !== undefined) {
+      validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants);
+    }
   }
   if (admission.mode === "standalone") {
     if (

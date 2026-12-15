@@ -37,7 +37,7 @@ func TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning(t *testing.T)
 		"unknown root":             {input: "filesystem: {}\n" + pythonNetworkPolicy, yamlError: true},
 		"unknown endpoint":         {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: skip\n        hostname: ignored", 1), path: "/policy/networkPolicies/0/endpoints/0", code: "UNKNOWN_FIELD"},
 		"unknown binary":           {input: strings.Replace(pythonNetworkPolicy, "path: /usr/bin/python3.11", "path: /usr/bin/python3.11\n        executable: ignored", 1), path: "/policy/networkPolicies/0/binaries/0", code: "UNKNOWN_FIELD"},
-		"invalid port":             {input: strings.Replace(pythonNetworkPolicy, "443", "70000", 1), code: "INVALID_VALUE"},
+		"invalid port":             {input: strings.Replace(pythonNetworkPolicy, "443", "70000", 1), path: "/policy/networkPolicies/0/endpoints/0/ports/0", code: "INVALID_VALUE"},
 		"invalid TLS":              {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: invalid", 1), path: "/policy/networkPolicies/0/endpoints/0/tls", code: "INVALID_VALUE"},
 		"reserved rule":            {input: strings.Replace(pythonNetworkPolicy, "python-web", "workspace-node-enrollment", 1), path: "/policy/networkPolicies/0/name", code: "INVALID_VALUE"},
 		"generated rule collision": {input: pinnedPublicGit + strings.Replace(pythonNetworkPolicy, "python-web", "oce-public-git-reads", 1), path: "/sandboxNetworkPolicyDefaults/0", code: "INVALID_VALUE"},

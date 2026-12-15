@@ -1,10 +1,8 @@
-import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
-  stagedRepositoryRequestsApproved,
+  stagedRepositoryAccessApproved,
 } from "./composition/github-repository-admission.ts";
-import { sandboxDeploymentNetworkRequests } from "@openclaw-enterprise/contracts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   strandsBoxAgentModelGrant,
@@ -7364,15 +7362,9 @@ export class ControllerWorker {
       harness: current.harness,
       source: model?.ownerCapability === "token_service" ? model : undefined,
     });
-    const usesAgentSubject =
-      policy.networkAccessPolicy.allowed.some(({ subject }) => subject === "agent") ||
-      policy.injectionPolicies.some(({ allowedRequests }) =>
-        allowedRequests.some(({ subject }) => subject === "agent"),
-      );
     if (
-      (agentGrant || usesAgentSubject) &&
-      (!agentGrant ||
-        !isDeepStrictEqual(current, revision) ||
+      agentGrant &&
+      (!isDeepStrictEqual(current, revision) ||
         !this.sandbox ||
         !this.credentialDeploymentProxy ||
         !supportsStrandsBoxCredentialDeployment({
@@ -7503,17 +7495,8 @@ export class ControllerWorker {
             this.tokenServiceDrivers?.repositoryRegistry,
             repositoryInput,
           );
-      const matches = admittedRepository?.credentialRequests;
-      const savedActionsDownloads = sandboxDeploymentNetworkRequests(
-        revision.sandboxPolicy?.deploymentGrants ?? [],
-      );
-      const approvedActionsDownloads = sandboxDeploymentNetworkRequests(
-        admittedRepository?.deploymentNetworkGrants ?? [],
-      );
-
       if (
-        !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
+        !stagedRepositoryAccessApproved(revision, repositoryBinding.bindingRef, admittedRepository)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

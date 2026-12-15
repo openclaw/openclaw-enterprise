@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { BlockList } from "node:net";
+import { openShellEndpointAddresses } from "../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts";
 import test from "node:test";
 import {
   addWireService,
@@ -150,5 +152,90 @@ export function registerPolicyCases(): void {
       /nonzero/,
     );
     assert.equal(calls.length, 4, "unsafe CAS is refused before provider dispatch");
+
+    // Observe actual protobuf fields, then independently test membership in the
+    // transmitted ranges. A missing or changed native list cannot be accepted as loaded.
+    const guarded = new GrpcOpenShellGatewayClient({
+      endpoint: `127.0.0.1:${port}`,
+      sandboxAddresses: openShellEndpointAddresses(["10.42.0.0/16", "89.1.1.12/32"]),
+    });
+    t.after(() => guarded.close());
+    const { allowed_ips: _testRange, ...route } = expectedEndpoint;
+    const send = (host: string) =>
+      guarded.updatePolicy(
+        {
+          ...update,
+          policy: {
+            ...status.policy,
+            network_policies: {
+              api: { ...policy.network_policies.api, endpoints: [{ ...route, host }] },
+            },
+          },
+        },
+        AbortSignal.timeout(2000),
+      );
+    await assert.rejects(send("10.42.0.10"), /cannot allow this network destination/);
+    // One logical rule can exceed the native limit after expansion. Reject before RPC.
+    await assert.rejects(
+      guarded.updatePolicy(
+        {
+          ...update,
+          policy: {
+            network_policies: {
+              api: {
+                ...policy.network_policies.api,
+                endpoints: Array.from({ length: 100 }, (_, index) => ({
+                  ...route,
+                  host: `service-${index}.example.org`,
+                })),
+              },
+            },
+          },
+        },
+        AbortSignal.timeout(2000),
+      ),
+      /262144-byte policy limit/,
+    );
+    assert.equal(calls.length, 4);
+    for (const host of ["example.org", "*.example.org", "10.24.37.66"]) {
+      await send(host);
+      const sent = calls.at(-1);
+      assert.ok(sent?.[0] === "update");
+      const current = asRecord(asRecord(sent[1].policy?.network_policies)?.api);
+      assert.ok(Array.isArray(current?.endpoints));
+      const endpoint = asRecord(current.endpoints[0]);
+      const ips = endpoint?.allowed_ips;
+      assert.ok(Array.isArray(ips));
+      if (host === "10.24.37.66") {
+        assert.deepEqual(ips, [host]);
+        continue;
+      }
+      const ranges = new BlockList();
+      for (const entry of ips) {
+        assert.equal(typeof entry, "string");
+        const [address, bits] = String(entry).split("/");
+        ranges.addSubnet(address!, Number(bits), address!.includes(":") ? "ipv6" : "ipv4");
+      }
+      assert.equal(ranges.check("10.24.37.66"), host === "example.org");
+      assert.equal(ranges.check("fd09::1", "ipv6"), host === "example.org");
+      assert.equal(ranges.check("89.1.1.13"), true);
+      for (const denied of ["10.42.0.10", "89.1.1.12", "127.0.0.1", "169.254.169.254"]) {
+        assert.equal(ranges.check(denied), false);
+      }
+      assert.equal(ranges.check("fd00:ec2::254", "ipv6"), false);
+      if (host === "example.org") {
+        expectedEndpoint.allowed_ips = ips;
+        const read = await guarded.getPolicyStatus(target, AbortSignal.timeout(2000));
+        assert.deepEqual(read.policy, {
+          ...status.policy,
+          network_policies: { api: { ...policy.network_policies.api, endpoints: [route] } },
+        });
+        expectedEndpoint.allowed_ips = [];
+        await assert.rejects(
+          guarded.getPolicyStatus(target, AbortSignal.timeout(2000)),
+          /destination addresses differ/,
+        );
+      }
+    }
   });
 }

@@ -1122,10 +1122,11 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
       },
-      policy: { network: { endpoints: [] } },
+      policy: { networkPolicies: [] },
     },
     {
       id: "strands",
+      excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
       authentication: { mode: "inCluster" },
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
       routing: gatewayRouting,

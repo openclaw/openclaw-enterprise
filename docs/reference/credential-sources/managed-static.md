@@ -16,12 +16,14 @@ For startup delivery, API keys use the Installation-configured provider destinat
 
 ### OpenAI API key
 
-On OpenShell, a Dedicated Agent uses the preset’s exact requests with no saved
-network grant and no Installation ceiling entry. OCC renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
-a custom OpenClaw runtime needs no extra step. A saved exact rule for the host
-loses that port; a saved wildcard rule covering it blocks deployment.
+On OpenShell and [managed stock Box](../drivers/strands-box.md#use-a-managed-openai-source),
+the preset approves exact model requests for every process in the Sandbox.
+No saved network grant or Installation ceiling entry is required.
+OCC [restricts the protected port](../sandbox-policies.md#managed-requests)
+in the compiled policy. The saved addition stays unchanged. Remove a wildcard
+addition that covers the protected host and port before deploying.
 
-For the static OpenAI API-key preset, the temporary transport exception covers
+On OpenShell, the static OpenAI API-key preset's temporary transport exception covers
 `POST api.openai.com:443/v1/responses`. Dedicated Codex with standalone web
 search also permits `POST api.openai.com:443/v1/alpha/search`.
 A matching plaintext request can receive the API key until native substitution

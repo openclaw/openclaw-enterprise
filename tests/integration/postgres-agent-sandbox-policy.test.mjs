@@ -697,7 +697,28 @@ test(
       additions: [grant],
     });
     assert.equal(preview.statusCode, 200, preview.body);
-    assert.deepEqual(preview.json().data, { success: true, data: { additions: [grant] } });
+    assert.deepEqual(preview.json().data, {
+      success: true,
+      data: { additions: [grant], restrictions: [] },
+    });
+    // An omitted selector applies to every process, even under a single-executable ceiling.
+    const { binary: _binary, ...omitted } = grant;
+    const broadPreview = await inject("POST", `${base}/validate`, {
+      expectedVersion: 1,
+      additions: [omitted],
+    });
+    assert.equal(broadPreview.json().data.error.details[0].code, "OUTSIDE_CEILING");
+    for (const invalid of [
+      { ...grant, binary: null },
+      { ...omitted, subject: "agent" },
+      { ...grant, subject: "agent" },
+    ]) {
+      const result = await inject("POST", `${base}/validate`, {
+        expectedVersion: 1,
+        additions: [invalid],
+      });
+      assert.equal(result.json().data.success, false, result.body);
+    }
     const range = await inject("POST", `${base}/validate`, {
       expectedVersion: 1,
       additions: [{ ...grant, ports: [{ from: 444, to: 443 }] }],
@@ -1117,8 +1138,14 @@ test(
   "restarted controller rechecks a reduced ceiling before saving, applying, or deploying",
   requiresPostgres,
   async (t) => {
-    const fixture = await createPolicyApp(t);
-    const { state, controller, pool, inject, deployAgent, grant, sandboxDriver } = fixture;
+    const omitted = {
+      id: "catalog",
+      host: "catalog.example.org",
+      ports: [{ from: 8080, to: 8080 }],
+    };
+    const grant = { ...omitted, binary: "/**" };
+    const fixture = await createPolicyApp(t, false, { ceiling: [grant] });
+    const { state, controller, pool, inject, deployAgent, sandboxDriver } = fixture;
     const { namespace, agent, revision } = await deployAgent("Ceiling restart");
     // The fixture activates a real admitted revision; this test proves HTTP admission, not provider effects.
     await state.transact(async (unit) => {
@@ -1127,16 +1154,19 @@ test(
     });
     const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
     assert.equal((await inject("PATCH", `${path}/editing`, { enabled: true })).statusCode, 200);
-    const preview = await inject("POST", `${path}/validate`, {
-      expectedVersion: 1,
-      additions: [grant],
-    });
-    assert.equal(preview.json().data.success, true);
-    assert.equal(
-      (await inject("PUT", path, { expectedVersion: 1, additions: [grant] })).statusCode,
-      200,
-    );
+    // Only the wire input may omit the selector. Both forms must freeze the same scope.
+    for (const addition of [omitted, grant]) {
+      const preview = await inject("POST", `${path}/validate`, {
+        expectedVersion: 1,
+        additions: [addition],
+      });
+      assert.deepEqual(preview.json().data.data.additions, [grant]);
+    }
+    const saved = await inject("PUT", path, { expectedVersion: 1, additions: [omitted] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data.additions, [grant]);
     const previous = (await inject("GET", path)).json().data.policy;
+    assert.deepEqual(previous.additions, [grant]);
     const jobs = await pool.query(
       "SELECT count(*) AS count FROM occ.controller_work WHERE namespace_id=$1",
       [namespace.id],
@@ -1200,7 +1230,7 @@ test(
       await state.read((view) => view.revisions.listRevisions(namespace.id, agent.id)),
       revisions,
     );
-    assert.deepEqual((await inject("GET", path)).json().data.policy, previous);
+    assert.deepEqual((await inject("GET", path, undefined, app)).json().data.policy, previous);
     assert.deepEqual(
       (
         await pool.query(

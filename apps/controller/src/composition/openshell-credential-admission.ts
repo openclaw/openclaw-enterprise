@@ -1,4 +1,8 @@
-import { pathCovered, type DeploymentPolicy } from "@openclaw-enterprise/contracts";
+import {
+  executablesOverlap,
+  pathCovered,
+  type DeploymentPolicy,
+} from "@openclaw-enterprise/contracts";
 import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import type { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
@@ -36,7 +40,7 @@ export function supportsOpenShellCredentialDeployment({
           (grant) =>
             grant.protocol === "rest" &&
             grant.binding.bindingRef === route.binding.bindingRef &&
-            grant.binary === route.binary &&
+            executablesOverlap(grant.binary, route.binary) &&
             grant.host.toLowerCase() === route.host.toLowerCase() &&
             grant.port === route.port &&
             grant.rules.some(({ allow }) => allow.method === "HEAD") &&

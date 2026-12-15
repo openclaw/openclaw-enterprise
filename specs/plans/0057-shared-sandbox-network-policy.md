@@ -1,11 +1,11 @@
 ---
-rfc: ../rfcs/20261208-strands-deployment-policy.md
+rfc: ../rfcs/20261215-shared-sandbox-network-policy.md
 ---
 
 # Share network policies across OpenShell and Strands Box
 
 - **ID** TASK-0057
-- **Delivery status** Planned
+- **Delivery status** In progress. See [implementation and verification](../rfcs/20261215-shared-sandbox-network-policy.md#delivery-and-verification).
 - **Owner** OpenClaw Control Plane (OCC), Sandbox and Credential Proxy Drivers
 - **Source baseline** [`1e6edef875`](https://github.com/openclaw/openclaw-enterprise/tree/1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 
@@ -107,10 +107,10 @@ Retain cluster exclusions, DNS, control-plane and Gateway access, and ingress is
    Remove `supportsAgentSubject`. Require the [Sandbox and Proxy](../../packages/contracts/src/deployment-policy.ts) to accept the full rule through `supportsNetworkPolicy` and `supportsBindingRequest` where applicable.
    Keep `distinguishesExecutable` and checks for stale or misplaced credential placeholders. Never infer the Driver or a credential exemption from `/**`.
    Update [OCC admission](../../packages/occ/src/agent-deployment-admission.ts), [Plugins](../../packages/occ/src/plugin-credential-bindings.ts), [GitHub](../../apps/controller/src/drivers/repo/github/access/registry.ts), Actions downloads and Compute's publication check.
-   Replace the curl selector in [OpenShell admission](../../apps/controller/src/drivers/sandbox/openshell/repository-admission.ts) and [staging](../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts). Exempt only the derived metadata GET from `sandboxNetworkPolicyCeiling`.
+   Replace the curl selector in [OpenShell admission](https://github.com/openclaw/openclaw-enterprise/blob/0b9b1f0b6e94bb97ee81663ea174a555a0870bed/apps/controller/src/drivers/sandbox/openshell/repository-admission.ts) and [staging](../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts). Exempt only the derived metadata GET from `sandboxNetworkPolicyCeiling`.
    Update [PostgreSQL constraints](../../migrations/0133_sandbox_wildcard_grants.sql) in a new migration. Enforce the same selector rules when reading executable revisions.
 3. **Compile and enforce.** Update [Box admission](../../apps/controller/src/drivers/sandbox/strands-box/model.ts), [route generation](../../apps/controller/src/drivers/sandbox/strands-box/config.ts) and [Pod policies](../../apps/controller/src/drivers/sandbox/strands-box/provisioning.ts).
-   Remove endpoint and mode checks from [startup](../../apps/controller/src/composition/installation-config.ts), [public Git defaults](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts), [repository access](../../apps/controller/src/drivers/sandbox/strands-box/repository-admission.ts) and [renewal](../../apps/controller/src/composition/token-service.ts).
+   Remove endpoint and mode checks from [startup](../../apps/controller/src/composition/installation-config.ts), [public Git defaults](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts), [repository access](https://github.com/openclaw/openclaw-enterprise/blob/0b9b1f0b6e94bb97ee81663ea174a555a0870bed/apps/controller/src/drivers/sandbox/strands-box/repository-admission.ts) and [renewal](../../apps/controller/src/composition/token-service.ts).
    Recheck permissions on renewal and recovery. Never expand a frozen grant. Withdrawal must not restore a broad rule on a running revision.
 4. **Connect the API and Console.** Reuse [preview, save and deploy](../../packages/occ/src/sandbox-policy.ts). Show “Whole Agent” by default in the [editor](../../apps/controller/src/console/agents/sandbox-policy.mts).
    Offer executable selection only where supported. Preserve edit permissions and version checks. A stale save leaves the policy unchanged.

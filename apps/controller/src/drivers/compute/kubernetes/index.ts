@@ -19,6 +19,7 @@ import {
   channelEgressConfigurationSchema,
   requireSupportedChannelDestinations,
   validateChannelEgressOptions,
+  validateClusterExclusions,
   type ChannelEgressOptions,
 } from "./channel-egress-policy.ts";
 import {
@@ -633,6 +634,7 @@ export interface KubernetesComputeDriverOptions {
   readonly network: {
     readonly dns: KubernetesWorkloadPeer;
     readonly gatewayPort: number;
+    readonly excludedCidrs?: readonly string[];
     readonly gatewayTrustedProxyCidrs: readonly string[];
     readonly gatewayClients?: readonly KubernetesWorkloadPeer[];
     readonly pluginStatusProxySourceCidrs?: readonly string[];
@@ -4024,6 +4026,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         properties: {
           dns: WORKLOAD_PEER_SCHEMA,
           gatewayPort: { type: "integer" },
+          excludedCidrs: { type: "array", minItems: 1, maxItems: 128, items: { type: "string" } },
           gatewayTrustedProxyCidrs: { type: "array", items: { type: "string" } },
           gatewayClients: { type: "array", items: WORKLOAD_PEER_SCHEMA },
           pluginStatusProxySourceCidrs: { type: "array", items: { type: "string" } },
@@ -4293,6 +4296,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
       if (asRecord(options.network) === undefined) {
         throw configurationConstraintFailure("Network policy is required.", "/network");
+      }
+      if (options.network.excludedCidrs !== undefined) {
+        try {
+          validateClusterExclusions(options.network.excludedCidrs);
+        } catch {
+          throw configurationConstraintFailure(
+            "Supply unique, canonical cluster CIDRs for Pod, Service and node addresses.",
+            "/network/excludedCidrs",
+          );
+        }
       }
       validatePeer(options.network.dns, "DNS peer", "/network/dns");
       validatePort(options.network.gatewayPort, "Gateway port", "/network/gatewayPort");
@@ -4576,6 +4589,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
           }
           try {
             validateChannelEgressOptions(channelEgress);
+            if (
+              options.network.excludedCidrs &&
+              !isDeepStrictEqual(
+                new Set(options.network.excludedCidrs),
+                new Set(channelEgress.excludedCidrs),
+              )
+            ) {
+              throw new Error("Channel and cluster exclusions must cover the same CIDRs.");
+            }
           } catch {
             throw configurationConstraintFailure(
               "Managed channel egress configuration is invalid.",
@@ -15254,15 +15276,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       );
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [];
       const publicationAllowed = grants.some(({ repository }) => {
-        const publication = githubPullRequestCreationRequest(repository, { binary: "/**" });
-        const agentPublication = githubPullRequestCreationRequest(repository, { subject: "agent" });
-        return injection?.allowedRequests.some((rule) => {
-          const request = injectionRequestMatch(rule);
-          return (
-            isDeepStrictEqual(currentRepositoryRequest(request), publication) ||
-            isDeepStrictEqual(request, agentPublication)
-          );
-        });
+        const publication = githubPullRequestCreationRequest(repository);
+        return injection?.allowedRequests.some((rule) =>
+          isDeepStrictEqual(currentRepositoryRequest(injectionRequestMatch(rule)), publication),
+        );
       });
       nativeConfiguration = repositoryRestSkillConfiguration(
         nativeConfiguration,

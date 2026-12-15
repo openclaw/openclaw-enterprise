@@ -211,7 +211,13 @@
       "path": "tests/conformance/console-design-tokens.test.ts"
     },
     {
-      "path": "tests/conformance/contracts.test.ts"
+      "path": "tests/conformance/contracts.test.ts",
+      "ownership": {
+        "cases": {
+          "whole-Agent requests overlap executable-specific access on the same destination": "network/enforce-egress",
+          "hostname wildcard ceilings preserve label boundaries, executables and port coverage": "network/enforce-egress"
+        }
+      }
     },
     {
       "path": "tests/conformance/update-contributors.test.ts"
@@ -384,7 +390,12 @@
       "path": "tests/conformance/openshell-gateway-wire.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-staged-credential-proxy.test.ts"
+      "path": "tests/conformance/openshell-staged-credential-proxy.test.ts",
+      "ownership": {
+        "cases": {
+          "shared GitHub admission derives routes without endpoint entries and limits new Actions grants": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/conformance/openshell-git-callback-observer.test.ts",
@@ -419,7 +430,15 @@
       ]
     },
     {
-      "path": "tests/conformance/strands-box-adoption.test.ts"
+      "path": "tests/conformance/strands-box-adoption.test.ts",
+      "ownership": {
+        "cases": {
+          "Strands Box refuses legacy network settings and protected destinations before provisioning": "network/enforce-egress",
+          "Strands Box restricts wildcard egress by port and refuses changed exclusions or extra pins": "network/enforce-egress",
+          "Strands Box resumes an interrupted receiver only with the original network inputs": "network/enforce-egress",
+          "Strands Box refuses changed cluster exclusions on interrupted and retained stock workloads": "network/enforce-egress"
+        }
+      }
     },
     {
       "path": "tests/conformance/strands-box-status.test.ts"
@@ -434,6 +453,13 @@
     },
     {
       "path": "tests/conformance/strands-box-stock.test.ts",
+      "ownership": {
+        "cases": {
+          "stock configuration accepts whole-Agent HTTP ports and rejects unsupported rules and profiles": "network/enforce-egress",
+          "Strands Box limits static and rotating direct APIs to approved requests and refuses prefix overlaps": "network/enforce-egress",
+          "Strands Box rejects retired network settings and admits only credential-free GET requests for Actions downloads": "network/enforce-egress"
+        }
+      },
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
         "stock Box keeps one workspace claim per Agent across revisions",
@@ -442,7 +468,7 @@
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes",
         "gitRoute validates canonical repository grants and permits only none apiLimits",
-        "stock configuration rejects overlapping destinations and foreign profiles",
+        "stock configuration accepts whole-Agent HTTP ports and rejects unsupported rules and profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant",
         "a held stock revision projects material only on its launcher and refuses mismatched policies",
         "configuration validation accepts arm64, restricts amd64 to stockLauncher, and rejects unsupported architectures",
@@ -463,15 +489,20 @@
         "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload",
         "admission check fails fast on TTY or empty stdin and runs checks for a piped manifest",
         "custom Dedicated Codex configurations reach the revision listener in stock and receiver modes",
-        "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps",
+        "Strands Box limits static and rotating direct APIs to approved requests and refuses prefix overlaps",
         "strands-box-model rejects duplicate sourceId entries in revision.credentialSources",
         "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties",
         "the Box credential deployment hook returns false for a refusal it names",
-        "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks"
+        "Strands Box rejects retired network settings and admits only credential-free GET requests for Actions downloads"
       ]
     },
     {
       "path": "tests/conformance/strands-box-staged-lifecycle.test.ts",
+      "ownership": {
+        "cases": {
+          "Strands Box renewal preserves the frozen policy across a change to ordinary defaults": "network/enforce-egress"
+        }
+      },
       "expectedTests": [
         "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears",
         "staged Box renews rotating GitHub App tokens in-place via refresh Secret with CAS concurrency",

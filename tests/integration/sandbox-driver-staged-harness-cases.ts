@@ -238,11 +238,7 @@ async function stagedModelFixture({
         configurationId: "a".repeat(64),
       },
       proxyDriverId: driver.id,
-      networkAccessPolicy: {
-        allowed: agentGrant
-          ? [{ binary: grant.binary, host: grant.host, ports: grant.ports }]
-          : [request],
-      },
+      networkAccessPolicy: { allowed: [request] },
       bindings: [binding],
       injectionPolicies: [
         {
@@ -583,6 +579,10 @@ export async function verifyStagedModelPolicyObservation(
   const gatewayImage = `docker.io/example/gateway@${gatewayDigest}`;
   const agentImage = `docker.io/example/agent@${agentDigest}`;
   const workspaceUrl = `wss://gateway.example.test${workspaceNodePathFor(revision.namespaceId, revision.agentId)}`;
+  const chatRequest = {
+    ...request,
+    requestPolicy: { type: "http" as const, method: "POST", path: "/v1/chat/completions" },
+  };
   const repositoryRevision: AgentRevision = {
     ...revision,
     id: "rev_00000000-0000-4000-8000-000000000002",
@@ -627,12 +627,10 @@ export async function verifyStagedModelPolicyObservation(
       networkAccessPolicy: {
         allowed: [
           ...revision.credentialDeployment!.networkAccessPolicy.allowed,
+          chatRequest,
           ...repositoryRequests,
-          // Also exercise an Installation ceiling that admits the optional public
-          // metadata GET. Its generated HTTP rule belongs to the idle policy.
-          ...(nativeSourceOwner
-            ? [githubRepositoryMetadataRequest(repositoryGrants[0].repository)]
-            : []),
+          // The repository grant includes a credential-free metadata GET even while idle.
+          githubRepositoryMetadataRequest(repositoryGrants[0].repository),
         ],
       },
       injectionPolicies: [
@@ -640,11 +638,7 @@ export async function verifyStagedModelPolicyObservation(
           ...revision.credentialDeployment!.injectionPolicies[0]!,
           allowedRequests: [
             { ...request, presentation: { header: "authorization" } },
-            {
-              presentation: { header: "authorization" },
-              ...request,
-              requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
-            },
+            { ...chatRequest, presentation: { header: "authorization" } },
           ],
         },
         {
@@ -1460,7 +1454,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       configurationId: "a".repeat(64),
     },
     proxyDriverId: driver.id,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...requests] },
+    networkAccessPolicy: { allowed: [modelRequest, ...requests] },
     bindings: [model, pluginBinding],
     injectionPolicies: [
       {
@@ -1615,7 +1609,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const movedRequests = requests.map((request) => ({ ...request, host: "mcp.example.test" }));
   const movedPolicy = {
     ...credentialDeployment,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...movedRequests] },
+    networkAccessPolicy: { allowed: [modelRequest, ...movedRequests] },
     injectionPolicies: [
       credentialDeployment.injectionPolicies[0]!,
       {
@@ -1826,7 +1820,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
         proxyDriverId: driver.id,
         networkAccessPolicy: {
-          allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
+          allowed: [
+            { binary: grant.binary, host: grant.host, ports: [{ from: 8443, to: 8443 }] },
+            request,
+          ],
         },
         bindings: [binding],
         injectionPolicies: [
@@ -2015,12 +2012,18 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const installedDefaultPluginRequest = { ...googleRequest, host: "docs.example.test" };
   const duplicateModelGrant = { ...grant, id: "model-duplicate" };
-  const agentRequest = {
-    subject: "agent" as const,
-    host: request.host,
-    ports: request.ports,
-    requestPolicy: request.requestPolicy,
-  };
+  // Simulate an old stored policy. Neither a retired selector nor a missing one
+  // may be interpreted as permission for every process during recovery.
+  const retiredSelector = structuredClone(revision);
+  for (const route of credentialRoutes(retiredSelector.credentialDeployment!, request.host)) {
+    Reflect.deleteProperty(route, "binary");
+    Object.assign(route, { subject: "agent" });
+  }
+  const missingSelector = structuredClone(revision);
+  Reflect.deleteProperty(
+    missingSelector.credentialDeployment!.networkAccessPolicy.allowed[0]!,
+    "binary",
+  );
   const mixedSubject = structuredClone(revision);
   Object.assign(mixedSubject.credentialDeployment!.injectionPolicies[0]!.allowedRequests[0]!, {
     subject: "agent",
@@ -2032,25 +2035,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
       {
-        reason:
-          "OpenShell refuses a model policy with matching Agent-wide network and injection grants",
-        revision: {
-          ...base,
-          credentialSources: [revision.credentialSources![0]!],
-          executionAdmission: revision.executionAdmission,
-          sandboxPolicy: driver.admitNetworkPolicy([], 1),
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            bindings: [binding],
-            networkAccessPolicy: { allowed: [agentRequest] },
-            injectionPolicies: [
-              {
-                bindingRef: binding.bindingRef,
-                allowedRequests: [{ ...agentRequest, presentation: { header: "authorization" } }],
-              },
-            ],
-          },
-        },
+        reason: "OpenShell refuses a retired selector in network and injection grants",
+        revision: retiredSelector,
       },
       {
         reason: "An executable-restricted Google account cannot be shared with every process",
@@ -2061,19 +2047,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
         revision: mixedSubject,
       },
       {
-        reason: "OpenShell cannot enforce an Agent-wide grant even without a request selector",
-        revision: {
-          ...revision,
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            networkAccessPolicy: {
-              allowed: [
-                ...revision.credentialDeployment!.networkAccessPolicy.allowed,
-                { subject: "agent", host: "other.example.test", ports: grant.ports },
-              ],
-            },
-          },
-        },
+        reason: "a missing stored binary cannot authorize whole-Agent access",
+        revision: missingSelector,
       },
       {
         reason: "two consumers cannot share one credential environment",
@@ -2171,8 +2146,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
       },
       {
-        reason:
-          "only the canonical broad model grant may cover the model executable and destination",
+        reason: "no unrestricted grant may cover the model executable and protected port",
         revision: {
           ...revision,
           sandboxPolicy: driver.admitNetworkPolicy([grant, duplicateModelGrant], 1),

@@ -91,7 +91,15 @@
     },
     {
       "path": "tests/integration/sandbox-driver-startup-validation.test.ts",
+      "ownership": {
+        "cases": {
+          "Strands Box freezes public Git reads on managed stock launchers unless operator rules conflict": "drivers/repo/git-access",
+          "Strands Box admits only enforceable shared network defaults": "network/enforce-egress"
+        }
+      },
       "expectedTests": [
+        "Strands Box freezes public Git reads on managed stock launchers unless operator rules conflict",
+        "Strands Box admits only enforceable shared network defaults",
         "startup rejects invalid bundled OpenShell configuration before invoking an injected factory",
         "startup refuses unknown OpenShell settings and invalid Agent resource quantities",
         "startup rejects removed OpenShell gateway and storage options",
@@ -101,6 +109,11 @@
     },
     {
       "path": "tests/integration/sandbox-driver-installation-configuration.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell expands omitted binaries to the whole Agent and rejects empty or null selectors": "drivers/sandbox/openshell/enforce-policy"
+        }
+      },
       "expectedTests": [
         "guarded stock tenant admission refuses managed Source grants",
         "startup rejects OpenShell network values outside the v0.1 protocol enums",
@@ -109,7 +122,7 @@
         "startup refuses OpenShell filesystem paths before any Sandbox is created",
         "startup refuses a non-boolean userNamespaces and an endpoint without ports",
         "startup refuses OpenShell Agent resources that are not objects",
-        "startup rejects OpenShell network policies without binary identities",
+        "OpenShell expands omitted binaries to the whole Agent and rejects empty or null selectors",
         "startup rejects duplicate OpenShell network policy names",
         "startup rejects inherited OpenShell network enum property names",
         "startup rejects the deprecated OpenShell passthrough spelling",

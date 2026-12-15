@@ -95,13 +95,41 @@ Sandbox processes as the workload identity, normally `10001:10001`.
 The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
 
-Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
+Use unique [network rule](../sandbox-policies.md#network-rules) names.
+`workspace-node-enrollment` is reserved. To restrict a rule to particular
+executables, set `binaries` to a nonempty list of paths or patterns.
+OpenShell matches an executable and its ancestors. Omitting `binaries`
+grants access to every process in the Sandbox.
+
+Use DNS names, supported patterns or canonical IPv4 addresses for ordinary access.
+OpenShell rejects gateway aliases, noncanonical numeric addresses and
+wildcards that can match IP literals or gateway aliases. For managed
+requests, review the [limits on TLS and credential substitution](../credential-sources.md#implementation-status).
+Inspected port 443 alone does not guarantee HTTPS.
+
+Supply the [cluster exclusions](kubernetes-compute/configuration.md#network).
+OpenShell checks the resolved address against the ranges OCC generates
+for each endpoint. These ranges count toward the
+[262,144-byte limit on a serialized OpenShell policy](https://github.com/ai-openshell/openshell/blob/v0.1.11/crates/openshell-policy/src/lib.rs#L2628-L2663).
+If OpenShell rejects the policy for size, remove unused rules. Keep the
+cluster exclusions intact.
+
+- Omit `tls` for automatic TLS inspection. `tls: terminate` compiles identically.
+  `tls: skip` bypasses inspection. The gateway rejects explicit `terminate`
+  and `passthrough` values on the wire.
+- Omit `protocol` or use `tcp`, `rest`, `websocket`, `graphql` or `sql`.
+  OpenShell uses lowercase names. `tcp` rejects `access` and `enforcement`.
+  The other named protocols require `access` (`read_only`, `read_write` or
+  `full`). Use `enforcement: enforce` or `audit`. SQL supports only `audit`.
+
+`gatewayConfigured` is the only ServiceAccount mode. It does not satisfy the
+per-Agent production requirement below.
 
 ### Public Git reads
 
 New revisions allow [public GitHub reads](../repository-credentials/public-git-reads.md)
 even with `networkPolicies: []`. Remove overlaps before saving or deploying,
-or disable optional rules with [`sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission).
+or disable optional rules with [`sandboxNetworkPolicyDefaults: []`](../repository-credentials/public-git-reads.md#select-the-default).
 Before downgrading, retire affected revisions, restore nonempty `networkPolicies`
 and remove `sandboxNetworkPolicyDefaults`.
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 ---
 
 # Credential source lifecycle flow
@@ -108,14 +108,22 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 OCC checks Source readiness, owner, Namespace, and caller and Agent permissions. Admission uses the locked model Source for both the authentication snapshot and route selection.
 
-OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
+OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Check [OpenShell's transport limits](../reference/credential-sources.md#implementation-status).
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
 
-OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants:
+OCC saves the [credential header](../reference/drivers/credential-proxy.md#properties)
+separately from network access. [Policy admission](agent-sandbox-policy.md#1-admit-and-persist-desired-additions)
+restricts protected ports on both Drivers. Model and direct API requests use
+`binary: "/**"` without a saved rule or ceiling entry.
 
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use model and direct routes (`binary: "/**"`) without saved Agent rules or ceiling entries. HTTP rules replace that port on exact hosts. Admission rejects covering wildcards and conflicting `HEAD` grants. The compiler denies `HEAD` on direct and Plugin `GET`-only routes, including subtree bases. Credential Proxy verifies the denials. Public Plugin discovery carries no binding.
-- [Strands Box](strands-box-companion.md#managed-source-startup) checks each Agent’s Source grants. Every process in its Box can use the approved routes. [Admission](../../apps/controller/src/composition/strands-box-credential-admission.ts) restricts destinations and rejects overlapping bindings.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts)
+  rejects conflicting `HEAD` grants. The Proxy verifies `HEAD` denials for
+  direct and Plugin `GET`-only routes, including subtree bases. Public Plugin
+  discovery carries no binding.
+- [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
+  checks the Namespace, model Source and [launcher](strands-box-companion.md#managed-source-startup)
+  and rejects overlapping bindings.
 
 OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
 
@@ -250,6 +258,8 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 00:32: Trace shared model and direct API port restrictions. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 
 - 2026-12-11 08:38: Trace OpenShell dispatch. (authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5 - 00dd0c1d7bcbdeb9ac7f173287b3462e959004e6)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

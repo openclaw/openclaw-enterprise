@@ -2214,6 +2214,9 @@ exec "$0.fixture" "$@"
     await assert.rejects(f.run("--preflight-only"), (error) => {
       const stderr = commandStderr(error);
       assert.match(stderr, /OpenShell bearer token file must be readable in this Pod/);
+      assert.match(stderr, /Exact names can reach private DNS answers/);
+      assert.match(stderr, /anonymous GitHub clone and fetch/);
+      assert.match(stderr, /every sandbox process to GET that repository's public metadata/);
       return true;
     });
     for (const component of ["api", "worker"]) {

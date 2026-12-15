@@ -1,7 +1,7 @@
 import {
   resolveGitHubRepositorySourceBinding,
   admitGitHubRepositoryCredentials,
-  stagedRepositoryRequestsApproved,
+  stagedRepositoryAccessApproved,
 } from "./github-repository-admission.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -291,11 +291,7 @@ export async function installTokenServiceDriver(
       sandbox,
       enforceAdmissionOptOut: false,
     });
-    return stagedRepositoryRequestsApproved(
-      revision.credentialDeployment,
-      bindingRef,
-      approved?.credentialRequests,
-    );
+    return stagedRepositoryAccessApproved(revision, bindingRef, approved);
   }
 
   owner.bindStaticUpdateGuard(async (source, signal, revisions) => {
@@ -393,8 +389,7 @@ export async function installTokenServiceDriver(
         proxyDriverId: delivery.id,
         tokenServiceInstanceId: instanceId,
         deliveryDriverRef: drivers.credentialDeliveryRegistration?.ref,
-        // A Driver configuration change does not withdraw a running revision's authority
-        // as long as the live sandbox policy still admits the revision's saved endpoints.
+        // Recheck authority against the frozen requests across Driver configuration changes.
         matchesDriver: sameStagedDriverAcrossConfiguration,
         defaultWarningEvent: "credential-source.delivery-recipient-warning",
         requireReadyNamespace: true,
@@ -424,10 +419,7 @@ export async function installTokenServiceDriver(
         }
         const { agent, revision, deployment, source } = resolved;
         try {
-          validateStockRevision(revision, {
-            ...sandbox.stockPolicyCapabilities,
-            allowActionsDownloads: sandbox.networkEgressMode === "public-https-443",
-          });
+          validateStockRevision(revision, sandbox.stockPolicyCapabilities);
         } catch {
           return refuseRenewal("revision_or_source_invalid", warningEvent);
         }

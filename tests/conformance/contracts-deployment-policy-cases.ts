@@ -1,19 +1,18 @@
-import {
-  sandboxNetworkGrantsWithinCeiling,
-  deploymentNetworkDisjointFromCredentials,
-} from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  conflictingAllowances,
-  validateMatches,
-} from "../../packages/contracts/src/deployment-request-match.ts";
-import {
+  ANY_EXECUTABLE,
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
   credentialProxyRoutingDetails,
   credentialSourceMatchesSnapshot,
+  deploymentNetworkDisjointFromCredentials,
+  requestCovered,
+  sandboxDeploymentNetworkRequests,
+  sandboxNetworkGrantsWithinCeiling,
   validateDeploymentPolicy,
+  validateInjectionRules,
+  validateMatches,
   type CredentialSource,
   type CredentialInjectionRule,
   type DeploymentPolicy,
@@ -89,7 +88,7 @@ export function registerDeploymentPolicyCases(): void {
       path: "/v1/responses",
     });
     const { binary, ...route } = request;
-    const agent = { subject: "agent", ...route } as const;
+    const agent = { binary: ANY_EXECUTABLE, ...route };
     const model = { ...binding, consumer: { kind: "model", providerId: "example" } } as const;
     const policy = {
       bindings: [model],
@@ -104,16 +103,13 @@ export function registerDeploymentPolicyCases(): void {
     const qualified = {
       ...context,
       ceiling: [agent],
-      sandbox: { ...context.sandbox, supportsAgentSubject: true },
-      proxy: { ...context.proxy, supportsAgentSubject: true },
       authorityForBinding: () => ({
         ...authority,
         allowedRequests: [{ ...agent, presentation: { header: "authorization" } }],
       }),
     };
     assert.deepEqual(validateDeploymentPolicy(policy, qualified), []);
-    // A transport-only ceiling still distinguishes Agent scope from an executable;
-    // the compiled executable index must never admit an Agent-wide allowance.
+    // A ceiling for one executable cannot authorize the whole Agent, even without HTTP limits.
     const { requestPolicy: _requestPolicy, ...agentTransport } = agent;
     const transportPolicy = {
       ...policy,
@@ -132,15 +128,19 @@ export function registerDeploymentPolicyCases(): void {
     for (const missing of [
       { ceiling: context.ceiling },
       { authorityForBinding: () => authority },
-      { sandbox: context.sandbox },
-      { proxy: context.proxy },
+      { sandbox: { ...context.sandbox, supportsNetworkPolicy: () => false } },
+      { proxy: { ...context.proxy, supportsBindingRequest: () => false } },
     ]) {
       assert.ok(validateDeploymentPolicy(policy, { ...qualified, ...missing }).length);
     }
     assert.ok(
       validateDeploymentPolicy(
         { ...policy, bindings: [], injectionPolicies: [] },
-        { ...qualified, targetMayHoldPlaceholders: true, proxy: context.proxy },
+        {
+          ...qualified,
+          targetMayHoldPlaceholders: true,
+          proxy: { ...context.proxy, rejectsStaleAndMisplacedPlaceholders: false },
+        },
       ).length,
     );
     const read = (allowed: readonly DeploymentRequestMatch[]) =>
@@ -154,16 +154,23 @@ export function registerDeploymentPolicyCases(): void {
         },
       });
     assert.doesNotThrow(() => read([agent]));
-    // Persisted rows can bypass the typed inputs. Even unrelated executable
-    // allowances must fail closed, and a missing path cannot imply Agent scope.
+    assert.doesNotThrow(() => read([agent, { ...request, host: "other.example.org" }]));
+    // Comparing equally malformed requests cannot establish network or injection approval.
+    for (const invalid of [route, { ...agent, subject: "agent" }, { ...agent, binary: null }]) {
+      const match = invalid as unknown as DeploymentRequestMatch;
+      assert.equal(requestCovered(match, [match]), false);
+      assert.equal(sandboxNetworkGrantsWithinCeiling([match], [match]), false);
+    }
+    // Stored records must carry an explicit selector, even on an unrelated route.
     for (const allowed of [
       [request],
-      [agent, { ...request, host: "other.example.org" }],
-      [route],
-      [{ ...agent, binary }],
-      [{ ...route, subject: "unknown" }],
+      [agent, { ...route, host: "other.example.org" }],
+      [agent, { ...route, subject: "agent" }],
+      [{ ...agent, subject: "agent" }],
+      [agent, { ...route, binary: null }],
+      [agent, { ...route, binary: "/usr/../bin/curl" }],
     ]) {
-      assert.throws(() => read(allowed as DeploymentRequestMatch[]), /Invalid staged/);
+      assert.throws(() => read(allowed as unknown as DeploymentRequestMatch[]), /Invalid staged/);
     }
   });
 
@@ -203,7 +210,11 @@ export function registerDeploymentPolicyCases(): void {
   });
 
   test("staged credential deployment requires its own reader fence and an enforcing Compute", () => {
-    const { policy } = credentialPolicyFixture({ type: "http", method: "GET", path: "/events" });
+    const { policy, binding } = credentialPolicyFixture({
+      type: "http",
+      method: "GET",
+      path: "/events",
+    });
     const staged = {
       executionAdmission: { version: 8, mode: "standalone" },
       credentialDeployment: {
@@ -213,6 +224,65 @@ export function registerDeploymentPolicyCases(): void {
       },
     } as const;
     assert.doesNotThrow(() => assertExecutionAdmission(staged));
+    const sandboxPolicy = {
+      driverId: "sandbox",
+      implementation: "openshell",
+      version: 1,
+      defaults: {},
+      additions: [],
+    };
+    const storage = {
+      binary: ANY_EXECUTABLE,
+      host: "storage.example.org",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/**" } as const,
+    };
+    const download = { ...storage, id: "download", bindingRef: binding.bindingRef };
+    const revision = {
+      ...staged,
+      credentialDeployment: {
+        ...staged.credentialDeployment,
+        networkAccessPolicy: { allowed: [...policy.networkAccessPolicy.allowed, storage] },
+      },
+      sandboxPolicy: { ...sandboxPolicy, deploymentGrants: [download] },
+    };
+    assert.doesNotThrow(() => assertExecutionAdmission(revision));
+    // A malformed saved addition or integration grant must stop execution before Compute.
+    const retired = { ...download, subject: "agent" };
+    assert.throws(
+      () => sandboxDeploymentNetworkRequests([retired]),
+      /Invalid deployment network grant/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...revision,
+          sandboxPolicy: { ...sandboxPolicy, deploymentGrants: [retired] },
+        }),
+      /Invalid deployment network grant/,
+    );
+    const savedGrant = {
+      id: "report",
+      binary: ANY_EXECUTABLE,
+      host: "reports.example.org",
+      ports: storage.ports,
+    };
+    const saved = { ...sandboxPolicy, additions: [savedGrant] };
+    Reflect.deleteProperty(savedGrant, "binary");
+    assert.throws(
+      () => assertExecutionAdmission({ ...staged, sandboxPolicy: saved }),
+      /Configuration validation failed/,
+    );
+    // Recovery must not fall back to this Worker's defaults if the snapshot lost its own.
+    const { defaults: _defaults, ...missing } = sandboxPolicy;
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          sandboxPolicy: missing as typeof sandboxPolicy,
+        }),
+      /Sandbox policy defaults/,
+    );
     assert.throws(
       () =>
         assertExecutionAdmission({
@@ -671,6 +741,31 @@ export function registerDeploymentPolicyCases(): void {
         [],
       );
     }
+    // A caller-aware Proxy still needs port isolation if the other port is open to everyone.
+    const allOnOtherPort = {
+      ...request,
+      binary: ANY_EXECUTABLE,
+      ports: [{ from: 8443, to: 8443 }],
+    };
+    const sharedPolicy = {
+      ...calendar,
+      networkAccessPolicy: { allowed: [request, allOnOtherPort] },
+    };
+    const sharedContext = {
+      ...context,
+      ceiling: [...context.ceiling, allOnOtherPort],
+      proxy: { ...context.proxy, distinguishesExecutable: true },
+    };
+    assert.deepEqual(policyRefusals(sharedPolicy, sharedContext), [
+      ["/injectionPolicies/0/allowedRequests/0", "INVALID_VALUE"],
+    ]);
+    assert.deepEqual(
+      policyRefusals(sharedPolicy, {
+        ...sharedContext,
+        proxy: { ...sharedContext.proxy, distinguishesPort: true },
+      }),
+      [],
+    );
     // Even when both callers have reviewed access, an indistinguishable caller
     // must not get the other executable's header on the same destination.
     const curl = { ...request, binary: "/usr/bin/curl" };
@@ -1054,17 +1149,21 @@ export function registerDeploymentPolicyCases(): void {
     assert.deepEqual(check([api, publicApi], false), [["/proxyRouting", "INVALID_VALUE"]]);
   });
 
-  test("conflictingAllowances compares subjects explicitly instead of raw binary equality", () => {
+  test("whole-Agent requests overlap executable-specific access on the same destination", () => {
     const endpoint = { host: "api.example.org", ports: [{ from: 443, to: 443 }] };
     const http = { type: "http", method: "POST", path: "/v1/responses" } as const;
     const mcp = { type: "mcp", method: "tools/list", path: "/v1/responses" } as const;
     const agentHttp: DeploymentRequestMatch = {
-      subject: "agent",
+      binary: ANY_EXECUTABLE,
       ...endpoint,
       requestPolicy: http,
     };
-    const agentUnrestricted: DeploymentRequestMatch = { subject: "agent", ...endpoint };
-    const agentMcp: DeploymentRequestMatch = { subject: "agent", ...endpoint, requestPolicy: mcp };
+    const agentUnrestricted: DeploymentRequestMatch = { binary: ANY_EXECUTABLE, ...endpoint };
+    const agentMcp: DeploymentRequestMatch = {
+      binary: ANY_EXECUTABLE,
+      ...endpoint,
+      requestPolicy: mcp,
+    };
     const nodeHttp: DeploymentRequestMatch = {
       binary: "/usr/bin/node",
       ...endpoint,
@@ -1073,50 +1172,31 @@ export function registerDeploymentPolicyCases(): void {
     const nodeUnrestricted: DeploymentRequestMatch = { binary: "/usr/bin/node", ...endpoint };
     const curlUnrestricted: DeploymentRequestMatch = { binary: "/usr/bin/curl", ...endpoint };
 
-    // Matching subjects with overlapping destinations and mixed selector kinds conflict.
-    assert.equal(conflictingAllowances(agentHttp, agentUnrestricted), true);
-    assert.equal(conflictingAllowances(agentHttp, agentMcp), true);
-    assert.equal(conflictingAllowances(nodeHttp, nodeUnrestricted), true);
-
-    // Distinct or malformed subjects never match as the same subject.
-    assert.equal(conflictingAllowances(nodeHttp, curlUnrestricted), false);
-    assert.equal(conflictingAllowances(agentHttp, nodeUnrestricted), false);
-    assert.equal(conflictingAllowances(nodeHttp, agentUnrestricted), false);
-    assert.equal(
-      conflictingAllowances(
-        { ...endpoint, requestPolicy: http } as unknown as DeploymentRequestMatch,
-        endpoint as unknown as DeploymentRequestMatch,
-      ),
-      false,
-    );
-    assert.equal(
-      conflictingAllowances(
-        {
-          subject: "agent",
-          binary: "/usr/bin/node",
-          ...endpoint,
-          requestPolicy: http,
-        } as unknown as DeploymentRequestMatch,
-        agentUnrestricted,
-      ),
-      false,
-    );
-
-    // validateMatches rejects overlapping mixed-selector Agent grants while allowing disjoint HTTP methods.
-    assert.deepEqual(
-      validateMatches([agentHttp, agentUnrestricted], "/allowed").map(({ path, code }) => [
-        path,
-        code,
-      ]),
-      [["/allowed/1", "INVALID_VALUE"]],
-    );
-    assert.deepEqual(
-      validateMatches(
-        [agentHttp, { subject: "agent", ...endpoint, requestPolicy: { ...http, method: "GET" } }],
-        "/allowed",
-      ),
-      [],
-    );
+    for (const matches of [
+      [agentHttp, agentUnrestricted],
+      [agentHttp, agentMcp],
+      [agentHttp, nodeUnrestricted],
+      [nodeHttp, agentUnrestricted],
+      [nodeHttp, nodeUnrestricted],
+    ]) {
+      assert.deepEqual(
+        validateMatches(matches, "/allowed").map(({ path, code }) => [path, code]),
+        [["/allowed/1", "INVALID_VALUE"]],
+      );
+    }
+    assert.deepEqual(validateMatches([nodeHttp, curlUnrestricted], "/allowed"), []);
+    const disjoint = { ...agentHttp, requestPolicy: { ...http, method: "GET" } };
+    assert.deepEqual(validateMatches([agentHttp, disjoint], "/allowed"), []);
+    const inject = (rule: DeploymentRequestMatch) =>
+      validateInjectionRules(
+        [
+          { ...rule, presentation: { header: "authorization" } },
+          { ...nodeHttp, presentation: { header: "x-api-key" } },
+        ],
+        "/injection",
+      );
+    assert.equal(inject(agentHttp)[0]?.path, "/injection/1");
+    assert.deepEqual(inject(disjoint), []);
   });
 
   test("credential_source bindings enforce request headers, sourceId alignment, and uniqueness", () => {
@@ -1345,12 +1425,8 @@ export function registerDeploymentPolicyCases(): void {
   });
 }
 
-test("hostname wildcard ceilings preserve label boundaries, subjects and port coverage", () => {
-  const grant = (
-    host: string,
-    from = 443,
-    to = from,
-  ): Extract<DeploymentRequestMatch, { binary: string }> => ({
+test("hostname wildcard ceilings preserve label boundaries, executables and port coverage", () => {
+  const grant = (host: string, from = 443, to = from): DeploymentRequestMatch => ({
     binary: "/usr/bin/curl",
     host,
     ports: [{ from, to }],

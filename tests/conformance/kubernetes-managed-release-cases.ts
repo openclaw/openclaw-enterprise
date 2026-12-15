@@ -308,7 +308,12 @@ export function managedSandbox(
 ): SandboxDriver {
   return {
     ...nativeSandboxIdentity(),
-    networkPolicy: { wildcards: false, portRanges: false, live: false },
+    networkPolicy: {
+      distinguishesExecutable: true,
+      wildcards: false,
+      portRanges: false,
+      live: false,
+    },
     admitNetworkPolicy() {
       assert.fail("Preparation consumes the already-admitted policy");
     },

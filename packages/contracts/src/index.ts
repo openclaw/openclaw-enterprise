@@ -107,8 +107,10 @@ export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandb
 import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
+  SandboxNetworkEndpoint,
   SandboxNetworkGrant,
   SandboxNetworkPolicyDefault,
+  SandboxNetworkPolicyRule,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -117,9 +119,13 @@ export type {
   SandboxPolicyRecommendations,
 } from "./sandbox-policy.ts";
 export {
+  ANY_EXECUTABLE,
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
+  SandboxNetworkPoliciesSchema,
   SandboxNetworkPolicyConfiguration,
+  isSandboxNetworkPolicyBinaries,
+  sandboxNetworkPolicyBinaries,
   parseSandboxNetworkPolicyDefaults,
   requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
@@ -2060,12 +2066,13 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
-  ANY_EXECUTABLE,
   credentialHeader,
+  executablesOverlap,
   injectionRequestMatch,
   intersectCredentialRequests,
   requestCovered,
   validateInjectionRules,
+  validateMatches,
 } from "./deployment-request-match.ts";
 
 export {

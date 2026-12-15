@@ -1,11 +1,15 @@
-import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
+  SandboxNetworkPoliciesSchema,
+  sandboxNetworkPolicyBinaries,
+  type SandboxNetworkEndpoint,
+  type SandboxNetworkPolicyRule,
   assertExecutionAdmission,
   bindingUsesHeader,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
+import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import {
   reduceStagedCredentialPolicy,
@@ -71,6 +75,10 @@ import {
   AGENT_POLICY_PREFIX,
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
+  validOpenShellNetworkHost,
+  requireOpenShellDefaults,
+  requireDistinctOpenShellDestinations,
+  openShellNetworkHost,
   openShellPolicyCandidate,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -197,25 +205,6 @@ export interface OpenShellKubernetesNetworkPeer {
   readonly podLabels: Readonly<Record<string, string>>;
 }
 
-export interface OpenShellNetworkEndpoint {
-  readonly host: string;
-  readonly ports: readonly number[];
-  readonly protocol?: string;
-  readonly tls?: "skip" | "terminate";
-  readonly enforcement?: "enforce" | "audit";
-  readonly access?: "read_only" | "read_write" | "full";
-}
-
-export interface OpenShellNetworkPolicyRule {
-  readonly name: string;
-  readonly endpoints: readonly OpenShellNetworkEndpoint[];
-  readonly binaries: readonly OpenShellNetworkBinary[];
-}
-
-export interface OpenShellNetworkBinary {
-  readonly path: string;
-}
-
 export interface OpenShellSandboxDriverOptions {
   readonly gateway: Record<string, never>;
   readonly kubernetes: {
@@ -239,7 +228,7 @@ export interface OpenShellSandboxDriverOptions {
       readonly runAsUser: string;
       readonly runAsGroup: string;
     };
-    readonly networkPolicies: readonly OpenShellNetworkPolicyRule[];
+    readonly networkPolicies: readonly SandboxNetworkPolicyRule[];
     readonly codexArtifactRuleNames?: readonly string[];
     readonly deploymentNetworkGrants?: boolean;
   };
@@ -248,6 +237,7 @@ export interface OpenShellSandboxDriverOptions {
 }
 
 export interface OpenShellSandboxDriverSelection {
+  readonly excludedCidrs?: readonly string[];
   readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   readonly id?: string;
   readonly implementation?: string;
@@ -267,7 +257,7 @@ export function namespaceRefusal(error: unknown): unknown {
 }
 
 const NETWORK_TLS_MODES: Readonly<
-  Record<NonNullable<OpenShellNetworkEndpoint["tls"]>, string | undefined>
+  Record<NonNullable<SandboxNetworkEndpoint["tls"]>, string | undefined>
 > = Object.freeze({
   skip: "NETWORK_TLS_MODE_SKIP",
   // OpenShell rejects deprecated NETWORK_TLS_MODE_TERMINATE; omitting tls selects
@@ -1224,16 +1214,24 @@ function validatePolicySettings(options: OpenShellSandboxDriverOptions): void {
     });
   }
   validateAgentResources(agentResourceMaps(options), "/kubernetes/agentResources", details);
-  const policies: readonly OpenShellNetworkPolicyRule[] = Array.isArray(
+  const policies: readonly SandboxNetworkPolicyRule[] = Array.isArray(
     options.policy.networkPolicies,
   )
     ? options.policy.networkPolicies
     : [];
   policies.forEach((policy, index) => {
-    const endpoints: readonly OpenShellNetworkEndpoint[] = Array.isArray(policy?.endpoints)
+    const endpoints: readonly SandboxNetworkEndpoint[] = Array.isArray(policy?.endpoints)
       ? policy.endpoints
       : [];
     endpoints.forEach((endpoint, at) => {
+      if (typeof endpoint?.host === "string" && !validOpenShellNetworkHost(endpoint.host)) {
+        details.push({
+          path: `/policy/networkPolicies/${index}/endpoints/${at}/host`,
+          code: "INVALID_VALUE",
+          message:
+            "Use an exact destination or a DNS label pattern that cannot reach protected addresses.",
+        });
+      }
       const message = endpointProtocolProblem(endpoint);
       if (message !== undefined) {
         details.push({
@@ -1256,7 +1254,7 @@ function validatePolicySettings(options: OpenShellSandboxDriverOptions): void {
 // case, but some of its checks compare lowercase names, so OCE sends them lowercase.
 const ACCESS_PRESET_PROTOCOLS = new Set(["rest", "websocket", "graphql", "sql"]);
 
-function endpointProtocolProblem(endpoint: OpenShellNetworkEndpoint): string | undefined {
+function endpointProtocolProblem(endpoint: SandboxNetworkEndpoint): string | undefined {
   const protocol = endpoint.protocol;
   if (protocol === undefined || protocol === "") {
     return undefined;
@@ -1337,7 +1335,7 @@ function networkPolicies(options: OpenShellSandboxDriverOptions) {
       nonempty(policy.name, "OpenShell network policy name"),
       {
         name: policy.name,
-        binaries: networkPolicyBinaries(policy),
+        binaries: sandboxNetworkPolicyBinaries(policy).map(({ path }) => ({ path })),
         endpoints: policy.endpoints.map((endpoint) => {
           const description = `OpenShell network policy ${policy.name}`;
           const tls = optionalEnumValue(endpoint.tls, NETWORK_TLS_MODES, `${description} TLS mode`);
@@ -1352,7 +1350,7 @@ function networkPolicies(options: OpenShellSandboxDriverOptions) {
             `${description} access preset`,
           );
           return {
-            host: nonempty(endpoint.host, `${description} host`),
+            host: openShellNetworkHost(nonempty(endpoint.host, `${description} host`)),
             ports: endpoint.ports.map((value) => port(value, `${description} port`)),
             ...(endpoint.protocol === undefined
               ? {}
@@ -1407,17 +1405,6 @@ export function validateOpenShellSandboxNetworkPolicyDefaults(
   }
 }
 
-function networkPolicyBinaries(policy: OpenShellNetworkPolicyRule) {
-  if (!Array.isArray(policy.binaries) || policy.binaries.length === 0) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `OpenShell network policy ${policy.name} requires at least one binary path.`,
-    );
-  }
-  return policy.binaries.map((binary) => ({
-    path: nonempty(binary.path, `OpenShell network policy ${policy.name} binary path`),
-  }));
-}
-
 function assertNoRepositoryEnrollment(context: SandboxHarnessContext): void {
   const { requirements, revision } = context;
   if (
@@ -1450,7 +1437,10 @@ function sandboxLaunchSpec(
   workspaceNodeBinding?: WorkspaceNodeBinding,
   mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
 ) {
-  const defaults = revision.sandboxPolicy?.defaults ?? networkPolicies(options);
+  const defaults =
+    revision.sandboxPolicy === undefined
+      ? networkPolicies(options)
+      : revision.sandboxPolicy.defaults;
   const additions = openShellAgentNetworkRules(revision.sandboxPolicy?.additions ?? []);
   for (const { install } of mcpPolicies) {
     assertNoManagedMcpRouteOverlap(defaults, install);
@@ -1595,7 +1585,7 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
     }
     networkPolicyNames.add(name);
   }
-  networkPolicies(options);
+  requireDistinctOpenShellDestinations(networkPolicies(options), "/policy/networkPolicies");
   if (
     options.providers !== undefined &&
     (!Array.isArray(options.providers) ||
@@ -1675,44 +1665,7 @@ export const configurationSchema = Object.freeze({
           additionalProperties: false,
           properties: { runAsUser: { type: "string" }, runAsGroup: { type: "string" } },
         },
-        networkPolicies: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: ["name", "binaries", "endpoints"],
-            properties: {
-              name: { type: "string" },
-              binaries: {
-                type: "array",
-                minItems: 1,
-                items: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["path"],
-                  properties: { path: { type: "string" } },
-                },
-              },
-              endpoints: {
-                type: "array",
-                items: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["host", "ports"],
-                  properties: {
-                    host: { type: "string", writeOnly: true },
-                    // The Gateway refuses an endpoint without ports at CreateSandbox.
-                    ports: { type: "array", minItems: 1, items: { type: "integer" } },
-                    protocol: { type: "string" },
-                    tls: { type: "string", enum: Object.keys(NETWORK_TLS_MODES) },
-                    enforcement: { type: "string", enum: Object.keys(NETWORK_ENFORCEMENT_MODES) },
-                    access: { type: "string", enum: Object.keys(NETWORK_ACCESS_PRESETS) },
-                  },
-                },
-              },
-            },
-          },
-        },
+        networkPolicies: SandboxNetworkPoliciesSchema,
       },
     },
     logLevel: { type: "string" },
@@ -1997,8 +1950,14 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   static readonly configurationContributions = configurationContributions;
   readonly supportsInlinePluginFiles = true as const;
   readonly managedMcpBinaries = Object.freeze({ codex: OPEN_SHELL_CODEX_BINARIES });
-  readonly networkPolicy = Object.freeze({ wildcards: true, portRanges: true, live: true });
+  readonly networkPolicy = Object.freeze({
+    wildcards: true,
+    portRanges: true,
+    live: true,
+    distinguishesExecutable: true,
+  });
   protected readonly options: OpenShellSandboxDriverOptions;
+  private readonly allowsHost: (host: string) => boolean;
   private readonly backend: Backend<OpenShellGateway>;
   private readonly sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
 
@@ -2036,6 +1995,16 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     this.options = options;
+    this.allowsHost = destinationLimits(selection.excludedCidrs ?? []).allowsHost;
+    if (
+      options.policy.networkPolicies.some((rule) =>
+        rule.endpoints.some((endpoint) => !this.allowsHost(openShellNetworkHost(endpoint.host))),
+      )
+    ) {
+      throw new OpenShellSandboxConfigurationFailure(
+        "An OpenShell default targets protected cluster infrastructure.",
+      );
+    }
     this.supportsHarnessExecutionMode = Object.freeze({
       openclaw: Object.freeze({
         embedded: Object.freeze({ supported: false }),
@@ -2320,6 +2289,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       assertExecutionAdmission(context.revision);
     } catch {
       credentialPolicyFailure();
+    }
+    if (context.revision.sandboxPolicy !== undefined) {
+      requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
     }
     assertNoRepositoryEnrollment(context);
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
@@ -3014,18 +2986,18 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   ): SandboxPolicySnapshot {
     const deploymentGrants = scope?.deploymentGrants ?? [];
     validateSandboxDeploymentNetworkGrants(deploymentGrants);
-    if (deploymentGrants.some((grant) => grant.subject !== undefined)) {
-      throw new Error("OpenShell deployment grants require an executable subject.");
-    }
-    if (deploymentGrants.some((grant) => !isLabelGlob(grant.host))) {
+    if (deploymentGrants.some((grant) => !validOpenShellNetworkHost(grant.host, this.allowsHost))) {
       throw new Error("OpenShell deployment grants require supported DNS-label globs.");
     }
     const rules =
-      defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer);
+      defaults === undefined
+        ? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer)
+        : defaults;
+    requireOpenShellDefaults(rules, this.allowsHost);
     requireConfiguration(SandboxNetworkPolicyConfiguration, { additions });
     let agentRules;
     try {
-      agentRules = openShellAgentNetworkRules(additions);
+      agentRules = openShellAgentNetworkRules(additions, this.allowsHost);
     } catch {
       throw new ConfigurationValidationError([
         {
@@ -3052,7 +3024,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         ]);
       }
     }
-    assertPublicGitReads(rules, { ...rules, ...agentRules });
+    const combined = { ...rules, ...agentRules };
+    assertPublicGitReads(rules, combined);
+    requireDistinctOpenShellDestinations(combined, "/additions");
     if (Object.keys(rules).some((name) => name.startsWith(AGENT_POLICY_PREFIX))) {
       throw new Error("Default policy uses a reserved Agent policy name.");
     }
@@ -3236,6 +3210,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (snapshot.driverId !== this.id || snapshot.implementation !== this.implementation) {
       throw new Error("Unsupported policy snapshot.");
     }
+    requireOpenShellDefaults(snapshot.defaults, this.allowsHost);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.getPolicyStatus === undefined) {
       throw new Error("Policy status is unavailable.");
@@ -3310,6 +3285,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
     assertExecutionAdmission(context.revision);
+    requireOpenShellDefaults(input.snapshot.defaults, this.allowsHost);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.updatePolicy === undefined) {
       throw new Error("Live policy application is unsupported.");

@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { inflateRawSync } from "node:zlib";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
-import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
+import { ANY_EXECUTABLE, admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
 import {
   createKubernetesComputeDriver,
   KubernetesComputeDriver,
@@ -59,7 +59,11 @@ import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
 import { FlakyConfigurationCoreV1Api } from "../helpers/kubernetes-configuration-core.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { selection as stockBoxSelection, stagedStockFixture } from "../fixtures/strands-box.ts";
+import {
+  boxCluster,
+  selection as stockBoxSelection,
+  stagedStockFixture,
+} from "../fixtures/strands-box.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import {
   githubCheckStatusReadRequests,
@@ -1353,9 +1357,10 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
           ...openShellRepositoryCredentialRequests(grants),
           ...(publicationAllowed
             ? [
-                githubPullRequestCreationRequest("octo/project", {
-                  binary: retainedGh ? "/usr/local/bin/gh" : "/**",
-                }),
+                {
+                  ...githubPullRequestCreationRequest("octo/project"),
+                  ...(retainedGh && { binary: "/usr/local/bin/gh" }),
+                },
               ]
             : []),
         ];
@@ -4537,6 +4542,7 @@ function stockInstallation() {
   delete compute.network.gatewayClients;
   compute.gatewayRouting = gatewayRouting;
   compute.network.providerHarness = { mode: "namespace", port: 18790 };
+  compute.network.excludedCidrs = boxCluster.excludedCidrs;
   compute.stockTenantAdmission = stockTenantAdmission;
   installation.drivers.sandbox = {
     id: "strands-box-sandbox",
@@ -9619,22 +9625,22 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
       fixture.driver.options.images = { ...fixtureRelease, requireImmutableDigest: true };
       const repoSourceId = "cs_22222222-2222-4222-8222-222222222222";
       const grants = [{ repository: "acme/app", access: "write" }];
-      const prRequest = githubPullRequestCreationRequest("acme/app", { subject: "agent" });
+      const prRequest = githubPullRequestCreationRequest("acme/app");
       const gitRequests = [
         {
-          subject: "agent",
+          binary: ANY_EXECUTABLE,
           host: "github.com",
           ports: [{ from: 443, to: 443 }],
           requestPolicy: { type: "http", method: "GET", path: "/acme/app.git/info/refs" },
         },
         {
-          subject: "agent",
+          binary: ANY_EXECUTABLE,
           host: "github.com",
           ports: [{ from: 443, to: 443 }],
           requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-upload-pack" },
         },
         {
-          subject: "agent",
+          binary: ANY_EXECUTABLE,
           host: "github.com",
           ports: [{ from: 443, to: 443 }],
           requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-receive-pack" },
@@ -9644,12 +9650,7 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
         ...gitRequests,
         ...(scenario.publicationAllowed ? [prRequest] : []),
         ...(scenario.checks
-          ? githubCheckStatusReadRequests(
-              "repos",
-              "acme/app",
-              { subject: "agent" },
-              { checks: true, statuses: false },
-            )
+          ? githubCheckStatusReadRequests("repos", "acme/app", { checks: true, statuses: false })
           : []),
       ];
       revision.credentialSources = [

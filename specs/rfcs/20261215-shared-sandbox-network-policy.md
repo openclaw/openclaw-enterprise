@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: kevinlin-openai
 ---
 
@@ -8,6 +8,7 @@ author: kevinlin-openai
 
 - **ID** RFC-20261215-shared-sandbox-network-policy
 - **Created** 2026-12-15
+- **Review and implementation** [#8805](https://github.com/openclaw/openclaw-enterprise/pull/8805)
 - **Implementation plan** [TASK-0057](../plans/0057-shared-sandbox-network-policy.md)
 
 ## Summary
@@ -198,4 +199,19 @@ Release the changes together. Preflight must flag old selectors, Box endpoint
 settings and changes to private DNS access, anonymous Git defaults and metadata
 access. Block activation while incompatible work needs execution or cleanup.
 Use the original Worker to retire it and deploy fresh revisions from reviewed
-settings. A restart must never widen a grant. All runtime checks remain pending.
+settings. A restart must never widen a grant.
+
+The [implementation](https://github.com/openclaw/openclaw-enterprise/pull/8805)
+connects the shared selector to [Agent policy](../../docs/reference/sandbox-policies.md),
+the selected Drivers and PostgreSQL. The decision remains under review.
+
+**Provider limits.** OpenShell 0.1.11 lacks a native HTTPS-only selector for
+inspected requests. Box 0.3.3 requires verification of placeholder rejection on
+credential-free routes. Do not release a combination that cannot enforce these
+requirements.
+
+**Verification.** PostgreSQL checks cover edits, credential restrictions and
+recovery with the original Worker. Kubernetes fixtures cover isolation.
+Neither establishes complete AC-2 or AC-3 on the installed providers. The
+[remaining matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
+requires both real Agents.

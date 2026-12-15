@@ -21,6 +21,7 @@ import {
   isAllowedOpenShellGitBinary,
 } from "./repository-requests.ts";
 import {
+  GITHUB_CLI,
   githubRepositoryGitRequests,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
@@ -72,7 +73,7 @@ function checkedGrants(
 export function openShellRepositoryCredentialRequests(
   grants: readonly RepositoryNetworkGrant[],
 ): readonly DeploymentRequestMatch[] {
-  return githubRepositoryGitRequests(checkedGrants(grants), { binary: ANY_EXECUTABLE });
+  return githubRepositoryGitRequests(checkedGrants(grants));
 }
 
 /** Narrow admitted method/path bounds using the frozen Agent repository grants. */
@@ -111,8 +112,8 @@ export function narrowOpenShellRepositoryRoutes(
   }
   // Write subtrees render as admitted; SQL checked that each rides its creation route.
   const writes = (family: "issues" | "pulls", repository: string) =>
-    githubRepositoryWriteRequests(repository, family, { binary: ANY_EXECUTABLE }).filter(
-      (request) => admitted.some((allowed) => isDeepStrictEqual(request, allowed)),
+    githubRepositoryWriteRequests(repository, family).filter((request) =>
+      admitted.some((allowed) => isDeepStrictEqual(request, allowed)),
     );
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
@@ -120,7 +121,7 @@ export function narrowOpenShellRepositoryRoutes(
       return [];
     }
     // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
-    const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
+    const request = githubPullRequestCreationRequest(repository);
     const allowed = admitted.find((saved) =>
       isDeepStrictEqual(currentRepositoryRequest(saved), request),
     );
@@ -134,7 +135,7 @@ export function narrowOpenShellRepositoryRoutes(
         limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
     )
       ? grants.flatMap(({ repository }) => [
-          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
+          githubIssueCreationRequest(repository),
           ...writes("issues", repository),
         ])
       : [];
@@ -164,17 +165,13 @@ export function narrowOpenShellRepositoryRoutes(
   const all = { checks: true, statuses: true };
   const checkStatuses = [
     ...grants.flatMap(({ repository, apiLimits }) =>
-      apiLimits?.default === "none"
-        ? []
-        : githubCheckStatusReadRequests("repos", repository, { binary: ANY_EXECUTABLE }, all),
+      apiLimits?.default === "none" ? [] : githubCheckStatusReadRequests("repos", repository, all),
     ),
     ...(revision.repositoryCredentials?.bindings ?? [])
       .map(({ grant }) => grant.repositoryId)
       .filter((id) => parseGitHubNumericId(id) !== undefined)
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-      .flatMap((id) =>
-        githubCheckStatusReadRequests("repositories", id, { binary: ANY_EXECUTABLE }, all),
-      ),
+      .flatMap((id) => githubCheckStatusReadRequests("repositories", id, all)),
   ].filter((request) =>
     admitted.some(
       (allowed) => isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
@@ -183,7 +180,7 @@ export function narrowOpenShellRepositoryRoutes(
   const actions = grants.flatMap(({ repository, apiLimits }) =>
     apiLimits?.default === "none"
       ? []
-      : githubActionsReadRequests(repository, "binary").filter((request) =>
+      : githubActionsReadRequests(repository, GITHUB_CLI).filter((request) =>
           admitted.some(
             (allowed) => isGitHubActionsReadRequest(allowed) && isDeepStrictEqual(request, allowed),
           ),

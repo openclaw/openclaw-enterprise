@@ -33,6 +33,8 @@ import {
   normalizeLoggingLevel,
   ConfigurationValidationError,
   ConnectionTemplateValidationError,
+  requireConfiguration,
+  SandboxNetworkPolicyConfiguration,
   sandboxNetworkGrantsWithinCeiling,
   createSandboxNetworkGrantChecker,
   validateSandboxNetworkGrants,
@@ -468,6 +470,36 @@ test("network delegation covers every requested host label and port without broa
     assert.equal(sandboxNetworkGrantsWithinCeiling([glob], [glob]), true, binary);
     assert.equal(sandboxNetworkGrantsWithinCeiling([grant], [glob]), false, binary);
     assert.equal(sandboxNetworkGrantsWithinCeiling([glob], ceiling), false, binary);
+  }
+  // Only an editor's input can omit the selector. A stored grant or ceiling cannot.
+  const { binary: _executable, ...omitted } = grant;
+  const input = (addition: unknown) =>
+    requireConfiguration(SandboxNetworkPolicyConfiguration, { additions: [addition] });
+  assert.doesNotThrow(() => input(omitted));
+  assert.throws(
+    () => validateSandboxNetworkGrants([omitted], "/rules"),
+    ConfigurationValidationError,
+  );
+  for (const invalid of [
+    { ...grant, binary: null },
+    { ...grant, binary: "/usr/bin/\x7f" },
+    { ...grant, subject: "agent" },
+    { ...omitted, subject: "agent" },
+  ]) {
+    assert.throws(() => input(invalid), ConfigurationValidationError);
+  }
+  // A dotted IP is never a DNS label pattern, even when every label matches.
+  const literal = { ...grant, host: "10.22.33.44" };
+  assert.doesNotThrow(() => validateSandboxNetworkGrants([literal]));
+  assert.equal(sandboxNetworkGrantsWithinCeiling([literal], [literal]), true);
+  for (const host of ["*.*.*.*", "*.22.33.44", "10.22.33.45"]) {
+    assert.equal(sandboxNetworkGrantsWithinCeiling([literal], [{ ...grant, host }]), false);
+  }
+  for (const host of ["010.22.33.44", "10.22", "0x0a.0x16.0x21.0x2c"]) {
+    assert.throws(
+      () => validateSandboxNetworkGrants([{ ...grant, host }]),
+      ConfigurationValidationError,
+    );
   }
   assert.equal(
     sandboxNetworkGrantsWithinCeiling(

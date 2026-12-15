@@ -792,7 +792,7 @@ export const agentRevisions = occSchema.table(
             AND NOT (${table.admittedSpec} ? 'egress_plan')
             AND NOT ((${table.admittedSpec}->'harness_auth') ? 'protectedExecutionVersion')
             AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup')
-            AND occ.standalone_credential_deployment_is_valid(${table.admittedSpec}, ${table.namespaceId}))
+            AND jsonb_typeof(${table.admittedSpec}->'credential_deployment') = 'object')
         )
         AND (${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone' OR (
           NOT (${table.admittedSpec} ? 'credential_deployment')
@@ -818,6 +818,19 @@ export const agentRevisions = occSchema.table(
                 ))))
           )
         )), false)`,
+    ),
+    check(
+      "agent_revisions_standalone_credential_deployment",
+      sql`NOT (${table.admittedSpec} ? 'credential_deployment') OR
+        occ.standalone_credential_deployment_is_valid(${table.admittedSpec}, ${table.namespaceId})`,
+    ),
+    check(
+      "agent_revisions_deployment_network_grants_valid",
+      sql`occ.sandbox_deployment_network_grants_are_valid(${table.admittedSpec})`,
+    ),
+    check(
+      "agent_revisions_network_selectors",
+      sql`occ.sandbox_revision_network_is_current(${table.admittedSpec})`,
     ),
     check(
       "agent_revisions_repository_policy_reader_version",

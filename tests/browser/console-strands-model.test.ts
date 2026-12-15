@@ -25,6 +25,7 @@ import { createRuntimeComputeDriver } from "../integration/postgres-agent-provis
 import { responseTo } from "./console-action-helpers.ts";
 import {
   apiRequests,
+  detailUrl,
   isRecord,
   login,
   MEMBER_WRITE,
@@ -48,7 +49,17 @@ async function boxFixture(t: TestContext) {
   const config = createStrandsCredentialProxyInstallationConfiguration();
   config.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace =
     kubernetesNamespaceName(namespaceId);
-  const runtime = await loadInstallationFile(t, config);
+  const runtime = await loadInstallationFile(t, {
+    ...config,
+    sandboxNetworkPolicyCeiling: [
+      {
+        id: "catalog",
+        binary: "/**",
+        host: "catalog.example.org",
+        ports: [{ from: 8080, to: 8080 }],
+      },
+    ],
+  });
   assert.ok(
     runtime?.secretDriver && runtime.sandboxDriver && runtime.credentialDeliveryRegistration,
   );
@@ -300,4 +311,45 @@ test("Managed Box saves a Namespace member's draft at 390px without deploying", 
     root + "/configurations",
     root + "/agents",
   ]);
+});
+
+test("Managed Box saves whole-Agent network rules for deployment without offering executable controls", async (t) => {
+  const { fixture, page: creator, namespaceId, root, state } = await setup(t, "member");
+  const created = await createAgentThroughForm(creator, fixture, namespaceId);
+  // The member creates a draft. Only the administrator may turn on policy editing.
+  const { page } = await newPage(t, fixture);
+  const base = `${root}/agents/${created.id}/sandbox-policy/networking`;
+  await login(page, fixture, detailUrl(fixture, namespaceId, created.id, "draft", "policy"));
+  const editing = responseTo(page, "PATCH", fixture.origin + base + "/editing");
+  await page.getByRole("switch", { name: "Policy editing" }).click();
+  assert.equal((await editing).status(), 200);
+  await page.getByRole("button", { name: "Manage rules" }).click();
+  const dialog = page.getByRole("dialog");
+  const action = (name: string) => dialog.getByRole("button", { name, exact: true });
+  await action("Add rule").press("Enter");
+  await dialog.getByText("Whole Agent", { exact: true }).filter({ visible: true }).waitFor();
+  assert.equal(await dialog.getByRole("combobox", { name: "Applies to" }).count(), 0);
+  assert.equal(await dialog.getByRole("textbox", { name: "Executable path" }).count(), 0);
+  const host = dialog.getByRole("textbox", { name: "Destination hostname" });
+  assert.equal(await host.evaluate((node) => document.activeElement === node), true);
+  await host.fill("catalog.example.org");
+  await action("Add Port ranges").click();
+  await dialog.getByLabel("Start port", { exact: true }).fill("8080");
+  await dialog.getByLabel("End port", { exact: true }).fill("8080");
+  await action("Review changes").click();
+  await dialog
+    .getByText("catalog.example.org:8080", { exact: true })
+    .filter({ visible: true })
+    .waitFor();
+  assert.equal(await action("Save and apply to current revision").count(), 0);
+  const save = responseTo(page, "PUT", fixture.origin + base);
+  await action("Save for later").click();
+  assert.equal((await save).status(), 200);
+  await page.getByText(/Deploy a new version to use the saved rules/).waitFor();
+  const saved = await state.read((view) => view.sandboxPolicies.find(namespaceId, created.id));
+  assert.partialDeepStrictEqual(saved, {
+    version: 2,
+    additions: [{ binary: "/**", host: "catalog.example.org", ports: [{ from: 8080, to: 8080 }] }],
+  });
+  assert.equal(saved?.application, undefined);
 });

@@ -16,10 +16,10 @@ leaves public reads intact.
 The Installation root setting `sandboxNetworkPolicyDefaults` selects optional
 Driver rules. Startup rejects unknown, duplicate or unsupported names.
 
-- Omit the setting to follow Driver recommendations. OpenShell adds the
-  `oce-public-git-reads` rule to new revisions. It skips the rule when an
-  operator rule has that name or may overlap `github.com:443`, including
-  numeric destinations, and keeps the operator rule.
+- Omit the setting to follow Driver recommendations. OpenShell and
+  [managed stock Box](#strands-box) add `oce-public-git-reads` to new revisions
+  unless an operator rule uses that name or may overlap `github.com:443`.
+  The operator rule stays in effect.
 - Set `[]` to disable optional defaults, for example to allow only selected
   repositories. Check other grants and retire older revisions.
 - Set `[github-public-git]` to pin the rule. OpenShell and eligible Strands
@@ -28,33 +28,31 @@ Driver rules. Startup rejects unknown, duplicate or unsupported names.
 
 Remove a local `source-control` passthrough to combine public and managed Git.
 Driver defaults use neither the
-[delegation ceiling](../sandbox-policies.md#authority-and-admission) nor the
+[delegation ceiling](../sandbox-policies.md#installation-ceiling) nor the
 Agent addition allowance. Each deployment, including automatic deployment,
 freezes the defaults on its new revision. Running revisions keep their defaults.
 
 ## Conflicts with Agent access
 
-While the rule is in force, only managed Git can use `github.com:443`. The next
-deployment of the Agent refuses:
+While the rule is in force, only managed Git can share `github.com:443`. OCC
+refuses the next deployment in these cases.
 
-- an Agent network addition that may reach `github.com:443`, such as
-  `github.com`, `*.com` or a port range that contains 443. Policy saves refuse
-  it too.
-- a [direct Source](../credential-sources.md#bind-a-source-to-an-agent)
-  Template destination on `github.com:443`, even on a disjoint path.
+- An Agent addition may reach `github.com:443`, for example `*.com` with a port
+  range that includes 443. Policy saves refuse it too.
+- A [direct Source](../credential-sources.md#bind-a-source-to-an-agent)
+  Template targets `github.com:443`, even on a disjoint path.
   `api.github.com` does not conflict.
 
-The refusal names the conflict. Remove or narrow the addition or Template
+Remove or narrow the addition or Template
 destination, or set `sandboxNetworkPolicyDefaults: []` and deploy a new
 revision. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 governs managed access only.
 
 ## Strands Box
 
-Strands Box gets the default only with the managed stock launcher, the Strands
-Box Credential Proxy and `github.com:443` in `policy.network.endpoints`.
-Otherwise omission skips it and `[github-public-git]` fails startup. A direct
-Source Template destination on `github.com:443` is refused as on OpenShell.
+Strands Box needs the managed stock launcher and its Credential Proxy.
+Other Box configurations skip the default and reject `[github-public-git]`
+at startup. To use the default, omit overlapping rules in `policy.networkPolicies`.
 Box admits the same clone and fetch paths, with
 [some differences](../../flows/agent-sandbox-policy.md#strands-box-public-reads).
 

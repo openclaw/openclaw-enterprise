@@ -270,6 +270,7 @@ export interface SandboxDriver extends Driver {
 
   /** Explicit support; a networking facet alone never grants editable policy. */
   readonly networkPolicy?: {
+    readonly distinguishesExecutable: boolean;
     readonly wildcards: boolean;
     readonly portRanges: boolean;
     readonly live: boolean;

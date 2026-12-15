@@ -46,16 +46,17 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 | <a id="property-requires-runtime-retirement-for-withdrawal"></a>`requiresRuntimeRetirementForWithdrawal`      | Optional    | Set `true` when staged bindings drop only at runtime stop. Withdrawals wait for retirement, maintenance reads `observeCredentialDeployment` behind a pending non-model withdrawal, and terminal credential failures retire the Pod.                                                 |
 | <a id="property-requires-runtime-retirement-for-static-update"></a>`requiresRuntimeRetirementForStaticUpdate` | Optional    | Set `true` when static credentials are immutable for a running execution. Operator retries with `sources: "all"` skip static Sources (explicit static IDs still report `delivery_failed`), and TokenService skips post-commit static push notifications after verifying retirement. |
 
-Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
+Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts)
+requires `binary`. Use `/**` for every process in the Sandbox. A request to
+inject a credential needs an independent network grant for that selector
+and request. OCC and PostgreSQL reject missing selectors and network `subject`
+fields.
 
-For `subject: "agent"`, both Sandbox and Credential Proxy must declare
-[`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts).
-The [Strands Box preview](strands-box.md#use-a-managed-openai-source) uses this
-subject because it cannot distinguish executables on a request.
-
-OpenShell uses `binary`. For new model, direct API and repository Git routes,
-`binary: "/**"` matches every process in the Sandbox. In both runtimes the
-Sandbox enforces network policy and the Proxy enforces each binding's request limits.
+OCC checks the [complete policy](../../../packages/contracts/src/deployment-policy.ts)
+with the Sandbox's `supportsNetworkPolicy` and each binding with the Proxy's
+`supportsBindingRequest`. A Proxy that cannot distinguish executables
+(`distinguishesExecutable: false`), such as [Box](strands-box.md#use-a-managed-openai-source),
+must refuse an executable-specific binding.
 
 For each binding, `injectionPolicies[].allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
@@ -214,7 +215,9 @@ same Sandbox and Gateway.
 
 Supported models, Git, Plugin paths, and custody modes have separate
 [implementation limits](../credential-sources.md#implementation-status).
-OpenShell's accepted temporary MCP exceptions allow bodyless legacy SSE GET and
+OpenShell can inspect plaintext HTTP on a port used for HTTPS. Review the
+[credential substitution limits](../credential-sources.md#implementation-status)
+before approving a route. OpenShell's accepted temporary MCP exceptions allow bodyless legacy SSE GET and
 unsolicited JSON-RPC response POST to reach substitution without an admitted RPC
 or tool match. A successful delivery push or Provider metadata check does not
 prove that a running Harness consumed the credential.

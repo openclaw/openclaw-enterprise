@@ -3,6 +3,7 @@ import {
   requestCovered,
   requestPolicyCovered,
   disjointRequests,
+  executablesOverlap,
   hostCovered,
   intersectPorts,
   pathCovered,
@@ -29,6 +30,7 @@ import type {
   NetworkAccessPolicy,
 } from "./credential-deployment.ts";
 import {
+  ANY_EXECUTABLE,
   type SandboxNetworkGrant,
   validDnsHost,
   createSandboxNetworkGrantChecker,
@@ -44,10 +46,8 @@ function supported(check: () => boolean | undefined): boolean {
   }
 }
 
-/** A selected Sandbox offering these capabilities enforces the subject, destination and port. */
+/** A selected Sandbox offering these capabilities enforces the executable, destination and port. */
 export interface NetworkPolicyCapabilities {
-  /** The Sandbox isolates each Agent execution and can enforce grants to all its processes. */
-  readonly supportsAgentSubject?: boolean;
   readonly wildcards: boolean;
   readonly portRanges: boolean;
   /** Qualifies the complete allowlist, including default routes, request restrictions and executable/port isolation. */
@@ -61,16 +61,16 @@ export function sandboxNetworkGrantsWithinCeiling(
   return grants.every(networkGrantChecker(ceiling));
 }
 
-// Request-restricted or Agent-wide ceilings need the full subject-aware matcher.
-// Executable transport ceilings compile coverage once for all additions.
+// Request restrictions need the full matcher. Compile transport coverage once for all additions.
 function networkGrantChecker(ceiling: readonly DeploymentRequestMatch[]) {
-  if (ceiling.some((grant) => grant.requestPolicy !== undefined || grant.subject === "agent")) {
-    return (grant: DeploymentRequestMatch) => requestCovered(grant, ceiling);
+  const transport = ceiling.filter((grant) => grant.requestPolicy === undefined);
+  const allowsTransport = createSandboxNetworkGrantChecker(transport);
+  if (transport.length === ceiling.length) {
+    return allowsTransport;
   }
-  const allowsGrant = createSandboxNetworkGrantChecker(
-    ceiling.filter((grant) => grant.subject !== "agent"),
-  );
-  return (grant: DeploymentRequestMatch) => grant.subject !== "agent" && allowsGrant(grant);
+  // Only a restricted request can use additional ports from a request-specific allowance.
+  return (grant: DeploymentRequestMatch) =>
+    allowsTransport(grant) || (grant.requestPolicy !== undefined && requestCovered(grant, ceiling));
 }
 
 /** Existing Agent grants have already passed SandboxNetworkGrantSchema and the Sandbox transport contract.
@@ -79,18 +79,17 @@ export function networkGrantAdmissionDetails(
   grants: readonly DeploymentRequestMatch[],
   ceiling: readonly DeploymentRequestMatch[],
   capabilities: Pick<NetworkPolicyCapabilities, "wildcards" | "portRanges"> &
-    Partial<NetworkPolicyCapabilities>,
+    Partial<NetworkPolicyCapabilities> & { readonly distinguishesExecutable?: boolean },
   pointer: string,
 ): ErrorDetail[] {
   const details: ErrorDetail[] = [];
   const allowsGrant = networkGrantChecker(ceiling);
   grants.forEach((grant, index) => {
     const path = `${pointer}/${index}`;
-    if (
-      grant.subject === "agent" &&
-      (capabilities.supportsAgentSubject !== true || !capabilities.supportsNetworkPolicy)
-    ) {
-      details.push(invalid(path, "The Sandbox cannot enforce an Agent-wide grant."));
+    if (capabilities.distinguishesExecutable === false && grant.binary !== ANY_EXECUTABLE) {
+      details.push(
+        invalid(path + "/binary", "This Sandbox supports only whole-Agent access (/**)."),
+      );
     }
     if (!allowsGrant(grant)) {
       details.push({
@@ -154,8 +153,6 @@ function deploymentNetworkAccessDetails(
 
 /** From the selected enforcing implementation. Source, Plugin and workload input cannot declare capabilities. */
 export interface CredentialInjectionCapabilities {
-  /** Injection can be bound to one Agent execution for all its processes. */
-  readonly supportsAgentSubject?: boolean;
   readonly distinguishesExecutable: boolean;
   readonly distinguishesPort: boolean;
   readonly rejectsStaleAndMisplacedPlaceholders: boolean;
@@ -180,7 +177,8 @@ function safelyComposed(
   }
   return network.allowed.every((reachable) => {
     if (
-      (proxy.distinguishesExecutable === true && reachable.binary !== rule.binary) ||
+      (proxy.distinguishesExecutable === true &&
+        !executablesOverlap(reachable.binary, rule.binary)) ||
       disjointRequests(rule.requestPolicy, reachable.requestPolicy)
     ) {
       return true;
@@ -204,6 +202,12 @@ function safelyComposed(
       requestCovered(
         {
           ...reachable,
+          // An executable-aware Proxy can isolate the caller even when every process can
+          // connect. Otherwise the binding must authorize every reachable caller.
+          binary:
+            proxy.distinguishesExecutable === true || rule.binary === ANY_EXECUTABLE
+              ? rule.binary
+              : reachable.binary,
           host: ruleCoversReachableHost ? reachable.host : rule.host,
           ports,
           ...(requestPolicy && { requestPolicy }),
@@ -356,9 +360,7 @@ export function validateDeploymentPolicy(
   if (
     context.targetMayHoldPlaceholders !== false &&
     networkAccessPolicy.allowed.length &&
-    (proxy?.rejectsStaleAndMisplacedPlaceholders !== true ||
-      (networkAccessPolicy.allowed.some((rule) => rule.subject === "agent") &&
-        proxy.supportsAgentSubject !== true))
+    proxy?.rejectsStaleAndMisplacedPlaceholders !== true
   ) {
     return [
       invalid(
@@ -425,7 +427,6 @@ export function validateDeploymentPolicy(
         ];
       }
       if (
-        (rule.subject === "agent" && proxy.supportsAgentSubject !== true) ||
         !supported(() => proxy.supportsBindingRequest(binding, rule, policy)) ||
         !safelyComposed(rule, allowedRequests.filter(sameHeader), networkAccessPolicy, proxy)
       ) {

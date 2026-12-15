@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 ---
 
 # Agent repository credential flow
@@ -178,10 +178,11 @@ identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
 `apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
-reuses ready Sources for exact repository sets and reachable permissions. `admitGitHubRepositoryCredentials` owns shared eligibility and GitHub
-request assembly for OpenShell and Box. Driver helpers select executable or
-whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
-Native compilers retain enforcement and withdrawal.
+reuses ready Sources for exact repository sets and reachable permissions.
+`admitGitHubRepositoryCredentials` derives Git, API and credential-free
+[metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+routes from the same grants on OpenShell and managed stock Box.
+Actions uses `/usr/local/bin/gh` on OpenShell and `/**` on Box.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
 adds credentialed GET run, job and artifact families per verified repository.
@@ -189,20 +190,16 @@ adds credentialed GET run, job and artifact families per verified repository.
 and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
 `githubRepositoryWriteRequests` adds `POST`, `PATCH`, `PUT` and `DELETE` on
 `issues/**` beside issue creation, and on `pulls/**` beside pull request creation,
-once pull request creation and the reads cover every repository. OpenShell
-renders them on the read routes; Box guards them like reads. Migration 0139
-checks the caller, family, those routes and that rule. GitHub's permissions and branch protection limit
+once pull request creation and the reads cover every repository. Both Drivers guard these writes like reads. Migration 0139 checks the caller, family and routes. GitHub permissions and branch protection limit
 merging, approving and deleting comments; GraphQL stays refused.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
 Source authority and request scope on INSERT; withdrawal remains mutable.
 
-The [access-level reference](../reference/repository-credentials/access-levels.md)
-owns publication, issue, read and download conditions. OCC freezes Source and
-requests. Worker and token delivery recheck authority through this function
-without expanding saved requests. Verify uncertain writes before
-retrying. On downgrade or Client switch, renewal pauses
+OCC freezes the Source and [approved requests](../reference/repository-credentials/access-levels.md).
+`stagedRepositoryAccessApproved` rechecks authority on recovery and renewal
+without expanding the grants. Verify uncertain writes before retrying. On downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
 resumes after detachment. Independent per-peer refresh remains a follow-up.
 
@@ -241,7 +238,7 @@ obligations retain their code and retry at `age / 40`, capped by that interval a
 retains fences and original-broker disposal evidence after pruning; transport failure proves no absence.
 Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
-`apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts:sessionQuery`
+`apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts:liveSessionQuery`
 require protocol 3 for prepared native Git. The broker checks for an open
 `git-write` session on the active `unprotected` v2 revision. It cannot issue
 from a historical protected session. Source-backed Git uses TokenService.
@@ -405,6 +402,8 @@ and Pod generation without printing credentials.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 00:32: Trace shared GitHub admission and metadata access. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 
 - 2026-12-14 12:22: Restrict prepared Git to native sessions. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 

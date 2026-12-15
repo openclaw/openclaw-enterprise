@@ -149,22 +149,24 @@ export function stagedCredentialPolicies(
   );
   const metadataRoutes = new Set<OpenShellPublicRoute>();
   for (const metadata of repositoryMetadata) {
+    const route = publicRoutes.find(
+      (candidate) =>
+        candidate.host.toLowerCase() === metadata.host &&
+        candidate.port === metadata.ports[0]!.from &&
+        candidate.path === metadata.requestPolicy.path,
+    );
+    // Never add a missing grant on restart or widen a saved executable-specific GET.
     if (
+      !route &&
       !deployment.networkAccessPolicy.allowed.some((request) =>
         sameOpenShellPolicy(request, metadata),
       )
     ) {
       continue;
     }
-    const route = publicRoutes.find(
-      (candidate) =>
-        candidate.binary === metadata.binary &&
-        candidate.host.toLowerCase() === metadata.host &&
-        candidate.port === metadata.ports[0]!.from &&
-        candidate.path === metadata.requestPolicy.path,
-    );
     if (
       !route ||
+      route.binary !== metadata.binary ||
       route.rules.length !== 1 ||
       route.rules[0]?.allow.method !== metadata.requestPolicy.method ||
       route.rules[0].allow.path !== metadata.requestPolicy.path ||
@@ -184,10 +186,7 @@ export function stagedCredentialPolicies(
   const deploymentRoutes = new Map<OpenShellPublicRoute, string>();
   validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants ?? []);
   for (const grant of snapshot.deploymentGrants ?? []) {
-    if (
-      grant.subject !== undefined ||
-      !deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)
-    ) {
+    if (!deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)) {
       credentialPolicyFailure();
     }
     for (const range of grant.ports) {

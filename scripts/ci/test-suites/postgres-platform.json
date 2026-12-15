@@ -245,18 +245,30 @@
         "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants",
         "GitHub Actions deployment grants: OpenShell admission and saved-policy recovery",
         "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery",
-        "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions",
+        "GitHub Actions deployment grants: OpenShell without public Git",
         "GitHub Actions deployment grants: Strands Box admission opt-out",
-        "GitHub Actions deployment grants: Strands Box pinned endpoints",
+        "GitHub Actions deployment grants: Strands Box without public Git",
         "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade",
         "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "GitHub Actions deployment grants: OpenShell without public Git": "drivers/sandbox/openshell/git-access",
+          "GitHub Actions deployment grants: Strands Box without public Git": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-staged-strands-github-admission.test.ts",
       "expectedTests": [
         "Strands Box refuses activation when Stop commits after material preparation"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Box grants selected repositories Git and API access with public Git disabled": "drivers/repo/git-access",
+          "Strands Box renews managed Git while Namespace API limits withhold publication": "drivers/token-service/renew"
+        }
+      }
     },
     {
       "path": "tests/integration/postgres-connection-templates.test.ts",

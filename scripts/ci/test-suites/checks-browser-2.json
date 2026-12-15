@@ -84,7 +84,12 @@
     },
     {
       "path": "tests/browser/console-direct-credential-sources.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Agent network review shows the approved requests on protected ports and saves both ports for deployment": "network/enforce-egress"
+        }
+      }
     },
     {
       "path": "tests/browser/console-dialogs.test.ts",

@@ -10,6 +10,10 @@ qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#r
 
 ## Check network policy coverage
 
+Set `CHANNEL_EXCLUDED_CIDRS` to a JSON array of [protected cluster ranges](../../reference/drivers/kubernetes-compute/configuration.md#network),
+including Pod and Service CIDRs and all node IP addresses. OpenShell needs
+these exclusions even with channels disabled.
+
 List each Kubernetes API address in `cluster.cidrs` and each database address
 in `database.cidrs`. Use one IPv4 `/32` entry per address and keep both lists
 current. The chart uses them for initialization Pod egress. The bundled Collector also uses `cluster.cidrs`. The chart allows

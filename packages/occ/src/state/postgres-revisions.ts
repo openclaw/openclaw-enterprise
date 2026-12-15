@@ -127,8 +127,9 @@ type StoredExecutionAdmission = AgentRevision["executionAdmission"] & {
   readonly repositoryNetworkPolicyVersion?: unknown;
 };
 
-// A retired revision has only summary metadata and cannot be decoded as runtime input.
-const retiredRevision = `r.admitted_spec ? 'retired'`;
+// Preserve immutable history, but never hand retired execution modes or
+// superseded network selectors to the Worker, even for predecessor cleanup.
+const retiredRevision = `r.admitted_spec ? 'retired' OR NOT occ.sandbox_revision_network_is_current(r.admitted_spec)`;
 const runtimeFilter = `AND NOT (${retiredRevision})`;
 
 export class RetiredRevisionError extends SavedConfigurationReadError {
@@ -142,7 +143,7 @@ function executionAdmissionFromRow(
   policy: RepositoryNetworkPolicy | undefined,
   revision: Pick<
     AgentRevision,
-    "credentialDeployment" | "harness" | "harnessAuth" | "credentialSources"
+    "credentialDeployment" | "harness" | "harnessAuth" | "credentialSources" | "sandboxPolicy"
   >,
 ): AgentRevision["executionAdmission"] {
   try {
@@ -205,6 +206,7 @@ function revisionFromRow(
     {
       harness: admitted.harness,
       harnessAuth,
+      ...(admitted.sandbox_policy === undefined ? {} : { sandboxPolicy: admitted.sandbox_policy }),
       ...(admitted.credential_deployment === undefined
         ? {}
         : { credentialDeployment: admitted.credential_deployment }),
@@ -496,6 +498,7 @@ export function postgresRevisions(
              SELECT 1
              FROM occ.agent_revisions AS r
              WHERE r.admitted_spec ? 'credential_deployment'
+               ${runtimeFilter}
                AND ($1::text IS NULL OR
                  (r.admitted_spec #>> '{credential_deployment,driver,id}',
                   r.admitted_spec #>> '{credential_deployment,driver,implementation}')

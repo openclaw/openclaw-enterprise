@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-09
-last_updated_session: authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b
+updated: "2026-12-15"
+last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -57,6 +57,15 @@ or failed chart upgrade stops startup.
 before provisioning. Installation-level `sandboxNetworkPolicyDefaults` preserves
 `[]` across reloads. Omission selects compatible defaults for new revisions only.
 
+`internal/occdev/sandbox_network_policy.go:prepareOpenShellNetwork` calls
+`internal/occdev/channel_egress.go:developmentClusterExclusions` for both
+k3d profiles. It reads Pod CIDRs and IP addresses from Nodes and reads
+the cluster's ServiceCIDRs. Missing inventory stops setup, even with a
+custom ceiling or managed channel egress off. `internal/occdev/kubernetes.go:writeInstallation`
+writes the list to `network.excludedCidrs`. Enabled channel egress reuses it.
+`scripts/first-agent.ts:ensureModelCredentialGrant` authorizes the model Source.
+The first deployment needs no generated ceiling or saved Agent addition.
+
 `writeInstallation` selects the GitHub Backend and Repo Driver only for the
 Kubernetes-only profile (`authenticatedOpenShell()`). The bundled Gateway uses
 mutual TLS. An external Gateway uses OIDC client credentials. Compose
@@ -107,6 +116,14 @@ mutation. OpenShell allows 32 KiB per command argument and 256 KiB total.
 ### 4. Call the versioned gateway contract
 
 `apps/controller/src/backends/openshell/gateway-client.ts:createSandbox`
+
+`apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts:openShellEndpointAddresses`
+derives the IP ranges outside the [protected destinations](../../apps/controller/src/drivers/compute/kubernetes/sandbox-destinations.ts).
+DNS wildcards also exclude private addresses. An IPv4 literal allows only
+itself. `apps/controller/src/backends/openshell/gateway-client.ts:sandboxPolicyAddresses`
+sets `allowed_ips` on outgoing rules and checks the list on readback.
+The generated Workspace enrollment route has its own checks. OCC rejects
+an unexpected list instead of using it as an operator default.
 
 The managed request includes the Workspace, stable Agent Sandbox name,
 Agent ownership labels and revision annotations. It sends sizing in
@@ -222,6 +239,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 00:47: Trace local cluster exclusions and address checks at the OpenShell Gateway. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 
 - 2026-12-09 01:27: Trace local built-in network policy defaults and authenticated OpenShell managed GitHub setup. (authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b - c91470cd78f8dc536a0c58b39b88d65455a58b6c)
 

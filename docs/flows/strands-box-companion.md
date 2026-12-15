@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 ---
 
 # Run the Strands Box companion
@@ -240,15 +240,31 @@ Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/dri
 
 Both Services require `ClusterIP`, the revision selector and one TCP port matching its expected number and target. Only the diagnostic Service publishes unready Pods. Discovery rechecks each route.
 
-The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and compares selector, policy types, ingress and static egress against the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Receiver default `pinned-endpoints` mode (also the stock hardening opt-out) checks IPv4 `/32` or IPv6 `/128` rules on approved TCP ports and replaces stale endpoints using the UID and `resourceVersion`; stock default `public-https-443` mode verifies static IPv4/IPv6 `ipBlock.except` TCP `443` rules without DNS refresh. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+Both launchers compile defaults and additions from the immutable revision.
+Restart never substitutes current Installation defaults.
+
+The Driver checks the [live NetworkPolicy](../../apps/controller/src/drivers/kubernetes/network-policy.ts)
+against [rendered rules](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts).
+[Box](../../apps/controller/src/drivers/sandbox/strands-box/config.ts)
+compiles `net:connect` and `http:request` for admitted destinations.
+[Destination checks](../../apps/controller/src/drivers/sandbox/strands-box/network.ts)
+exclude [protected ranges](../../apps/controller/src/drivers/compute/kubernetes/sandbox-destinations.ts)
+and prevent wildcard access to private answers.
+
+`apps/controller/src/drivers/sandbox/strands-box/provisioning.ts:networkEndpointEgress`
+permits public ranges on hostname ports. IPv4 literals get exact rules.
+Only exact names can add private `/32` or `/128` rules. A failed lookup
+omits those pins. `refreshEndpointPolicy` replaces egress with UID and
+`resourceVersion` preconditions and verifies the result.
+See [adoption coverage](../../tests/conformance/strands-box-adoption.test.ts).
 
 With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
 
 ## Inspect standalone Git routes
 
-Stock Git uses each Agent’s repository grants and requires the GitHub endpoint in the Installation policy. Dedicated-key mode refuses Git.
-With `api.github.com:443`, [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
-applies [issue and pull request permissions](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources) to the whole Agent.
+[Shared GitHub admission](../../apps/controller/src/composition/github-repository-admission.ts)
+derives Git and [API requests](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
+from repository grants. Dedicated-key mode refuses managed Git.
 
 Run the [standalone renderer](../../scripts/render-strands-box-git.ts) from the repository root.
 
@@ -260,15 +276,14 @@ Supply three nonsecret inputs.
 
 - `policy.json` supplies the saved Strands `SandboxPolicySnapshot` with empty defaults
   and additions and canonical `repositoryNetworkPolicy`. API grants are unsupported.
-- `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
-  `repositoryNetworkPolicyCeiling`, which the command checks locally. Operator
-  authorization covers the Agent and its children.
+- `delegation.json` requires `binary: "/**"` and the Installation's
+  `repositoryNetworkPolicyCeiling`. The command checks both locally.
 - `layout.json` supplies `name`, `workspace`, a single-executable `command` array,
   and `read`, `write` and `exec` path arrays.
 
-The command prints JSON `box.toml` and `policy.dw` for HTTPS Git at
-`github.com:443` using `credsd://github` Basic auth without starting a workload,
-issuing credentials, or changing revisions. Verify mounts and links cannot reach
+It prints `box.toml` and `policy.dw` as JSON for `github.com:443` and
+`credsd://github` Basic authentication. It starts no workload, issues no
+credentials and changes no revisions. Verify mounts and links cannot reach
 `/etc/strands-box`, `/run/strands-box` or the issuer socket before launch.
 
 Read and write permit `GET /{owner}/{repo}.git/info/refs` (query selects service;
@@ -297,6 +312,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 00:32: Trace Box route compilation and cluster exclusions. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 
 - 2026-12-08 18:32: Tighten retirement and startup guidance. (authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 - 2026-12-08 07:21: Explain how a missed delivery survives restart and later renewal. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)

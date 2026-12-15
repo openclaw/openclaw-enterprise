@@ -1975,9 +1975,15 @@ async function stagedCredentialScenario(
     "networking",
     true,
   );
-  await controller.updateAgentSandboxPolicy(actorId, namespaceId, owner.id, "networking", 1, [
-    grant,
-  ]);
+  await controller.updateAgentSandboxPolicy(
+    actorId,
+    namespaceId,
+    owner.id,
+    "networking",
+    1,
+    [grant],
+    resolveApprovedHarness,
+  );
 
   const workerOptions = {
     transformDrivers: (drivers) => ({
@@ -2804,6 +2810,7 @@ cases.revisionTest(
           ports: [{ from: 443, to: 443 }],
         },
       ],
+      resolveApprovedHarness,
     );
     // Move only the already-registered private grant's clock state; the API scheduler is
     // absent, so the queued Worker must refuse rather than claim or renew it.
@@ -4138,9 +4145,15 @@ cases.revisionTest(
       "networking",
       true,
     );
-    await controllerA.updateAgentSandboxPolicy(actorId, namespaceId, owner.id, "networking", 1, [
-      grant,
-    ]);
+    await controllerA.updateAgentSandboxPolicy(
+      actorId,
+      namespaceId,
+      owner.id,
+      "networking",
+      1,
+      [grant],
+      resolveApprovedHarness,
+    );
 
     const workerOptionsFor = (runtime: typeof runtimeA) =>
       ({

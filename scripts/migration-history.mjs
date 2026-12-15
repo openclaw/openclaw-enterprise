@@ -12,6 +12,7 @@ import {
   reportProtectedCleanup,
   requireMigrationReady,
   requireReceiptsMatchEntries,
+  sandboxPolicyRetirement,
 } from "./migration-history-preflight.ts";
 
 const directory = fileURLToPath(new URL("../migrations", import.meta.url));
@@ -314,6 +315,9 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 144 && completedCount > 144) {
     return "preRetireProtectedRevisionSettings";
+  }
+  if (count === 145 && completedCount > 145) {
+    return "preSharedSandboxNetworkPolicy";
   }
   if (count === completedCount) {
     return "completed";
@@ -827,6 +831,18 @@ export async function migrateWithHistory(
           refuse("the pending legacy Proxy retirement has no readiness guard");
         }
         await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
+      // 0084 added the retirement marker used by the guard. Agent selectors
+      // first became valid in 0101. Use the same guard again under lock on apply.
+      const network = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_shared_sandbox_network_policy"),
+      );
+      if (installedCount >= 84 && installedCount <= network) {
+        const guard = migrations[network]?.sql[1];
+        if (!guard) {
+          refuse("the pending sandbox network policy migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, sandboxPolicyRetirement);
       }
       await checkMigration0120(client, installedCount, migrations.length);
       const bindings = manifest.entries.findIndex(({ tag }) =>

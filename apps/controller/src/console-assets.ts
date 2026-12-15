@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
-import { SandboxNetworkGrantsSchema } from "@openclaw-enterprise/contracts";
+import { ANY_EXECUTABLE, SandboxNetworkGrantsSchema } from "@openclaw-enterprise/contracts";
 
 import { templateDraftProblem } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
@@ -350,7 +350,9 @@ export async function readConsoleAsset(
   if (pathname === "/console/network-policy-definition.mjs") {
     return encodedAsset(
       pathname,
-      Buffer.from(`export default ${JSON.stringify(SandboxNetworkGrantsSchema)};\n`),
+      Buffer.from(
+        `export const ANY_EXECUTABLE = ${JSON.stringify(ANY_EXECUTABLE)};\nexport default ${JSON.stringify(SandboxNetworkGrantsSchema)};\n`,
+      ),
       "text/javascript; charset=utf-8",
       acceptEncoding,
     );

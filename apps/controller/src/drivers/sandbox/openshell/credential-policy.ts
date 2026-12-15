@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
+  hostPatternsMayOverlap,
+  validateMatches,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   isStandardHttpMethod,
@@ -33,7 +34,11 @@ import {
   PUBLIC_GIT_DESTINATION,
   PUBLIC_GIT_READ_RULE_NAME,
 } from "./git-network-policy.ts";
-import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
+import {
+  openShellHostMayOverlap,
+  openShellNetworkRouteMayOverlap,
+  validOpenShellNetworkHost,
+} from "./policy.ts";
 
 export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./policy.ts";
 
@@ -244,19 +249,7 @@ type CheckedRequest =
       readonly port: number;
     };
 
-type ExecutableRequest = Extract<DeploymentRequestMatch, { readonly binary: string }>;
-
-function requireExecutable(request: DeploymentRequestMatch): asserts request is ExecutableRequest {
-  if (
-    "subject" in request ||
-    typeof request.binary !== "string" ||
-    !request.binary.startsWith("/")
-  ) {
-    credentialPolicyFailure();
-  }
-}
-
-function checkedRequest(request: ExecutableRequest, publicHost = false): CheckedRequest {
+function checkedRequest(request: DeploymentRequestMatch, publicHost = false): CheckedRequest {
   const selector = request.requestPolicy;
   const port = request.ports[0]?.from;
   const path = selector?.path;
@@ -265,9 +258,8 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
     // A credentialed route may name every executable; any other glob stays refused.
     (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
-    !(publicHost
-      ? isLabelGlob(request.host)
-      : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host)) ||
+    !validOpenShellNetworkHost(request.host) ||
+    (!publicHost && request.host.includes("*")) ||
     !/[a-z]/i.test(request.host) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
@@ -300,7 +292,7 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
   };
 }
 
-function checkedHttpRequest(request: ExecutableRequest, publicHost = false) {
+function checkedHttpRequest(request: DeploymentRequestMatch, publicHost = false) {
   const checked = checkedRequest(request, publicHost);
   if (checked.protocol !== "rest") {
     credentialPolicyFailure();
@@ -407,7 +399,9 @@ export function compileOpenShellCredentialPolicy(
   const environments = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
-    requireExecutable(network);
+    if (validateMatches([network], "").length || !validOpenShellNetworkHost(network.host)) {
+      credentialPolicyFailure();
+    }
     if (network.requestPolicy !== undefined) {
       checkedRequest(network, true);
     }
@@ -476,7 +470,6 @@ export function compileOpenShellCredentialPolicy(
       selectedTools = selected.toolNames;
     }
     for (const request of requests) {
-      requireExecutable(request);
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
@@ -628,17 +621,16 @@ export function compileOpenShellCredentialPolicy(
       if (usesPublicHost && !isManagedGitRoute(route)) {
         throw new OpenShellPublicGitReadConflict();
       }
-      if (
+      // Staging removes the model port only from exact defaults. A wildcard on that
+      // port would still permit uninspected traffic after staging or withdrawal.
+      const replaceExactHost =
         !usesPublicHost &&
         modelRoutes.some(
           (model) =>
             model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
-        )
-      ) {
-        continue;
-      }
+        );
       const shared = usesPublicHost ? [PUBLIC_GIT_READ_RULE_NAME] : [];
-      if (openShellNetworkRouteMayOverlap(defaultNetworks, route, shared)) {
+      if (openShellNetworkRouteMayOverlap(defaultNetworks, route, shared, replaceExactHost)) {
         credentialPolicyFailure();
       }
     }
@@ -654,30 +646,9 @@ export function compileOpenShellCredentialPolicy(
       ) {
         continue;
       }
-      // Model routes replace their saved L4 grant (or, when scoped to every process, a lone
-      // exact L4 grant on the model host) with approved requests from that same binding.
-      // Other routes or unrelated credential-free grants must not be silently narrowed.
-      const model = credentialRoutes.find(
-        (candidate) =>
-          candidate.binding.consumer.kind === "model" &&
-          (candidate.binary === grant.binary || candidate.binary === ANY_EXECUTABLE) &&
-          candidate.host.toLowerCase() === grant.host.toLowerCase() &&
-          candidate.port === route.port,
-      );
-      if (
-        !model ||
-        ((model.binary === ANY_EXECUTABLE || route.binary === grant.binary) &&
-          (!("binding" in route) || route.binding.bindingRef !== model.binding.bindingRef)) ||
-        ("binding" in route && route.binding.consumer.kind === "credential_source") ||
-        policy.networkAccessPolicy.allowed.filter(
-          (candidate) =>
-            candidate.requestPolicy === undefined &&
-            openShellHostMayOverlap(candidate.host, model.host) &&
-            candidate.ports.some(({ from, to }) => from <= model.port && model.port <= to),
-        ).length !== 1
-      ) {
-        credentialPolicyFailure();
-      }
+      // Admission already removed all protected ports from exact saved additions.
+      // The native resolver cannot isolate a remaining transport grant by executable.
+      credentialPolicyFailure();
     }
   }
   // Keep the established single-model endpoint shape. Aggregate routes need endpoint
@@ -728,7 +699,6 @@ function openShellPublicRoutes(
     }
   >();
   for (const request of networkOnly) {
-    requireExecutable(request);
     const { method, path, port } = checkedHttpRequest(request, true);
     if (
       routes.some(

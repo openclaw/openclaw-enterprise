@@ -111,6 +111,14 @@ export function registerManagedPluginPolicyCases(): void {
       harnessId: "openclaw",
     });
     const legacy = completeSandboxRevision(fixture);
+    // Native OpenShell requires one address allowlist per connection. An
+    // overlapping wildcard and exact hostname disagree on private answers.
+    const wildcard = { id: "parent", host: "*.openai.com", binary: "/**" };
+    assert.throws(
+      () => enabled.admitNetworkPolicy([{ ...wildcard, ports: [{ from: 443, to: 443 }] }], 1),
+      { name: "ConfigurationValidationError" },
+    );
+    enabled.admitNetworkPolicy([{ ...wildcard, ports: [{ from: 8443, to: 8443 }] }], 1);
     const snapshot = enabled.admitNetworkPolicy([], 1);
     const revision = { ...legacy, sandboxPolicy: snapshot };
     const name = "oce-public-git-reads";
@@ -132,6 +140,33 @@ export function registerManagedPluginPolicyCases(): void {
     assert.equal(workerExecution(), undefined);
     client.sandboxes.clear();
 
+    // Only configuration input can omit a selector. Replay must reject malformed
+    // snapshots before the Gateway creates a Sandbox or changes the running policy.
+    const validRule = observedRecord(snapshot.defaults["model-egress"], "model default");
+    const { binaries: _removed, ...missing } = validRule;
+    const malformed = [
+      null,
+      ...[
+        missing,
+        { ...missing, binaries: null },
+        { ...missing, binaries: [] },
+        { ...missing, binaries: [{ path: null }] },
+        { ...validRule, subject: "agent" },
+        { ...missing, binaries: [{ path: "/**", subject: "agent" }] },
+      ].map((rule) => ({ "model-egress": rule })),
+    ].map((defaults) => ({ ...snapshot, defaults }) as typeof snapshot);
+    for (const sandboxPolicy of malformed) {
+      await assert.rejects(
+        disabled.provisionHarness({
+          ...context,
+          revision: { ...revision, sandboxPolicy },
+          requirements,
+        }),
+        /Invalid stored OpenShell network policy defaults|staged native credential policy is unsupported/,
+      );
+      assert.equal(client.sandboxes.size, 0);
+    }
+
     const provision = () => disabled.provisionHarness({ ...context, revision, requirements });
     await provision();
     assert.deepEqual(launched()[name], snapshot.defaults[name]);
@@ -143,6 +178,13 @@ export function registerManagedPluginPolicyCases(): void {
     client.updatePolicy = async ({ policy }) => {
       writes.push(policy);
     };
+    for (const changed of malformed) {
+      await assert.rejects(
+        disabled.applyNetworkPolicy({ ...context, revision }, { ...update, snapshot: changed }),
+        /Invalid stored OpenShell network policy defaults/,
+      );
+      assert.equal(writes.length, 0);
+    }
     await disabled.applyNetworkPolicy({ ...context, revision }, update);
     assert.deepEqual(networkPolicies(writes[0]!)[name], snapshot.defaults[name]);
   });

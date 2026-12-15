@@ -1,4 +1,7 @@
-import { DriverConfigurationDescriptorSchema } from "./driver-configurations.ts";
+import {
+  configurationValidationResponse,
+  DriverConfigurationDescriptorSchema,
+} from "./driver-configurations.ts";
 import { Type } from "typebox";
 import {
   AgentId,
@@ -9,7 +12,11 @@ import {
   RepositoryNetworkGrantSchema as RepositoryNetworkLimitSchema,
 } from "./common.ts";
 import { maxRepositoryNetworkGrants } from "../repository-network-policy.ts";
-import { SandboxNetworkGrantSchema, SandboxNetworkGrantsSchema } from "../sandbox-policy.ts";
+import {
+  SandboxNetworkAdditionsSchema,
+  SandboxNetworkGrantSchema,
+  SandboxNetworkGrantsSchema,
+} from "../sandbox-policy.ts";
 
 export const SandboxPolicyParams = Type.Object(
   {
@@ -131,7 +138,14 @@ export const SandboxPolicyViewResponse = Type.Object(
         capability: Type.Union([
           Type.Null(),
           Type.Object(
-            { wildcards: Type.Boolean(), portRanges: Type.Boolean(), live: Type.Boolean() },
+            {
+              distinguishesExecutable: Type.Boolean({
+                description: "When false, the Sandbox supports only whole-Agent additions (/**).",
+              }),
+              wildcards: Type.Boolean(),
+              portRanges: Type.Boolean(),
+              live: Type.Boolean(),
+            },
             { additionalProperties: false },
           ),
         ]),
@@ -152,7 +166,7 @@ export type SandboxPolicyViewWire = Type.Static<typeof SandboxPolicyViewResponse
 export const SandboxPolicyUpdateBody = Type.Object(
   {
     expectedVersion: SandboxPolicyVersion,
-    additions: SandboxNetworkGrantsSchema,
+    additions: SandboxNetworkAdditionsSchema,
   },
   { additionalProperties: false },
 );
@@ -160,11 +174,38 @@ export const SandboxPolicyValidateBody = Type.Object(
   { expectedVersion: SandboxPolicyVersion, additions: Type.Unknown() },
   { additionalProperties: false },
 );
+export const SandboxPolicyValidateResponse = configurationValidationResponse(
+  Type.Object(
+    {
+      additions: SandboxNetworkGrantsSchema,
+      restrictions: Type.Array(
+        Type.Object(
+          {
+            host: Type.String(),
+            port: Type.Integer({ minimum: 1, maximum: 65535 }),
+            requests: Type.Array(
+              Type.Object(
+                { method: Type.String(), path: Type.String() },
+                { additionalProperties: false },
+              ),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          description:
+            "Model and direct API bindings restrict these ports without changing saved additions. The requests list is empty when you cannot read the binding details.",
+        },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+);
 export const SandboxPolicyApplyBody = Type.Object(
   {
     expectedVersion: SandboxPolicyVersion,
     revisionId: RevisionId,
-    additions: Type.Optional(SandboxNetworkGrantsSchema),
+    additions: Type.Optional(SandboxNetworkAdditionsSchema),
   },
   {
     additionalProperties: false,
