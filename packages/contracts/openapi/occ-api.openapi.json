@@ -1739,7 +1739,6 @@
                 "type": "string"
               },
               "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-              "sharedGrantGroup": { "type": "string" },
               "supportedScopes": {
                 "items": {
                   "maxLength": 512,
@@ -15634,7 +15633,7 @@
                         "type": "string"
                       },
                       "mcpServers": {
-                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
                         "items": {
                           "additionalProperties": false,
                           "properties": {
@@ -15944,7 +15943,6 @@
                           "pattern": "^https://[^\\s/]",
                           "type": "string"
                         },
-                        "sharedGrantGroup": { "type": "string" },
                         "supportedScopes": {
                           "items": {
                             "maxLength": 512,
@@ -16535,7 +16533,7 @@
                         "type": "string"
                       },
                       "mcpServers": {
-                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
                         "items": {
                           "additionalProperties": false,
                           "properties": {

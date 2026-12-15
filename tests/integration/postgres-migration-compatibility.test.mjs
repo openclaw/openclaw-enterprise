@@ -1953,6 +1953,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3929,6 +3930,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6904,6 +6906,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7094,6 +7097,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7968,6 +7972,7 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8152,8 +8157,11 @@ test(
           // Let the link table go. Abort at the final public table after IAM cleanup.
           failAt =
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
-        } else if (history === "preAgentRevisionDevelopment") {
-          // Fail after the only ALTER so rollback must remove the new column.
+        } else if (
+          history === "preAgentRevisionDevelopment" ||
+          history === "preAdminSelectedMcpRecipients"
+        ) {
+          // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
         } else if (
           history === "preStrandsBoxGitHubRepositoryReads" ||

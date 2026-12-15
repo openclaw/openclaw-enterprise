@@ -91,8 +91,18 @@ export function createConnectionTemplateFixture(
     observed,
   };
   function serverSettings(url: unknown) {
-    if (!mode?.startsWith("google-workspace") || typeof url !== "string") {
+    if (typeof url !== "string" || url === observed.serverUrl) {
       return discoveredSettings;
+    }
+    const { hostname, port, pathname } = new URL(url);
+    const destinations = [{ host: hostname, port: Number(port || 443), path: pathname }];
+    if (!mode?.startsWith("google-workspace")) {
+      return {
+        ...discoveredSettings,
+        mcp: { serverUrl: url, resource: url },
+        destinations,
+        observed: { ...observed, serverUrl: url, resource: url, requestedScopes: [] },
+      };
     }
     const issuer = "https://accounts.google.com";
     const authorizationUrl = issuer + "/o/oauth2/v2/auth";
@@ -103,7 +113,7 @@ export function createConnectionTemplateFixture(
       tokenUrl,
       ...callbackSettings(true, issuer),
       mcp: { serverUrl: url, resource: url },
-      destinations: [{ host: new URL(url).hostname, port: 443, path: "/mcp/v1" }],
+      destinations,
       observed: {
         serverUrl: url,
         resource: url,

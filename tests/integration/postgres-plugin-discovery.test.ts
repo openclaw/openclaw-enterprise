@@ -115,6 +115,7 @@ test(
     const importedHost = "tools.import-example.test";
     const importedUrl = `https://${importedHost}/mcp`;
     const importedSecret = randomUUID();
+    let expectedImportedBearer = importedSecret;
     const importedMethods: string[] = [];
     const google = managedMcpInstalls.find(({ server }) => server === "gmail");
     assert.ok(google);
@@ -144,8 +145,8 @@ test(
       "CASE_COLLISION",
     ];
     let peerEchoesBearer = false;
-    // Control the external HTTP responses. Both approved peers and an unrelated
-    // host advertise a common scope from one issuer. OCC must verify each recipient.
+    // The imported server advertises the same issuer and scope as the bundled
+    // peers. Only a grant that includes its URL may reach that server.
     const transport = {
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
       async fetchMetadata(value: string | URL, request?: RequestInit) {
@@ -244,8 +245,8 @@ test(
               const method = request?.method ?? "GET";
               let toolNames: string[];
               if (imported) {
-                assert.equal(authorization, `Bearer ${importedSecret}`);
                 importedMethods.push(method);
+                assert.equal(authorization, `Bearer ${expectedImportedBearer}`);
                 toolNames = ["get_allowed", "get_denied"];
               } else if (sharedPeer) {
                 sharedCalls.add(String(target));
@@ -2057,8 +2058,7 @@ test(
       },
     );
 
-    // An imported release can use one account for two approved servers. A third
-    // host that advertises the same issuer and scope must not join that grant.
+    // An imported release can use one account for two approved servers.
     const sharedRelease = await publishImport("1.0.3", {
       mcpUrl: mailUrl,
       skillName: null,
@@ -2073,11 +2073,18 @@ test(
       mode: "mcp_discovery",
       authorizationParameters: googleExample.authorizationParameters,
     };
-    const untrusted = await inject("POST", "/connection-templates", {
-      ...settings,
-      mcpServers: [mailRow, { ...driveRow, serverUrl: importedUrl }],
-    });
-    assert.equal(untrusted.statusCode, 400, untrusted.body);
+    // Each server must advertise the chosen issuer and its requested scopes.
+    for (const [incompatible, path] of [
+      [{ serverUrl: slack.url, scopes: [scope] }, "/issuer"],
+      [{ serverUrl: importedUrl, scopes: ["unadvertised"] }, "/scopes"],
+    ] as const) {
+      const invalid = await inject("POST", "/connection-templates", {
+        ...settings,
+        mcpServers: [mailRow, incompatible],
+      });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+      assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
+    }
     const sharedTemplate = await inject("POST", "/connection-templates", {
       ...settings,
       mcpServers: [mailRow, driveRow],
@@ -2152,14 +2159,19 @@ test(
     const { id: driveOnly } = await connect(savedTemplate, ["read_drive"], [driveUrl]);
     expectedToken = renewedToken;
 
-    // Adding the Drive scope to Mail later cannot extend the original Drive account.
+    // Adding a third recipient of the shared scope or giving Mail the Drive
+    // scope must not extend either existing grant.
     const expand = () =>
       inject("PATCH", sharedPath, {
         mode: settings.mode,
         issuer,
         expectedVersion: savedTemplate.current.version,
         authorizationParameters: settings.authorizationParameters,
-        mcpServers: [{ ...mailRow, scopes: [...mailRow.scopes, "read_drive"] }, driveRow],
+        mcpServers: [
+          { ...mailRow, scopes: [...mailRow.scopes, "read_drive"] },
+          driveRow,
+          { serverUrl: importedUrl, scopes: ["read"] },
+        ],
       });
     const expanded = await expand();
     assert.equal(expanded.statusCode, 200, expanded.body);
@@ -2178,6 +2190,13 @@ test(
     const refusedMail = await readImported(sharedRelease.id, driveOnly);
     assert.equal(refusedMail.statusCode, 409, refusedMail.body);
     assert.equal(sharedCalls.size, 0);
+    const importedCallsBeforeDenial = importedMethods.length;
+    const assertImportDenied = async () => {
+      const refusedImport = await readImported(custom.id, shared);
+      assert.equal(refusedImport.statusCode, 409, refusedImport.body);
+      assert.equal(importedMethods.length, importedCallsBeforeDenial);
+    };
+    await assertImportDenied();
     // Renewal must use the original recipients, even after the Template change.
     for (const id of [shared, driveOnly]) {
       await refresh(id);
@@ -2193,6 +2212,21 @@ test(
       assert.equal(tools.statusCode, 200, tools.body);
     }
     assert.deepEqual(sharedCalls, new Set(resources));
+    await assertImportDenied();
+
+    // The imported server receives the renewed token only with fresh consent.
+    const allResources = [...resources, importedUrl];
+    const fresh = await connect(expanded.json().data, ["read"], allResources);
+    await refresh(fresh.id);
+    assert.deepEqual(tokenRequests.at(-1), {
+      grant: "refresh_token",
+      resources: allResources,
+      scopes: ["read"],
+    });
+    expectedImportedBearer = fresh.renewedToken;
+    const newPeer = await readImported(custom.id, fresh.id);
+    assert.equal(newPeer.statusCode, 200, newPeer.body);
+    assert.ok(importedMethods.length > importedCallsBeforeDenial);
 
     // Both MCP peers advertise both tools. The Agent selects a different one for
     // each server, even though both slots use the same renewed credential.

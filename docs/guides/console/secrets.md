@@ -50,6 +50,40 @@ Choose **Template availability** in the editor. Verify the provider URLs,
 requested scopes, destinations and HTTP methods, then choose **Create template**.
 Plugin updates leave saved Templates unchanged.
 
+## Share one sign-in across MCP servers
+
+Sharing a sign-in requires OCC TokenService. Group only servers that accept
+the same OAuth token and that you trust with **all granted scopes**. A server
+can reuse the token at another service. Use separate Templates and sign-ins
+to isolate access.
+
+1. In **Credentials → Connection templates**, choose **Create connection template**
+   and **Import JSON**. Replace the issuer, server URLs and scopes in this example
+   with values from your servers.
+
+   ```json
+   {
+     "displayName": "Team operations",
+     "mode": "mcp_discovery",
+     "issuer": "https://identity.example.com",
+     "mcpServers": [
+       { "serverUrl": "https://reports.example.com/mcp", "scopes": ["read", "reports.write"] },
+       { "serverUrl": "https://tickets.example.com/mcp", "scopes": ["read", "tickets.write"] }
+     ]
+   }
+   ```
+
+2. Choose **Use JSON**. Under **MCP servers and scopes**, clear both write
+   scopes for read-only access. Check the issuer under **OAuth settings**.
+   Choose **Create template**. OCC checks each server's metadata.
+3. [Register one OAuth client](../../reference/connection-templates.md#register-a-client)
+   and create a Credential Source. At sign-in, `read` appears once and lists
+   both servers. If you also allow and request `reports.write`, the tickets
+   server can receive a token that can change reports.
+4. Select the account and tools separately for each MCP server on the Agent.
+   Active MCP servers that use credentials must have distinct host and port pairs.
+   Adding a server to the Template requires a new sign-in to grant it access.
+
 ## Register a Google OAuth client
 
 Start with a saved [Google Workspace Template](#share-one-sign-in-across-google-mcp-servers).

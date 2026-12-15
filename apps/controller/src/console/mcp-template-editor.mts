@@ -49,11 +49,7 @@ export function sharedMcpExample(provider: Provider) {
     (example) =>
       example.issuer === provider.issuer &&
       rows.length > 0 &&
-      rows.every(
-        (row) =>
-          (!("resource" in row) || row.resource === row.serverUrl) &&
-          example.mcpServers.some(({ serverUrl }) => serverUrl === row.serverUrl),
-      ),
+      rows.every((row) => example.mcpServers.some(({ serverUrl }) => serverUrl === row.serverUrl)),
   );
 }
 
@@ -159,7 +155,7 @@ export function mcpServerFields(provider: Provider) {
     element(
       "p",
       { className: "hint" },
-      "Select the scopes to allow for each server. Account owners can request fewer scopes at sign-in.",
+      "Only select servers you trust. Each selected MCP server can receive the same token with all granted scopes. Account owners can request fewer scopes at sign-in.",
     ),
     ...rows.map(({ row }) => row),
   );
@@ -218,7 +214,6 @@ export function confirmedMcpServers(version: OAuthTemplate["current"], requested
       const server = saved[index]!;
       return (
         server.serverUrl === serverUrl &&
-        server.resource === serverUrl &&
         scopes.length === server.scopes.length &&
         scopes.every((scope) => server.scopes.includes(scope))
       );

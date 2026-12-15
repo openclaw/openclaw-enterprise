@@ -71,6 +71,7 @@
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Credentials imports custom MCP servers and checks their issuer during discovery": "credentials/manage-source",
           "Google Workspace signs in once and saves independent Gmail and Drive tools": "drivers/plugin/use-tool",
           "A dedicated OpenClaw Agent can enable and disable Microsoft Graph without a connection": "drivers/plugin/use-tool"
         }

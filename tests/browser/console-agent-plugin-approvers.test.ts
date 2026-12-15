@@ -118,10 +118,17 @@ declare global {
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
 
-async function googleWorkspaceFixture(t: TestContext, { gmailChallenge = false } = {}) {
+async function googleWorkspaceFixture(
+  t: TestContext,
+  {
+    gmailChallenge = false,
+    issuer = "https://accounts.google.com",
+    tokenUrl = "https://oauth2.googleapis.com/token",
+  } = {},
+) {
   // Control DNS and provider responses. The browser goes through OCC's
   // discovery, versioned template, client registration and consent routes.
-  const issuer = "https://accounts.google.com";
+  const resourceByServer = new Map<string, string>();
   const authorizationUrl = issuer + "/o/oauth2/v2/auth";
   const gmail = "https://gmailmcp.googleapis.com/mcp/v1";
   const drive = "https://drivemcp.googleapis.com/mcp/v1";
@@ -135,7 +142,7 @@ async function googleWorkspaceFixture(t: TestContext, { gmailChallenge = false }
   const transport = {
     resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
     async fetchMetadata(value: string | URL) {
-      if (String(value) === "https://oauth2.googleapis.com/token") {
+      if (String(value) === tokenUrl) {
         return Response.json({
           access_token: crypto.randomUUID(),
           refresh_token: crypto.randomUUID(),
@@ -148,7 +155,7 @@ async function googleWorkspaceFixture(t: TestContext, { gmailChallenge = false }
         return Response.json({
           issuer,
           authorization_endpoint: authorizationUrl,
-          token_endpoint: "https://oauth2.googleapis.com/token",
+          token_endpoint: tokenUrl,
           response_types_supported: ["code"],
           token_endpoint_auth_methods_supported: ["client_secret_post"],
           code_challenge_methods_supported: ["S256"],
@@ -170,7 +177,7 @@ async function googleWorkspaceFixture(t: TestContext, { gmailChallenge = false }
           new URL(resource).origin + "/.well-known/oauth-protected-resource/mcp/v1"
         ) {
           return Response.json({
-            resource,
+            resource: resourceByServer.get(resource) ?? resource,
             authorization_servers: [issuer + "/"],
             scopes_supported: supported,
           });
@@ -210,8 +217,65 @@ async function googleWorkspaceFixture(t: TestContext, { gmailChallenge = false }
     calendar,
     scope,
     scopes,
+    resourceByServer,
   };
 }
+
+test("Credentials imports custom MCP servers and checks their issuer during discovery", async (t) => {
+  const { fixture, namespace, issuer, scopes, resourceByServer } = await googleWorkspaceFixture(t, {
+    issuer: "https://accounts.example.com",
+    tokenUrl: "https://accounts.example.com/token",
+  });
+  const reports = "https://reports.example.com/mcp/v1";
+  const files = "https://files.example.com/mcp/v1";
+  scopes.set(reports, ["read"]);
+  scopes.set(files, ["read", "upload"]);
+  // The issuer protects the whole reports path, not only this exact MCP endpoint.
+  const resource = "https://reports.example.com/mcp";
+  resourceByServer.set(reports, resource);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/credentials?namespace=" + namespace.id);
+  await page.getByRole("link", { name: "Connection templates", exact: true }).click();
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const editor = page.getByRole("dialog", { name: "Create connection template" });
+  async function load(issuer: string) {
+    await editor.getByRole("button", { name: "Import JSON" }).click();
+    await editor.getByLabel("Template JSON").fill(
+      JSON.stringify({
+        displayName: "Reports",
+        mode: "mcp_discovery",
+        issuer,
+        mcpServers: [
+          { serverUrl: reports, scopes: ["read"] },
+          { serverUrl: files, scopes: ["read", "upload"] },
+        ],
+      }),
+    );
+    await editor.getByRole("button", { name: "Use JSON" }).click();
+  }
+  const save = async () => {
+    const response = responseTo(page, "POST", fixture.origin + "/connection-templates");
+    await editor.getByRole("button", { name: "Create template", exact: true }).click();
+    return response;
+  };
+  // Imported URLs are suggestions for the administrator, not evidence of a common issuer.
+  await load("https://other.example.com");
+  assert.equal((await save()).status(), 400);
+  await load(issuer);
+  assert.ok(await editor.getByText(/same token with all granted scopes/).isVisible());
+  for (const url of [reports, files]) {
+    assert.ok(await editor.getByRole("checkbox", { name: url, exact: true }).isChecked());
+  }
+  await editor.getByRole("checkbox", { name: "upload", exact: true }).uncheck();
+  const result = await save();
+  assert.equal(result.status(), 201);
+  const version = record(responseData(await result.json()).current);
+  assert.deepEqual(version.mcpServers, [
+    { serverUrl: reports, resource, scopes: ["read"], requestedScopes: [] },
+    { serverUrl: files, resource: files, scopes: ["read"], requestedScopes: [] },
+  ]);
+  await page.getByText("Saved Reports, version 1.", { exact: true }).waitFor();
+});
 
 test("Google Workspace imports and edits independent scopes for each MCP server", async (t) => {
   const { fixture, namespace, issuer, gmail, drive, calendar, scope, scopes } =
@@ -238,12 +302,12 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   const replaceGmail = (change: Record<string, unknown>) => ({
     mcpServers: [{ ...record(servers[0]), ...change }, ...servers.slice(1)],
   });
-  // Dropping an unrecognized server or OAuth option would save a different grant.
+  // Reject malformed templates before discovery rather than silently changing the grant.
   for (const change of [
-    replaceGmail({ serverUrl: "https://other.example.com/mcp" }),
+    replaceGmail({ serverUrl: drive }),
+    replaceGmail({ serverUrl: "http://other.example.com/mcp" }),
     replaceGmail({ scopes: [scope + "gmail.modify", scope + "gmail.modify"] }),
     { tokenUrl: "https://other.example.com/token" },
-    { issuer: "https://other.example.com" },
     { authorizationParameters: { client_secret: "private" } },
   ]) {
     await json.fill(JSON.stringify({ ...example, ...change }));
@@ -1442,6 +1506,32 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     await editor.getByLabel("MCP server URL").inputValue(),
     "https://reports.example.com/mcp",
   );
+  // The plugin URL is a starting point. Compatibility matters when selecting a saved template.
+  const reports = "https://reports.example.com/mcp";
+  async function reviewImport(settings: Record<string, unknown>) {
+    await editor.getByRole("button", { name: "Import JSON" }).click();
+    await editor.getByLabel("Template JSON").fill(
+      JSON.stringify({
+        displayName: "Shared reports",
+        mode: "mcp_discovery",
+        issuer: "https://accounts.example.com",
+        ...settings,
+      }),
+    );
+    await editor.getByRole("button", { name: "Use JSON" }).click();
+  }
+  for (const serverUrl of [reports, reports + "/other"]) {
+    await reviewImport({
+      mcpServers: [
+        { serverUrl: "https://files.example.com/mcp", scopes: ["read"] },
+        { serverUrl, scopes: ["read"] },
+      ],
+    });
+    const row = editor.getByRole("group", { name: serverUrl, exact: true });
+    assert.ok(await row.getByRole("checkbox", { name: "read", exact: true }).isChecked());
+  }
+  await reviewImport({ serverUrl: reports, scopes: ["read"] });
+  assert.equal(await editor.getByLabel("MCP server URL").inputValue(), reports);
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   await connect.getByRole("button", { name: "Cancel", exact: true }).click();
   await account.selectOption(sourceId);
