@@ -39,7 +39,7 @@ graph TD
     D -->|retire version| G["Revoke workload access before stopping"]
     D -->|delete Namespace| H["OCC checks eligibility and cleans registrations"]
     E -->|success| I["Report ready"]
-    F -->|Platform selection| P["Check saved inputs and current execution authority"]
+    F -->|Platform selection| P["Check frozen inputs, deployment state and resource grants"]
     P -->|allowed| Q["Compose the Gateway Pod"]
     P -->|unavailable| R["Defer changes and keep the serving revision"]
     P -->|withdrawn| G
@@ -158,15 +158,20 @@ selected manifests, routing rules and ConfigMap identities. It reads external
 assets before taking row locks and checks the selection again under the Agent
 lock. Compute checks reserved inputs before replacement.
 `apps/controller/src/worker.ts:preparePlatformContext` checks authority
-and invokes each saved registration.
+and invokes each saved registration. `servingPlatformRevision` requires
+a matching active revision and a successful deployment record. Publishing
+the pointer can precede activation. The original claim still checks
+`deploy`. A pending detach also checks the caller before stopping the
+Gateway. A refused successor that never started lets maintenance resume.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:writeGatewayDeployment`
 uses `preparePlatform` during preparation, activation and repair.
 `apps/controller/src/drivers/platform/gateway-policy.ts:GatewayPlatformPolicy.confine`
 adds native sidecars, init containers, variables and mounts only to the
 Gateway template. Compute stages immutable copies and revision grants in
 the Gateway namespace. Kubernetes probes and restarts continue during Worker
-outages. An unavailable IAM decision defers deployment. A confirmed denial
-queues withdrawal when reconciliation resumes.
+outages. An unavailable IAM decision defers deployment. Repair checks
+resource and credential grants independently of the deployer's current
+permission to deploy.
 
 ### 5. Revoke access before stopping owned resources
 
@@ -225,6 +230,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 15:12: Distinguish pending deployments from repair of successful Gateway revisions. (01a2585b-a432-7670-aa3f-b280ae628f9e - eef9b03e6)
 
 - 2026-12-15 13:11: Limit Gateway composition to processes, mounts, variables and routes. (01a2585b-a432-7670-aa3f-b280ae628f9e - 36440f7ee)
 

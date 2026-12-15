@@ -21,11 +21,11 @@ owns the supported inputs, security boundaries and execution limits.
 1. Bind one Driver per file and track Namespace readiness.
 2. Freeze selected manifests, ConfigMap identities and routes before
    replacement. Reject conflicts with Gateway inputs.
-3. Prepare the Gateway Pod, check authority and route only the selected
-   revision. Stop consumers before deleting copies and grants.
-
+3. Check deploy authority until activation succeeds. Repair only the
+   active revision from frozen inputs. Keep credential grants, expiry and
+   explicit stop independent. Stop consumers before deleting copies and grants.
 4. Exercise the real API, Worker, PostgreSQL, Kubernetes and Codex in the
-   [QA matrix](../../docs/testing/ci.md#qa-matrix).
+   [QA matrix](../../docs/testing/ci.md#platform-driver).
 
 ## Verification
 

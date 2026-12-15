@@ -750,7 +750,29 @@ async function verifyWithdrawal({
   await afterRecovery();
   const successor = await f.deployAndWait(a);
   assert.equal((await f.getAgent(a.id)).activeRevisionId, successor.revision.id);
-  // Authorized Stop remains independent of deployment and Source permissions.
+  // Withdrawing a startup credential cannot retract the copy inside a running
+  // process. The Source must stay pending until an authorized Stop retires it.
+  const withdrawal = await api(
+    "POST",
+    path(a) + "/credential-sources/" + sourceId + "/withdraw",
+    undefined,
+    202,
+  );
+  assert.equal(withdrawal.revisionId, successor.revision.id);
+  const withdrawalState = async () =>
+    (
+      await f.pool.query(
+        "SELECT state, last_reason FROM occ.credential_withdrawals WHERE revision_id=$1 AND credential_source_id=$2",
+        [successor.revision.id, sourceId],
+      )
+    ).rows[0];
+  await until("startup Source awaiting retirement", async () => {
+    const current = await withdrawalState();
+    return (
+      current.state === "pending" &&
+      current.last_reason === "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT"
+    );
+  });
   await api("POST", path(a) + "/stop", undefined, 202);
   await until(
     "explicit Stop releases the exact revision",
@@ -763,6 +785,7 @@ async function verifyWithdrawal({
         )
       ).rows.length,
   );
+  assert.equal((await withdrawalState()).state, "revoked");
   // A failing restartable init must never leave a live deployment behind.
   await select(a, ["blocked"]);
   await f.stopWorker();

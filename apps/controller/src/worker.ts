@@ -2901,27 +2901,28 @@ export class ControllerWorker {
     claim: ClaimedWork,
     agent: Agent,
     revision: AgentRevision,
-  ) {
+    unit?: PlatformUnitOfWork,
+  ): Promise<RevisionDispatchResult | undefined> {
     try {
       // Disabling a human account invalidates pending work even when its IAM
       // bindings remain. Completed work uses the revision's resource checks.
+      const enabled = (state: PlatformUnitOfWork) =>
+        state.installations.holdPrincipalAccount(claim.actorId);
       if (
         isCandidateDeployment(claim) &&
-        !(await this.state.transact((unit) =>
-          unit.installations.holdPrincipalAccount(claim.actorId),
-        ))
+        !(await (unit ? enabled(unit) : this.state.transact(enabled)))
       ) {
         return {
-          outcome: "permanent" as const,
+          outcome: "permanent",
           code: "ACTOR_REVOKED",
           authorization: {
             principalId: claim.actorId,
-            action: "deploy" as const,
-            resource: { kind: "agent" as const, id: agent.id, namespaceId: agent.namespaceId },
+            action: "deploy",
+            resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
           },
         };
       }
-      return await this.authorizeRevision(claim, agent, revision, "reconcile");
+      return await this.authorizeRevision(claim, agent, revision, "reconcile", unit);
     } catch (error) {
       if (error instanceof WorkClaimLostError) {
         throw error;
@@ -3124,9 +3125,6 @@ export class ControllerWorker {
   ): Promise<void> {
     const scopedCandidate =
       candidate && isScopedDeployment(claim, candidate) ? candidate : undefined;
-    const queueOptions = scopedCandidate
-      ? { ...this.queueOptions, readCommitted: true }
-      : this.queueOptions;
     for (const listed of earlier) {
       const record = this.stoppedPredecessors.get(listed.id);
       if (this.stoppedRecently(listed.id)) {
@@ -3139,12 +3137,21 @@ export class ControllerWorker {
       if (previous === undefined) {
         continue;
       }
-      if (candidate && (candidate.platform?.length || previous.platform?.length)) {
-        // Includes detach. Recheck after preflight, immediately before the
-        // exclusive replacement records that the predecessor must stop.
-        await this.authorizePlatform(claim, candidate);
+      const replacement =
+        candidate && (candidate.platform?.length || previous.platform?.length)
+          ? candidate
+          : undefined;
+      if (replacement) {
+        await this.authorizePlatform(claim, replacement);
       }
+      const queueOptions =
+        scopedCandidate || replacement
+          ? { ...this.queueOptions, readCommitted: true }
+          : this.queueOptions;
       const stopResult = await this.state.transactWithQueue(async (unit, queue) => {
+        if (replacement && !scopedCandidate) {
+          await unit.installations.holdIAMConfiguration("shared");
+        }
         const agent = scopedCandidate
           ? await this.fenceScopedDeployment(unit, claim, scopedCandidate)
           : await this.lockClaimAgent(unit, claim);
@@ -3154,6 +3161,12 @@ export class ControllerWorker {
         this.untouchedCandidate = undefined;
         if (agent?.activeRevisionId !== previous.id || claim.revisionId === undefined) {
           return;
+        }
+        // Waiting for the Agent lock can outlive the earlier grant. Include
+        // detach, where only the serving predecessor has Platform inputs.
+        if (replacement) {
+          const denied = await this.checkPlatformAuthorization(claim, agent, replacement, unit);
+          this.requireDeploymentAuthorization(claim, replacement, denied);
         }
         const operation = await unit.agents.findPredecessorReplacement(
           previous.namespaceId,
@@ -7016,6 +7029,9 @@ export class ControllerWorker {
     if (
       !revision.platform?.length ||
       isCandidateDeployment(claim) ||
+      claim.namespaceId !== revision.namespaceId ||
+      claim.revisionId !== revision.id ||
+      claim.agentId !== revision.agentId ||
       agent.activeRevisionId !== revision.id ||
       agent.id !== revision.agentId ||
       agent.namespaceId !== revision.namespaceId ||

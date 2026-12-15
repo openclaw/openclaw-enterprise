@@ -50,8 +50,10 @@ and Worker call the hooks.
 
 ## IAM
 
-Draft edits require Agent `update`. Deployment and recovery retain the
-[Agent permissions](../agents/deployment.md). Selection grants no Secret access. Existing Credential Source checks still apply.
+Draft edits require Agent `update`. Each new deployment requires Agent
+`deploy`, including replacement and detach. [Stop](../agents/deployment.md#stop-and-resume)
+requires Agent `operate`. Selection grants no Secret access. Existing
+Credential Source checks still apply.
 
 ## Lifecycle
 
@@ -67,11 +69,11 @@ sequenceDiagram
     W->>D: Prepare the saved revision
     D-->>W: Return contribution
     W->>C: Compose and check the Gateway
-    alt Authority still valid
+    alt Deployment succeeded and resources remain authorized
         W->>C: Reconcile the approved revision
     else Check unavailable
         W->>W: Retry without replacing the serving revision
-    else Withdrawn
+    else Stop or credential withdrawal
         W->>C: Stop consumers and remove copies
         W->>D: Clean up the revision
     end
@@ -171,15 +173,23 @@ Unsandboxed Kubernetes Agents require explicit opt-in, including for
 data-only mounts. An otherwise eligible sandboxed Agent needs no extra
 opt-in. A copied credential can remain valid after withdrawal.
 
-OCC checks authority at deployment. The Worker rechecks before stopping a
-predecessor, projecting inputs, activating or repairing a revision.
-An unavailable authority check defers the operation. Approved Pods keep
-running, and Kubernetes can restart containers while the Worker is offline.
+### Deployment authority and recovery
 
-During healthy reconciliation the Worker checks active revisions every
-60 seconds. A confirmed denial permanently withdraws that revision.
-A Worker outage can delay revocation and cleanup until reconciliation resumes.
-Credential expiry remains independent.
+OCC checks the deployer at admission. The Worker checks again before a
+pending deployment stops a serving predecessor, projects inputs or activates.
+An unavailable check defers the change. A denial refuses the candidate.
+
+After deployment succeeds, removing `deploy` or disabling the deployer's
+account does not stop the Agent. The Worker repairs that active revision
+from its saved inputs. A selected revision can still be activating. Until
+deployment succeeds, its deployer must remain authorized.
+
+Resource and credential permissions remain independent. For revisions with
+bound credentials the Worker rechecks grants during maintenance. Confirmed
+loss of required access can withdraw that revision. Use Stop to drain a
+running Agent, or [withdraw a Source](../credential-sources/withdrawal.md)
+to revoke a specific binding. A Worker outage can delay cleanup. Kubernetes
+can restart containers during the outage. Credentials still expire.
 
 ## Troubleshooting
 
@@ -198,4 +208,4 @@ Kerberos interoperability requires separate qualification.
 
 - [Driver selection](selection.md)
 - [Kubernetes networking](kubernetes-compute/networking-and-isolation.md)
-- [Kubernetes verification](../../testing/kubernetes.md)
+- [Kubernetes verification](../../testing/ci.md#platform-driver)

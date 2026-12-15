@@ -1,5 +1,5 @@
 ---
-tags: [human_verified]
+tags: [human_verified, nolimit]
 # Backfilled from the verification tag recorded in 17ff921c5.
 last_verified: "2026-11-04"
 ---
@@ -319,7 +319,10 @@ automation alone. All five children must still finish. For diagnosis, use
 
 ### Platform Driver
 
-Use the [prepared Gateway routing lane](kubernetes.md#kubernetes-model-turns-and-secrets), a fresh migrated database and an authorized model.
+Run both [Platform Driver](../reference/drivers/platform.md) cases on disposable
+[Kubernetes infrastructure](kubernetes.md#kubernetes-model-turns-and-secrets).
+Prepare the Gateway routing lane with Codex seccomp support, a fresh migrated
+database and an authorized model. Use its environment for the native case.
 
 ```sh
 OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_INSTALLATION=kubernetes \
@@ -327,7 +330,33 @@ OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
 node --test tests/integration/qa-matrix-real.test.mjs
 ```
 
-Repeat with `platform-driver-openshell` in the OpenShell lane. Verify Gateway receipts and Harness isolation.
+Repeat with `OCC_TEST_QA_SCENARIOS=platform-driver-openshell` in the prepared
+[OpenShell lane](openshell.md). Use a separate database. Both cases must pass
+without skips and complete teardown. The [QA planner](#select-qa-advisory-by-feature)
+selects both with `--paths drivers/platform`.
+
+#### Check the results
+
+Both cases use real model turns. Check that the Gateway reads a fresh
+service receipt and cannot write the shared output. The dedicated Harness
+must receive no Platform files. The broker checks projected identity with
+Kubernetes TokenReview. Broker data is synthetic. Qualify Kerberos separately.
+
+The native case also verifies rotation, expiry, probes, denied routes and
+revision cleanup. It disables a disposable human account through the account
+API. It uses local passwords and does not contact an external identity provider.
+
+- During a Worker outage longer than 150 seconds, remove only the deployer's
+  `deploy` grant. A new deployment must fail. The serving Gateway must
+  answer a model turn after a sidecar restart.
+- On recovery, verify refusal of the queued detach and a successful
+  maintenance pass on the same revision. Check the Gateway Pod UID,
+  container ID and another model turn. Disable the account separately
+  while a replacement waits. Check refusal and continued service again.
+- Revoke a required Source grant on a different Agent. Verify that only
+  that revision drains. Withdraw a startup Source on its successor. Verify
+  that Stop retires the credential. Check failed and stale candidate cleanup,
+  reverse hook order, successor survival and detach.
 
 ### Measure QA Advisory time
 
