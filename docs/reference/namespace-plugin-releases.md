@@ -108,7 +108,7 @@ Publishers can send `DELETE` to `{base}/{digest}` to unpublish in one scope. Oth
 
 ### Dedicated Codex
 
-With a model API key or Codex account, [combine](drivers/plugin.md#package-import) [Slack](drivers/openclaw-plugin.md#configuration) with imported skills and MCP servers. Clear all selections, including disabled entries, before switching Drivers.
+With a model API key or Codex account, [combine](drivers/plugin.md#package-import) [Google Workspace and Slack](drivers/openclaw-plugin.md#configuration) with imported skills and MCP servers. Clear all selections, including disabled entries, before switching Drivers.
 
 - For skills alone, set `{"enabled": true, "releaseSha256": "<digest>"}`. Use unique names and non-executable UTF-8 text without NUL bytes. Codex uploads allow 256 KiB per companion file.
 - For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.

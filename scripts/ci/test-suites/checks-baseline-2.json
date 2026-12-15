@@ -1294,7 +1294,7 @@
           "direct MCP inspection refuses unsafe locators and invalid names without echoing secrets": "drivers/plugin/publish",
           "bundled Plugin Drivers enforce Harness identity": "drivers/plugin/use-tool",
           "credentialless Diffs keeps its pinned Gateway installation when its tool is disabled": "drivers/plugin/use-tool",
-          "Google deployment grants the Gmail messages subtree only for GET": "drivers/plugin/use-tool",
+          "Google grants only the selected Gmail tool on the reviewed MCP server": "drivers/plugin/use-tool",
           "Microsoft Graph accepts a tenant-specific manual OAuth Template only for eligible routes": "drivers/plugin/use-tool",
           "released Google and Slack slots accept authorized typed Template Sources without inspecting credential material": "drivers/plugin/use-tool",
           "Slack describes only the selected account at its single default projection": "drivers/plugin/use-tool",
@@ -1304,6 +1304,7 @@
           "OpenClaw Plugin Driver lists the vetted Diffs catalog entry": "drivers/plugin/use-tool",
           "dedicated OpenClaw admits Google and Slack together and validates Slack's reviewed account binding": "drivers/plugin/use-tool",
           "managed MCP bindings preserve both servers' credentials and require unambiguous runtime names": "drivers/plugin/use-tool",
+          "only active MCP servers reserve worker names when an Agent combines Google and an import": "drivers/plugin/use-tool",
           "OpenClaw plugin startup translation renders native install and enablement": "drivers/plugin/use-tool",
           "Plugin approver translation keeps Agent, plugin, and exact scoped tool overrides": "drivers/plugin/approve-action",
           "Codex Plugin Driver admits only Agent-wide approvers; OpenClaw keeps plugin and tool overrides": "drivers/plugin/approve-action",
@@ -2023,7 +2024,6 @@
           "final image inventory measures selected native download clients and rejects invalid executables": "delivery/verify-artifact",
           "only the Debian base stages of the image recipes use Debian package tools": "delivery/verify-artifact",
           "Code Mode image verification rejects replies that skip the handshake": "delivery/start-images",
-          "Google packaging refuses substituted ClawHub skill bytes before installing the CLI": "delivery/verify-artifact",
           "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact"
         }
       }

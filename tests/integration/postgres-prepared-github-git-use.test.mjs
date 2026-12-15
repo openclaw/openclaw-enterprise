@@ -152,27 +152,41 @@ test(
     await prepare(f);
 
     // A late record of current custody must also block a warm send, even after both clocks.
-    const attemptId = randomUUID();
-    await f.pool.query(
-      `INSERT INTO occ.prepared_github_attempts
-         (id,source_id,admission,state,custody,material_version,started_at,provider_expires_at,usable_until,sealed)
-       VALUES ($1,$2,$3,'committed','current',$4,now()-interval '2 hours',
-         now()-interval '1 hour',now()-interval '61 minutes',decode('deadbeef','hex'))`,
-      [attemptId, familyId, admission, randomUUID()],
-    );
+    const prepared = await currentNativeMetadata(f);
+    const calls = f.gh.trace.length;
+    async function recordEarlierToken() {
+      const attemptId = randomUUID();
+      await f.pool.query(
+        `INSERT INTO occ.prepared_github_attempts
+           (id,source_id,admission,state,custody,material_version,started_at,provider_expires_at,usable_until,sealed)
+         VALUES ($1,$2,$3,'committed','current',$4,now()-interval '2 hours',
+           now()-interval '1 hour',now()-interval '61 minutes',decode('deadbeef','hex'))`,
+        [attemptId, familyId, admission, randomUUID()],
+      );
+      return attemptId;
+    }
+    const attemptId = await recordEarlierToken();
+    await assertUseGuarded(f);
+    await f.owner.maintain();
     await assertUseGuarded(f);
     assert.deepEqual(await nativeReceipts(f), []);
     await f.pool.query(
       "UPDATE occ.prepared_github_attempts SET custody='revoked',sealed=NULL WHERE id=$1",
       [attemptId],
     );
+    await f.owner.maintain();
     const request = f.request();
-    await assertNativeReceipt(
-      f,
-      request,
-      await currentNativeMetadata(f),
-      await f.owner.use(request),
-    );
+    const used = await f.owner.use(request);
+    await assertNativeReceipt(f, request, prepared, used);
+    assert.equal(f.gh.trace.length, calls, "the wait must not revoke or replace the live token");
+    assert.equal(await f.providerStatus(used.value), 200);
+
+    // A real withdrawal still retires the token during a wait.
+    await recordEarlierToken();
+    await assertUseGuarded(f);
+    await f.withdraw();
+    await f.owner.maintain();
+    assert.equal(await f.providerStatus(used.value), 401);
   },
 );
 

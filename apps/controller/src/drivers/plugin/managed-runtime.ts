@@ -43,21 +43,24 @@ export function managedRuntimePackages(
       }
       continue;
     }
-    const binding = servers[0];
     if (!gateway && !enabled) {
       continue;
     }
-    packages.push({
-      packageName: install.packageName,
-      slotId: Object.keys(install.credentials)[0],
-      ...(gateway && { id: install.id }),
-      ...(enabled && { releaseSha256: install.digest }),
-      ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
-      ...(gateway &&
-        binding?.approvalToolNames.length && {
-          approvalToolNames: binding.approvalToolNames,
-        }),
-    });
+    // A bundled MCP package supplies one manifest entry per connected server.
+    // Skills and disabled packages still need a package record on the Gateway.
+    for (const binding of servers.length ? servers : [undefined]) {
+      packages.push({
+        packageName: install.packageName,
+        slotId: binding?.slot ?? Object.keys(install.credentials)[0],
+        ...(gateway && { id: install.id }),
+        ...(enabled && { releaseSha256: install.digest }),
+        ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
+        ...(gateway &&
+          binding?.approvalToolNames.length && {
+            approvalToolNames: binding.approvalToolNames,
+          }),
+      });
+    }
   }
   return packages;
 }

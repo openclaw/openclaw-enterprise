@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98"
 ---
 
 # Namespace IAM Policy Flow
@@ -63,9 +63,9 @@ grants even when the caller can access the target.
 
 `apps/controller/src/http/iam.ts:iamHandlers`
 
-List and read call `OpenClawController` IAM methods and return policy metadata.
-Create and delete use `transactIAM` and return after the policy commit. Authentication wraps `controller.transact` for human sessions. It holds the
-session before the command and checks expiry after the command stages the event.
+Reads return policy metadata. Create and delete use `transactIAM` and return
+after commit. For human sessions, authentication holds the session through
+`controller.transact` and checks expiry after staging the event.
 For guarded profiles,
 `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.holdSession`
 validates the bound account and sign-in method through the actor guard.
@@ -80,16 +80,12 @@ COMMIT validation rolls back policy and discards the staged success event. The m
 with local logout and rechecks the session inside the transaction. Non-session
 credentials use their usual admission path.
 
-Mutation events record Installation `administer` in `authorization`. Role
-events name the Namespace and include `roleId` and `permissions`. AccessBinding
-events name the bound target, including the Namespace for a Namespace binding,
-and include `bindingId`, `subjectKind`,
-`subjectId`, and `roleId`. Deletion reads the removed row in the same
-transaction for audit. ServicePrincipal creation takes an empty body and
-audits the Namespace and `servicePrincipalId`. The non-Agent identity belongs
-to and appears only in its Namespace, starts without grants, and gains access
-through an AccessBinding. The [service key flow](service-api-keys.md) issues and
-revokes its keys. The identity has no delete route.
+Mutation events record Installation `administer` in `authorization`.
+Role events include the Namespace, `roleId` and `permissions`. AccessBinding
+events include the target, `bindingId`, `subjectKind`, `subjectId` and `roleId`.
+Deletion reads the row for audit in the same transaction.
+ServicePrincipal creation accepts an empty body and audits the Namespace and
+`servicePrincipalId`. The [service key flow](service-api-keys.md) covers keys.
 
 ### 3. OCC validates policy ownership
 
@@ -119,8 +115,15 @@ creation refused them, because evaluation would drop those grants.
 
 `packages/iam/src/index.ts:NativeIAMDriver`
 
-The native IAM Driver uses the platform policy repository. Before calling a
-mutation method, OCC returns `503` if the selected Driver lacks
+`packages/occ/src/iam-policy-operations.ts:listIAMRoles` and
+`listIAMAccessBindings` pass the selected Driver a policy view for the request.
+For [filtered lists](../reference/authorization.md), the view limits the
+repository query to the requested Role IDs or exact resource.
+`packages/occ/src/state/postgres-iam-policy.ts:postgresIAMPolicy` applies
+those conditions with the Namespace ID before it reads the rows. OCC also
+filters the result because a Driver can supply its own rows.
+
+OCC returns `503` before writes unless the Driver declares
 `namespacePolicyTransaction: "platform-unit-of-work"`. Reads need no declaration.
 The native Driver rejects missing Roles, cross-Namespace targets, unsupported
 subjects, duplicate IDs, referenced Role deletion, and unknown exact bindings.
@@ -291,6 +294,7 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-14 23:41: Trace filtered AccessBinding and Role lists. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
 - 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 - 2026-12-05 05:42: Trace Source ownership and exact Agent grants after Namespace Secret retirement. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 9e7ef1f0d75f4e386b1220ddaaf5b7328a2faceb)

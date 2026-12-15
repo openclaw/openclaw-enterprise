@@ -103,7 +103,7 @@ const sharedMcp = {
     minItems: 2,
     maxItems: 16,
     description:
-      "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+      "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
   }),
 };
 const expectedVersion = Type.Integer({ minimum: 1 });
@@ -153,7 +153,6 @@ const Observed = Type.Object(
     serverUrl: HttpsUrl,
     resource: HttpsUrl,
     issuers: Type.Array(HttpsUrl),
-    sharedGrantGroup: Type.Optional(Type.String()),
     requestedScopes: Type.Array(OAuthScope),
     resourceScopes: Type.Optional(Type.Array(OAuthScope)),
     issuer: Type.Optional(HttpsUrl),

@@ -139,7 +139,6 @@
           "startup requires protected OpenShell transport or an explicit NetworkPolicy boundary": "drivers/sandbox/openshell/enforce-policy",
           "OpenShell configures only the selected dedicated Harness runtime": "drivers/sandbox/openshell/provision",
           "OpenShell launch and live updates keep public Git reads scoped to the admitted revision without an App": "drivers/sandbox/openshell/git-access",
-          "OpenShell refuses legacy CLI account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy",
           "OpenShell builds managed MCP rules for the declared endpoint and upstream tool name": "drivers/sandbox/openshell/enforce-policy",
           "OpenShell limits Slack to exact MCP tools and refuses live launch changes after detach": "drivers/sandbox/openshell/withdraw-plugin",
           "OpenShell reconciles renewed codex workspace-node setup into its revision provider": "drivers/compute/reconnect",
@@ -155,7 +154,8 @@
           "managed OpenShell refuses operator scratch PVC mounts before creating a Sandbox": "drivers/sandbox/openshell/isolate-workspace",
           "Managed OpenShell delivers codex initial workspace files privately after supervisor readiness": "drivers/sandbox/openshell/isolate-workspace",
           "Managed OpenShell delivers openclaw initial workspace files privately after supervisor readiness": "drivers/sandbox/openshell/isolate-workspace",
-          "native initializer serializes retries and preserves later edits": "drivers/sandbox/openshell/isolate-workspace"
+          "native initializer serializes retries and preserves later edits": "drivers/sandbox/openshell/isolate-workspace",
+          "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy"
         }
       }
     },

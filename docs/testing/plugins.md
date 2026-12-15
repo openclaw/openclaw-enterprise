@@ -12,44 +12,30 @@ Run Agent plugin tests for API, Driver, persistence, and runtime behavior from t
 
 ## Verify Google Workspace delivery
 
-Use a disposable Installation and test mailbox. Repeat with each TokenService
-Driver. Record the commit, image digests, actual OpenClaw, OpenShell and
-`gog` versions and the selected owner. Keep mail, account identifiers,
+Use a disposable Installation and test account. Record the commit, image
+digests, Harness and TokenService. Keep mail, file names, account identifiers,
 placeholders and credentials out of evidence.
 
-1. Follow [Dedicated OpenClaw setup](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account)
-   with a GET-only Gmail messages subtree and a separate model Source. Use the native
-   OpenShell Credential Proxy. Check that no Plugin middleware is registered.
-2. Compare the admitted requests with the loaded policy and Provider. In a
-   real Agent turn, list one ID and read it with `gmail.users.messages.get`.
-   Request only `fields=id` on the read. Compare IDs inside the worker and
-   return only whether they match. Check that discovery on the
-   same host has no binding. A successful public response cannot prove the
-   absence of an Authorization header.
-3. In an isolated run with synthetic credentials and a controlled HTTPS receiver,
-   confirm an authorized request carries a credential and discovery carries none.
-   Record only presence and counts. Block all external delivery. Verify the
-   Sandbox denies HEAD, a write and a path outside the subtree (such as a
-   thread read) before they reach the receiver. Never send a write to Google.
-4. Withdraw the account. Verify that credentialed list access stops and the
-   model remains usable. Stop the Agent and remove the disposable resources.
+1. [Connect Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md)
+   on a dedicated Agent. With OCC TokenService, use one read-only Source for
+   Gmail, Drive and Calendar. Select one read tool per server. Record the
+   selected tools and deploy the Agent.
+2. In a fresh turn, ask the Agent to search Gmail, list Drive files and list
+   upcoming events. Inspect each MCP result. Empty results are valid. A tool
+   listing alone does not establish access.
+3. After a confirmed token refresh, repeat all three requests. Verify that the
+   same Source still serves each selected endpoint. Check that no unselected tool
+   appears in the Agent’s inventory. To verify proxy enforcement, use a
+   controlled receiver and check that a denied call never reaches it.
+4. Withdraw the Source and verify that each connection loses access while the
+   model still works. Stop the Agent and remove the disposable resources.
 
-### Recorded Gmail checks
+<a id="recorded-gmail-checks"></a>
 
-[OCC](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401015972)
+Earlier [OCC](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401015972)
 and [OpenShell](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401321424)
-each passed on local controller `d8b5637b77924b3b1351430d783ff6eb23a316d0`.
-The Linux amd64 worker ran OpenClaw 2026.11.10 and `gog` 0.46.0 with
-OpenShell 0.1.11. Each Agent listed one message and read it by ID with
-`fields=id`. OpenShell blocked a thread read. After withdrawal, the model
-and discovery still worked and OpenShell blocked the list. OCC removed its
-delivery copy. OpenShell kept its Source Provider.
-
-The [isolated receiver](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7400449326)
-saw no credential on either discovery host. OpenShell blocked the test POST
-before forwarding it. Neither live run attempted a write or fetched an
-attachment. The [messages subtree](../reference/drivers/openclaw-plugin.md#google-workspace-requests)
-allows attachment reads.
+Gmail checks exercised the former CLI integration. They provide no evidence for
+MCP delivery or shared renewal.
 
 ## Local and integration suites
 
