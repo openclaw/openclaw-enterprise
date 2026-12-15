@@ -9,8 +9,8 @@ import {
   keyedSettingPath,
   StoredCredentialSourceConfigError,
 } from "@openclaw-enterprise/occ";
-import { asRecord } from "@openclaw-enterprise/utils";
-import { normalizeOpenAiBaseUrl, openAiBaseUrlRewritesIpv4 } from "../openai-endpoint.ts";
+import { asRecord, baseUrlRewritesIpv4 } from "@openclaw-enterprise/utils";
+import { normalizeOpenAiBaseUrl } from "../openai-endpoint.ts";
 
 export const MODEL_PROVIDER_REFERENCE_REQUIREMENT =
   "must not hold an environment or Secret reference: the startup model check on Kubernetes gets only the Harness credential";
@@ -77,7 +77,7 @@ export function normalizeHarnessSettings(
     (provider.supportsStandaloneWebSearch !== undefined &&
       typeof provider.supportsStandaloneWebSearch !== "boolean") ||
     baseUrl === undefined ||
-    openAiBaseUrlRewritesIpv4(provider.baseUrl)
+    baseUrlRewritesIpv4(provider.baseUrl)
   ) {
     throw new ConfigurationHarnessError(
       "Harness modelProvider requires a supported protocol, HTTPS baseUrl, and optional boolean supportsStandaloneWebSearch.",
