@@ -387,10 +387,10 @@ test(
               );
               await client.query('LOCK TABLE occ."user" IN SHARE MODE');
               creation = create(delayed, session, account);
-              await waiting('INSERT INTO occ."user"', pid);
+              const createPid = await waiting('INSERT INTO occ."user"', pid);
               // Arm only after the account transaction reaches its INSERT, so the wire
-              // proxy delays this transaction's actual COMMIT, not an admission read.
-              proxy.arm({ pauseCommit: true });
+              // proxy delays this transaction's actual COMMIT, not an admission or background read.
+              proxy.arm({ pauseCommit: true, backendPid: createPid });
               await client.query("COMMIT");
               await waitFor("account COMMIT held on the wire", async () =>
                 proxy.commitPaused ? true : undefined,
@@ -459,8 +459,8 @@ test(
           try {
             await client.query('LOCK TABLE occ."user" IN SHARE MODE');
             creation = create(uncertain, session, account);
-            await waiting('INSERT INTO occ."user"', pid);
-            proxy.arm();
+            const createPid = await waiting('INSERT INTO occ."user"', pid);
+            proxy.arm({ backendPid: createPid });
             await client.query("COMMIT");
             const response = await creation;
             assert.equal(proxy.observedCommit, true);

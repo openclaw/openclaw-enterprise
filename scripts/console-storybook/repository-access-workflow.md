@@ -14,12 +14,14 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    choose the file. Select **Verify App**. Check that nothing is selected and the
    suspended account is unavailable. Cancel and repeat. Approve only `acme`.
 2. Register the Client for Engineering. Open `acme/site`. Check that only
-   Engineering appears. Select **Write** to see the pull request option, then
-   choose **Read** and save. Leave `acme/payroll` unassigned.
+   Engineering appears. Choose **Read** and save. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
-   Client. Keep Engineering at **Read**. Check the explanations for read-only
-   `handbook` and blocked `payroll`. Use **All installations → Review installations**
-   to approve another account and check that it starts without assignments.
+   Client. Check that Engineering’s saved **Write** excludes PR writes.
+   Its description should warn what reselecting **Write** can add. Change Operations from **No grant** to **Write**. Check
+   that the description under each Namespace matches its selection.
+   Check the limits on `handbook` and `payroll`.
+   Use **All installations → Review installations** to approve `example`. It starts
+   without assignments. Check that its approval excludes issue writes.
 4. Try **No GitHub installations**, **GitHub preview failed** and **Verifying a
    GitHub App**. Check retry and cancellation. In **OpenShell discovery
    unavailable**, remove saved access. Check that the empty list describes saved
@@ -30,9 +32,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
    **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
-   It also starts with **Read/write Git**. Check the warning about different
-   pull request permissions. Choose **Read-only Git** for both and check that
-   the warning clears. Remove `acme/site` and select **Undo**. Uncheck and
+   Both should describe issue and PR writes, including approvals and merges where permitted.
+   Choose **Read-only Git** for both. Remove `acme/site` and select **Undo**. Uncheck and
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
@@ -228,10 +229,11 @@ the model credential. Leave the form open while you compare these choices.
    Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
    Check that it returns with the narrower access.
 2. Uncheck both repositories. **Create Agent** now requests deployment. Check
-   the warning that adding per-repository access later may require a new Agent.
-   Switch to **Access profiles** and read its hint. Return to **Per-repository
-   access** and check that the warning returns. Select `example/application`
-   again. The warning disappears and **Save Agent draft** returns.
+   the reminder to select repositories before deploying. Switch to **Access
+   profiles** and read how the default permissions work. Return to
+   **Per-repository access** and check that the reminder returns. Select
+   `example/application` again. The reminder disappears and **Save Agent
+   draft** returns.
 
 To try the simulated save, reset the story, repeat step 1 and save the draft.
 The Agent request carries the Client and repository grants. In the preview
@@ -244,9 +246,7 @@ offers the Installation-wide Client and the Client registered in Engineering.
 Select **Engineering repository App** and save the draft. This story simulates
 the Console. It does not mint a token or deploy a Source.
 
-Open **Set permissions on a saved draft** under **Pages / Agent detail**
-(`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new
-version**, then follow **Set repository permissions**. This story has a profile
-binding and simulated policy data; it does not cover an empty-binding draft or a
-confirmed deny-all policy. Neither story establishes real deployment, policy
-persistence, authorization, or runtime repository access.
+Open **Edit inherited and custom repository access** under **Pages / Agent
+detail** (`repositoryEditor`). In **Repositories**, check the default access
+and the override for `example/handbook`. Change a selection and choose
+**Cancel**. Check that the saved choices return.

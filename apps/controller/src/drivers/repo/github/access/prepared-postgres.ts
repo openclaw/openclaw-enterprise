@@ -15,15 +15,12 @@ import type {
 } from "./prepared-contracts.ts";
 import type {
   CurrentTokenVersion,
-  InstalledTokenVersion,
   TokenMaterialReader,
 } from "../../../../backends/token-service/material.ts";
 
 // The provider expiry is an authenticated issuance result. The same clock-skew allowance
 // subtracted for use is added before we can conclude that the provider lifetime elapsed.
-const standingGitExpiry = `CASE WHEN f.source->>'adoption' IN ('prepared_repository_git',
-    'credential_proxy_repository_git','credential_proxy_github_installation',
-    'credential_proxy_github_repository')
+const standingGitExpiry = `CASE WHEN f.source->>'adoption' = 'prepared_repository_git'
   AND f.source #>> '{session,standingApprovalId}' IS NOT NULL AND NOT f.enabled
   AND a.state='committed' AND a.material_version IS NOT NULL
   AND a.admission=f.admission AND isfinite(a.provider_expires_at)
@@ -75,11 +72,10 @@ const aad = (a: Admission, id: string) =>
 type FamilyOwner = Readonly<{
   active: string;
   adoption: readonly string[];
-  /** Predicates over family f, and the installation-selected owner bound to each transaction. */
+  /** Predicate over family f for the selected owner. */
   owns?: string;
   /** Lock the authority that can move to a different family before checking active to record an intent. */
   lockIssuance?: string;
-  driver?: import("@openclaw-enterprise/contracts").DriverRegistrationRef;
 }>;
 
 export class PreparedGitHubPostgres {
@@ -114,11 +110,6 @@ export class PreparedGitHubPostgres {
       await c.query("BEGIN");
       await c.query("SET LOCAL statement_timeout = '4000ms'");
       await c.query("SET LOCAL lock_timeout = '1000ms'");
-      if (this.owner.driver) {
-        await c.query("SELECT set_config('occ.repository_git_driver', $1, true)", [
-          JSON.stringify(this.owner.driver),
-        ]);
-      }
       const result = await work(c);
       try {
         await c.query("COMMIT");
@@ -178,44 +169,22 @@ export class PreparedGitHubPostgres {
   /** Repo holds the live execution and grant locks in this transaction. Its use record and
    * draft allowance must commit under these same material locks, not after a separate check. */
   protected readonly tokens: TokenMaterialReader<PostgresClient, TokenSource> = {
-    readWarm: (c, source) => this.lockMaterial(c, source, null),
-    current: async (c, source, installed) =>
-      installed?.preparationAttemptId && installed.materialVersion
-        ? this.lockMaterial(c, source, installed)
-        : undefined,
+    readWarm: (c, source) => this.lockMaterial(c, source),
   };
 
-  private lockMaterial(
-    c: PostgresClient,
-    source: TokenSource,
-    installed: null,
-  ): Promise<(CurrentTokenVersion & { open(): Buffer }) | undefined>;
-  private lockMaterial(
-    c: PostgresClient,
-    source: TokenSource,
-    installed: InstalledTokenVersion,
-  ): Promise<CurrentTokenVersion | undefined>;
   private async lockMaterial(
     c: PostgresClient,
     source: TokenSource,
-    installed: InstalledTokenVersion | null,
-  ) {
-    const warm = installed === null;
-    const values = [
-      source.key.source.id,
-      source,
-      this.issuerAuthority,
-      ...(warm ? [] : [installed.preparationAttemptId, installed.materialVersion]),
-    ];
+  ): Promise<(CurrentTokenVersion & { open(): Buffer }) | undefined> {
     const { rows } = await c.query(
-      `SELECT a.id,a.admission,a.material_version,a.usable_until${warm ? ",a.sealed" : ""}
+      `SELECT a.id,a.admission,a.material_version,a.usable_until,a.sealed
        FROM ${families} f JOIN ${attempts} a USING (source_id)
        WHERE ${matching} AND f.enabled AND f.admission->>'issuerAuthority'=$3
          AND a.custody='current' AND a.state='committed' AND a.admission=f.admission
          AND a.usable_until BETWEEN clock_timestamp() AND clock_timestamp() + interval '61 minutes'
          AND a.provider_expires_at >= a.usable_until
-         ${warm ? "" : "AND a.id=$4 AND a.material_version=$5"} FOR SHARE OF f,a`,
-      values,
+       FOR SHARE OF f,a`,
+      [source.key.source.id, source, this.issuerAuthority],
     );
     if (rows.length !== 1) {
       return;
@@ -229,17 +198,11 @@ export class PreparedGitHubPostgres {
     ) {
       return;
     }
-    const version = {
+    let opened = false;
+    return {
       preparationAttemptId: row.id,
       materialVersion: row.material_version,
       usableUntil,
-    };
-    if (!warm) {
-      return version;
-    }
-    let opened = false;
-    return {
-      ...version,
       open: () => {
         if (opened || !(Date.now() < usableUntil)) {
           throw new Error("Prepared material unavailable.");

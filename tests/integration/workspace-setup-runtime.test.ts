@@ -234,6 +234,47 @@ test("workspace completion verification uses the Sandbox runtime path and retain
   failed(f.execute(verify, "", { OPENCLAW_WORKSPACE_DIR: sandboxWorkspace }), 1);
 });
 
+test("workspace setup preserves edits when retrying a marked workspace with older defaults", (t) => {
+  const f = fixture(t);
+  mkdirSync(f.workspace, { mode: 0o700 });
+
+  const oldIdentity = { ...identity, defaultsId: "0".repeat(64) };
+  const marker = join(f.workspace, ".oce-workspace-setup.json");
+  const user = join(f.workspace, "USER.md");
+  const markerBytes = Buffer.from(JSON.stringify(oldIdentity));
+  const editedBytes = Buffer.from("later gateway edit\r\n");
+  writeFileSync(marker, markerBytes, { mode: 0o600 });
+  writeFileSync(user, editedBytes, { mode: 0o600 });
+
+  const delivery = join(f.root, "pending-setup.json");
+  const missingExecutable = join(f.root, "absent-upgraded-runtime.mjs");
+  assert.equal(existsSync(missingExecutable), false);
+  const env = {
+    OPENCLAW_WORKSPACE_SETUP_PATH: delivery,
+    OPENCLAW_EXECUTABLE: missingExecutable,
+  };
+  const pending = {
+    ...oldIdentity,
+    completed: false,
+    files: { "USER.md": "original delivery text\n" },
+  };
+
+  writeFileSync(delivery, JSON.stringify(pending), { mode: 0o600 });
+  passed(f.run(null, env));
+  assert.deepEqual(readFileSync(marker), markerBytes);
+  assert.deepEqual(readFileSync(user), editedBytes);
+
+  const mismatchedBytes = Buffer.from(
+    JSON.stringify({ ...pending, defaultsId: WORKSPACE_DEFAULTS_ID }),
+  );
+  // Exclusive creation also verifies that the matching retry removed the first delivery.
+  writeFileSync(delivery, mismatchedBytes, { flag: "wx", mode: 0o600 });
+  failed(f.run(null, env));
+  assert.deepEqual(readFileSync(delivery), mismatchedBytes);
+  assert.deepEqual(readFileSync(marker), markerBytes);
+  assert.deepEqual(readFileSync(user), editedBytes);
+});
+
 const native = {
   skip:
     executable === undefined && image === undefined

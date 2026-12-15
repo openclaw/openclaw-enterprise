@@ -55,7 +55,7 @@ Installation ID, service-key file, administrator password file, kubeconfig,
 Kubernetes context, and cleanup command. Keep this output. The service-key and
 password files are administrator credentials and must remain on your machine.
 
-If startup stalls on cert-manager, follow [local startup troubleshooting](operate/troubleshooting.md#local-startup-stalls-on-cert-manager).
+If startup stalls on Envoy Gateway, follow [local startup troubleshooting](operate/troubleshooting.md#local-startup-stalls-on-envoy-gateway).
 
 `none` selects no OpenShell Sandbox Driver. Startup still checks the Codex
 sandbox on the node. If that check fails, follow

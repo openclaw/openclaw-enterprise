@@ -229,4 +229,22 @@ func TestOpenBrowserURL(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("empty PATH segments do not probe current working directory", func(t *testing.T) {
+		record := filepath.Join(t.TempDir(), "opened.txt")
+		cwd := writeFakeOpener(t, "xdg-open", `printf '%s' "$1" > `+shellQuote(record))
+		t.Chdir(cwd)
+		t.Setenv("PATH", t.TempDir())
+		for _, pathVal := range []string{"", ":", ":/nonexistent", "/nonexistent:"} {
+			var out, errOut bytes.Buffer
+			env := map[string]string{"PATH": pathVal, "DISPLAY": ":0"}
+			openBrowserURL(context.Background(), "linux", env, consoleURL, &out, &errOut)
+			if !strings.Contains(errOut.String(), "xdg-open not found on PATH") {
+				t.Errorf("PATH=%q: stderr = %q, want xdg-open not found warning", pathVal, errOut.String())
+			}
+			if _, err := os.Stat(record); !os.IsNotExist(err) {
+				t.Fatalf("PATH=%q: unexpectedly executed ./xdg-open from CWD", pathVal)
+			}
+		}
+	})
 }

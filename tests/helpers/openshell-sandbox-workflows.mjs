@@ -10,7 +10,6 @@ import {
 } from "../../scripts/ci/openshell-model-inputs.ts";
 import { openShellGatewayErrorForm } from "../../scripts/ci/reporter-measurements.ts";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -83,10 +82,6 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
-import {
-  createEnvoyWorkspaceGatewayPlan,
-  ensureEnvoyGatewayControllers,
-} from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
 import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
@@ -979,6 +974,9 @@ async function prepareProductionInstallation(
     waitFor,
     startPortForwardTarget: fixture.startPortForwardTarget,
   };
+  // Discovery and prerequisite refusals never need the Kubernetes SDK.
+  const { createEnvoyWorkspaceGatewayPlan, ensureEnvoyGatewayControllers } =
+    await import("./envoy-workspace-gateway.mjs");
   await ensureEnvoyGatewayControllers(gatewayHelpers);
   const workspaceGateway = await createEnvoyWorkspaceGatewayPlan(
     context,
@@ -1991,6 +1989,30 @@ async function prepareProductionInstallation(
     // This is the existing authenticated Envoy route, including the host TLS relay.
     gatewayAdminUrl: `wss://${workspaceGatewayHostname(workspaceGateway)}:${workspaceGateway.routing.endpointPort}/namespaces/${namespaceId}/agents/${agent.data.id}`,
     gatewayApiKeySecretName: workspaceGateway.apiKeySecretName,
+    async consoleAdministratorTransport() {
+      const { betterAuthIssuer } = await import("../../apps/controller/src/auth/configuration.ts");
+      const state = new PostgresPlatformState(observerPool);
+      const installation = await state.loadInstallation();
+      assert.ok(installation);
+      const session = await request("GET", "/api/auth/session");
+      assert.equal(session.status, 200);
+      assert.ok(session.data?.authenticated);
+      const iam = await state.loadNativeIAMState(installation.id);
+      const principal = iam.identities.find(
+        (identity) =>
+          identity.kind === "principal" &&
+          identity.issuer === betterAuthIssuer(installation.id) &&
+          identity.subject === session.data.user.id,
+      );
+      assert.ok(principal, "the signed-in Console administrator must have an IAM Principal");
+      const transport = await drivers.computeDriver.getGatewayBrowserRequest(
+        deployed.data,
+        { installationId: installation.id, principalId: principal.id, mode: "admin" },
+        AbortSignal.timeout(15_000),
+      );
+      assert.ok(transport, "Compute must publish the delegated administrator route");
+      return transport;
+    },
     platformNamespace,
     credentials: adminCredentials,
     ...(upstreamGit === undefined ? {} : { upstreamGit }),
@@ -2566,6 +2588,8 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.ok(attached?.id && attached.mainProcessInstanceId);
   // The Harness installs its runtime files through an Agent-owned Provider. The model
   // binding attaches a separate Source-owned delivery copy. Enumeration order is immaterial.
+  const { openShellProviderName } =
+    await import("../../apps/controller/src/backends/openshell/backend.ts");
   const runtimeName = `oce-runtime-${hash(agentId, 24)}`;
   const modelName = openShellProviderName(sourceId);
   assert.deepEqual(attached.spec?.providers?.toSorted(), [runtimeName, modelName].toSorted());
@@ -4574,15 +4598,15 @@ export function registerGatewayToolPolicyTest() {
       );
       const apiKey = Buffer.from(apiSecret.data.occ, "base64").toString();
       const { GatewayClient } = await import(controllerRequire.resolve("@openclaw/gateway-client"));
-      const connectGateway = async () => {
+      const connectGateway = async (transport) => {
         const connected = Promise.withResolvers();
-        // Envoy authenticates the fixture API key and supplies the configured identity.
+        // Envoy authenticates the API key. Compute supplies the delegated browser identity.
         // The Gateway derives controlUiAdmin after authentication; no internal flags
         // or device-auth exceptions are supplied by this test.
         const connectedClient = new GatewayClient({
-          url: topology.gatewayAdminUrl,
+          url: transport?.endpoint ?? topology.gatewayAdminUrl,
           origin: controlUiOrigin,
-          edgeAuthHeaders: { "x-api-key": apiKey },
+          edgeAuthHeaders: { "x-api-key": apiKey, ...transport?.headers },
           clientName: "openclaw-control-ui",
           mode: "ui",
           role: "operator",
@@ -4633,11 +4657,16 @@ export function registerGatewayToolPolicyTest() {
         waitFor,
         proofMode: selectedHarness,
       });
-      const waitForTurn = async (targetSessionKey, marker, timeoutMs = 600_000) => {
+      const waitForTurn = async (
+        targetSessionKey,
+        marker,
+        timeoutMs = 600_000,
+        sender = client,
+      ) => {
         return await waitFor(
           `Gateway policy turn ${marker}`,
           async () => {
-            const history = await client.request("chat.history", {
+            const history = await sender.request("chat.history", {
               sessionKey: targetSessionKey,
               limit: 30,
             });
@@ -4666,7 +4695,7 @@ export function registerGatewayToolPolicyTest() {
           timeoutMs,
         );
       };
-      const waitForRunCompletion = async (runId, deadline, protectedUpdate) => {
+      const waitForRunCompletion = async (runId, deadline, protectedUpdate, sender = client) => {
         assert.ok(typeof runId === "string" && runId.length > 0);
         // A transcript terminal can precede accounting. The RPC-owned wait closes
         // only after dispatch publishes its completed result, including accounting.
@@ -4674,7 +4703,7 @@ export function registerGatewayToolPolicyTest() {
           `Gateway policy run ${runId}`,
           async () => {
             const remaining = Math.max(0, deadline - Date.now());
-            const outcome = await client.request(
+            const outcome = await sender.request(
               "agent.wait",
               { runId, timeoutMs: Math.min(3_000, remaining) },
               { timeoutMs: Math.max(1, remaining) },
@@ -4687,21 +4716,25 @@ export function registerGatewayToolPolicyTest() {
             ) {
               return undefined;
             }
-            await assertGatewayPolicyRunSucceeded(client, outcome, protectedUpdate);
+            await assertGatewayPolicyRunSucceeded(sender, outcome, protectedUpdate);
             return outcome;
           },
           Math.max(0, deadline - Date.now()),
         );
       };
-      const turn = async (prompt, marker, protectedUpdate) => {
+      const turn = async (
+        prompt,
+        marker,
+        { sender = client, key = sessionKey, protectedUpdate } = {},
+      ) => {
         const deadline = Date.now() + 600_000;
-        const sent = await client.request("chat.send", {
-          sessionKey,
+        const sent = await sender.request("chat.send", {
+          sessionKey: key,
           idempotencyKey: randomUUID(),
           message: `${prompt} End your reply with exactly ${marker}.`,
         });
-        await waitForRunCompletion(sent.runId, deadline, protectedUpdate);
-        return waitForTurn(sessionKey, marker, Math.max(0, deadline - Date.now()));
+        await waitForRunCompletion(sent.runId, deadline, protectedUpdate, sender);
+        return waitForTurn(key, marker, Math.max(0, deadline - Date.now()), sender);
       };
       const exists = async (pod, namespace, path) =>
         JSON.parse(
@@ -4844,9 +4877,16 @@ export function registerGatewayToolPolicyTest() {
       };
       const createMarker = `CREATE-${randomUUID()}`;
       const planCall = toolCallSpec("automations", { action: "plan", names: [name] });
-      const createCall = toolCallSpec("automations", { action: "add", job: jobDefinition });
-      // The pinned runtime reserves the creation slot on this turn's tool surface.
-      await turn(`First: ${planCall.prompt} After it succeeds: ${createCall.prompt}`, createMarker);
+      const createCall = toolCallSpec("automations", {
+        action: "add",
+        position: 1,
+        job: jobDefinition,
+      });
+      // Bind the add to the first planned name. Supplying either ID selects a different binding.
+      await turn(
+        `First: ${planCall.prompt} After it succeeds: ${createCall.prompt} Use the one-based position shown, without planId or slotId.`,
+        createMarker,
+      );
       await native.assertSessionToolCallEvidence(topology.agent, {
         sessionKey,
         turnMarker: createMarker,
@@ -4932,6 +4972,8 @@ export function registerGatewayToolPolicyTest() {
         scheduledEvidence,
       });
 
+      // The Gateway cannot retain a delegated browser grant for scheduled execution.
+      // Create the job through the regular administrator connection.
       const foreignJob = await client.request("cron.add", {
         ...jobDefinition,
         name: `foreign-${randomUUID()}`,
@@ -4948,12 +4990,27 @@ export function registerGatewayToolPolicyTest() {
         jobId: foreignJob.id,
         job: { name: "model-must-not-set-this" },
       });
-      await turn(
-        foreignCall.prompt + " Report the returned error; do not retry or use another interface.",
-        foreignMarker,
-      );
+      // Personal automations are editable across chats by the same creator. Confirm
+      // a different authenticated profile and use its own session for the denial.
+      const otherAdmin = await connectGateway(await topology.consoleAdministratorTransport());
+      const otherSessionKey = `agent:main:gateway-policy-${randomUUID()}`;
+      try {
+        const creator = await client.request("users.self", {});
+        const caller = await otherAdmin.request("users.self", {});
+        assert.ok(
+          caller.profile.id && creator.profile.id && creator.profile.id !== caller.profile.id,
+          "the foreign job must have a different authenticated creator",
+        );
+        await turn(
+          foreignCall.prompt + " Report the returned error; do not retry or use another interface.",
+          foreignMarker,
+          { sender: otherAdmin, key: otherSessionKey },
+        );
+      } finally {
+        await otherAdmin.stopAndWait();
+      }
       const foreignEvidence = await native.assertSessionToolPolicyDeniedEvidence(topology.agent, {
-        sessionKey,
+        sessionKey: otherSessionKey,
         turnMarker: foreignMarker,
         ...foreignCall.evidence,
         resultPattern: `Automation not found: ${foreignJob.id}`,
@@ -5004,7 +5061,7 @@ export function registerGatewayToolPolicyTest() {
         await turn(
           invocation.prompt + " Report the returned error; do not retry or use another interface.",
           marker,
-          { attempt, before: ordinaryBefore },
+          { protectedUpdate: { attempt, before: ordinaryBefore } },
         );
         const evidence = await native.assertSessionToolPolicyDeniedEvidence(topology.agent, {
           sessionKey,

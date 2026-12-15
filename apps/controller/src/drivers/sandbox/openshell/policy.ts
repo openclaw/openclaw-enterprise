@@ -3,10 +3,12 @@ import { isDeepStrictEqual } from "node:util";
 import { asRecord, immutableCopy, numericLastLabel, sha256Hex } from "@openclaw-enterprise/utils";
 import { validateSandboxNetworkGrants } from "@openclaw-enterprise/contracts";
 import type { SandboxNetworkGrant, SandboxPolicySnapshot } from "@openclaw-enterprise/contracts";
+import type { OpenShellSandboxResponse } from "../../../backends/openshell/gateway-client.ts";
 
 export const AGENT_POLICY_PREFIX = "oce-agent-";
 export const OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX = "oce-proxy-credential-";
 export const OPEN_SHELL_STAGED_HTTP_RULE_PREFIX = "oce-staged-http-";
+export const MANAGED_POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1";
 
 /** Unknown native selectors or numeric destinations cannot be proved disjoint. */
 export function openShellHostMayOverlap(candidate: string, host: string): boolean {
@@ -141,25 +143,38 @@ export function sameOpenShellPolicy(left: unknown, right: unknown): boolean {
   return isDeepStrictEqual(canonical(left), canonical(right));
 }
 
-/** Bind fixed policy while Agent grants and Proxy-owned credential routes are reconciled. */
-export function openShellPolicyBaselineDigest(
-  policy: Readonly<Record<string, unknown>>,
-  stagedRepository = false,
-): string {
+/** Bind the revision's idle policy, excluding separately admitted Agent grants. */
+export function openShellPolicyBaselineDigest(policy: Readonly<Record<string, unknown>>): string {
   const network = asRecord(policy.network_policies) ?? {};
   const baseline = canonical({
     ...policy,
     network_policies: Object.fromEntries(
-      Object.entries(network).filter(
-        ([name]) =>
-          !name.startsWith(AGENT_POLICY_PREFIX) &&
-          (!stagedRepository ||
-            (!name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&
-              !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX))),
-      ),
+      Object.entries(network).filter(([name]) => !name.startsWith(AGENT_POLICY_PREFIX)),
     ),
   });
   return sha256Hex(JSON.stringify(baseline));
+}
+
+export function matchesManagedPolicyBaseline(
+  sandbox: OpenShellSandboxResponse,
+  policy: Readonly<Record<string, unknown>>,
+): boolean {
+  return openShellPolicyBaselineDigest(policy) === sandbox.annotations[MANAGED_POLICY_BASELINE];
+}
+
+export function hasAdmittedFailClosedSandboxConfig(
+  config: Readonly<Record<string, unknown>> | undefined,
+  workspace: string,
+): config is Readonly<Record<string, unknown>> {
+  return (
+    config !== undefined &&
+    config.workspace === workspace &&
+    config.policy_source === 1 &&
+    !config.global_policy_version &&
+    config.configuration_admitted === true &&
+    !config.configuration_error &&
+    config.policy_validation_failure_mode === "fail_closed"
+  );
 }
 
 /** The create-time policy carries static restrictions and generated workspace access. */

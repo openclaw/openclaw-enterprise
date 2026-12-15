@@ -165,7 +165,7 @@ export async function withdrawOutsidePolicy(
     (source, revision) => {
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
       if (
-        ["issues", "pull_requests", "actions"].some((resource) => {
+        ["issues", "pull_requests", "actions", "checks", "statuses"].some((resource) => {
           const needed = source.scope.permissions[resource];
           const current = account?.permissions[resource];
           return (

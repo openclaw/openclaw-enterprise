@@ -87,6 +87,17 @@ export async function fullIntegrationReuseCase(t: TestContext): Promise<void> {
     assert.equal(published, outcome === "success" ? JSON.stringify(values.matrix) : "");
   }
   const matrixJob = present(execution.jobs["pr-safe-same-sha"]);
+  const freshRows = array(allRows).map(record);
+  const runnerFor = (lane: string) =>
+    workflowCondition(matrixJob["runs-on"], {
+      matrix: present(freshRows.find((row) => row.lane === lane)),
+      startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+    });
+  assert.equal(runnerFor("keycloak-oidc"), "blacksmith-4vcpu-ubuntu-2404");
+  assert.equal(runnerFor("postgres-auth"), "blacksmith-4vcpu-ubuntu-2404");
+  assert.equal(runnerFor("checks-browser"), "blacksmith-8vcpu-ubuntu-2404");
+  assert.equal(runnerFor("postgres"), "ubuntu-24.04");
+
   const retained = present(present(execution.jobs["full-aggregate"]).steps).find(
     (step) => step.name === "Download committed reused results",
   );

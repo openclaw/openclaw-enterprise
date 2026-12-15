@@ -51,7 +51,8 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly agents: AgentRepository;
   readonly workspaceSetups: WorkspaceSetupRepository;
   readonly revisions: AgentRevisionRepository;
-  readonly iamPolicy: IAMPolicyRepository;
+  readonly iamPolicy: Omit<IAMPolicyRepository, "listRoles" | "listAccessBindings"> &
+    PlatformReadView["iamPolicy"];
   readonly repositorySessions: RepositorySessionRepository;
   readonly provisioning: AgentProvisioningRepository;
   readonly audit: PlatformAuditRepository;
@@ -71,17 +72,14 @@ export function bindPlatformUnitOfWork(
       "save",
       "authorize",
     ]),
-    sandboxPolicies: Object.freeze({
-      ...bindRepository(repositories.sandboxPolicies, lifetime, [
-        ...platformReadMethods.sandboxPolicies,
-        "save",
-      ]),
-      ...(repositories.sandboxPolicies.supportsRepositoryNetworkPolicy === true
-        ? { supportsRepositoryNetworkPolicy: true as const }
-        : {}),
-    }),
+    sandboxPolicies: bindRepository(repositories.sandboxPolicies, lifetime, [
+      ...platformReadMethods.sandboxPolicies,
+      "save",
+    ]),
     installations: bindRepository(repositories.installations, lifetime, [
       ...platformReadMethods.installations,
+      "holdSandboxNetworkPolicyCeiling",
+      "saveSandboxNetworkPolicyCeiling",
       "createInstallation",
       "selectTokenServiceInstance",
       "holdPrincipalAccount",
@@ -120,6 +118,7 @@ export function bindPlatformUnitOfWork(
     pluginReleases: bindRepository(repositories.pluginReleases, lifetime, [
       ...platformReadMethods.pluginReleases,
       "publish",
+      "unpublish",
       "purgeNamespace",
     ]),
     connectionTemplates: bindRepository(repositories.connectionTemplates, lifetime, [
@@ -154,6 +153,7 @@ export function bindPlatformUnitOfWork(
       ...platformReadMethods.oauthCredentials,
       "bringForwardTokenRefresh",
       "createTokenCustody",
+      "recordGrantedScopes",
       "recordTokenSchedule",
     ]),
     authenticationStates: bindRepository(repositories.authenticationStates, lifetime, [
@@ -175,10 +175,6 @@ export function bindPlatformUnitOfWork(
       "markCredentialSourceDeleting",
       "markCredentialSourceReady",
       "updateCredentialSourceConfig",
-      "recordEgressInstallation",
-      "retireEgressInstallation",
-      "saveCredentialPolicyReduction",
-      "rejectEgressMaterial",
       "deleteCredentialSource",
       "hasReferences",
       "findBlockingReference",

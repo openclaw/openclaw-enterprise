@@ -25,6 +25,9 @@ const scenarioPresets = {
   "vault-gateway-startup-credentials": ["Codex"],
 };
 
+// Staging has a separate caller and is never part of the default selection.
+export const qaSelectors = [...Object.keys(scenarioPresets), "scim-staging"];
+
 // One selection contract serves local execution and hosted credential setup.
 // Dependencies (installation, preset, Agent and cleanup) are always included.
 export function selectQaMatrix(env = process.env) {
@@ -93,6 +96,13 @@ export function selectQaMatrix(env = process.env) {
     "invalid QA scenario selection",
   );
   assert.equal(new Set(scenarios).size, scenarios.length, "duplicate QA scenario selection");
+  assert.ok(
+    !(
+      scenarios.includes("gateway-startup-credentials") &&
+      scenarios.includes("vault-gateway-startup-credentials")
+    ),
+    "Standard and Vault Gateway credentials require separate installations",
+  );
   const channelUpgrade = scenarios.includes("channel-egress-upgrade");
   if (channelUpgrade) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");

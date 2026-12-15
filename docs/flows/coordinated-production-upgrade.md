@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-09
-last_updated_session: oidc-cleanup-20261209
+updated: 2026-12-14
+last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
 ---
 
 # Production image upgrade flow
@@ -112,8 +112,9 @@ and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML
 before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
 checks both files for equivalent routing. The helper compares the resulting
 copies and preserves the original files for recovery.
-Other exceptions cover curated Codex plugins, registration wrapping and
-retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
+An `openai-curated` registration requires a `hosted` candidate. Other exceptions
+cover registration wrapping and retired `agentNativeAdmin.sharedCookieDomain`.
+Immutable switches require string keys.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime
 selection on the local baseline; `check_stock_box_images` checks before evidence
@@ -171,10 +172,11 @@ labels. Separate mode (`--require-current`) requires `migration.checked-for-inst
 After cleanup, rechecked migrator and CA Secret identities are recorded.
 
 `--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-[0095/0097 preflight](production-startup.md) refuses cutover/OAuth blockers before
-shutdown and runs the legacy Proxy settlement check in a read-only transaction
-(rechecked before removing old Sources). Cleanup advice requires a failed Job
-whose sole migration event confirms refusal.
+Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
+settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
+On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
+lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
+Apply rechecks under lock.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
@@ -395,6 +397,9 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
+- 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 
 - 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)

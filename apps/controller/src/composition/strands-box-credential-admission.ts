@@ -44,7 +44,11 @@ export function strandsBoxAgentModelGrant({
     (!("agentId" in agent) &&
       (Object.keys(agent.plugins ?? {}).length !== 0 || agent.networkProxy !== undefined))
   ) {
-    throw new ResourceStateConflictError(STAGED_MODEL_GRANT_ERROR);
+    throw new ResourceStateConflictError(
+      "agentId" in agent
+        ? STAGED_MODEL_GRANT_ERROR
+        : "Use Dedicated Codex in the managed Strands Box Namespace. Select a ready static API key Source with the OpenAI preset and no Connection Template. Remove Agent plugins, including disabled entries. Gateway channel proxies are unsupported.",
+    );
   }
   if ("agentId" in agent) {
     try {
@@ -95,6 +99,7 @@ export function supportsStrandsBoxPair({
       ...(explain ? { explain } : {}),
       allowActionsDownloads:
         enforceAdmissionOptOut === false || sandbox.deploymentNetworkGrantsEnabled,
+      publicGitReads: enforceAdmissionOptOut !== false && sandbox.publicGitReadsEnabled,
       deploymentGrants,
     })
   );

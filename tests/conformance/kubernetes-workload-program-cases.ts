@@ -7,13 +7,10 @@ import { brotliDecompressSync, inflateRawSync } from "node:zlib";
 import {
   AGENT_READINESS_ENTRYPOINT,
   AGENT_WITH_NODE_ENTRYPOINT as SANDBOX_AGENT_WITH_NODE_ENTRYPOINT,
-  PROTECTED_CODEX_WITH_NODE_ENTRYPOINT as SANDBOX_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   COMPUTE_AGENT_RUNTIME_ENTRYPOINT as AGENT_RUNTIME_ENTRYPOINT,
   COMPUTE_AGENT_WITH_NODE_ENTRYPOINT as AGENT_WITH_NODE_ENTRYPOINT,
   GATEWAY_RUNTIME_ENTRYPOINT,
   NATIVE_WORKER_ENTRYPOINT,
-  COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT as PROTECTED_CODEX_RUNTIME_ENTRYPOINT,
-  COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT as PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   RUNTIME_WRAPPER_COMMAND,
   SETUP_WRAPPER_COMMAND,
   gatewayRuntimeEntrypoint,
@@ -134,12 +131,11 @@ export function checkRuntimeProgramComments() {
     AGENT_RUNTIME_ENTRYPOINT,
     AGENT_WITH_NODE_ENTRYPOINT,
     NATIVE_WORKER_ENTRYPOINT,
-    PROTECTED_CODEX_RUNTIME_ENTRYPOINT,
-    PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   })) {
     const sent = withoutLineComments(program);
     assert.doesNotMatch(sent, /^[ \t]*\/\//m, name);
     assert.equal(code(sent), code(program), name);
+    assert.equal(code(withoutLineComments(program, true)), code(program), name);
     const [, ...pieces] = nodeProgramArguments(program);
     assert.equal(inflateRawSync(Buffer.from(pieces.join(""), "base64")).toString("utf8"), sent);
   }
@@ -147,9 +143,7 @@ export function checkRuntimeProgramComments() {
   // Budget the complete serialized command so nesting cannot exceed exec limits.
   for (const [name, program] of Object.entries({
     AGENT_WITH_NODE_ENTRYPOINT,
-    PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
     SANDBOX_AGENT_WITH_NODE_ENTRYPOINT,
-    SANDBOX_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT,
   })) {
     const bytes = Buffer.byteLength(
       JSON.stringify([...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(program)]),
@@ -169,6 +163,7 @@ export function checkRuntimeProgramComments() {
     "/*\n// kept */\nrun();\n",
   ]) {
     assert.equal(withoutLineComments(program), program);
+    assert.equal(withoutLineComments(program, true), program);
   }
   const sourceWithComments = "// gone\n  // gone\nrun(); // kept\n";
   const stripped = "run(); // kept\n";

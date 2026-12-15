@@ -75,7 +75,7 @@ func lookPathInBrowserEnv(name string, env map[string]string) (string, error) {
 	}
 	for _, dir := range filepath.SplitList(pathValue) {
 		if dir == "" {
-			dir = "."
+			continue
 		}
 		candidate := filepath.Join(dir, name)
 		info, err := os.Stat(candidate)

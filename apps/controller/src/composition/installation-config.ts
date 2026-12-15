@@ -43,6 +43,8 @@ import {
 import {
   isSupportedPermission,
   parseRepositoryNetworkPolicyCeiling,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   PERMISSION_ACTIONS,
   RepositoryNetworkPolicyAdmissionError,
   RESOURCE_KINDS,
@@ -52,6 +54,7 @@ import {
 import type {
   RepositoryNetworkPolicyCeiling,
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { readFile } from "node:fs/promises";
@@ -173,6 +176,7 @@ export interface SelectedDriverConfiguration<T = ConfigurationRecord> {
 export interface InstallationStartupConfiguration {
   readonly repository?: SelectedDriverConfiguration;
   readonly sandboxNetworkPolicyCeiling?: readonly SandboxNetworkGrant[];
+  readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
   /** RFC-0026 configured Roles, Groups, and Group bindings; see the configuration reference. */
   readonly iam?: InstallationIAMConfiguration;
@@ -321,11 +325,13 @@ export function installationControllerOptions(
         return false;
       }
       return pair.kind === "openshell"
-        ? supportsOpenShellCredentialDeployment({ ...pair, policy })
+        ? supportsOpenShellCredentialDeployment({ ...pair, policy, explain })
         : supportsStrandsBoxPair({ ...pair, policy, explain, deploymentGrants });
     },
     driverConfigurations: installationDriverConfigurations(installation),
-    sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
+    ...(installation?.sandboxNetworkPolicyCeiling === undefined
+      ? {}
+      : { sandboxNetworkPolicyCeiling: installation.sandboxNetworkPolicyCeiling }),
     repositoryNetworkPolicyCeiling: installation?.repositoryNetworkPolicyCeiling ?? [],
     ...(installation?.iam === undefined ? {} : { iamConfiguration: installation.iam }),
     ...(installation?.runtime === undefined
@@ -1018,6 +1024,17 @@ async function composeInstallationConfiguration(
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
   }
+  const sandboxNetworkPolicyDefaults = parseSandboxNetworkPolicyDefaults(
+    configuration?.sandboxNetworkPolicyDefaults,
+  );
+  if (
+    configuration !== undefined &&
+    Object.hasOwn(configuration, "sandboxNetworkPolicyCeilingOverwriteOnStartup")
+  ) {
+    throw new Error(
+      "sandboxNetworkPolicyCeilingOverwriteOnStartup is retired; startup rules only seed an absent ceiling.",
+    );
+  }
   if (
     configuration === undefined ||
     (options.mode === "development" &&
@@ -1027,6 +1044,7 @@ async function composeInstallationConfiguration(
       configuration.presets === undefined &&
       configuration.repositoryNetworkPolicyCeiling === undefined)
   ) {
+    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
     if (environment.OCC_CHART_GATEWAY_ROUTING !== undefined) {
       throw new ChartListenerMismatchError(
         "OCC_CHART_GATEWAY_ROUTING requires an Installation with a Compute Driver selection.",
@@ -1276,6 +1294,9 @@ async function composeInstallationConfiguration(
     sandboxSelection !== undefined && sandboxPackage === undefined && boxPackage === undefined
       ? await loadBundledOpenShellSandboxDriver()
       : undefined;
+  if ((!bundledSandboxPackage && !boxPackage) || options.createSandboxDriver) {
+    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
+  }
 
   let sandbox =
     sandboxSelection === undefined
@@ -1599,6 +1620,7 @@ async function composeInstallationConfiguration(
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
+          ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
         },
       );
       if (credentialProxy) {
@@ -1640,6 +1662,7 @@ async function composeInstallationConfiguration(
       id: sandbox.id,
       implementation: sandbox.implementation,
       backend: openShell,
+      ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
     });
     if (credentialProxy && tokenServiceSelection) {
       const proxy = new OpenShellCredentialProxyDriver({
@@ -1742,6 +1765,7 @@ async function composeInstallationConfiguration(
   const installation = Object.freeze({
     occ: Object.freeze({ cluster }),
     ...(sandboxNetworkPolicyCeiling === undefined ? {} : { sandboxNetworkPolicyCeiling }),
+    ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
     ...(repositoryNetworkPolicyCeiling === undefined ? {} : { repositoryNetworkPolicyCeiling }),
     ...(iamSettings === undefined ? {} : { iam: iamSettings }),
     presets: Object.freeze({ includeDefaults }),

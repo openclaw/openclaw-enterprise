@@ -4,10 +4,12 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { InstallationId } from "../packages/contracts/src/index.ts";
 import {
+  legacyProxyRetirement,
   preflight,
   readManifest,
   receiptsMatchEntries,
   refuse,
+  reportProtectedCleanup,
   requireMigrationReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
@@ -282,6 +284,39 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 134 && completedCount > 134) {
     return "prePullRequestCreationAnyExecutable";
+  }
+  if (count === 135 && completedCount > 135) {
+    return "preGitHubChecksAndStatusesReads";
+  }
+  if (count === 136 && completedCount > 136) {
+    return "preGitHubWriteSubtrees";
+  }
+  if (count === 137 && completedCount > 137) {
+    return "preOptionalGoogleTemplate";
+  }
+  if (count === 138 && completedCount > 138) {
+    return "preMultiServerMcpTemplates";
+  }
+  if (count === 139 && completedCount > 139) {
+    return "preInstallationPluginReleases";
+  }
+  if (count === 140 && completedCount > 140) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 141 && completedCount > 141) {
+    return "preAuditMetadataRetention";
+  }
+  if (count === 142 && completedCount > 142) {
+    return "preAuditOtlpOutbox";
+  }
+  if (count === 143 && completedCount > 143) {
+    return "preNamespaceNoKeyUpdateLocks";
+  }
+  if (count === 144 && completedCount > 144) {
+    return "preRetireProtectedRevisionSettings";
+  }
+  if (count === 145 && completedCount > 145) {
+    return "preAdminSelectedMcpRecipients";
   }
   if (count === completedCount) {
     return "completed";
@@ -689,11 +724,17 @@ async function checkMigration0120(client, installedCount, targetCount) {
 
 /**
  * @param {Pick<import("pg").Pool, "connect">} pool
- * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
+ * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined; reportCleanup?: (line: string) => void }} [options]
  */
 export async function migrateWithHistory(
   pool,
-  { checkOnly = false, expectEmpty = false, requireCurrent = false, installationId } = {},
+  {
+    checkOnly = false,
+    expectEmpty = false,
+    requireCurrent = false,
+    installationId,
+    reportCleanup,
+  } = {},
 ) {
   if (installationId !== undefined && !installationIdPattern?.test(installationId)) {
     refuse("an expected Installation ID is invalid");
@@ -763,22 +804,32 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      const settings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_protected_revision_settings"),
+      );
+      if (installedCount >= 62 && installedCount <= settings) {
+        // Skip the migration lock. Run the guard that reports each affected Agent
+        // before an earlier migration can refuse the same work without details.
+        const guard = migrations[settings]?.sql[1];
+        if (!guard) {
+          refuse("the pending protected revision cleanup has no readiness guard");
+        }
+        if (reportCleanup) {
+          await reportProtectedCleanup(client, reportCleanup);
+        }
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
       const retirement = manifest.entries.findIndex(({ tag }) =>
         tag.endsWith("_retire_legacy_proxy_sources"),
       );
-      // 0060 introduced the Proxy. The first supported history with it is 0062,
-      // which already has both the enrollment and prepared Git tables.
       if (installedCount >= 62 && installedCount <= retirement) {
         const guard = migrations[retirement]?.sql[0];
         if (!guard) {
           refuse("the pending legacy Proxy retirement has no readiness guard");
         }
-        await requireMigrationReady(client, guard, {
-          code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
-          message:
-            "Legacy Proxy retirement requires settlement. " +
-            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
-        });
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
       }
       await checkMigration0120(client, installedCount, migrations.length);
       const bindings = manifest.entries.findIndex(({ tag }) =>

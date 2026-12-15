@@ -53,6 +53,26 @@ Each Agent input contains:
 Reference files and the selected uncompressed entry must each be at most 8 MiB.
 The test sends no service key, cluster credential or expected digest to an Agent.
 
+### Find a failed job from a pull request
+
+By default, each Agent receives the run and job IDs. To test discovery, use
+Agents that also have pull request read access. Add an optional `pullRequest`
+object to the private input. Set `number`, `workflowId` and `attempt` to positive
+decimal strings and `headSha` to the 40 lowercase hexadecimal digits of the
+pull request head commit. Obtain these values and the top-level `runId` and
+`jobId` independently from GitHub.
+
+Select a commit with at most 100 runs and an attempt with at most 100 jobs.
+Exactly one `pull_request` run must match the pull request and workflow. It
+must have finished with `failure` and have exactly one `failure` or `timed_out`
+job in the current attempt. Incomplete pages and duplicate IDs fail the test.
+
+The command includes the repository, pull request number, workflow ID and
+artifact ID. In the same turn, each Agent finds the head commit, run, attempt
+and job, downloads the files, then reads the head and searches for runs again.
+The test rejects a changed selection and checks the discovered values against
+the private references. The artifact remains a separate download by ID.
+
 ## Run and interpret the proof
 
 From the repository root:

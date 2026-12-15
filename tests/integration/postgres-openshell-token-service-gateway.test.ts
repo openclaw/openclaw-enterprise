@@ -179,13 +179,13 @@ test(
     // Inspect Compute's actual request at the Kubernetes boundary. Interrupt the
     // reply before native Sandbox launch and let the Worker retire the candidate.
     const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
-    const apply = clients.apps.patchNamespacedDeployment!;
+    const create = clients.apps.createNamespacedDeployment!;
     let staged: unknown;
-    clients.apps.patchNamespacedDeployment = async (request) => {
+    clients.apps.createNamespacedDeployment = async (request) => {
       if (!request.body.metadata.name.startsWith("gateway-")) {
-        return apply(request);
+        return create(request);
       }
-      await apply(request);
+      await create(request);
       staged = transport.objects.get(transport.key("Secret", stagedWrites[0]!, namespace))?.data;
       throw new Error("Stop at the Gateway Deployment request");
     };

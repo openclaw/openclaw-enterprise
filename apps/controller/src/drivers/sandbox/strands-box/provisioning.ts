@@ -7,11 +7,12 @@ import {
   type KubernetesObject,
   type V1NetworkPolicySpec,
 } from "@kubernetes/client-node";
-import type {
-  AgentRevision,
-  SandboxHarnessContext,
-  SandboxNamespaceContext,
-  SandboxResourceRef,
+import {
+  assertExecutionAdmission,
+  type AgentRevision,
+  type SandboxHarnessContext,
+  type SandboxNamespaceContext,
+  type SandboxResourceRef,
 } from "@openclaw-enterprise/contracts";
 import {
   DependencyUnavailableError,
@@ -499,10 +500,8 @@ export async function provisionHarnessResources(
     resolveGatewayRoute,
   } = params;
   const ref = harnessResourceRef(driverId, context);
-  if (
-    context.revision.egressPlan !== undefined ||
-    context.requirements.credentialAttachments.length !== 0
-  ) {
+  assertExecutionAdmission(context.revision);
+  if (context.requirements.credentialAttachments.length !== 0) {
     throw new SandboxRevisionUnsupportedError(
       "SANDBOX_HARNESS_UNSUPPORTED",
       "This Strands Box driver supports ordinary dedicated Codex revisions only.",
