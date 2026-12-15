@@ -317,8 +317,8 @@ Store selection on the [Agent](../../packages/contracts/src/index.ts).
 At [admission](../../packages/occ/src/agent-deployment-admission.ts), freeze ordered IDs,
 implementation versions, canonical manifests and digests, ConfigMap UIDs
 and digests, settings and routes in the private revision snapshot. Persist
-no credentials. Queue deployment and authority checks atomically. Track
-readiness, withdrawal and cleanup separately.
+no credentials. Queue deployment with the revision. Track readiness and
+cleanup separately.
 
 ### Driver contracts
 
@@ -332,18 +332,24 @@ readiness, withdrawal and cleanup separately.
 - **Sandbox and Secret.** No interface changes. The selected Sandbox Driver
   retains control of the Harness. No Platform credential store is required.
 
-## Withdrawal and recovery
+## Deployment authority and recovery
 
-Check authority and pinned inputs before stopping predecessors, projecting
-data, activating or repairing. Defer deployment if checks are unavailable.
-Approved Pods keep serving and can restart during Worker outages.
+Agent `deploy` authorizes a deployment. Check it at admission and again
+before a pending deployment or replacement takes effect. Verify authority
+and pinned inputs before stopping a serving predecessor, projecting data
+or activating the candidate. Defer on uncertainty. Refuse a denied candidate
+and clean up its resources.
 
-The [Worker](../../apps/controller/src/worker.ts) checks running revisions
-every 60 seconds. Queue known changes immediately. Reconcile on recovery.
-Confirmed execution denial permanently withdraws the affected revision.
-Persist cleanup authority even if the deployer loses access. Preserve
-successors and later stops. Outages can delay revocation. Credential expiry
-is independent.
+After deployment succeeds, the active Agent keeps serving if the deployer
+loses `deploy` or leaves. The [Worker](../../apps/controller/src/worker.ts)
+can reconcile and repair the revision from pinned inputs without checking
+the deployer's `deploy` permission again. Pods can restart during Worker outages.
+
+[Stop](../../docs/reference/agents/deployment.md#stop-and-resume) requires
+Agent `operate`. Preserve credential authorization, revocation and withdrawal.
+A Worker outage can delay withdrawal. Credentials still expire. Reconcile
+missed changes on recovery. Retain cleanup authority when the deployer
+leaves. Clean up only the affected revision and preserve successors.
 
 ## Simplifications
 
@@ -373,10 +379,12 @@ workflow on Kubernetes. Use a dummy daemon, broker and synthetic data.
   expiry, readiness loss and recovery. A liveness failure restarts only the
   daemon.
 - **AC-5. Continuity and cleanup.** Stop the Worker for over 150 seconds.
-  Verify continued service and container restart. Revoke access during the
-  outage. Recover and drain only the affected revision. Test interrupted
-  cleanup, reverse order, redacted audit and successor survival. Deploy
-  `[]` to remove all contributions.
+  Revoke the deployer's `deploy` permission. Deny a new deployment and
+  refuse a pending replacement before it takes effect. Verify the same
+  Agent serves through container restart and Worker reconciliation.
+  Check deployer departure, authorized stop and credential revocation
+  separately. Verify interrupted cleanup, reverse order, redacted audit
+  and successor survival. Deploy `[]` to remove all contributions.
 - **AC-6. Routing.** Reach the broker. Deny forbidden or unenforceable
   routes. Preserve channel restrictions and unchanged access for the
   Harness and unselected Agents.
@@ -415,6 +423,8 @@ delivery path. Record customer broker and Active Directory results separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 15:01 PST — Limit deployer permission checks to new and pending deployments. (345c43498)
 
 - 2026-12-15 13:03 PST — Defer custom Pod labels until a concrete use case requires them. (e2c1fe4ef)
 
