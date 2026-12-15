@@ -21,7 +21,7 @@ import {
   readWorkflow,
   workflowCondition,
 } from "./full-integration-workflow-fixture.ts";
-import { fullIntegrationReuseCase } from "./full-integration-workflow-reuse-cases.ts";
+import { fullIntegrationMatrixCase } from "./full-integration-workflow-matrix-cases.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -125,8 +125,8 @@ test("full integration workflow carries QA and installation outcomes into select
 });
 
 test(
-  "full integration plans fresh fallback and attributes only published reuse to successful needs",
-  fullIntegrationReuseCase,
+  "Full Integration runs every selected matrix lane and requires its fresh result",
+  fullIntegrationMatrixCase,
 );
 
 test("split dispatcher leaves skipped ticks outside the execution queue", async () => {

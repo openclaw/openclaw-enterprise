@@ -166,9 +166,22 @@ to the file's `ownership.cases`. For example, both checks below use one flow.
   `supportingChecks` for checks under the same fixture. For the [QA matrix](../../scripts/ci/test-suites/qa-matrix.json),
   register selectors in `ownership.selectors`. Keep each selector in the
   [existing installation](../../scripts/ci/qa-advisory.mjs) for its configuration.
-- For other lanes, use `ownership.scenario` only if the entire file, including
-  generated cases, belongs to one flow. Use `targetWorkflow` set to `end2end`
-  inside `ownership` for a cataloged journey. This does not change when it runs.
+- For baseline and browser lanes, use `ownership.scenario` for a file with
+  one flow. For a mixed file, assign each title in `ownership.cases`, including
+  imported registrations and required `expectedTests`. If a generator has no
+  fixed list of titles, use the family key that the check reports, such as
+  `generated: tests/browser/history.mts :: row.name`. All rows under that key
+  must support one outcome. Split a generator that tests independent outcomes.
+  Keep case owners while the file still contains tests for different flows.
+- For [Go and interface sketches](../../scripts/ci/baseline-direct.json),
+  use the source path as the key and put `scenario` or `cases` directly under
+  it. Use Go function names for mixed files. Subtests inherit their parent's
+  owner. Omit files that only provide helpers or `TestMain`. Assign imported
+  sketch cases to the file that runs them. CI follows relative imports inside
+  `scripts/interface-sketches/`.
+- For other lanes, use `ownership.scenario` only if the whole file belongs
+  to one flow. Use `targetWorkflow` set to `end2end` inside `ownership` for
+  a cataloged journey. This does not change when it runs.
 - Extend a shared fixture first. A new lane, an extra OpenShell or local k3d
   job, a self-provisioned file, or an added call to `createQaInstallation`
   or `prepareQaPluginCatalogs` needs an
@@ -184,10 +197,26 @@ node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
 ```
 
 `CI Required` includes both checks. The first checks file registration.
-The second checks the catalog, selectors, changed registrations, new Node.js
-test declarations and statically imported test helpers. It leaves unchanged
-legacy cases in their lanes. New data in an existing generator, the meaning
-of a test and actual cleanup counts still need review and execution.
+The second checks the catalog, selectors and all baseline owners. Outside
+the baseline it checks changed registrations, new Node.js test declarations
+and imported test helpers. Review new generator rows and verify the caller's
+result and cleanup during execution.
+
+### When baseline tests run
+
+[Ordinary CI](ci/required-checks.md#scenarios) selects the existing baseline
+and browser lanes. Node.js integration, conformance and docs tests share those
+lanes. The [lane action](../../.github/actions/run-ci-lane/action.yml) runs
+[Go tests](../../scripts/ci/go-test.ts) in the first baseline lane. A skipped
+required test fails the lane. The OpenShell chart test still requires the
+`openshell_chart_integration` build tag.
+
+The [Interface sketches workflow](../../.github/workflows/interface-sketches.yml)
+runs its own tests on pull requests and pushes to `main` that change the
+sketches, Credential Proxy assets, controller or package sources, or that
+workflow. Its Linux job fails on a skip or TODO. A local run on another
+platform skips the Linux pipe test. Scenario assignment does not add an
+Advisory job or change the merge gate.
 
 ### Select QA Advisory by feature
 

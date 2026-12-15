@@ -42142,6 +42142,7 @@
                         "configurationUpdate": true,
                         "delete": true,
                         "deploy": true,
+                        "deployGrantsSources": true,
                         "operate": true,
                         "readLogs": true,
                         "sandboxPolicyRead": true,
@@ -42189,6 +42190,10 @@
                         },
                         "deploy": {
                           "description": "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+                          "type": "boolean"
+                        },
+                        "deployGrantsSources": {
+                          "description": "True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission.",
                           "type": "boolean"
                         },
                         "modelDelivery": {
@@ -42270,6 +42275,7 @@
                         "configurationSecretsOperate",
                         "configurationSecretsOperateDeniedBindings",
                         "agentSourcesOperate",
+                        "deployGrantsSources",
                         "sandboxPolicyRead",
                         "readLogs"
                       ],
