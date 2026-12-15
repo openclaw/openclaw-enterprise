@@ -150,7 +150,10 @@
     },
     {
       "path": "tests/integration/postgres-deployment-inventory-empty-actor.test.ts",
-      "expectedTests": ["deployment inventory refuses a settled revision row with an empty actor"]
+      "expectedTests": ["deployment inventory refuses a settled revision row with an empty actor"],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/postgres-permission-advice.test.ts",
