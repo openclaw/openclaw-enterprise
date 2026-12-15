@@ -205,7 +205,7 @@ function checkBaseline(path: string, owner: unknown, names: (string | null)[], p
       if (!name || !Object.hasOwn(prior.cases, name)) {
         continue;
       }
-      const scenario = isRecord(owner.cases) ? owner.cases[name] : owner.scenario;
+      const scenario: unknown = isRecord(owner.cases) ? owner.cases[name] : owner.scenario;
       if (typeof scenario === "string") {
         assert.ok(
           !previousByOwner.has(scenario) || previousByOwner.get(scenario) === prior.cases[name],
