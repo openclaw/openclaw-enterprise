@@ -368,6 +368,7 @@ link and attempt-specific results.
 | Results                                             | Where to look                                                                                                                               |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<selectors>-<run-id>-<attempt>`                                                       |
+| Compose sign-in recovery                            | `compose-console-login-reload.json` counts scripts canceled by `ERR_NETWORK_CHANGED` before QA clicks **Reload page** once.                 |
 | Podman QA matrix stages                             | `matrix.json` in `qa-advisory-podman-<run-id>-<attempt>`                                                                                    |
 | OpenShell tests                                     | `qa-advisory-<test-file-basename>-openshell` (omit `.test.mjs` or `.test.ts`)                                                               |
 | Native Agent browser                                | `qa-advisory-oidc-agent-chat-gateway-routing`; [browser media and review procedure](../native-agent-browser.md#collect-ci-browser-evidence) |

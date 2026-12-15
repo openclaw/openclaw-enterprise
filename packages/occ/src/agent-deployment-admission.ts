@@ -4,10 +4,7 @@ import {
 } from "./agent-credential-delivery.ts";
 import { pluginCredentialRequests, selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import { assertAgentConfiguration } from "./deployment-policy.ts";
-import {
-  assertScopedRepositoryHistory,
-  admitDeploymentRepositoryPolicy,
-} from "./repository-network-policy.ts";
+import { admitDeploymentRepositoryPolicy } from "./repository-network-policy.ts";
 import { validateRepositoryBrokerNetworkProxy } from "./repository-policy.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./sandbox-policy.ts";
@@ -1741,9 +1738,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           releases,
         );
       }
-      // Decode every earlier revision: one that is unreadable refuses the deploy here (503,
-      // nothing created), because the worker must decode them all to stop or retire them.
-      const previous = await state.revisions.listRevisions(namespace.id, lockedAgent.id);
+      // Stop and retirement require readable runtime revisions. Retired snapshots
+      // still occupy their original revision numbers and count as prior deployments.
+      await state.revisions.listRevisions(namespace.id, lockedAgent.id);
+      const previous = await state.revisions.listRevisionMetadata(namespace.id, lockedAgent.id);
       const createdAt = dependencies.timestamp();
       const stagedCredential =
         stagedModel !== undefined ||
@@ -1935,7 +1933,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       if (stagedRepository === undefined && repositoryGrants !== undefined) {
         // A saved empty list withdraws every grant. Treating it as absent would restore access.
-        throw new RepositoryPolicyDeploymentConflict("incompatible_compute");
+        throw new RepositoryPolicyDeploymentConflict();
       }
       const executionAdmission: ExecutionAdmission =
         credentialDeployment === undefined
@@ -2080,9 +2078,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           }
         }
       };
-      if (stagedRepository) {
-        assertScopedRepositoryHistory(previous, true);
-      }
       if (preview) {
         // The Channel caller starts validation under these locks and rolls back its unit.
         return assertRepositoryPolicyCurrent;

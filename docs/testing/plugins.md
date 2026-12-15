@@ -151,29 +151,20 @@ OCC_TEST_RUNTIME_IMAGE=<qualified-image> node --test \
 
 The `images-runtime-startup-3` lane runs two cases in separate containers, with
 `--network none`, UID 1000, fresh homes, and read-only mounts of two synthetic
-skill packages. The test stages only its TypeScript clients, setup data, packages,
-and generated OCE launcher in a temporary read-only context. Node loads the clients
-from files; the normal tests project typechecks them. No account credentials, host
-home, or model turn are used.
+skill packages. No account credentials, host home, or model turn are used.
 
-The protected control runs the generated OCE launcher with empty selections and
-its original disabled plugin features. The production release signer supplies
-synthetic enrollment. A wrong bearer cannot upgrade; the correct external client
-initializes and reads the native session. Both packages are registered locally on the read-only mount. Native detail
-requests must fail with plugins disabled, and neither skill may load. This client
-performs no configuration write or installation. The Harness receives only the
-bearer verifier and public release key.
+The first case starts the stock Codex app-server with the empty OCE
+selection and a bearer verifier. Both packages are discoverable on disk.
+An authenticated WebSocket client checks that plugin detail requests fail
+with plugins disabled and neither skill loads.
 
-The second case tests stock-native compatibility for the proposed plugin
-preparation path. It selects one trusted package before starting a separate
-stdio app-server, installs it, and checks the plugin ID and installed skill file.
-The excluded package must stay uninstalled and disabled; disabling or omitting
-the selected entry must remove its loaded skill. This is not a protected OCE
-selection or a serving-client installation contract. A component-only image can
-prove these cases without qualifying an OCE runtime image or deployment.
+The second case selects one trusted package before starting a separate
+stdio app-server. It installs the package and checks its ID and skill file.
+The excluded package must stay uninstalled and disabled. Disabling or omitting
+the selected entry must remove its loaded skill.
 
-No image input means a reported skip. OpenShell's nonempty-selection refusal and
-the remaining protected plugin acceptance requirements are unchanged.
+These cases check stock Codex behavior. They do not exercise an OCE deployment.
+The tests skip when no image is supplied.
 
 ## Native runtime prerequisites
 

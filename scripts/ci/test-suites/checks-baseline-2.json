@@ -747,7 +747,12 @@
       "expectedTests": ["a broker restart cannot accept bound admissions without durable fencing"]
     },
     {
-      "path": "tests/conformance/repository-credentials-registry.test.ts"
+      "path": "tests/conformance/repository-credentials-registry.test.ts",
+      "ownership": {
+        "cases": {
+          "selected repository standing approval binds permissions and rechecks the registry": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/conformance/repository-material-store.test.ts",
