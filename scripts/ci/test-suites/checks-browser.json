@@ -2,7 +2,7 @@
   "env": {
     "NODE_OPTIONS": "--max-old-space-size=4096"
   },
-  "fileConcurrency": 8,
+  "fileConcurrency": 6,
   "parallelFiles": [
     "tests/browser/console.test.ts",
     "tests/browser/console-retained-revalidation.test.ts",

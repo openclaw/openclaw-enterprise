@@ -137,9 +137,9 @@ jobs:
       # length. Part 3 also runs the CPU-contended model probe case beside
       # them; it waits out the 110 s probe cap at 500m on any runner and sets
       # part 3's length (it was a job of its own, Image Model Probes).
-      # The test runner caps parallel files to available CPUs. Keep 8 CPUs
-      # for the browser lanes' eight-file concurrency and the runtime image
-      # startup lanes' 15–20 GiB memory peaks. k3d needs Blacksmith's kernel
+      # Console Browser limits parallel files to reduce CPU contention between
+      # Node and Chromium. Keep 8 CPUs for both browser lanes and for the runtime
+      # image startup lanes' 15–20 GiB memory peaks. k3d needs Blacksmith's kernel
       # for NetworkPolicy. k3d and Logging Collector starve on two CPUs.
       - id: matrix
         name: Build lane matrix
