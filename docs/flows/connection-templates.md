@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-15"
-last_updated_session: "authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc"
+last_updated_session: "authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454"
 ---
 
 # How OCC saves a connection template
@@ -58,8 +58,10 @@ graph TD
 
 Administrators can import JSON in Credentials or the Agent editor.
 `apps/controller/src/console/agents/plugin-connection.mts:pluginConnectionControl`
-offers examples. For [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md),
-[the editor](../../apps/controller/src/console/mcp-template-editor.mts) builds the API setup link from selected URLs.
+offers examples. For matching issuers and server URLs,
+`apps/controller/src/console/mcp-template-editor.mts:appendSetupSteps` shows links from
+the bundled plugin, not imported JSON. For [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md),
+it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
 OCC validates and canonicalizes each Static Template rule (method, host, port and path). Credential policies share `packages/contracts/src/request-path.ts:validRequestPath`. PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
@@ -258,6 +260,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-15 17:58: Trace plugin setup links and the selected scopes in the editor. (authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454 - 0bc2963ac36ec8847225e4e50ec69555c5ad2e25)
 - 2026-12-15 01:58: Trace administrator approval of shared MCP recipients. (authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc - 2afc4f3ee134c051a1d7fbcc2811b40749b65bfd)
 - 2026-12-11 18:41: Trace the API setup link for selected servers. (authoring-run/23c6d837-60b1-4ade-a84d-dc89feef4eb5 - 9950f18a514183f86f12e1792258f0ce08e661f4)
 - 2026-12-11 04:28: Trace consent recipients and discovery during a scope reduction. (authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac - 89a1ae66a284cf3346f02087f4c2feddc2176097)

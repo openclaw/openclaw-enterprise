@@ -57,7 +57,8 @@ Open **Import Google Workspace**. Choose the
 [Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
 and select **Use JSON**. Check that all three servers and six scopes are selected.
 Clear the Gmail server. Under Drive, clear `drive` and keep `drive.readonly`.
-Choose **Create template**. Reopen it and check that only `drive.readonly`
+Check that **Selected scopes** shows the full URLs for `drive.readonly`
+and both Calendar scopes. Choose **Create template**. Reopen it and check that only `drive.readonly`
 and both Calendar scopes are selected. Storybook simulates discovery and saving.
 
 Open **Edit Google Workspace servers and scopes**. Leave only `gmail.modify`

@@ -2094,7 +2094,8 @@ export function createAgentDetailScenarios({
           "An Installation administrator can review the Google OAuth example without leaving the Agent draft. This Namespace has no saved Templates.",
         steps: [
           "Clear Calendar and check that Enable required Google APIs lists only the Gmail and Drive APIs. Keep one scope per selected server.",
-          "Save the Template and check that the account dialog shows the missing OAuth client.",
+          "Copy the selected scopes. Check that the list contains just the two selected URLs, one per line. Inspect the Data Access and Clients links without changing Google settings.",
+          "Clear both servers to hide setup. Select Gmail and Drive again, then save the Template. The account dialog should show the missing OAuth client.",
         ],
         gap: "The preview simulates a compatible save and refresh. It does not register a client or contact Google.",
       },
