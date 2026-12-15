@@ -244,6 +244,8 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
       },
     },
   );
+  // These Source enrollment scenarios exercise ordinary draft creation.
+  Object.assign(computeDriver, { agentProvisioning: undefined });
   const placements = new Map<string, string>();
   computeDriver.resolveSandboxNamespace = async (namespace) => {
     let name = placements.get(namespace.id);

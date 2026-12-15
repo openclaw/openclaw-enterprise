@@ -116,6 +116,11 @@ operation was not authorized.`
 
 ## Additional checks
 
+- [Guided Agent creation](../authorization/default-users.md#create-agents-in-the-console)
+  requires Agent and Configuration `create` in the Namespace and `operate` on
+  each bound Source. Setting `gatewayManagedMode` to `false` also requires
+  Installation `administer`.
+
 - [Agent automation APIs](../agent-automations.md) require a human session and
   exact-Agent `operate` for each native cron operation. OCC privately uses its
   shared trusted Gateway machine identity; the human does not receive it.

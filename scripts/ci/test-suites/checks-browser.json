@@ -635,6 +635,7 @@
       "ownership": {
         "cases": {
           "a member with Agent create completes the default Preset path without Installation access": "agent/edit-draft",
+          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start",
           "composing an Agent name does not create a draft until the member presses Enter again": "agent/edit-draft",
           "a member without Agent create never sees the form, and Create Agent names why": "agent/edit-draft",
           "an administrator's form reads the Installation and shows no access note": "agent/edit-draft",

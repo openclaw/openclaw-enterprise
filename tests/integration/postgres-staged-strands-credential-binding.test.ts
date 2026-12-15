@@ -51,6 +51,7 @@ import { createHarnessConfiguration } from "../helpers/harness-configuration.ts"
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { selection as boxSelection } from "../fixtures/strands-box.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -352,6 +353,7 @@ test(
       targetAgent: { id: string; servicePrincipalId: string },
       selectedApp: typeof nativeApp,
       sourceId = nativeSource.id,
+      status: 400 | 409 = 409,
     ) => {
       await waitUntil(
         "prior deployment audit delivery",
@@ -364,9 +366,16 @@ test(
         {},
         selectedApp,
       );
-      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.statusCode, status, refused.body);
       assert.deepEqual(await deploymentEffects(sourceId, targetAgent), before);
       return refused.json().error;
+    };
+
+    const withProjection = (config: ReturnType<typeof stockBoxInstallation>) => {
+      const projected = structuredClone(config);
+      projected.drivers.compute.configuration.servicePrincipalCredentials =
+        createInstallationDriverConfiguration().drivers.compute.configuration.servicePrincipalCredentials;
+      return projected;
     };
 
     // Start without a Proxy. After the first staged deployment below, even a stopped
@@ -378,7 +387,8 @@ test(
         : "the ARM64 receiver delivers the selected model only with development enabled";
       await t.test(scenario, async (subtest) => {
         const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
-        const box = await mountStockBox(subtest, config);
+        // The direct receiver can deploy with projection. The stock launcher cannot.
+        const box = await mountStockBox(subtest, stockLauncher ? config : withProjection(config));
         const secret = randomUUID();
         const model = await createStaticSource(`${recipient} model`, { secret }, box.app);
         const target = await createDedicatedAgent(
@@ -821,6 +831,18 @@ test(
           );
         const approved = await draft();
         const other = await draft();
+
+        // The draft predates the setting change. Exercise deployment with its real bindings.
+        const projected = await mountStockBox(subtest, withProjection(stagedConfig()));
+        const creates = core.calls.createNamespacedSecret;
+        const refusal = await assertRefusedBoxDeploy(other, projected.app, model.id, 400);
+        assert.equal(refusal.code, "INVALID_REQUEST");
+        assert.match(
+          refusal.message,
+          /stock Strands Box.*servicePrincipalCredentials.mode to disabled/,
+        );
+        assert.equal(core.calls.createNamespacedSecret, creates);
+
         await assert.rejects(
           loadInstallationFile(
             subtest,
