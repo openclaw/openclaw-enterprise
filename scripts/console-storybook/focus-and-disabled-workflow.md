@@ -77,13 +77,16 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    version**, **Save plugin selections**, **Discard changes**, **Save channel
    credentials**, **Strict mode** and the Gateway toggles do the same (finding
    2878); an unavailable checkbox's label draws its ring. So do the list's
-   **Create Agent**, Stop and Delete icons, **Run
+   Stop icon, **Run
    diagnostics**, the Logs controls, the plugin dialog's **Load plugins** and
    pager, and the read-only authentication fields (finding 2899): a select or
    text field fades its text and ignores arrow keys and typing. Open
    **Components / Credentials / Slack Sources, viewer can only read**. Tab to
    each Slack Source selector. It receives focus, names the Configuration
    read-only reason, and keeps its saved selection when you press an arrow key.
+   In **Pages / Agents / Stop access without Create or Delete**, Tab past
+   **Search Agents** to the rows. Create and Delete are absent. Open Stop and
+   cancel. Focus returns to the Stop icon.
    The issued account
    select (**Components / Credentials / Issued service accounts unavailable**)
    also stays keyboard-reachable (finding 2925). On **Pages / Agents / Stop from the list**,

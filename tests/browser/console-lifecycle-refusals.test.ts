@@ -38,7 +38,7 @@ import { withholdPermissionSummary } from "./console-agents-test-support.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import {
-  AGENT_STOP_AND_DELETE_DENIED,
+  AGENT_STOP_DENIED,
   GENERIC_DENIAL,
   callerDenied,
   deleteRefused,
@@ -436,13 +436,7 @@ test("a first Stop or Delete refused for another reason shows the API's text and
   }
 });
 
-// On the Agents list, a refused row Stop or Delete is reported above the table, which at 390 px
-// is far above the row that takes focus back, and the row's icon was not linked to it. An icon
-// unavailable for missing access was described by its short grant line and the sentence run
-// together ("Needs operate and deleteYour access…", finding 2952). The refused icon stayed
-// usable, and nothing near the row said why (finding 2955): now it is unavailable, and the row's
-// note under it names the grant, until a permission answer read later allows it.
-test("an Agents list row refusal describes the row's icon, and an unavailable icon only its reason", async (t) => {
+test("a refused row Stop explains its grant and a refused Delete returns focus to the Agent link", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Refused row actions");
   const refusedRow = await fixture.createAgent(namespace.id, "Refused Row", nativeValues("row"));
   await fixture.seedActiveAgentRevision(namespace.id, refusedRow.id);
@@ -462,43 +456,42 @@ test("an Agents list row refusal describes the row's icon, and an unavailable ic
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, member.credentials);
 
   const guardedRow = page.getByRole("row").filter({ hasText: "Guarded Row" });
-  await guardedRow.getByText("Needs operate and delete", { exact: true }).waitFor();
-  for (const label of ["Stop Guarded Row", "Delete Guarded Row"]) {
-    const icon = guardedRow.getByRole("button", { name: label, exact: true });
-    assert.equal(await accessibleDescription(icon), AGENT_STOP_AND_DELETE_DENIED, label);
-  }
+  await guardedRow.getByText("Needs Agent operate", { exact: true }).waitFor();
+  const guardedStop = guardedRow.getByRole("button", { name: "Stop Guarded Row", exact: true });
+  assert.equal(await accessibleDescription(guardedStop), AGENT_STOP_DENIED);
+  assert.equal(await guardedRow.getByRole("button", { name: "Delete Guarded Row" }).count(), 0);
 
   const row = page.getByRole("row").filter({ hasText: "Refused Row" });
   const stop = row.getByRole("button", { name: "Stop Refused Row", exact: true });
   const remove = row.getByRole("button", { name: "Delete Refused Row", exact: true });
-  for (const [icon, title, action, text, grant] of [
-    [stop, "Stop Refused Row?", "Stop", stopRefused("Refused Row"), "Needs Agent operate"],
-    [
-      remove,
-      "Delete Refused Row?",
-      "Delete",
-      deleteRefused("Refused Row"),
-      "Needs operate and delete",
-    ],
-  ] as const) {
-    await waitForEnabled(icon);
-    await icon.click();
-    await confirmAgentAction(page, title, action);
-    const alert = page.getByRole("alert").filter({ hasText: text });
-    await alert.waitFor();
-    // Focus returns to the row's icon, which is described by the refusal above the table.
-    await waitForFocusedLabel(page, await icon.getAttribute("aria-label"));
-    assert.equal(await accessibleDescription(icon), (await alert.textContent())?.trim());
-    // The icon is unavailable, and the row's note right under it names the grant in view.
-    assert.equal(await icon.getAttribute("aria-disabled"), "true");
-    const note = row.getByText(grant, { exact: true });
-    await note.waitFor();
-    const [iconBox, noteBox] = [await icon.boundingBox(), await note.boundingBox()];
-    assert.ok(iconBox && noteBox && noteBox.y - iconBox.y < 80, `${grant} sits under the icon`);
-    assert.ok(noteBox.y + noteBox.height <= 844, `${grant} is in view`);
-  }
-  // Only the latest refusal describes its icon; the earlier one is described by the row's reason.
-  assert.equal(await accessibleDescription(stop), AGENT_STOP_AND_DELETE_DENIED);
+  await stop.click();
+  await confirmAgentAction(page, "Stop Refused Row?", "Stop");
+  const stopAlert = page.getByRole("alert").filter({ hasText: stopRefused("Refused Row") });
+  await stopAlert.waitFor();
+  await waitForFocusedLabel(page, "Stop Refused Row");
+  assert.equal(await accessibleDescription(stop), (await stopAlert.textContent())?.trim());
+  assert.equal(await stop.getAttribute("aria-disabled"), "true");
+  const note = row.getByText("Needs Agent operate", { exact: true });
+  const [iconBox, noteBox] = [await stop.boundingBox(), await note.boundingBox()];
+  assert.ok(iconBox && noteBox && noteBox.y - iconBox.y < 80, "the note sits under Stop");
+  assert.ok(noteBox.y + noteBox.height <= 844, "the note is in view");
+
+  await remove.click();
+  await confirmAgentAction(page, "Delete Refused Row?", "Delete");
+  await page
+    .getByRole("alert")
+    .filter({ hasText: deleteRefused("Refused Row") })
+    .waitFor();
+  await remove.waitFor({ state: "detached" });
+  const name = row.getByRole("link", { name: "Refused Row", exact: true });
+  await page.waitForFunction(
+    (label) => document.activeElement?.textContent === label,
+    "Refused Row",
+  );
+  assert.equal(await name.evaluate((node) => node.ownerDocument.activeElement === node), true);
+  assert.equal(await note.count(), 1);
+  assert.equal(await accessibleDescription(stop), AGENT_STOP_DENIED);
+
   // A permission answer read after the refusal that allows delete makes Delete available again.
   // A search that hides the row retires its pending read, and showing the row again reads anew.
   assert.equal(firstAnswer.wasRequested(), true);
@@ -549,7 +542,7 @@ test("an Agents list row refusal lifts only for a permission answer read after i
       .getByRole("alert")
       .filter({ hasText: deleteRefused(name) })
       .waitFor();
-    assert.equal(await remove.getAttribute("aria-disabled"), "true");
+    await remove.waitFor({ state: "detached" });
   }
   assert.equal(fresh!.wasRequested(), true);
   grantMember(fixture, MEMBER, [
@@ -572,7 +565,7 @@ test("an Agents list row refusal lifts only for a permission answer read after i
   await rows[1]!.waitFor({ state: "detached" });
   await search.fill("");
   await waitForEnabled(deletes[1]!);
-  assert.equal(await deletes[0]!.getAttribute("aria-disabled"), "true");
+  assert.equal(await deletes[0]!.count(), 0);
 });
 
 // The Agents list worded every refused row Stop or Delete as a missing grant, in the alert and in
@@ -674,27 +667,25 @@ test("an Agents list row refused for another reason shows the API's text and nam
     assert.equal(await shown.count(), 0);
   }
 
-  // A denial about grants keeps the console's sentence, and the refused icon stays unavailable
-  // with the grant in the row's note.
-  for (const [action, text, grant, id] of [
-    [
-      "Stop",
-      stopRefused("Denied Row"),
-      "Needs Agent operate",
-      "req_00000000-0000-4000-8000-000000000b03",
-    ],
-    [
-      "Delete",
-      deleteRefused("Denied Row"),
-      "Needs operate and delete",
-      "req_00000000-0000-4000-8000-000000000b04",
-    ],
-  ] as const) {
-    const { row, icon, alert } = await refuse("Denied Row", action, GENERIC_DENIAL, id);
-    assert.equal(alert, text);
-    assert.equal(await icon.getAttribute("aria-disabled"), "true");
-    await row.getByText(grant, { exact: true }).waitFor();
-  }
+  // A grant denial is reported with its request ID. Stop keeps its reason and Delete hides.
+  const stopped = await refuse(
+    "Denied Row",
+    "Stop",
+    GENERIC_DENIAL,
+    "req_00000000-0000-4000-8000-000000000b03",
+  );
+  assert.equal(stopped.alert, stopRefused("Denied Row"));
+  assert.equal(await stopped.icon.getAttribute("aria-disabled"), "true");
+  await stopped.row.getByText("Needs Agent operate", { exact: true }).waitFor();
+
+  const deleted = await refuse(
+    "Denied Row",
+    "Delete",
+    GENERIC_DENIAL,
+    "req_00000000-0000-4000-8000-000000000b04",
+  );
+  assert.equal(deleted.alert, deleteRefused("Denied Row"));
+  await deleted.icon.waitFor({ state: "detached" });
 });
 
 // At 390 px a refocus that rebuilt the list after a kept row refusal left the refused icon cut off

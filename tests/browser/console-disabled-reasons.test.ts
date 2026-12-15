@@ -8,12 +8,11 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { directModelOptions } from "./console-agents-test-support.ts";
 import {
-  AGENT_CREATE_ACCESS_CHECK,
   AGENT_DEPLOY_NOT_INCLUDED,
   CHANNELS_NEED_DEDICATED,
   SLACK_SETUP_HINT,
 } from "../helpers/refusal-text.mjs";
-import { AGENT_CREATE_DENIED } from "../helpers/refusal-access.ts";
+import { AGENT_STOP_DENIED } from "../helpers/refusal-text.mjs";
 import {
   AGENT_READ,
   accessibleDescription,
@@ -142,21 +141,11 @@ test("a reader reaches the list and Slack token controls they cannot use, and wh
   ]);
   const { page } = await newPage(t, fixture);
 
-  // The Agents list: Create Agent needs Agent create; the row's Stop and Delete need Agent
-  // operate and delete, which the row's note names once its permission answer arrives.
+  // The unavailable Stop icon stays keyboard reachable with its permission reason.
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, reader.credentials);
-  await expectReachableReason(
-    page,
-    page.getByRole("button", { name: "Create Agent", exact: true }),
-    AGENT_CREATE_DENIED,
-  );
-  for (const name of ["Stop Reachable Agent", "Delete Reachable Agent"]) {
-    const icon = page.locator(`button[aria-label="${name}"][aria-disabled="true"]`);
-    await icon.waitFor();
-    const reason = description(await accessibleDescription(icon));
-    assert.match(reason, /Agent operate and Agent delete/);
-    await expectReachableReason(page, icon, reason);
-  }
+  const stop = page.locator('button[aria-label="Stop Reachable Agent"][aria-disabled="true"]');
+  await stop.waitFor();
+  await expectReachableReason(page, stop, AGENT_STOP_DENIED);
 
   // Credentials: each read-only Slack selector remains reachable and explains the editing
   // permission that makes it unavailable.
@@ -214,15 +203,8 @@ test("an appointed administrator without Namespace action grants gets neutral ac
   );
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, account.credentials);
   assert.equal((await listResponse).status(), 200);
-  await expectReachableReason(
-    page,
-    page.getByRole("button", { name: "Create Agent", exact: true }),
-    AGENT_CREATE_ACCESS_CHECK,
-  );
-  assert.equal(
-    await page.getByRole("heading", { name: /^No Agents/ }).textContent(),
-    "No Agents to show",
-  );
+  await page.getByRole("heading", { name: "No Agents to show" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Agent" }).count(), 0);
   await page
     .getByText("Agents you can read in this Namespace appear here.", { exact: true })
     .waitFor();

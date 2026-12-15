@@ -652,18 +652,14 @@ const authoredScenarios = {
     name: "Empty for a member",
     emptyAgents: true,
     readOnlyPermissionSummary: true,
-    description:
-      "A member without Agent create sees no readable Agents. Create Agent is disabled and asks the member to have an Installation administrator check their access.",
+    description: "A member without Agent create sees the empty list without a Create Agent button.",
   } satisfies LocalScenario,
   agentsCreateBlockedByRestriction: {
     group: "Pages/Agents",
     name: "Create blocked by a Restriction",
     agentCreateRestricted: true,
     description:
-      "A simulated Restriction blocks Agent create for an Installation administrator. The advisory note names Agent create in this Namespace and asks them to check their access and whether an IAM Restriction applies.",
-    steps: [
-      "Check that Create Agent is disabled and that a screen reader names the note as its description.",
-    ],
+      "A simulated Restriction denies Agent create for an Installation administrator. The list hides Create Agent.",
     gap: "The permission answer is advisory. The controller still authorizes each create.",
   } satisfies LocalScenario,
   agentsUnreadableConfiguration: {
@@ -745,7 +741,7 @@ const authoredScenarios = {
       { selector: ".agent-delete-dialog button.danger", click: true },
     ],
     description:
-      "Permission advice allowed Delete, but the controller refuses the confirmed write. The alert names the missing Agent delete access; the Agent stays in the list. Its Delete icon takes focus back and looks unavailable, described by the alert, and the row's note under the icons says Needs Agent delete.",
+      "Permission advice allowed Delete, but the controller refuses the confirmed write. The alert names the missing Agent delete access. The row stays visible, its Delete icon disappears, and focus returns to the Agent name.",
   } satisfies LocalScenario,
   agentsRowDeleteRefusedOther: {
     group: "Pages/Agents",
@@ -872,12 +868,10 @@ const authoredScenarios = {
     deployed: true,
     readOnlyPermissionSummary: true,
     description:
-      "The permission summary says this caller can neither stop nor delete these Agents. Each row disables its icons and says why before any confirmation.",
+      "A read-only member can open Agent details. The list hides Create Agent and Delete. Stop remains unavailable with its Agent operate explanation.",
     steps: [
-      "Narrow the desktop view until Actions is off screen. Scroll the table sideways to reach it. The sidebar and page heading stay in place.",
-      "Tab to a row's Stop and Delete icons. Each takes focus and looks unavailable, its description is the row's whole reason without the short grant line, and Enter, Space or a click opens no confirmation.",
-      "Find Needs operate and delete under each row's icons. Hover it for the whole reason, which names an Installation administrator as who grants them. The icons do not open a confirmation.",
-      "Open an Agent: its detail page explains the same restrictions.",
+      "Tab through the toolbar and row. Focus skips Create Agent and Delete.",
+      "Focus Stop and check its description. Enter or Space opens no confirmation.",
     ],
     gap: "The summary is advisory. The controller still authorizes each write.",
   } satisfies LocalScenario,
@@ -975,12 +969,15 @@ const authoredScenarios = {
   } satisfies LocalScenario,
   agentsCreateRestricted: {
     group: "Pages/Agents",
-    name: "Create Agent unavailable for this caller",
+    name: "Stop access without Create or Delete",
+    deployed: true,
     readOnlyPermissionSummary: true,
-    description: "The permission summary says this caller cannot create an Agent here.",
+    agentPermissionSummary: { update: false, deploy: false, operate: true, delete: false },
+    description:
+      "A Namespace member can stop an Agent. The list hides Create Agent and each row's Delete icon.",
     steps: [
-      "Find the explanation beside Create Agent. The action is unavailable; opening a readable Agent still works.",
-      "Tab to Create Agent. It takes focus and looks unavailable, its description is the explanation, and Enter, Space or a click does nothing.",
+      "Check that Create Agent and Delete are absent, with no permission notices for either action.",
+      "Open a Stop confirmation, then cancel. Focus returns to Stop.",
     ],
   } satisfies LocalScenario,
   agentsCreateRestrictedEmpty: {

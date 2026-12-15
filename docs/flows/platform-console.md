@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-11"
-last_updated_session: "authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c"
+updated: 2026-12-14
+last_updated_session: authoring-run/bb7ee233-be35-4111-b658-1ac48840106a
 ---
 
 # Platform console request flow
@@ -241,12 +241,16 @@ search toolbar disappears, the result receives focus. A 403 signals lost access.
 Failed or invalid reads close confirmation. For **Status unknown**,
 [**Refresh status**](../guides/console/delete-namespace.md) restores confirmed actions.
 
-Agents, Credentials and Create Agent read Namespace permissions. False `agents.create` or an Agent-refusing
-[Namespace status](../reference/namespaces.md#lifecycle) explains why, rechecking on return; failed reads keep creation open.
-Refused `GET /installation` saves only drafts. `agents/collection.mts` polls provisioning Namespaces;
-omission disables Create (`NAMESPACE_MISSING`), clears rows and feedback, closes
-confirmations, and ends polling. Its note replaces empty states. Late outcomes are
-generic, without replay; 401 expires the session. Focus: Search. Failed reads retry.
+Agents, Credentials and Create Agent recheck Namespace permissions on return.
+`agents/collection.mts:renderAgentList` hides **Create Agent** on false
+`agents.create`. Failed permission reads leave it available. The form explains
+a direct refusal. [Namespace status](../reference/namespaces.md#lifecycle) supplies
+a separate message. Refused `GET /installation` allows drafts only.
+
+The list polls provisioning Namespaces. Omission disables Create
+(`NAMESPACE_MISSING`), clears rows and feedback, closes confirmations, ends
+polling, and focuses Search. The status replaces empty states. Late outcomes
+are generic without replay. A 401 expires the session. Failed reads retry.
 
 See [Agent setup and provisioning](platform-console/agent-creation.md).
 
@@ -381,6 +385,8 @@ gateway startup and file availability.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

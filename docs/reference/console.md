@@ -70,6 +70,11 @@ match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
 Escape returns to search. Escape there clears the query. Agent headers show
 **Agent details** until an authorized read supplies the name.
 
+The Agents list hides **Create Agent** when Namespace permissions deny Agent
+`create`. Each row hides Delete when Agent permissions deny `delete`. If a Delete
+request is refused for missing access, the Console reports the refusal above the
+list and hides that row's Delete action.
+
 When you return to **Search Agents**, a 5xx response without `Retry-After`
 hides rows and moves focus from search to **Retry**. Press Enter to retry.
 A successful foreground check restores focus and selection unless you changed

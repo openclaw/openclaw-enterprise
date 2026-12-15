@@ -63,8 +63,6 @@ import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.
 import {
   AGENT_CREATE_ACCESS_CHECK,
   ACCESS_TAB_UNAVAILABLE,
-  AGENT_DELETE_DENIED,
-  AGENT_STOP_AND_DELETE_DENIED,
   AGENT_STOP_DENIED,
   askForGrant,
   GENERIC_DENIAL,
@@ -1168,15 +1166,10 @@ test("A Restriction on Agent create leaves an administrator's Installation pages
   await page.goto(String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration")));
   await page.getByRole("heading", { name: "Restricted Agent" }).waitFor();
   await page.getByRole("tab", { name: "Access", exact: true }).waitFor();
-  // The advisory permission result tells the administrator which access to check.
   await page.goto(`${fixture.origin}/console/agents?namespace=${namespace.id}`);
-  const create = page.getByRole("button", {
-    name: "Create Agent",
-    exact: true,
-    description: AGENT_CREATE_ACCESS_CHECK,
-  });
-  await create.waitFor();
-  assert.equal(await create.isDisabled(), true);
+  await page.getByRole("link", { name: agent.name, exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Agent" }).count(), 0);
+  assert.equal(await page.getByText(AGENT_CREATE_ACCESS_CHECK, { exact: true }).count(), 0);
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
   await page.getByRole("status").getByText(AGENT_CREATE_ACCESS_CHECK, { exact: true }).waitFor();
@@ -4291,24 +4284,21 @@ test("Agents list row actions explain missing access and still report a refused 
     );
   });
 
-  // The Agent's real permission read reports neither action, so both icons are disabled with a
-  // visible reason before any confirmation, and nothing is sent. The row's one line names the
-  // grants; the whole reason, with who gives them, is its tooltip and the icons' description.
-  const bothDenied = AGENT_STOP_AND_DELETE_DENIED;
-  await row.getByText(bothDenied, { exact: true }).waitFor();
+  // The real permission response hides Delete and keeps Stop reachable with its reason.
+  await row.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
+  assert.equal(await remove.count(), 0);
   const note = row.locator(".row-action-note");
   const line = note.locator("[aria-hidden=true]");
-  assert.equal(await line.textContent(), "Needs operate and delete");
+  assert.equal(await line.textContent(), "Needs Agent operate");
   // The reserved line fits the grant: it is not cut short with an ellipsis.
   assert.equal(
     await note.evaluate((node) => node.scrollWidth <= node.clientWidth),
     true,
     "the row's note line fits",
   );
-  assert.equal(await note.getAttribute("title"), bothDenied);
+  assert.equal(await note.getAttribute("title"), AGENT_STOP_DENIED);
 
-  // On a narrow desktop the table scrolls to the icons. Their full descriptions
-  // must stay inside the table even when the actions column is off screen.
+  // On a narrow desktop the table scrolls to Stop and its reason.
   await page.setViewportSize({ width: 800, height: 844 });
   await row.getByRole("link", { name: "Guarded Agent", exact: true }).focus();
   assert.ok(
@@ -4317,20 +4307,17 @@ test("Agents list row actions explain missing access and still report a refused 
     ),
     "unavailable actions do not widen the page",
   );
-  for (const action of [stop, remove]) {
-    await expectReachableReason(page, action, bothDenied);
-    assert.equal(await page.getByRole("dialog").count(), 0);
-  }
+  await expectReachableReason(page, stop, AGENT_STOP_DENIED);
+  assert.equal(await page.getByRole("dialog").count(), 0);
   assert.ok(await page.locator(".table-scroll").evaluate((node) => node.scrollLeft > 0));
   assert.equal(await page.evaluate(() => globalThis.scrollX), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 
-  // An operate grant shows after Refresh: Stop becomes available while Delete stays explained.
+  // A grant for operate makes Stop available after Refresh.
   const operate = await bind([{ action: "operate", resourceKind: "agent" }], "agent", agent.id);
   await refresh.click();
-  await row.getByText(AGENT_DELETE_DENIED, { exact: true }).waitFor();
   await stopEnabled();
-  assert.equal(await remove.isDisabled(), true);
+  await remove.waitFor({ state: "detached" });
 
   // The read is advice, not authorization: once the grant is removed, the controller refuses the
   // confirmed write and the row reports that refusal without changing the Agent.
@@ -4441,11 +4428,11 @@ test("Agents list permission advice updates its own row without moving focus els
   // arrives. Guarded Agent's icons must update, and focus must stay where it was.
   let release = await holdGuardedAdvice();
   await login(page, fixture, listUrl(namespace.id), person.credentials);
-  await otherRow.getByText(AGENT_STOP_AND_DELETE_DENIED, { exact: true }).waitFor();
+  await otherRow.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
   const otherLink = otherRow.getByRole("link", { name: "Other Agent" });
   await otherLink.focus();
   release();
-  await guardedRow.getByText(AGENT_STOP_AND_DELETE_DENIED, { exact: true }).waitFor();
+  await guardedRow.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
   assert.equal(
     await guardedRow.getByRole("button", { name: "Stop Guarded Agent" }).isDisabled(),
     true,
@@ -4469,7 +4456,7 @@ test("Agents list permission advice updates its own row without moving focus els
   });
   await guardedStop.focus();
   release();
-  await guardedRow.getByText(AGENT_STOP_AND_DELETE_DENIED, { exact: true }).waitFor();
+  await guardedRow.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
   await page.waitForFunction(() => {
     const focused = globalThis.document.activeElement;
     return (
@@ -4481,6 +4468,6 @@ test("Agents list permission advice updates its own row without moving focus els
     await guardedStop.evaluate((node) => node === globalThis.document.activeElement),
     true,
   );
-  assert.ok((await accessibleDescription(guardedStop)).includes(AGENT_STOP_AND_DELETE_DENIED));
+  assert.ok((await accessibleDescription(guardedStop)).includes(AGENT_STOP_DENIED));
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });

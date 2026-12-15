@@ -29,11 +29,9 @@ import {
 } from "./lifecycle-confirmation.mjs";
 import { credentialRejectedAsk } from "./deployment-recovery.mjs";
 import {
-  agentCreateDenied,
   AGENT_DELETE_DENIED,
   AGENT_STOP_DENIED,
   deleteRefused,
-  notIncluded,
   stopRefused,
   unreadableCurrentVersion,
 } from "./access-reasons.mjs";
@@ -299,8 +297,7 @@ export function renderAgentList(context: AgentListContext) {
   // above the table, which can sit far from the row on a narrow screen (finding 2952).
   let refusal: RowRefusal | null = null;
   // Every refused row action ("<id> <kind>"), with the count of permission reads started before
-  // it. Each stays unavailable, and the row's note under its icons names the grant, until a read
-  // started after it allows that action (finding 2955), as on the Agent page.
+  // it. The row keeps the action unavailable until a later read allows it (finding 2955).
   const refusedActions = new Map<string, number>();
   let permissionReadsStarted = 0;
   // Keep the latest readable outcome for the Stop confirmation copy. It cannot establish
@@ -320,9 +317,8 @@ export function renderAgentList(context: AgentListContext) {
       cell: HTMLTableCellElement;
     }
   >();
-  // Advisory caller permissions per Agent, read as on Agent detail. A refusal disables that
-  // row's icon before confirmation; a failed read keeps the usual path, and the API still
-  // authorizes every write.
+  // Advisory caller permissions per Agent. A denial disables Stop or hides Delete.
+  // A failed read keeps the usual path, and the API still authorizes every write.
   const permissionReads = new Map<string, RowReads>();
   // Each row's permission answer as it settles (null when it failed), for text that depends on it.
   const permissionAnswers = new Map<string, Promise<AgentPermissions | null>>();
@@ -330,39 +326,25 @@ export function renderAgentList(context: AgentListContext) {
   type RestrictDialog = (id: string, answer: AgentPermissions) => void;
   let restrictOpenDialog: RestrictDialog | null = null;
   let dismissOpenDialog: (() => void) | null = null;
-  // The page renders with the caller's permission answer, so Create Agent is never painted
-  // enabled and then refused, and the note never pushes the table down (finding 1517). Gating
-  // only: the API still authorizes creation, so an unknown answer keeps the control.
+  // Namespace permission advice hides Create Agent on denial. An unknown answer keeps the
+  // control because the API authorizes creation.
   const createDenied = context.permissions?.agents?.create === false;
   // A Namespace that is not ready names its status here, so the first sign is never a refused
   // Secret or submit, and one that takes no new Agent never invites creating one (finding 1895).
   let notReady = namespaceCreation(context.namespace);
-  const create = button("Create Agent", () => context.navigate("agents/new"), {
-    tone: "primary",
-  });
-  const createDeniedNote = element(
-    "p",
-    { className: "muted", role: "status", id: "agents-create-denied" },
-    agentCreateDenied(context.permissions),
-  );
-  // A disabled Create Agent names its reason (UX plan A2) and stays in the Tab order while it
-  // shows (finding 2899), and a provisioning Namespace still takes drafts, so Create Agent stays
-  // enabled and says why nothing deploys yet (finding 1990).
+  const create = createDenied
+    ? null
+    : button("Create Agent", () => context.navigate("agents/new"), { tone: "primary" });
   const describeCreate = () => {
-    const reasons = [
-      ...(createDenied ? ["agents-create-denied"] : []),
-      ...(notReady ? ["namespace-not-ready"] : []),
-    ];
-    if (reasons.length) {
-      create.setAttribute("aria-describedby", reasons.join(" "));
+    if (!create) {
+      return;
+    }
+    if (notReady) {
+      create.setAttribute("aria-describedby", "namespace-not-ready");
     } else {
       create.removeAttribute("aria-describedby");
     }
-    setUnavailable(
-      create,
-      createDenied || notReady?.blocked === true,
-      createDenied ? createDeniedNote : notReadyNoteShown ? notReadyNote : null,
-    );
+    setUnavailable(create, notReady?.blocked === true, notReadyNote);
   };
   // The Namespace status block (dom.mjs statusBlock's markup), a polite status on load.
   const namespaceNote = (tone: "warning" | "success", text: string) =>
@@ -377,8 +359,6 @@ export function renderAgentList(context: AgentListContext) {
       text,
     );
   let notReadyNote = notReady ? namespaceNote("warning", notReady.note) : null;
-  // Only a note shown at first paint is replaced in place later (showNamespace).
-  const notReadyNoteShown = notReadyNote !== null;
   describeCreate();
   view.replaceChildren(
     element(
@@ -390,7 +370,6 @@ export function renderAgentList(context: AgentListContext) {
       create,
     ),
     ...(notReadyNote ? [notReadyNote] : []),
-    ...(createDenied ? [createDeniedNote] : []),
     feedback,
     rows,
   );
@@ -961,7 +940,6 @@ export function renderAgentList(context: AgentListContext) {
     // Other unsettled rows wait for Refresh with only the alert, natively disabled.
     const waiting = unsettled.has(item.id) && !held;
     const stopBlocked = !canStop || held !== null;
-    const deleteBlocked = !canDelete || held !== null;
     const noteId = `agent-row-note-${item.id}`;
     // The icons are described by the reason alone, not by the line that repeats its grant.
     const reasonId = `agent-row-reason-${item.id}`;
@@ -974,20 +952,9 @@ export function renderAgentList(context: AgentListContext) {
     if (held) {
       restriction = held.text ?? null;
       grant = held.kind === "stop" ? "Not stopped: see above" : "Not deleted: see above";
-    } else if (!canStop && !canDelete) {
-      restriction = notIncluded(
-        "stopping or deleting this Agent",
-        "Agent operate and Agent delete on it",
-      );
-      // "Needs Agent operate and delete" overflows the reserved line on a 1280-pixel viewport;
-      // the tooltip and the description name both grants in full.
-      grant = "Needs operate and delete";
     } else if (!canStop) {
       restriction = AGENT_STOP_DENIED;
       grant = "Needs Agent operate";
-    } else if (!canDelete) {
-      restriction = AGENT_DELETE_DENIED;
-      grant = "Needs Agent delete";
     }
     // A blocked icon whose refusal is the alert above the table is described by that alert,
     // which names the Agent and keeps the Request ID; any other by the row's reason.
@@ -1029,23 +996,27 @@ export function renderAgentList(context: AgentListContext) {
         waiting ? null : reasonFor(stopBlocked, stopped, "stop"),
       );
     }
-    const remove = button(
-      resourceActionIcon("delete"),
-      (event) => confirmAction(item, "delete", event.currentTarget as HTMLButtonElement),
-      {
-        className: "icon-button",
-        "aria-label": `Delete ${item.name}`,
-        title: "Delete Agent",
-        "data-refocus-key": `${item.id} delete`,
-        "data-refocus-fallback": `${item.id} name`,
-        ...describedBy(deleteBlocked, item.status === "deleting" ? badgeId : null, "delete"),
-      },
-    );
-    setUnavailable(
-      remove,
-      !available || !canDelete,
-      waiting ? null : reasonFor(deleteBlocked, item.status === "deleting", "delete"),
-    );
+    const remove = canDelete
+      ? button(
+          resourceActionIcon("delete"),
+          (event) => confirmAction(item, "delete", event.currentTarget as HTMLButtonElement),
+          {
+            className: "icon-button",
+            "aria-label": `Delete ${item.name}`,
+            title: "Delete Agent",
+            "data-refocus-key": `${item.id} delete`,
+            "data-refocus-fallback": `${item.id} name`,
+            ...describedBy(held !== null, item.status === "deleting" ? badgeId : null, "delete"),
+          },
+        )
+      : null;
+    if (remove) {
+      setUnavailable(
+        remove,
+        !available,
+        waiting ? null : reasonFor(held !== null, item.status === "deleting", "delete"),
+      );
+    }
     // The note's line is reserved from the first paint, so advice that lands later only fills it.
     const note = element(
       "span",

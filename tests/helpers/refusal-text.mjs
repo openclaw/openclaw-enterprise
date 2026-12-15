@@ -87,10 +87,6 @@ export const notIncluded = (task, grant) =>
   `Your access does not include ${task}. ${askForGrant(grant)}`;
 export const AGENT_STOP_DENIED = notIncluded("stopping this Agent", "Agent operate on it");
 export const AGENT_DELETE_DENIED = notIncluded("deleting this Agent", "Agent delete on it");
-export const AGENT_STOP_AND_DELETE_DENIED = notIncluded(
-  "stopping or deleting this Agent",
-  "Agent operate and Agent delete on it",
-);
 // Deploy's status line on the draft for a reader without Agent deploy names the grant (D753).
 export const AGENT_DEPLOY_NOT_INCLUDED = notIncluded("deploying this Agent", "Agent deploy on it");
 // The Stop confirmation, on the Agents list and the Agent page, by what the page read of the
