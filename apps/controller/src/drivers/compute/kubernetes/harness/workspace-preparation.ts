@@ -14,35 +14,60 @@
 export function harnessWorkspacePreparationScript(paths: readonly string[]): string {
   return `{
   const fs = require("node:fs");
+  const { isUtf8 } = require("node:buffer");
   const uid = process.getuid();
+  const describe = (name) => {
+    const text = name.toString();
+    return isUtf8(name) && !/[\\p{Cc}\\p{Bidi_Control}\\p{Zl}\\p{Zp}]/u.test(text)
+      ? text : { hex: name.toString("hex") };
+  };
+  // Node embeds decoded paths in both the message and fields of filesystem errors.
+  const onPath = (operation, path, ...args) => {
+    try {
+      return operation(path, ...args);
+    } catch (error) {
+      if (!Buffer.isBuffer(path)) throw error;
+      const start = path.lastIndexOf("/") + 1;
+      const name = describe(path.subarray(start));
+      if (typeof name === "string") throw error;
+      throw new Error(error.code + ": " + error.syscall + " in " +
+        path.toString("utf8", 0, start) + " for " + JSON.stringify(name));
+    }
+  };
+  // Only real directories at the two claim-root entries belong to this recovery.
+  // Links inside those directories are moved as entries, never traversed.
+  const directoryExists = (path) => {
+    const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined) return false;
+    if (!stat.isDirectory()) throw new Error("Expected a Harness claim directory at " + path);
+    return true;
+  };
   const move = (from, to) => {
     // Moving a directory to a new parent needs write on the directory itself, so an owned
     // directory the tenant made read-only gets u+w for the rename and its mode back after
     // (an init stopped in between leaves it owner-writable).
-    const stat = fs.lstatSync(from);
+    const stat = onPath(fs.lstatSync, from);
     const locked = stat.isDirectory() && stat.uid === uid && (stat.mode & 0o200) === 0;
-    if (locked) fs.chmodSync(from, (stat.mode & 0o7777) | 0o200);
+    if (locked) onPath(fs.chmodSync, from, (stat.mode & 0o7777) | 0o200);
     try {
-      fs.renameSync(from, to);
+      onPath(fs.renameSync, from, to);
     } catch (error) {
-      error.message += "; uid " + uid + " cannot move " + from + (stat.uid === uid
-        ? " (owned by uid " + uid + "): make its parent directory writable by uid " + uid
-        : " (owner uid " + stat.uid + "): chown it to uid " + uid) + " on the node";
       if (locked) {
         try {
-          fs.chmodSync(from, stat.mode & 0o7777);
+          onPath(fs.chmodSync, from, stat.mode & 0o7777);
         } catch {}
       }
+      error.message += "; uid " + uid + " cannot move " + (error.path ?? "this entry") + (stat.uid === uid
+        ? " (owned by uid " + uid + "): make its parent directory writable by uid " + uid
+        : " (owner uid " + stat.uid + "): chown it to uid " + uid) + " on the node";
       throw error;
     }
-    if (locked) fs.chmodSync(to, stat.mode & 0o7777);
+    if (locked) onPath(fs.chmodSync, to, stat.mode & 0o7777);
   };
   for (const path of ${JSON.stringify(paths)}) {
     const aside = path.replace(/\\/([^/]+)$/u, "/.$1.kubelet-created");
-    if (
-      fs.lstatSync(aside, { throwIfNoEntry: false }) === undefined &&
-      fs.lstatSync(path, { throwIfNoEntry: false })?.isDirectory()
-    ) {
+    const present = directoryExists(path);
+    if (!directoryExists(aside) && present) {
       try {
         fs.chmodSync(path, 0o700);
       } catch (error) {
@@ -51,20 +76,27 @@ export function harnessWorkspacePreparationScript(paths: readonly string[]): str
       }
     }
     fs.mkdirSync(path, { recursive: true, mode: 0o700 });
-    if (fs.lstatSync(aside, { throwIfNoEntry: false }) !== undefined) {
+    if (directoryExists(aside)) {
+      // Linux names can decode to the same text. Only decode names for diagnostics.
+      const oldRoot = Buffer.from(aside + "/");
+      const newRoot = Buffer.from(path + "/");
       const kept = [];
-      for (const entry of fs.readdirSync(aside)) {
-        if (fs.lstatSync(path + "/" + entry, { throwIfNoEntry: false }) === undefined) {
-          move(aside + "/" + entry, path + "/" + entry);
+      let more = 0;
+      for (const entry of fs.readdirSync(aside, { encoding: "buffer" })) {
+        const target = Buffer.concat([newRoot, entry]);
+        if (onPath(fs.lstatSync, target, { throwIfNoEntry: false }) === undefined) {
+          move(Buffer.concat([oldRoot, entry]), target);
+        } else if (kept.length < 20) {
+          kept.push(describe(entry));
         } else {
-          kept.push(entry);
+          more++;
         }
       }
       if (kept.length === 0) {
         fs.rmdirSync(aside);
       } else {
         console.error("kept in " + aside + ", already in " + path + ": " +
-          JSON.stringify(kept.slice(0, 20)) + (kept.length > 20 ? " and " + (kept.length - 20) + " more" : ""));
+          JSON.stringify(kept) + (more ? " and " + more + " more" : ""));
       }
     }
     fs.chmodSync(path, 0o700);

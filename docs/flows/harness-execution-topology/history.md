@@ -14,7 +14,11 @@ This record preserves the dated changes to the harness execution topology flow. 
 - 2026-12-10 20:09: Shorten verification labels. (authoring-run/7f690fa9-cf70-493d-85c1-d5bc97928fbb - b26b60ffdd20ffce5ff256802bae3dcb8d1a1c4e)
 - 2026-12-09 11:05: Document verified-apply manifest receipt reuse (including non-status apply `managedFields`) and terminating-Secret rejection before runtime Secret writes. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)
 
+- 2026-12-09 08:05: Check retained directories before recovery. (authoring-run/2b5638af-9404-4503-980a-b4fa3e162c72 - 3f761d645a4b43a3fba48ca11a3e7c01de24b711)
+
 - 2026-12-07 22:34: Link the per-deployment development requirements. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
+- 2026-12-07 06:30: Trace recovery by filename bytes. (authoring-run/f452cbf3-b5dd-49bf-b97d-831d982a0f27 - 2f8056570d8d4f2436fee5e83d7cedf3197f2de7)
+
 - 2026-12-05 05:42: Distinguish direct model copies from Proxy placeholders. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-04 22:23: Include Embedded Gateway Source delivery for testing. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)

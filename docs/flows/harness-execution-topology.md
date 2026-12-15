@@ -142,8 +142,7 @@ API and Worker startup run `KubernetesComputeDriver.preflight`. Configuration
 rejects listener overlap with private status TCP/18791. Single-cluster preflight
 checks all storage Namespace pages and refuses split targets without the tenant
 label; adopted tenants also require the storage label.
-The [upgrade requirements](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations)
-own the operator boundary.
+See [upgrade requirements](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
 
 `ensureNamespace` prepares one single-cluster tenant namespace, including adopted
 targets; its storage-role label enables discovery. Two-cluster Gateways retain
@@ -158,7 +157,12 @@ Compute separates transport and Gateway passwords. It retains combined sources f
 Codex initialization for Compute-owned launches; provider commands remain
 unchanged. See the [readiness contract](../reference/drivers/kubernetes-compute.md#troubleshooting).
 
-Ordinary dedicated replacement enrolls the node before activation. Compute can reuse a surviving ready Gateway for enrollment or repair an unready one. Dedicated Codex retains `agent-<agent digest>-workspace`.
+Before activation, dedicated replacements enroll through a ready or repaired
+Gateway. Dedicated Codex retains `agent-<agent digest>-workspace`.
+`apps/controller/src/drivers/compute/kubernetes/harness/workspace-preparation.ts:harnessWorkspacePreparationScript` checks each
+directory and recovery sibling before resuming moves by filename bytes for
+`workspace`, `generated-images` and `codex-sessions`. Strands Box uses it on
+creation and preserves the initializer on adoption.
 `KubernetesComputeDriver.gatewayNativeHookRelayConfiguration` binds callbacks; `AGENT_WITH_NODE_ENTRYPOINT` prepares capability storage and TLS for OpenClaw-authorized [native hooks](../reference/gateway-routing.md#native-node-endpoint).
 
 Compute owns the Gateway; SandboxDriver owns the native Harness, with separate
@@ -324,16 +328,14 @@ removal.
 - Guarded activation and recovery:
   `node --test tests/integration/postgres-worker-agent-revision.test.mjs` with an explicitly
   provisioned application-role PostgreSQL database.
-- Dedicated Gateway repair after an unready predecessor:
-  `pnpm test:files --test-name-pattern='dedicated replacement starts a candidate Gateway' -- tests/conformance/kubernetes-compute.test.mjs`.
-- Embedded Gateway repair after a never-served unready predecessor:
-  `pnpm test:files --test-name-pattern='never-served unready Gateway' -- tests/conformance/kubernetes-compute.test.mjs`.
+- Dedicated and embedded Gateway repair:
+  `node --test --test-name-pattern='dedicated replacement starts a candidate Gateway|never-served unready Gateway' tests/conformance/kubernetes-compute.test.mjs`.
 - Real model turns:
   `node --test tests/integration/harness-topology-k3d-real.test.mjs` with
   [Kubernetes test inputs](../testing/kubernetes.md#run-the-real-runtime-suite-directly).
   Docker Compute deploys no Agent: it rejects every Harness authentication binding.
-- Missing credentials, images, access or either model response fail verification;
-  readiness probes, handshakes, fixtures and skipped tests are not substitutes.
+- Verification requires credentials, images, access and both real model responses.
+  Probes and skips cannot substitute.
 - HTTP 401 before worker admission indicates callback fallthrough from node-only
   worker ingress to the administrative route.
 
