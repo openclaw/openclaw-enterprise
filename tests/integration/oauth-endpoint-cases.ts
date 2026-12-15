@@ -296,6 +296,8 @@ export async function mcpTokenUrls(t: TestContext) {
   const tokenUrl = issuer + "/token?region=west";
   const metadata = {
     issuer,
+    registration_endpoint: issuer + "/register",
+    grant_types_supported: undefined as string[] | undefined,
     authorization_endpoint: issuer + "/authorize",
     token_endpoint: tokenUrl,
     token_endpoint_auth_methods_supported: ["client_secret_basic", "none"],
@@ -308,6 +310,10 @@ export async function mcpTokenUrls(t: TestContext) {
   let redirect = false;
   const discovery: string[] = [];
   const tokens: string[] = [];
+  const registrations: unknown[] = [];
+  const clientSecret = randomUUID();
+  const clientId = randomUUID();
+  let denied = true;
   const transport: OAuthTransportOptions = {
     resolveHost: async () => [{ address: privateAddress ? "127.0.0.1" : "1.1.1.1", family: 4 }],
     async fetchMetadata(value, request) {
@@ -328,8 +334,28 @@ export async function mcpTokenUrls(t: TestContext) {
           scopes_supported: ["read"],
         });
       }
+      if (url === issuer + "/register" && request?.method === "POST") {
+        const registration = JSON.parse(String(request.body));
+        registrations.push(registration);
+        if (denied) {
+          return Response.json(
+            { error: "invalid_client_metadata", error_description: clientSecret },
+            { status: 400 },
+          );
+        }
+        return Response.json(
+          { ...registration, client_id: clientId, client_secret: clientSecret },
+          { status: 201 },
+        );
+      }
       if (request?.method === "POST") {
         tokens.push(url);
+        if (new Headers(request.headers).has("Authorization")) {
+          assert.equal(
+            new Headers(request.headers).get("Authorization"),
+            "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64"),
+          );
+        }
         // Exchange and refresh must retain the complete resource identifier.
         assert.equal(new URLSearchParams(String(request.body)).get("resource"), audience);
         assert.equal(request.redirect, "manual");
@@ -341,7 +367,6 @@ export async function mcpTokenUrls(t: TestContext) {
   };
   const f = await consentFixture(t, oauthIssuerWithTransport(transport), { transport });
   const config = { mode: "mcp_discovery", displayName: "Discovered", issuer, serverUrl };
-  const confidential = await f.register(issuer, [tokenUrl], randomUUID());
   const publicClient = await f.register(issuer, [tokenUrl]);
   const refuseSave = async () => {
     const result = await f.inject("POST", "/connection-templates", { ...config, scopes: ["read"] });
@@ -364,6 +389,43 @@ export async function mcpTokenUrls(t: TestContext) {
   assert.equal(shared.current.mcp.resource, audience);
   assert.equal(shared.current.useSharedCallback, true);
   assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
+  const registration = {
+    kind: "oauth2",
+    namespaceId: f.namespaceId,
+    displayName: "Team client",
+    tokenEndpointAuthMethod: "client_secret_basic",
+    connectionTemplateId: shared.id,
+    connectionTemplateVersion: shared.current.version,
+  };
+  // Neither widening the scope nor changing the reviewed registration endpoint can send a POST.
+  const register = (changes: object = {}) =>
+    f.inject("POST", "/credential-clients", { ...registration, ...changes });
+  assert.equal((await register({ namespaceId: undefined })).statusCode, 409);
+  assert.equal((await register({ connectionTemplateVersion: 2 })).statusCode, 409);
+  metadata.registration_endpoint = issuer + "/other";
+  assert.equal((await register()).statusCode, 400);
+  metadata.registration_endpoint = issuer + "/register";
+  metadata.grant_types_supported = ["authorization_code"];
+  assert.equal((await register()).statusCode, 400);
+  metadata.grant_types_supported = undefined;
+  assert.deepEqual(registrations, []);
+  const rejection = await register();
+  assert.equal(rejection.statusCode, 400);
+  assert.ok(!rejection.body.includes(clientSecret));
+  denied = false;
+  const registered = await register();
+  assert.equal(registered.statusCode, 201, registered.body);
+  assert.ok(!registered.body.includes(clientSecret));
+  const confidential = registered.json().data;
+  assert.equal(confidential.clientId, clientId);
+  assert.deepEqual(confidential.allowedTokenUrls, [tokenUrl]);
+  assert.equal(registrations.length, 2);
+  assert.partialDeepStrictEqual(registrations[1], {
+    redirect_uris: [shared.current.redirectUri],
+    grant_types: ["authorization_code", "refresh_token"],
+    token_endpoint_auth_method: "client_secret_basic",
+    scope: "read",
+  });
   const read = t.mock.method(f.secrets, "withValue");
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
@@ -444,5 +506,5 @@ export async function mcpTokenUrls(t: TestContext) {
   redirect = true;
   await expectRenewal(secretGrant, 503, [tokenUrl]);
   assert.equal(discovery.length, discoveries);
-  await f.cleanup();
+  await f.cleanup([confidential.id]);
 }

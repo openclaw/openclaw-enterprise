@@ -555,6 +555,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const credentialClientAdministration = createCredentialClientAdministration({
+    oauthIssuer,
     liveGitHub: () => liveRepositoryPolicy() !== undefined,
     installationId,
     transactions,

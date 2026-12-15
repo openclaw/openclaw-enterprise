@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { maxGitHubPolicyRepositories } from "../credential-clients.ts";
 import {
+  ConnectionTemplateId,
   CredentialClientDisplayName,
   CredentialClientId,
   GitHubApiLimits,
@@ -236,6 +237,16 @@ const registerConfiguredApp = Type.Object(
 );
 export const CreateCredentialClientBody = Type.Union([
   createOAuthClient,
+  Type.Object(
+    {
+      kind: Type.Literal("oauth2"),
+      ...clientRegistration,
+      connectionTemplateId: ConnectionTemplateId,
+      connectionTemplateVersion: Type.Integer({ minimum: 1 }),
+      tokenEndpointAuthMethod: AuthMethod,
+    },
+    { ...strict, title: "Register an OAuth client at the saved MCP issuer" },
+  ),
   registerConfiguredApp,
   registerDiscoveredApp,
 ]);

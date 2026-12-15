@@ -17105,6 +17105,38 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "connectionTemplateId": {
+                        "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "connectionTemplateVersion": { "minimum": 1, "type": "integer" },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "kind": { "const": "oauth2", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "tokenEndpointAuthMethod": {
+                        "anyOf": [
+                          { "const": "none", "type": "string" },
+                          { "const": "client_secret_basic", "type": "string" },
+                          { "const": "client_secret_post", "type": "string" }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "displayName",
+                      "connectionTemplateId",
+                      "connectionTemplateVersion",
+                      "tokenEndpointAuthMethod"
+                    ],
+                    "title": "Register an OAuth client at the saved MCP issuer",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
                       "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "expectedTokenUrl": {

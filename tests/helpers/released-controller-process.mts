@@ -117,6 +117,7 @@ async function fixtureIssuer() {
   );
   const verify = "verifyTemplate" in ops ? ops.verifyTemplate : undefined;
   const owner: ControllerOptions["oauthIssuer"] = {
+    registerClient: (v, input, signal) => ops.registerClient(v, input, signal, transport),
     revalidate: (v, signal) => ops.revalidate(v, signal, transport),
     fetchToken: (v, request) => ops.fetchToken(v, request, transport),
     ...(typeof verify === "function"

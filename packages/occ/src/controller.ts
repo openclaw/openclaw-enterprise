@@ -1149,12 +1149,14 @@ export class OpenClawController {
     input: CreateCredentialClientInput,
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
+    publicOrigin?: string,
   ) {
     return this.composition.credentials.credentialClientAdministration.createCredentialClient(
       principalId,
       input,
       audit,
       holdSession,
+      publicOrigin,
     );
   }
 

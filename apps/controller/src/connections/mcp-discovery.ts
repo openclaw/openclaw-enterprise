@@ -290,7 +290,7 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
   if (revocationUrl) {
     await pinEndpoint(revocationUrl);
   }
-  return {
+  const observed = {
     ...endpoints,
     ...(registrationUrl ? { registrationUrl } : {}),
     ...(metadata.authorization_response_iss_parameter_supported === true && {
@@ -301,6 +301,7 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
       tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,
     }),
   };
+  return { observed, metadata };
 }
 
 export async function discoverMcpAuthorization(
@@ -370,7 +371,7 @@ export async function discoverMcpAuthorization(
         "Choose an issuer advertised by this protected resource.",
       );
     }
-    const verified = await discoverMcpIssuer(issuer, transport);
+    const { observed: verified } = await discoverMcpIssuer(issuer, transport);
     // The Console must submit the authorization server's exact issuer on save.
     choices.set(location, verified.issuer);
     return {

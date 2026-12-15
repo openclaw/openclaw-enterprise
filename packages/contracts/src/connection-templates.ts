@@ -451,6 +451,7 @@ export function connectionValuesChanged(
     current.authorizationUrl !== next.authorizationUrl ||
     current.tokenUrl !== next.tokenUrl ||
     current.revocationUrl !== next.revocationUrl ||
+    current.observed?.registrationUrl !== next.observed?.registrationUrl ||
     current.configured !== next.configured ||
     current.useSharedCallback !== next.useSharedCallback ||
     current.observed?.tokenEndpointAuthMethods?.join(",") !==

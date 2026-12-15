@@ -212,6 +212,7 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
   },
   async createCredentialClient({
     holdSession,
+    publicOrigin,
     meta,
     controller,
     actorId,
@@ -224,6 +225,7 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
       request.body as CreateCredentialClientInput,
       (credentialClientId) => mutationEvent({ credentialClientId }),
       holdSession,
+      publicOrigin,
     );
     reply.status(201).send({ data: client, meta });
   },
