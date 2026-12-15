@@ -1967,7 +1967,39 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...provisionableForm, ...selectAssignedSite],
     description:
-      "Switch the selected repository between Read-only Git and Read/write Git. Its description follows the selection.",
+      "One Git access choice applies to every selected repository. Add acme/docs, then switch both repositories between Read-only Git and Read/write Git.",
+    steps: [
+      "Add acme/docs. Check that there is one Git access selector and no selectors on the repository rows.",
+      "Choose Read-only Git. Both descriptions should say clone and fetch without pushing. Remove Website and Undo; the shared choice stays Read-only Git.",
+      "Choose Read/write Git. Both descriptions should include pushing and PR access. Save the draft and inspect the per-repository access fields in the Agent POST.",
+    ],
+  },
+  createAssignedGitHubReadOnly: {
+    group: "Pages/Create Agent",
+    name: "Assigned GitHub repositories with different PR permissions",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    oauthCatalog: "discovery-agent",
+    repositoryOptions: ["site", "docs"].map((name, index) => ({
+      repositoryRef: String(7101 + index),
+      displayName: `acme/${name}`,
+      allowedProfiles: ["github-repository"],
+      githubSelection: {
+        repository: `acme/${name}`,
+        access: "write",
+        issueCreation: true,
+        ...(name === "site" && { apiLimits: { pull_requests: "write" } }),
+        review: (name === "site" ? "a" : "b").repeat(64),
+      },
+    })),
+    actions: [
+      ...provisionableForm,
+      ...selectAssignedSite,
+      { selector: 'input[data-repository-ref="7102"]', click: true },
+    ],
+    description:
+      "Only Read-only Git is available because the selected repositories have different pull request creation permissions. Removing acme/docs enables Write without selecting it.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
@@ -2265,7 +2297,7 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...useRepositoryPreset,
       ...selectAssignedSite,
-      { selector: 'select[aria-label="GitHub access for acme/site"]', value: "read" },
+      { selector: "#repository-git-access", value: "read" },
       click("Save Agent draft"),
       click("Reload repository choices"),
       { selector: 'button[aria-label="Remove acme/site"]', click: true },

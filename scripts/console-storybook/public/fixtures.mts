@@ -965,7 +965,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             },
           ];
           const choices = url.searchParams.has("githubInstallationId")
-            ? [
+            ? (scenario.repositoryOptions ?? [
                 {
                   repositoryRef: "7101",
                   displayName: "Website",
@@ -990,7 +990,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                     review: "b".repeat(64),
                   },
                 },
-              ]
+              ])
             : [];
           return response(choices, 200, undefined, { githubInstallations });
         }

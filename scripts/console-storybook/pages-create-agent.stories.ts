@@ -213,6 +213,7 @@ export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharact
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
 export const AssignedGitHubRepositories = story("createAssignedGitHub");
+export const AssignedGitHubReadOnly = story("createAssignedGitHubReadOnly");
 export const AssignedGitHubRecovery = {
   ...story("createAssignedGitHubRecovery"),
   name: "Retry after removing the last GitHub repository",

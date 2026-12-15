@@ -33,10 +33,15 @@ Never enter a real key. Repeat the account review and repository edit at phone w
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
    **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
    Both should describe issue and PR writes, including approvals and merges where permitted.
-   Choose **Read-only Git** for both. Remove `acme/site` and select **Undo**. Uncheck and
+   Check that one **Git access for all selected repositories** selector controls
+   both rows. Choose **Read-only Git** once. Remove `acme/site` and select **Undo**. Uncheck and
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
+6. In **Assigned GitHub repositories with different PR permissions**, check that
+   the shared selector shows Read and disables Write. Its description explains
+   the different pull request creation permissions. Remove `acme/docs`: Write
+   becomes available but Read stays selected.
 
 ## Retry after removing the last GitHub repository
 
@@ -86,7 +91,8 @@ draft** appears.
 Select **Reload draft** and confirm that only `acme/docs` is selected. Select
 **Website** (`acme/site`) again, choose **Read-only Git** if needed, then
 select **Save repository access**. Confirm **Repository access saved.** and both
-selections. The preview simulates the API and keeps its state in memory.
+selections. Check that the single Git access selector changes both rows and that
+the Agent PATCH retains an access field for each repository. The preview simulates the API and keeps its state in memory.
 
 ## Review GitHub choices after a refused save
 
