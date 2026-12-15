@@ -373,7 +373,7 @@ interface VersionDetails {
 type Details = DraftDetails | VersionDetails;
 type DetailsResult = Details | { error: unknown } | undefined;
 type DraftFocus = string | readonly string[] | null | undefined;
-type DraftRefresh = { agent?: AgentRead | null; saved?: string; focus?: DraftFocus };
+type DraftRefresh = { agent?: AgentRead | null; saved?: string | Text; focus?: DraftFocus };
 
 // A parked tab owns its exact DOM, unsaved-work registrations and navigation explanation.
 interface MountedTab {
@@ -396,17 +396,17 @@ interface MountedTab {
 const refusedWriteStatuses: readonly (number | undefined)[] = [400, 403, 404, 409, 429];
 
 // The pending write of each status that announceAfterShown is waiting to fill.
-const pendingAnnouncements = new WeakMap<Element, { text: string; timer: number }>();
+const pendingAnnouncements = new WeakMap<Element, { text: string | Text; timer: number }>();
 
 // Empties a status just inserted with `text` and writes it again once screen readers have seen
 // it empty, so they announce it as a change. A timer, unlike a frame, also runs in a hidden tab.
 // A newer call replaces the pending write, so the status is written once (finding 1976).
-function announceAfterShown(status: Element, text: string) {
+function announceAfterShown(status: Element, text: string | Text) {
   clearTimeout(pendingAnnouncements.get(status)?.timer);
   status.textContent = "";
   const timer = setTimeout(() => {
     pendingAnnouncements.delete(status);
-    status.textContent = pending.text;
+    status.replaceChildren(pending.text);
   }, 100);
   const pending = { text, timer };
   pendingAnnouncements.set(status, pending);
@@ -849,6 +849,15 @@ export async function renderAgentDetail(
   // refocus starts with restricted controls unless this view's permission read confirms them.
   let callerPermissions: Permissions | null = null;
   let callerPermissionsSettled = false;
+  let refreshSavedCredentialReceipt = () => {};
+  function credentialSaveReceipt(confirmation: string) {
+    const receipt = document.createTextNode("");
+    // A successful save rebuilds the draft. Keep only its latest receipt, including while its tab is parked.
+    refreshSavedCredentialReceipt = () =>
+      setText(receipt, `${confirmation} ${credentialAccessAtDeploy(callerPermissions)}`);
+    refreshSavedCredentialReceipt();
+    return receipt;
+  }
   let foregroundPermissionGeneration = 0;
   let pendingForegroundPermissionScope: (() => boolean) | undefined;
   const callerPermissionsRead: Promise<Permissions | null> = readPermissions(confirmPermissions)
@@ -1019,6 +1028,7 @@ export async function renderAgentDetail(
     labelDraftEntry();
     renderVersionNotice();
     activeCredentials?.applyAccess();
+    refreshSavedCredentialReceipt();
     // A draft refresh rebuilds the shown tab and then redraws what its answer changed.
     if (!refreshingDraft) {
       redrawConfigurationAccessViews();
@@ -2426,7 +2436,8 @@ export async function renderAgentDetail(
   });
   // Shown once by the tab a draft refresh rebuilds after a save (finding 1445).
   let savedNotice = "";
-  let directCredentialsSavedNotice = "";
+  let savedCredentialNotice: Text | null = null;
+  let directCredentialsSavedNotice: string | Text = "";
   let directCredentialsSavedTone: "warning" | null = null;
   let activityPanel = deploymentStatus;
   let activityReads: ReturnType<typeof createDeploymentStatusPanel> | null = null;
@@ -5844,7 +5855,11 @@ export async function renderAgentDetail(
     return read;
   }
 
-  async function refreshDraft(freshAgent: PageAgent | null, saved: string, focus: DraftFocus) {
+  async function refreshDraft(
+    freshAgent: PageAgent | null,
+    saved: string | Text,
+    focus: DraftFocus,
+  ) {
     if (freshAgent) {
       agent = freshAgent;
       updateCurrentAgent(freshAgent, latestRevisionResult, viewedSnapshot);
@@ -5884,7 +5899,8 @@ export async function renderAgentDetail(
     if (mountedTab) {
       mountedTab.reusable = false;
     }
-    savedNotice = saved;
+    savedNotice = typeof saved === "string" ? saved : "";
+    savedCredentialNotice = saved instanceof Text ? saved : null;
     // When a save collapses the editor, keep the cards below it in place if visible.
     // If they were farther down the page, keep them below the viewport (finding 1482).
     const anchorBottom = Math.min(
@@ -5907,6 +5923,7 @@ export async function renderAgentDetail(
       await renderTab();
     } finally {
       savedNotice = "";
+      savedCredentialNotice = null;
       directCredentialsSavedNotice = "";
       directCredentialsSavedTone = null;
     }
@@ -5928,8 +5945,8 @@ export async function renderAgentDetail(
         !candidate.closest("[hidden]"),
     );
     const status = saved
-      ? [...content.querySelectorAll<HTMLElement>('[role="status"]')].find(
-          (node) => node.textContent === saved,
+      ? [...content.querySelectorAll<HTMLElement>('[role="status"]')].find((node) =>
+          typeof saved === "string" ? node.textContent === saved : node.firstChild === saved,
         )
       : null;
     let control: HTMLElement | undefined = named ?? tabControls.get(selectedTab);
@@ -6547,7 +6564,7 @@ export async function renderAgentDetail(
       }
     } else if (selectedTab === "channels") {
       const { servicePrincipalId } = agent;
-      let channelNotice = "Channels saved.";
+      let channelNotice: string | Text = "Channels saved.";
       // Bound Slack Sources this caller may not operate, which a save must replace.
       const channelReplace = draft ? channelBindingsReplace() : null;
       const readOnlyReason = draft ? channelsReadOnlyReason() : undefined;
@@ -6643,7 +6660,7 @@ export async function renderAgentDetail(
               options.secretBindings &&
               !sameValue(options.secretBindings, freshConfig.secretBindings)
             ) {
-              channelNotice = `Channels saved. ${credentialAccessAtDeploy(callerPermissions)}`;
+              channelNotice = credentialSaveReceipt("Channels saved.");
             }
             configurationSaved = true;
             details = null;
@@ -6700,7 +6717,7 @@ export async function renderAgentDetail(
             });
           }
         },
-        savedNotice,
+        savedNotice: savedCredentialNotice ?? savedNotice,
         // The section calls these once its dialog has closed; both rebuild the tab in place.
         onSaved: (focus) =>
           refreshDraftInPlace({
@@ -6761,10 +6778,10 @@ export async function renderAgentDetail(
           },
         },
       );
-      const feedback = element("p", { role: "status", className: "hint" }, savedNotice);
       // The saved notice describes the saved source. Once the selection differs, the picker's
       // "staged" hint is the card's one status, not both at once (finding D748).
-      const shownSavedNotice = savedNotice;
+      const shownSavedNotice = savedCredentialNotice ?? document.createTextNode(savedNotice);
+      const feedback = element("p", { role: "status", className: "hint" }, shownSavedNotice);
       // Progress stays a quiet hint; a refusal is a danger block that takes focus, and a save
       // whose Credential Source access is unconfirmed a warning (finding 1966).
       const say = (text: string, tone: "danger" | "warning" | null = null) => {
@@ -6923,7 +6940,12 @@ export async function renderAgentDetail(
         data.setAuthenticationUnsaved(
           !pending && !outcomeUnknown && !savedAuthentication && changed,
         );
-        if (changed && shownSavedNotice && feedback.textContent === shownSavedNotice) {
+        if (
+          changed &&
+          (feedback.firstChild === shownSavedNotice ||
+            pendingAnnouncements.get(feedback)?.text === shownSavedNotice)
+        ) {
+          cancelAnnouncement(feedback);
           feedback.textContent = "";
         }
         if (data.modelGrantMissing && !changed && !savedAuthentication && !outcomeUnknown) {
@@ -7118,7 +7140,7 @@ export async function renderAgentDetail(
               context.drafts.forget("authentication");
               await refreshDraftInPlace({
                 agent: savedAgent,
-                saved: `Authentication source saved. ${credentialAccessAtDeploy(callerPermissions)}`,
+                saved: credentialSaveReceipt("Authentication source saved."),
                 focus: "Save authentication source",
               });
             }
@@ -7231,13 +7253,16 @@ export async function renderAgentDetail(
             environment: row.environment.trim(),
           })),
         );
+      const shownDirectSavedNotice =
+        typeof directCredentialsSavedNotice === "string"
+          ? document.createTextNode(directCredentialsSavedNotice)
+          : directCredentialsSavedNotice;
       const directFeedback = element(
         "p",
         { role: "status", className: "hint" },
-        directCredentialsSavedNotice,
+        shownDirectSavedNotice,
       );
       setStatusTone(directFeedback, directCredentialsSavedTone);
-      const shownDirectSavedNotice = directCredentialsSavedNotice;
       const sayDirect = (text: string, tone: "danger" | "warning" | null = null) => {
         setStatusTone(directFeedback, tone);
         directFeedback.textContent = text;
@@ -7320,11 +7345,7 @@ export async function renderAgentDetail(
           serializeDirectRows(directEditor.capture()) !== serializeDirectRows(originalDirectRows);
         data.setDirectCredentialsUnsaved(!directPending && !directOutcomeUnknown && changed);
         context.drafts.record("directCredentials", captureDirectCredentials);
-        if (
-          changed &&
-          shownDirectSavedNotice &&
-          directFeedback.textContent === shownDirectSavedNotice
-        ) {
+        if (changed && directFeedback.firstChild === shownDirectSavedNotice) {
           directFeedback.textContent = "";
         }
       };
@@ -7480,7 +7501,7 @@ export async function renderAgentDetail(
             } else {
               directCredentialsSavedNotice =
                 directEntries.length > 0 && context.installationAdmin === false
-                  ? `Direct API credentials saved. ${credentialAccessAtDeploy(callerPermissions)}`
+                  ? credentialSaveReceipt("Direct API credentials saved.")
                   : "Direct API credentials saved.";
             }
             await refreshDraftInPlace({

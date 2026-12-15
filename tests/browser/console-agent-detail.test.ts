@@ -3858,3 +3858,35 @@ test("a parked Plugins tab becomes editable after a denied Slack Source is repla
   reread.release();
   await page.getByRole("button", { name: "Save plugin selections" }).waitFor();
 });
+
+test("a member authentication save receipt follows Deploy permission", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Authentication receipt",
+    true,
+  );
+  const first = await enroll("First model");
+  const second = await enroll("Second model");
+  const agent = await createAgent("Authentication receipt", first);
+  const member = await fixture.createNamespaceMember("receipt-editor", namespace.id, MEMBER_WRITE);
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
+    member.credentials,
+  );
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption(second.id);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  const receipt = page.getByRole("status").filter({ hasText: "Authentication source saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeMemberGrant(fixture, "receipt-editor", ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.equal(await picker.inputValue(), second.id);
+  await picker.selectOption(first.id);
+  assert.equal(await receipt.count(), 0);
+});

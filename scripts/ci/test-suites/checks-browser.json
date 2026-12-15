@@ -47,7 +47,8 @@
       "ownership": {
         "cases": {
           "Credentials refreshes the failed grant receipt when Deploy is revoked": "drivers/iam/grant-access",
-          "Credentials refreshes the missing Source grant warning when Deploy is revoked": "drivers/iam/grant-access"
+          "Credentials refreshes the missing Source grant warning when Deploy is revoked": "drivers/iam/grant-access",
+          "a member authentication save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
       },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]

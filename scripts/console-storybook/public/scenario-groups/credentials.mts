@@ -697,6 +697,7 @@ export function credentialsScenarios({
       name: "Member authentication saved, access granted at deployment",
       path: `${draft}&tab=credentials`,
       observabilityDenied: true,
+      revokeDeployOnRefresh: true,
       initialCredentialSources: [previewCodexPatSource],
       actions: [
         { selector: "#harness-auth-method", value: "codex_pat" },
@@ -705,7 +706,9 @@ export function credentialsScenarios({
       ],
       description:
         "A member saves a compatible Source for a managed Proxy Agent without probing IAM. Deployment grants the Agent access to Sources the member can operate.",
-      steps: ["Check the request log for the Agent PATCH and no IAM request."],
+      steps: [
+        "Check the request log for the Agent PATCH and no IAM request. Switch to another window and return. The receipt now identifies someone who can deploy.",
+      ],
     },
     authSaveRefused: {
       group: "Components/Credentials",
@@ -831,6 +834,22 @@ export function credentialsScenarios({
       steps: [
         "Edit REPORTS_TOKEN without saving, then select Save authentication source. Confirm the unsaved direct API credential edit stays in the editor.",
         "Select Withdraw on REPORTS_TOKEN and confirm in the dialog. Confirm the status transitions from Active to Pending against the simulated API.",
+      ],
+    },
+    credentialsDirectMember: {
+      group: "Components/Credentials",
+      name: "Member Direct API credential save",
+      path: `${draft}&tab=credentials`,
+      observabilityDenied: true,
+      revokeDeployOnRefresh: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        { sourceId: "cs_00000000-0000-4000-8000-000000000021", environment: "REPORTS_TOKEN" },
+      ],
+      description:
+        "A member saves a Direct API credential binding before losing Deploy permission.",
+      steps: [
+        "Edit the environment variable and select Save direct API credentials. Switch to another window and return. Check the saved variable and the updated deployment advice.",
       ],
     },
     credentialsDirectLoading: {

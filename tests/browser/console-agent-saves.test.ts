@@ -2598,3 +2598,20 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
   await original.dispose();
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
+
+test("an Edit Slack save receipt follows Deploy permission", async (t) => {
+  const { fixture, namespace, agent, enroll } = await slackAgent(t, "Edit Slack receipt", true);
+  const replacement = (await enroll("Replacement bot")).source;
+  const page = await openTab(t, fixture, namespace, agent, "channels");
+  await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Edit Slack" });
+  await drawer.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
+  await drawer.getByRole("button", { name: "Save configuration" }).click();
+  const receipt = page.getByRole("status").filter({ hasText: "Channels saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+});
