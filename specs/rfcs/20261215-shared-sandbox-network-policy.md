@@ -236,6 +236,13 @@ are resolved. Keep retirement available.
 
 ### Verification results
 
+[CI for the implementation at `15dd6a5c6`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49443510503)
+tested merge commit `8cbe03147`. Static checks, PostgreSQL migrations, four
+k3d fixture lanes, First Agent Smoke and Images and Packaging passed. All 175
+startup preflight cases passed. Seven test lanes and the required aggregate
+failed. Managed success cases and checks that expect later errors stop at the
+provider refusals. First Agent Smoke used a simulated model.
+
 - **AC-1.** The installed OpenShell API and Console at `1f91cb88b` stored
   explicit selectors, refused stale saves and retained the same PostgreSQL
   version across controller restart. These checks preceded the transport refusal.
@@ -251,6 +258,25 @@ are resolved. Keep retirement available.
   preserved history. A changed cluster inventory refused first execution of a
   queued Box revision. Live OpenShell updates retained public-only ports.
 
-The [full matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
-still requires real Agent model turns and managed repository verification.
-Native transport checks do not establish these outcomes.
+#### Stock Box qualification
+
+The dedicated-key installation ran controller `85f5f48f4` on an isolated
+Kubernetes 1.35.9 guest with PostgreSQL. The installed API rejected a
+curl-only scope and an over-ceiling rule. The Console saved whole-Agent
+access and rejected a stale second tab. Both the API and PostgreSQL returned
+the explicit selector.
+
+The process inside Box and its child passed the filesystem and identity
+comparison with AppArmor and seccomp enforced. They saw placeholders and
+could not read the disposable key held by the launcher. Only the approved
+HTTPS request delivered the synthetic marker to the test receiver. Plain HTTP and a different path returned 403.
+A separate stock process verified TLS to the model service without credentials
+and received 401.
+
+The installed admission guard matched the exact tenant, image and ReplicaSet
+creator. The RBAC and NetworkPolicy controls passed. With the RuntimeClass
+exemption off, Restricted admission denied the unmasked Pod.
+
+The [remaining matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
+requires a dedicated-key Agent launch, real model turns and managed repository
+verification. Native transport checks do not establish these outcomes.

@@ -122,7 +122,18 @@ Retire affected workloads with the original Worker. Preserve history. Block acti
 
 ## Verification
 
-Use a disposable Kubernetes cluster with enforcing NetworkPolicies, PostgreSQL, both Drivers, controlled destinations and test credentials. All checks remain pending.
+The [RFC verification results](../rfcs/20261215-shared-sandbox-network-policy.md#verification-results)
+record the completed checks and identify the tested revisions. The API,
+Console, PostgreSQL, native networking and retirement checks cover parts of
+the matrix below. Seven test lanes and the required aggregate failed on
+[implementation head `15dd6a5c6`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49443510503).
+
+The dedicated-key Box launch and real model turns remain unverified. The
+[provider limits](../../docs/reference/drivers/credential-proxy.md#limits)
+block managed deployment, renewal, withdrawal and end-to-end GitHub and
+Plugin checks. Complete these cases with qualified providers, disposable
+Kubernetes with enforcing NetworkPolicies, PostgreSQL, controlled destinations
+and test credentials.
 
 | Required outcome           | Proof through the supported workflow                                                                                                                                                                                     |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -135,9 +146,16 @@ Use a disposable Kubernetes cluster with enforcing NetworkPolicies, PostgreSQL, 
 | Repository metadata        | With an empty ceiling, curl and Node can GET the approved public repository’s metadata without token injection. Verify this grant excludes HEAD, subpaths, other repositories and ordinary additions.                    |
 | Deployment and recovery    | Verify Box changes only after redeploy, eligible OpenShell live updates and Pod isolation. With outstanding work using the old selector, verify that preflight blocks replacement and the original Worker can retire it. |
 
-## Open decision
+## Cluster exclusions
 
-Confirm extra cluster exclusions under Kubernetes settings in the Driver RFC.
+[Kubernetes Compute](../../docs/reference/drivers/kubernetes-compute/configuration.md#network)
+owns the Pod, Service and node ranges, including public node addresses.
+Use `drivers.compute.configuration.network.excludedCidrs` independently of
+channel enablement. OpenShell can use the existing channel inventory when
+that field is absent. If both are set, the inventories must agree.
+Do not configure a separate Box list. The [Driver proposal](../rfcs/20261215-shared-sandbox-network-policy.md#enforce-destinations-at-each-connection)
+requires the Worker to refuse changed protection before execution or live
+application and to preserve cleanup.
 
 ## Manual Notes
 
@@ -145,6 +163,7 @@ Confirm extra cluster exclusions under Kubernetes settings in the Driver RFC.
 
 ## Changelog
 
+- 2026-12-15 — Linked results for `15dd6a5c6` and recorded the Kubernetes exclusion owner.
 - 2026-12-14 16:18 — Removed the network ceiling requirement for repository metadata.
 - 2026-12-14 16:13 — Adopted exact private destinations, shared credential narrowing and GitHub policy without the Box endpoint list.
 - 2026-12-14 15:52 — Planned shared network rules and removal of the Agent subject selector.
