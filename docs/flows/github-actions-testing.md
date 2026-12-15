@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-15 09:04"
-last_updated_session: "authoring-run/a08a3f19-6faf-42d9-8345-e23f7c8e1662"
+updated: "2026-12-15 09:12"
+last_updated_session: "authoring-run/3883135d-e441-4ef7-bb07-e5fae5d04a03"
 ---
 
 # GitHub Actions testing flow
@@ -60,40 +60,36 @@ graph TD
 
 `scripts/ci/test-suites.ts:loadTestSuites` reads order, inputs and setup.
 [Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require canonical manifests and unfocused results.
-`parseArgs` rejects unknown options and repeated `--test-name`.
+`parseArgs` rejects unknown flags or repeated `--test-name`.
 `selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
-`CI Impact` installs dependencies. `scripts/ci/check-test-ownership.ts:checkRegistrations`
-checks [owners](../testing/ci.md#register-a-test-under-a-scenario),
-[tags](../testing/scenario-taxonomy.md#read-the-selection-tags), profiles and callers before jobs start.
-Groups select lanes. Static checks run independently.
-[Ordinary CI](../testing/ci/required-checks.md#scenarios) uses no external service credentials.
+`CI Impact` installs dependencies. `scripts/ci/check-test-ownership.ts:checkRegistrations` checks
+[owners](../testing/ci.md#register-a-test-under-a-scenario), [tags](../testing/scenario-taxonomy.md#read-the-selection-tags),
+profiles and callers. In full mode, `ci.yml:matrix` matches `require-on-every-merge`
+at the tested commit against `ci` and the runner table. Static checks run separately.
+[Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external credentials.
 
-`CI Impact` uses the PR merge's first-parent policy and diff. The second
-parent must match the event head. Pushes use the `before` policy and verified
-`before`→`after` diff. Forced pushes, older policies and missing history
-require full CI. Preserve leading UTF-8 BOMs in filenames.
+PRs use the merge's first-parent policy and diff. Verify the second parent
+against the event head. Pushes use the `before` policy and verified `before`→`after` diff.
+Forced pushes, older policies or missing history require full CI. Preserve filename BOMs.
 `scripts/ci/impact.ts:documentationPath` admits allowlisted Markdown, `docs/docs.json`
 and `specs/rfcs/**/*.png`. Generated API references, other images, executables and
 symlinks require full CI.
 
-Registered test edits may include docs and matching manifests. Possible exports
-in either tree require full CI due to computed imports. `.export()` calls
-remain eligible. Select both trees’ lanes plus `checks-baseline-2` for TypeScript
+Registered test edits allow docs and matching manifests. Possible exports in
+either tree require full CI because imports can be computed. `.export()` stays
+eligible. Combine both trees’ lanes with `checks-baseline-2` for TypeScript
 or `checks-baseline-1` for fixtures alone. Other changes and test-only main
 pushes require full CI. Reject unverifiable inputs.
 
-`CI Required` checks impact, static checks and selected lanes. Others must skip.
-Full/tests aggregate same-source results. Docs omits test artifacts.
-Impact reports mode, reason and accepted lanes.
+Impact reports mode, reason and lanes. `CI Required` checks impact, static checks,
+selected lanes and skips. Full/tests aggregate same-source results. Docs omits test artifacts.
+PRs can edit workflows. `affected-packages` reports dependents on verified full PRs without gating.
 
-`affected-packages` reports dependents on verified full-mode PRs without gating CI.
-PRs can change workflows.
-
-`.github/workflows/qa-advisory.yml:eligibility` preserves file and label scope.
-Focused PRs verify SHA and parent order. `scripts/ci/qa-advisory.mjs:planAdvisory`
-groups [paths](../testing/ci.md#select-qa-advisory-by-feature) before credential setup.
-`scripts/ci/qa-runtime-image.mjs:advisoryRuntimeConsumers` selects `runtime-artifact` consumers.
+`qa-advisory.yml:eligibility` preserves file and label scope. Focused PRs verify SHA
+and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
+before credential setup. `scripts/ci/qa-matrix-jobs.mjs:advisoryJobs` groups jobs by setup and image.
+`selectedAdvisoryJob` checks each Advisory position before setup and at completion.
 
 `.github/workflows/full-integration-execution.yml:jobs`,
 `scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`
@@ -138,7 +134,7 @@ and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 `scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and waits for parallel builds before reporting failure.
 `first-agent-smoke.ts:smoke` records three outcomes per installation.
 
-[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) runs tests and uploads sanitized results.
+[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) validates CI, Advisory and demo requests, runs tests and uploads sanitized results.
 Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
 
 PR merge-ref and main dependency caches exclude results and credential-bearing state. Protected jobs never promote PR artifacts.
@@ -147,10 +143,9 @@ PR merge-ref and main dependency caches exclude results and credential-bearing s
 
 `scripts/ci/prepare-cli.ts:runPreparationCli` and `scripts/ci/k3d-preparation.ts:ensureK3dCluster`
 
-[Resource preparation](github-actions-testing/preparation.md).
+[Preparation](github-actions-testing/preparation.md).
 
-`scripts/ci/prepare.ts:prepareLane` pre-pulls `logging-collector`’s
-Collector and Node images plus Prometheus and Grafana pins.
+`scripts/ci/prepare.ts:prepareLane` pre-pulls Collector, Node, Prometheus and Grafana for `logging-collector`.
 `scripts/ci/k3d-image-admission.ts:ensureDockerSourceImage` verifies local digests or calls
 `scripts/ci/image-pull.ts:pullImage` and checks the downloaded digest. Registry 5xx/rate limits retry within budget; missing manifests or authorization refusals fail immediately. Unpinned Node overrides retain test-owned pulls.
 
@@ -158,8 +153,7 @@ Full Integration requires [compatible cache exports](github-actions-testing/prep
 before OpenShell source builds. Exports retain their builder and fixed epoch;
 credentials stay in preparation. Mutable scopes make cache hits best effort.
 
-`scripts/ci/k3d-preparation-diagnostics.ts` records Kubernetes host snapshots. Failed reads, bounded
-by time and size, save `<state-file>.diagnostics.json` outside the cluster directory.
+`scripts/ci/k3d-preparation-diagnostics.ts` limits snapshot time and size. Failed reads save `<state-file>.diagnostics.json` outside the cluster directory.
 Fixture lanes use `--no-rollback` and registered teardown. Staged sign-in disables
 rollback too; unacknowledged creation requires reconciliation rather than
 name-based deletion/retry. Observation failures preserve the original error.
@@ -300,6 +294,7 @@ awaits an approved resource ledger.
 
 ## Changelog
 
+- 2026-12-15 09:12: Select mandatory lanes by tag and verify QA jobs. (authoring-run/3883135d-e441-4ef7-bb07-e5fae5d04a03 - 6547b71295ec5ada25341f494236206b762d5323)
 - 2026-12-15 09:04: Check run tags in CI Impact. (authoring-run/a08a3f19-6faf-42d9-8345-e23f7c8e1662 - a77d337da19b37a2ea7c5db7f7a4b352c84587a6)
 
 - 2026-12-15 09:03: Check installed test owners before the matrix starts. (authoring-run/7f80d420-48a8-426e-aa30-f685b47b7f1c - 216254c54beb3656445aa53500d948023b0e285f)
