@@ -19,7 +19,6 @@ import {
   wholeEnvironmentReferenceName,
 } from "../environment-references.mjs";
 import {
-  askInstallationAdministrator,
   CHANNEL_BINDING_PLACES,
   channelBindingRefusal,
   channelMissingBindingRefusal,
@@ -350,83 +349,12 @@ function credentialSaveError(error: SaveFailure) {
   return text + (error.requestId ? ` Request ID: ${error.requestId}` : "");
 }
 
-// Why a saved authentication Source still waits for an Agent access grant:
-// the grant was refused (403), its outcome could not be confirmed, the Namespace's IAM policy
-// shows none, or a session known not to administer the Installation sent no grant, so nothing
-// verified it (findings 1920, 2259).
-export type CredentialGrantProblem = "refused" | "unconfirmed" | "missing" | "unverified";
+export type CredentialGrantProblem = "refused" | "unconfirmed";
 
-// The words one grant path's warnings use: what saved (null after a retry, which saves nothing),
-// the credential the Agent waits for, what a refused grant means, the control an Installation
-// administrator selects to grant it, and the retry this page offers.
-export interface GrantWarningSubject {
-  saved: string | null;
-  credential: string;
-  refusal: string;
-  access: string;
-  bound: string;
-  administratorStep: string;
-  retry: string;
-}
-
-// Granting an Agent a credential writes Namespace IAM policy, which needs Installation
-// administration (UX plan A2): a refused or unverified grant names who finishes it and how. The
-// Harness authentication grant paths share these words (findings 1920, 2259).
-const ADMINISTRATOR_STEP = (step: string) =>
-  askInstallationAdministrator(`open this Agent's Credentials and select ${step}`);
-// A retry saved nothing, so its outcome names only the grant problem (finding 3023).
-const savedBut = (saved: string | null, problem: string) =>
-  saved === null
-    ? `${problem.charAt(0).toUpperCase()}${problem.slice(1)}`
-    : `${saved} saved, but ${problem}`;
-const GRANT_WARNINGS: Record<CredentialGrantProblem, (subject: GrantWarningSubject) => string> = {
-  refused: ({ saved, refusal, administratorStep }) =>
-    `${savedBut(saved, refusal)}. Granting it ${ADMINISTRATOR_STEP(administratorStep)}`,
-  unconfirmed: ({ saved, access, retry }) =>
-    `${savedBut(saved, `${access} could not be confirmed`)}. Select ${retry}${saved === null ? " again" : ""}; if it is refused, ask an Installation administrator.`,
-  // Only an Installation administrator's console reads a missing grant, so it names the
-  // administrator's step (finding 2260).
-  missing: ({ bound, administratorStep }) =>
-    `This Agent has no access to ${bound}, so deploying it would be refused. Select ${administratorStep} to grant it.`,
-  unverified: ({ saved, credential, administratorStep }) =>
-    `${savedBut(saved, `this session did not verify that this Agent can use ${credential}`)}. Granting access ${ADMINISTRATOR_STEP(administratorStep)}`,
-};
-
-// A reader this page offers no Retry, such as an administrator whose access ended after the policy
-// read or after a grant request failed, is told who grants a missing or unconfirmed grant instead
-// of a step they cannot take (finding 2949). Refused and unverified grants already name them.
-const NO_RETRY_GRANT_WARNINGS: Partial<
-  Record<CredentialGrantProblem, (subject: GrantWarningSubject) => string>
-> = {
-  unconfirmed: ({ saved, access, administratorStep }) =>
-    `${savedBut(saved, `${access} could not be confirmed`)}. Confirming access ${ADMINISTRATOR_STEP(administratorStep)}`,
-  missing: ({ bound, administratorStep }) =>
-    `This Agent has no access to ${bound}, so deploying it would be refused. Granting it ${ADMINISTRATOR_STEP(administratorStep)}`,
-};
-
-export function grantWarning(
-  problem: CredentialGrantProblem,
-  subject: GrantWarningSubject,
-  canRetry = true,
-) {
-  return ((!canRetry && NO_RETRY_GRANT_WARNINGS[problem]) || GRANT_WARNINGS[problem])(subject);
-}
-
-// The harness authentication source's grant. A refusal reports the refused request, not the
-// Agent's access, which nothing read. An administrator saves the source again, which grants it;
-// their console reads the IAM policy and names that step when the grant is missing (findings
-// 2259, 2260).
-export function harnessGrantSubject(): GrantWarningSubject {
-  const noun = "credential source";
-  return {
-    saved: "Authentication source",
-    credential: `the selected ${noun}`,
-    refusal: `the request to grant this Agent access to the selected ${noun} was refused`,
-    access: `this Agent's ${noun} access`,
-    bound: `its authentication ${noun}`,
-    administratorStep: "Save authentication source",
-    retry: "Retry credential access",
-  };
+export function grantWarning(problem: CredentialGrantProblem) {
+  return problem === "refused"
+    ? "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused."
+    : "Authentication source saved, but this Agent's credential source access could not be confirmed.";
 }
 
 // A definite answer to a grant request is a known outcome: 403 is refused (only an Installation
@@ -550,10 +478,6 @@ function renderSlackBindings(state: ChannelState) {
   }
   return list;
 }
-
-// The deploy status while a grant read runs; the page shows it only after 250 ms (finding 2576).
-export const CHECKING_CREDENTIAL_ACCESS =
-  "Checking this Agent's credential access before deploying.";
 
 export const CREDENTIALS_READY = "Credentials ready.";
 

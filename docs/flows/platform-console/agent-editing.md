@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-07
-last_updated_session: authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439
+updated: "2026-12-14"
+last_updated_session: "authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8"
 ---
 
 # Console Agent editing and runtime requests
@@ -252,8 +252,7 @@ prior saved-binding success and identify the failed read, without names or ident
 No write or grant starts on denied preflight. Transient reads and PATCH refusals keep their
 contextual recovery. Lifecycle polling remains separately owned.
 
-The Console disables Deploy when permission checks find a missing `operate`
-grant. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
+The Console disables Deploy when the caller lacks Source `operate`. A pending policy read or missing Agent grant leaves Deploy available. `apps/controller/src/http/permission-advice.ts:getAgentCallerPermissions` reports `deployGrantsSources` from the IAM policy owner. The Console checks `deploy` separately before it suggests deployment. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
 names denied Source bindings for callers who can read the Configuration and
 either update it or deploy the Agent. Deploy checks each bound Source again.
 Deployment requires neither draft editing nor Source metadata read access.
@@ -316,6 +315,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-14 16:56: Distinguish caller permission from Agent grants at deployment (authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8 - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
 

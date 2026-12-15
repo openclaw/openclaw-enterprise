@@ -110,9 +110,9 @@ export const AuthSourceGrantParked = {
   ...story("authSourceGrantParked"),
   name: "Parked authentication grant",
 };
-export const AuthSourceGrantMemberUnverified = {
-  ...story("authSourceGrantMemberUnverified"),
-  name: "Member authentication saved, access not verified",
+export const AuthSourceGrantMemberAtDeploy = {
+  ...story("authSourceGrantMemberAtDeploy"),
+  name: "Member authentication saved, access granted at deployment",
 };
 export const AuthSourceGrantLoading = {
   ...story("authSourceGrantLoading"),

@@ -1355,6 +1355,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             configurationSecretsOperate: allowed,
             configurationSecretsOperateDeniedBindings: [],
             agentSourcesOperate: allowed,
+            deployGrantsSources: true,
             sandboxPolicyRead: allowed,
             readLogs: allowed,
           };

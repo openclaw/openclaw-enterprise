@@ -79,7 +79,7 @@ For direct Codex and Embedded OpenClaw, select [Development mode](../../referenc
 
 Source `read` permits discovery. Saving an existing binding requires Agent `update`, Configuration `read`, exact Source `operate`, and any other existing bound-resource authority checked by the API. A known Source reference does not require metadata discovery. **Save authentication source** saves the canonical Source binding for a future deployment and preserves unrelated Source bindings. Source updates require a redeployment.
 
-Deployment admission checks exact caller Source authority and delegates Agent access where native transactional IAM supports it. The Console retains explicit Source grant and **Retry credential access** for managed profiles that require it. After an uncertain save, use **Reload authentication source** before retrying. Saving a Source or grant does not establish provider acceptance or runtime readiness. See [Harness authentication](../../reference/harness-execution.md#harness-authentication).
+You need `operate` on each selected Source. If the Console says deployment grants access, **Deploy new version** can give the Agent missing access. Otherwise, ask an Installation administrator to grant access first. A missing Agent grant alone leaves Deploy available. If the authentication save succeeded but the grant failed, select **Retry credential access** or **Reload authentication source** to refresh the saved settings before deployment. After an uncertain save, use **Reload authentication source** before retrying. Saving a Source or grant does not establish provider acceptance or runtime readiness. See [Harness authentication](../../reference/harness-execution.md#harness-authentication).
 
 <a id="channel-secrets" class="anchor-alias"></a>
 

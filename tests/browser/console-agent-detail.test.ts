@@ -947,11 +947,11 @@ async function proxyHarnessFixture(t: TestContext, name: string) {
 }
 
 const HARNESS_GRANT_REFUSED =
-  "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused. Granting it needs Installation administration access: ask an Installation administrator to open this Agent's Credentials and select Save authentication source. Select Retry credential access once you have that access.";
+  "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused. Retry credential access or reload the authentication source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.";
 const HARNESS_GRANT_MISSING =
-  "This Agent has no access to its authentication credential source, so deploying it would be refused. Select Save authentication source to grant it.";
+  "This Agent lacks access to its authentication Credential Source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it. Select Save authentication source to grant access now.";
 const HARNESS_SAVED_FOR_MEMBER =
-  "Authentication source saved. Deployment checks exact Credential Source operate permission and the Agent's access.";
+  "Authentication source saved. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.";
 
 test("Proxy authentication retains the saved Source after a grant refusal and retries only the exact access grant", async (t) => {
   const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
@@ -1130,8 +1130,11 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   );
   await held.requested;
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  await waitForEnabled(deploy);
   held.release();
-  await page.getByText("Confirm authentication access in Credentials before deploying.").waitFor();
+  await waitForIdleFetches(page);
+  await waitForEnabled(deploy);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
   const picker = page.getByLabel("Model credential", { exact: true });
@@ -2856,6 +2859,7 @@ test("a version editor without Agent update can recover a failed deployment from
     configurationSecretsOperate: true,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: false,
+    deployGrantsSources: false,
     sandboxPolicyRead: false,
     readLogs: false,
   });
@@ -2984,6 +2988,7 @@ test("a reader without update views the version draft read-only", async (t) => {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: false,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -3192,6 +3197,7 @@ test("an Agent editor without Configuration update sees the Configuration read-o
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: true,
+      deployGrantsSources: false,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -3594,6 +3600,7 @@ test("a negative permission answer reaching an open Stop or Delete dialog preven
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: false,
           sandboxPolicyRead: false,
           readLogs: false,
         },

@@ -284,6 +284,7 @@ export function credentialsScenarios({
         configurationSecretsOperate: true,
         configurationSecretsOperateDeniedBindings: [],
         agentSourcesOperate: false,
+        deployGrantsSources: true,
         sandboxPolicyRead: false,
         readLogs: true,
       },
@@ -307,6 +308,7 @@ export function credentialsScenarios({
         configurationSecretsOperate: true,
         configurationSecretsOperateDeniedBindings: [],
         agentSourcesOperate: false,
+        deployGrantsSources: true,
         sandboxPolicyRead: false,
         readLogs: true,
       },
@@ -624,8 +626,10 @@ export function credentialsScenarios({
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
       description:
-        "An Installation administrator opens a managed Proxy Agent whose saved Source has no exact Agent grant. Save authentication source confirms the grant before deployment.",
-      steps: ["Read the warning, then select Save authentication source and check that it clears."],
+        "An Installation administrator opens a managed Proxy Agent whose saved Source has no exact Agent grant. Deploy can grant access. Save authentication source grants it immediately.",
+      steps: [
+        "Check that Deploy new version is available, then select Save authentication source and check that the warning clears.",
+      ],
     },
     authSourceGrantParked: {
       group: "Components/Credentials",
@@ -639,16 +643,16 @@ export function credentialsScenarios({
       actions: [
         { selector: "#harness-auth-method" },
         click("Configuration"),
-        click("Set up credentials"),
+        click("Credentials"),
         { selector: 'p.status[data-tone="warning"][role="alert"]' },
       ],
       description:
         "An administrator returns to Credentials after a delayed managed Proxy grant read. The warning remains attached to the same saved Source.",
       gap: "The IAM delay is simulated.",
     },
-    authSourceGrantMemberUnverified: {
+    authSourceGrantMemberAtDeploy: {
       group: "Components/Credentials",
-      name: "Member authentication saved, access checked at deploy",
+      name: "Member authentication saved, access granted at deployment",
       path: `${draft}&tab=credentials`,
       observabilityDenied: true,
       initialCredentialSources: [previewCodexPatSource],
@@ -658,7 +662,7 @@ export function credentialsScenarios({
         click("Save authentication source"),
       ],
       description:
-        "A member saves a compatible Source for a managed Proxy Agent without probing IAM. Deployment checks the Agent's exact Source access; an Installation administrator can grant it if required.",
+        "A member saves a compatible Source for a managed Proxy Agent without probing IAM. Deployment grants the Agent access to Sources the member can operate.",
       steps: ["Check the request log for the Agent PATCH and no IAM request."],
     },
     authSaveRefused: {

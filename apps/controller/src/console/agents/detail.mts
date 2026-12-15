@@ -79,7 +79,7 @@ import {
   askAdministratorTo,
   askForGrant,
   CONFIGURATION_UPDATE_DENIED,
-  credentialCheckedAtDeploy,
+  credentialAccessAtDeploy,
   DEPLOY_SANDBOX_POLICY_READ_DENIED,
   deployAcceptedVersionUnreadable,
   FORMER_CURRENT_VERSION_UNREADABLE,
@@ -142,13 +142,11 @@ import {
   type CredentialGrantProblem,
   grantProblemFor,
   grantWarning,
-  harnessGrantSubject,
   createChannelCredentialsPanel,
   createSlackCredentialBindingFields,
   slackCredentialBindingKeys,
   slackSourceForBinding,
   CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
-  CHECKING_CREDENTIAL_ACCESS,
   CREDENTIALS_READY,
   channelBindingsToReplace,
   channelReplaceHint,
@@ -208,6 +206,7 @@ const unconfirmedPermissions: Permissions = {
   configurationSecretsOperate: false,
   configurationSecretsOperateDeniedBindings: [],
   agentSourcesOperate: false,
+  deployGrantsSources: false,
   sandboxPolicyRead: false,
   readLogs: false,
 };
@@ -352,7 +351,6 @@ interface DraftDetails {
     refreshConfigurationSave?: () => void;
   };
   setAuthenticationPending(pending: boolean): void;
-  setManagedGrantState(state: "checking" | "missing" | "clear"): void;
   setAuthenticationUnsaved(unsaved: boolean): void;
   setDirectCredentialsUnsaved(unsaved: boolean): void;
   setDraftEditorState(state: Partial<EditorState>): void;
@@ -361,8 +359,6 @@ interface DraftDetails {
   setAuthenticationForm(form: HTMLElement): void;
   setDirectCredentialsForm(form: HTMLElement): void;
   setPluginEditorState(state: Partial<EditorState>): void;
-  // Whether this draft's IAM policy shows the harness authentication grant missing; the first
-  // call reads it (finding 2260).
 }
 
 interface VersionDetails {
@@ -4402,7 +4398,6 @@ export async function renderAgentDetail(
     let authenticationPending = Boolean(
       retainedAuthentication?.outcomeUnknown || retainedAuthentication?.savedAuthentication,
     );
-    let managedGrantState: "checking" | "missing" | "clear" = "clear";
     // Authentication edits staged in Credentials but not yet saved.
     let authenticationUnsaved = false;
     const retainedDirect = context.drafts.get("directCredentials") as
@@ -4547,7 +4542,6 @@ export async function renderAgentDetail(
         directCredentialsSaveState !== "idle" ||
         Boolean(deployReloadMessage) ||
         authenticationPending ||
-        managedGrantState !== "clear" ||
         authenticationUnsaved ||
         directCredentialsUnsaved ||
         retainedConfiguration.dirty ||
@@ -4837,12 +4831,9 @@ export async function renderAgentDetail(
           deployMessage = "Wait for the Network proxy save before deploying.";
         } else if (proxyDirty) {
           deployMessage = "Save or cancel Network proxy edits before deploying.";
-        } else if (managedGrantState === "checking") {
-          deployMessage = CHECKING_CREDENTIAL_ACCESS;
-        } else if (managedGrantState === "missing") {
-          deployMessage = "Confirm authentication access in Credentials before deploying.";
         } else if (authenticationPending) {
-          deployMessage = "Confirm authentication access in Credentials before deploying.";
+          deployMessage =
+            "Reload authentication source or select Retry credential access in Credentials before deploying.";
         } else if (authenticationUnsaved) {
           deployMessage =
             "Save or reload the authentication source in Credentials before deploying.";
@@ -4874,7 +4865,7 @@ export async function renderAgentDetail(
         } else if (configurationRefusal() !== null) {
           deployMessage = configurationRefusal()?.message ?? "";
         } else if (computeEntryKeyChecking) {
-          // A check that settles within 250 ms never shows this text, as for credential access.
+          // A check that settles within 250 ms never shows this text.
           setDelayedText(deployStatus, "", CHECKING_COMPUTE_CONFIGURATION);
         } else if (revisionResult.status !== "fulfilled") {
           deployMessage = "Version history is required before deploying this new version.";
@@ -4900,15 +4891,10 @@ export async function renderAgentDetail(
             : gate === CREDENTIALS_READY
               ? rejected
               : `${gate} ${rejected}`;
-          if (status === CHECKING_CREDENTIAL_ACCESS && !draftReadOnly()) {
-            // A read that settles within 250 ms never shows this text (finding 2576).
-            setDelayedText(deployStatus, "", status);
-          } else {
-            deployMessage =
-              draftReadOnly() && status !== CREDENTIALS_READY && !credentialRejected()
-                ? `${status} Your access does not include changing this version draft.`
-                : status;
-          }
+          deployMessage =
+            draftReadOnly() && status !== CREDENTIALS_READY && !credentialRejected()
+              ? `${status} Your access does not include changing this version draft.`
+              : status;
         }
         if (deployMessage !== undefined) {
           if (deployMessage === CREDENTIALS_READY && !deployUnavailable) {
@@ -5083,7 +5069,6 @@ export async function renderAgentDetail(
         Boolean(agent.harnessAuth) &&
         authenticationSaveState === "idle" &&
         !authenticationPending &&
-        managedGrantState === "clear" &&
         !authenticationUnsaved &&
         (runtimeAuth || Boolean(credentials?.credentialsReady()));
       setStep(
@@ -5283,11 +5268,6 @@ export async function renderAgentDetail(
           if (!runtimeAuth && credentials?.canDeploy() !== true) {
             deployFeedback.textContent =
               credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
-            return;
-          }
-          if (managedGrantState !== "clear") {
-            deployFeedback.textContent =
-              "Confirm authentication access in Credentials before deploying.";
             return;
           }
           if (
@@ -5596,10 +5576,6 @@ export async function renderAgentDetail(
       networkProxy,
       setAuthenticationPending(pending) {
         authenticationPending = pending;
-        updateDeployControls();
-      },
-      setManagedGrantState(state) {
-        managedGrantState = state;
         updateDeployControls();
       },
       setAuthenticationUnsaved(unsaved) {
@@ -6884,14 +6860,16 @@ export async function renderAgentDetail(
       });
       let savedAuthentication = retained?.savedAuthentication ?? null;
       let grantProblem = retained?.grantProblem ?? null;
-      // The shared grant wording (finding 1920), for the saved source's credential kind. A
-      // refused grant request keeps Retry: it works once the reader's access is restored.
+      // A failed grant leaves the previous Agent on screen until Retry or Reload refreshes it.
       const grantText = (problem: CredentialGrantProblem) =>
-        grantWarning(problem, harnessGrantSubject()) +
-        (problem === "refused" ? " Select Retry credential access once you have that access." : "");
+        `${grantWarning(problem)} Retry credential access or reload the authentication source. ${credentialAccessAtDeploy(callerPermissions)}`;
       let managedGrantMissing = false;
-      const missingManagedGrant = () =>
-        grantWarning("missing", harnessGrantSubject(), !updateDenied);
+      const missingManagedGrant = () => {
+        const action = updateDenied
+          ? ""
+          : " Select Save authentication source to grant access now.";
+        return `This Agent lacks access to its authentication Credential Source. ${credentialAccessAtDeploy(callerPermissions)}${action}`;
+      };
       const originalFields = retained?.originalFields ?? auth.capture();
       const bindingFields = ({ method, credentialSource }: AuthenticationFields) =>
         JSON.stringify({ method, credentialSource });
@@ -6957,17 +6935,16 @@ export async function renderAgentDetail(
         savedModelSourceId !== undefined &&
         typeof agent.servicePrincipalId === "string"
       ) {
-        data.setManagedGrantState("checking");
         void credentialOperateGrants(context, agent, [savedModelSourceId]).then(
           (grants) => {
             if (!(context.isPageCurrent?.() ?? context.isCurrent())) {
               return;
             }
             managedGrantMissing = grants.get(savedModelSourceId) === false;
-            data.setManagedGrantState(managedGrantMissing ? "missing" : "clear");
             syncUnsavedAuthentication();
           },
-          () => data.setManagedGrantState("clear"),
+          // An unavailable policy read cannot establish a missing grant.
+          () => undefined,
         );
       }
       form.addEventListener("submit", async (event) => {
@@ -7088,13 +7065,13 @@ export async function renderAgentDetail(
             // Granting writes IAM policy, which needs Installation administration. The session
             // already knows this member lacks it, so it sends no grant that would be refused, and
             // no IAM read either (findings 2109, 2259). The save is finished: the card rebuilds
-            // editable, with one status that says the deploy checks the Agent's access and who
+            // editable, with one status that explains how the Agent gets access and who
             // gives it, and Deploy is not held (findings 2547, D748).
             if (context.isCurrent()) {
               context.drafts.forget("authentication");
               await refreshDraftInPlace({
                 agent: savedAgent,
-                saved: `Authentication source saved. ${credentialCheckedAtDeploy()}`,
+                saved: `Authentication source saved. ${credentialAccessAtDeploy(callerPermissions)}`,
                 focus: "Save authentication source",
               });
             }
@@ -7459,7 +7436,7 @@ export async function renderAgentDetail(
             } else {
               directCredentialsSavedNotice =
                 directEntries.length > 0 && context.installationAdmin === false
-                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy()}`
+                  ? `Direct API credentials saved. ${credentialAccessAtDeploy(callerPermissions)}`
                   : "Direct API credentials saved.";
             }
             await refreshDraftInPlace({
