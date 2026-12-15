@@ -143,6 +143,7 @@ async function advisorySource(repo: string, root: string) {
   for (const planner of [
     "scripts/ci/qa-advisory.mjs",
     "scripts/ci/qa-runtime-image.mjs",
+    "scripts/ci/qa-matrix-jobs.mjs",
     "scripts/ci/qa-scenarios.json",
   ]) {
     await copyFile(join(repo, planner), join(source, planner));

@@ -25,15 +25,14 @@ outcomes into separate scenarios. Scenarios can share helpers and
 
 ## Read the selection tags
 
-[`runTags`](../../scripts/ci/test-suites.json) describes each existing lane
-invocation. Each test inherits its lane's tags for that configuration.
-The workflows and the `ci` and `full` groups still control execution.
+Each test inherits its lane's [`runTags`](../../scripts/ci/test-suites.json)
+for that configuration. A tag cannot grant access to credentials.
 
-- `require-on-every-merge` identifies ordinary CI test lanes. Keep
-  [impact selection](ci.md#when-does-ordinary-ci-run-integration-tests)
-  and the docs-only exception.
+- `require-on-every-merge` selects the 21 ordinary lanes in `full` CI mode.
+  The tags, `ci` group and runner table must agree. Keep
+  [PR impact selection and docs exceptions](ci.md#when-does-ordinary-ci-run-integration-tests).
 - `full-integ` identifies Full Integration cases, including protected
-  End2End cases. Keep approvals and the selected source's lane list.
+  End2End cases. The `full` group and the approved request still select them.
 - `[]` means neither group. The existing caller selects the test, for
   example a local command or an Advisory label.
 

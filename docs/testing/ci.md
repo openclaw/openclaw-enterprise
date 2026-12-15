@@ -60,8 +60,10 @@ The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials]
 | PR limited to eligible tests and related edits                                             | The lanes that own those tests and, for TypeScript, the type-checking lane |
 | Other PRs, other pushes to `main` (including test-only pushes), merge groups and manual CI | All ordinary CI lanes and First Agent Smoke                                |
 
-Ordinary CI includes PostgreSQL, container and Kubernetes integration tests.
-If CI cannot verify a narrower selection, it runs all ordinary lanes.
+In `full` mode, CI selects the 21 lanes tagged
+[`require-on-every-merge`](scenario-taxonomy.md#read-the-selection-tags).
+This includes PostgreSQL, container and Kubernetes tests. Broad QA stays opt-in.
+Unverified changes require full CI.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
 
@@ -202,6 +204,7 @@ node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
 The second checks owners, [run tags](scenario-taxonomy.md#read-the-selection-tags), matrix
 configurations, new registrations and fixture sharing. For a new lane, set
 `runTags` to match its groups, including an explicit `[]` if neither applies.
+Register mandatory runners in [CI](../../.github/workflows/ci.yml).
 For a [direct call](../../scripts/ci/direct-test-callers.json), record the
 source, command (`entry`), configuration and tags. Identify the scenario,
 owner file or selected files. Check generated rows and cleanup in the run.
@@ -224,6 +227,9 @@ platform skips the Linux pipe test. Scenario assignment does not add an
 Advisory job or change the merge gate.
 
 ### Read installed test results
+
+CI, Advisory and the demo share the [lane action](../../.github/actions/run-ci-lane/action.yml).
+Advisory verifies job position, configuration and shared image before setup and at result verification.
 
 Open the selected [ordinary CI lane](ci/required-checks.md#scenarios) and
 download its `ci-results-<lane>` artifact. Read `files[].tests[].scenario`
