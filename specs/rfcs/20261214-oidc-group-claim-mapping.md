@@ -9,7 +9,7 @@ author: EmilienM
 - **ID:** RFC-20261214-oidc-group-claim-mapping
 - **Created:** 2026-12-14
 - **Last updated:** 2026-12-14
-- **Implementation:** this change. See the [enrollment reference](../../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups), the [sign-in flow](../../docs/flows/local-password-authentication.md#6-enroll-an-oidc-identity) and the [tests](../../tests/integration/postgres-oidc-group-mappings.test.ts).
+- **Implementation:** [#8815](https://github.com/openclaw/openclaw-enterprise/pull/8815). See the [enrollment reference](../../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups), the [sign-in flow](../../docs/flows/local-password-authentication.md#6-enroll-an-oidc-identity) and the [tests](../../tests/integration/postgres-oidc-group-mappings.test.ts).
 - **Implementation plan:** None. The change is small and keeps its delivery record below.
 - **Related:** [RFC-0032](0032-oidc-account-enrollment.md), [RFC-0037](0037-oidc-enrollment-claims.md), [SCIM provisioning](20261117-scim-provisioning.md), [default users proposal (#4207)](https://github.com/openclaw/openclaw-enterprise/pull/4207), [Group administration (#820)](https://github.com/openclaw/openclaw-enterprise/issues/820)
 
