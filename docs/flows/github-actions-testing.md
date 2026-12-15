@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-15 09:12"
-last_updated_session: "authoring-run/3883135d-e441-4ef7-bb07-e5fae5d04a03"
+updated: "2026-12-15 14:57"
+last_updated_session: "authoring-run/a1d1f25e-898c-4359-80cc-65d0e0ad02e6"
 ---
 
 # GitHub Actions testing flow
@@ -12,9 +12,9 @@ last_updated_session: "authoring-run/3883135d-e441-4ef7-bb07-e5fae5d04a03"
 
 ## Entry Points
 
-- `.github/workflows/ci.yml:jobs`: PR, main push, merge-group and manual checks on ephemeral runners.
+- `.github/workflows/ci.yml:jobs`: PR, push, merge-group and manual checks.
 - `.github/workflows/qa-advisory.yml:jobs`: [Advisory triggers](../testing/ci/qa-advisory.md#trigger).
-- `.github/workflows/full-integration.yml:jobs`: scheduled and approved manual main integrations, pinned to `github.sha`.
+- `.github/workflows/full-integration.yml:jobs`: scheduled and approved runs at `github.sha`.
 
 ## Flow
 
@@ -50,18 +50,26 @@ graph TD
   P -->|missing protection| X["Failed check"]
   V -->|missing protection| X
   E --> T["Owned preparation, tests, cleanup and aggregation"]
+  AA["Manual bootstrap"] --> AB["Check target and approval"]
+  AB -->|approved| AC["Verify images and install once"]
+  AC --> AD["Check access and cleanup"]
 ```
 
 ## Execution Trace
+
+`.github/workflows/end2end.yml:jobs` checks [bootstrap approval](../testing/ci.md#run-a-bootstrap-check) and image attempt. `scripts/ci/end2end/k3d.sh`
+stops the quickstart after sign-in. `k8s.sh:prepare_host` starts K3s for
+`k8s.ts:install`. Both run teardown after failure. `result.sh` requires
+matching proof and cleanup, including registry removal.
 
 <a id="1-select-one-source-revision-and-coverage-group" class="anchor-alias"></a>
 
 ### 1. Select one source commit and coverage group
 
-`scripts/ci/test-suites.ts:loadTestSuites` reads order, inputs and setup.
-[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require canonical manifests and unfocused results.
-`parseArgs` rejects unknown flags or repeated `--test-name`.
-`selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
+`scripts/ci/test-suites.ts:loadTestSuites` reads ordered manifests.
+[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require canonical, unfocused runs.
+`parseArgs` rejects unknown flags and repeated `--test-name`.
+`selectLane` checks paths and names. `runFile` anchors and escapes names.
 
 `CI Impact` installs dependencies. `scripts/ci/check-test-ownership.ts:checkRegistrations` checks
 [owners](../testing/ci.md#register-a-test-under-a-scenario), [tags](../testing/scenario-taxonomy.md#read-the-selection-tags),
@@ -113,17 +121,15 @@ Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environm
 (dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
 Installation and Skipper Git each permit one per branch.
 
-Full Integration runs each selected lane independently of CI. After preflight
-on `main`, installation QA and Slack Live can overlap. With `source_sha`, both
-queue on Slack Live in either order. Cancellation prevents starts.
-[Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
+Full Integration runs independently. After preflight, installation QA and
+Slack Live can overlap on `main`. With `source_sha`, both queue on Slack Live.
+Cancellation prevents starts. [Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
 
-Migration and application suites use separate PostgreSQL servers. Each Kubernetes
-fixture lane owns its cluster and database server. It checks bridge netfilter
-before k3d startup and verifies NetworkPolicy enforcement. Blacksmith runs repository
-credential HTTP, PostgreSQL, Unix-control and credential-material checks.
-`scripts/ci/run-tests.ts:runLane` runs only audited `parallelFiles` concurrently.
-Runners own state and cleanup.
+Migration and application suites use separate PostgreSQL servers. Kubernetes fixtures
+own clusters and databases, check bridge netfilter before k3d and verify NetworkPolicy.
+Blacksmith checks repository credentials over HTTP, PostgreSQL and Unix control,
+plus credential material. `scripts/ci/run-tests.ts:runLane` parallelizes only audited
+`parallelFiles`. Runners own cleanup.
 
 Only the native IAM barrier test gets a disposable migrated database and both role connections outside `GITHUB_ENV`. Its unregistered supplier stays local. Verify production writers separately.
 
@@ -131,7 +137,7 @@ Aggregates check `runtime-artifact` and its consumers, CI `image-lanes`,
 Full Integration's `image-lanes-same-sha` and Docker Model Runtime,
 and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 
-`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and waits for parallel builds before reporting failure.
+`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and awaits both builds.
 `first-agent-smoke.ts:smoke` records three outcomes per installation.
 
 [run-ci-lane](../../.github/actions/run-ci-lane/action.yml) validates CI, Advisory and demo requests, runs tests and uploads sanitized results.
@@ -228,9 +234,9 @@ by path, cell and Agent. `scripts/ci/qa-phase-timing.ts:summarize` records
 `.github/actions/run-ci-lane/action.yml` checks [demo views](../testing/ci/observability-demo.md#results-and-limits) and replaces retried lane results.
 `attempt-<run attempt>-<artifact-prefix>-<lane>` keeps failed `--failed` attempts outside aggregation.
 
-`scripts/ci/memory-sampler.sh` samples memory pressure, RSS, process IDs, containers and disk every 15 seconds.
-Runtime startup and browser lanes sample from setup through cleanup.
-Uploads of `memory-<artifact-prefix>-<lane>-attempt-<run attempt>` (about 1 MiB maximum) and sampling are advisory.
+`scripts/ci/memory-sampler.sh` samples pressure, RSS, PIDs, containers and disk every 15 seconds
+(setup through cleanup for browser and runtime startup). Sampling and
+`memory-<artifact-prefix>-<lane>-attempt-<run attempt>` uploads (about 1 MiB) are advisory.
 Only live `k3d-fixture-configuration` summaries survive runner loss.
 
 `scripts/ci/export-image-reconciliation.ts` retains `images-packaging` controller and runtime tag cleanup records.
@@ -262,13 +268,12 @@ Root hooks allow two seconds for reports (immediate on cleanup failure), with a
 60-second skipped-hook backstop. Failed resources remain recorded.
 
 `scripts/ci/runner-aggregate.ts:aggregateGroup` checks SHA, ownership, jobs and execution.
-For a selected Skipper release, `skipper-release.ts:qualifySkipperRelease` also
-requires complete full-scope runner evidence from the exercised owning file,
-alongside the source, image, journey proof and cleanup checks.
-`scripts/ci/cleanup.ts:main` records final cleanup. Complete mode retains its
-journal until cleanup. Confirmed loss stops automatic cleanup for reconciliation. Installed Skipper records its own. [Execution evidence](../testing/ci/full-integration.md#results-and-limits)
-requires every lane's required cleanup to pass. Later delivery failures
-keep checks red; missing artifacts cannot qualify.
+`skipper-release.ts:qualifySkipperRelease` also requires complete owning-file,
+source, image, journey and cleanup evidence.
+`scripts/ci/cleanup.ts:main` records cleanup. Complete mode retains its journal
+through cleanup. Confirmed loss requires reconciliation. Installed Skipper records
+its own. [Qualification](../testing/ci/full-integration.md#results-and-limits)
+requires cleanup and artifact delivery.
 `ssh-host` needs a [disposable host](../testing/ssh.md#ssh-raw-hosts).
 Runner loss can prevent teardown and erase private `RUNNER_TEMP` state; external reconciliation
 awaits an approved resource ledger.
@@ -277,9 +282,8 @@ awaits an approved resource ledger.
 
 - `node scripts/ci/run-tests.ts audit` verifies suite membership.
 - `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks preparation, outcomes, cleanup, redaction and OpenShell reports.
-- Serialize unstable Kubernetes lanes only locally. Never skip required tests or substitute fixtures.
-- Keep sanitized results seven days without private state or credentials.
-  Recover via the original host's state path.
+- Serialize unstable Kubernetes lanes only locally. Keep real dependencies.
+- Retain sanitized results seven days. Recover from original host state.
 
 ## Related docs
 
@@ -294,6 +298,7 @@ awaits an approved resource ledger.
 
 ## Changelog
 
+- 2026-12-15 14:57: Trace manual bootstrap and cleanup. (authoring-run/a1d1f25e-898c-4359-80cc-65d0e0ad02e6 - b87565f55b4e09c120ba773fb20bdb1d96f630d1)
 - 2026-12-15 09:12: Select mandatory lanes by tag and verify QA jobs. (authoring-run/3883135d-e441-4ef7-bb07-e5fae5d04a03 - 6547b71295ec5ada25341f494236206b762d5323)
 - 2026-12-15 09:04: Check run tags in CI Impact. (authoring-run/a08a3f19-6faf-42d9-8345-e23f7c8e1662 - a77d337da19b37a2ea7c5db7f7a4b352c84587a6)
 

@@ -1,5 +1,5 @@
 ---
-tags: [human_verified]
+tags: [human_verified, nolimit]
 # Backfilled from the verification tag recorded in 17ff921c5.
 last_verified: "2026-11-04"
 ---
@@ -92,6 +92,7 @@ workflows have their own triggers.
   records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
+- [End2End](#run-a-bootstrap-check) runs one bootstrap check on an approved manual request.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
@@ -100,6 +101,29 @@ For account-creation races, see the
 
 Published-image qualification is a [release operation](../release/README.md#release-guides).
 It does not establish CI test coverage or staging installation readiness.
+
+### Run a bootstrap check
+
+Open [End2End](../../.github/workflows/end2end.yml) on protected `main`. Choose one
+pair below. The dispatcher must [approve the run](ci/configuration.md#environments)
+as a member of the required team. Start a fresh dispatch to retry.
+An unsupported pair fails before image preparation.
+
+| Scenario        | Target           | What must pass                                                                                                                                                                                                                                            |
+| --------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bootstrap/k3d` | `local-k3d`      | Follow [local setup](../guides/deploy/local-setup.md). Read the ready default Namespace through the API. Sign in to the Console and open the empty Agents page. Remove the local cluster and its state. Leave the default kubeconfig unchanged.           |
+| `bootstrap/k8s` | `standalone-k3s` | Install on a fresh K3s server outside k3d. Check PostgreSQL with TLS, migrations, the installed controller, operator access, tenant permissions and allowed and denied API traffic. Remove the installation and verify that the same host still responds. |
+
+Both paths use images from the same commit, run and attempt. Each uses
+one disposable hosted runner for installation and cleanup. The Kubernetes
+path starts a privileged K3s container there. The runner discards the host
+after the check. Neither path takes an external kubeconfig or model credential.
+
+Read the job summary for the selected path, target, commit, run, attempt,
+step results and verified namespace UIDs. Private logs stay on the runner.
+Missing proof or failed cleanup fails this check. It cannot block a merge
+or qualify a release. Both [direct calls](../../scripts/ci/direct-test-callers.json)
+have empty run tags. The existing quickstart still checks onboarding, Linear and recall.
 
 ## Setup and execution
 

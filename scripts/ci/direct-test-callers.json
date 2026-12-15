@@ -51,6 +51,20 @@
     "tags": [],
     "scenario": "bootstrap/k3d"
   },
+  "end2end-k3d": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "bash scripts/ci/end2end/k3d.sh",
+    "selection": "Approved main dispatch on local-k3d, clean install through operator API and Console sign-in",
+    "tags": [],
+    "scenario": "bootstrap/k3d"
+  },
+  "end2end-k8s": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "bash scripts/ci/end2end/k8s.sh",
+    "selection": "Approved main dispatch on standalone-k3s, production install through operator access and tenant isolation",
+    "tags": [],
+    "scenario": "bootstrap/k8s"
+  },
   "docker-compute-local": {
     "source": "package.json",
     "entry": "\"docker:test\"",
