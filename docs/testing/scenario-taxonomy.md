@@ -56,6 +56,7 @@ outcomes into separate scenarios. Scenarios can share helpers and
 | `observability/dashboard`       | [Observability demo](ci/observability-demo.md)                     | Grafana shows the test installation's metrics and filtered logs.                                                       |
 | `observability/trace-audit`     | [Audit Log](../guides/topics/audit-log.md)                         | A permitted viewer links a caller, operation and result.                                                               |
 | `observability/trace-turn`      | Telemetry export                                                   | After export resumes, the telemetry backend shows the correct Agent's turn.                                            |
+| `tooling/check-docs-length`     | [Markdown length](../contributing/documentation.md)                | The word counter flags pages for review and rejects nonexempt pages above the hard limit.                              |
 | `tooling/select-tests`          | [CI selection](ci.md)                                              | CI selects the requested cases and rejects incomplete results.                                                         |
 
 ### Drivers
