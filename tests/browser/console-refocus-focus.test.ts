@@ -38,7 +38,6 @@ import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-account
 import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 import { confirmAgentAction, responseTo } from "./console-action-helpers.ts";
 import {
-  focusedLabel,
   fulfillMethod,
   heldView,
   refocus,
