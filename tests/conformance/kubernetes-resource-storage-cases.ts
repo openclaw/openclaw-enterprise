@@ -645,15 +645,18 @@ export function checkGatewayAndHarnessStorage() {
     assert.equal(resourceRecord(gateway.spec?.strategy, "strategy").type, "Recreate");
   }
 
-  const harness = driver["deployment"]({
+  const harnessInput = {
     name: "agent",
-    ownership: { ...ownership, revisionId: "revision-render" },
     namespace,
     images: { runtime: "agent:local", workspaceSetup },
     serviceAccountName: "agent",
-    program: { kind: "codex-app-server" },
     environment: {},
     loggingLevel: "info",
+  } as const;
+  const harness = driver["deployment"]({
+    ...harnessInput,
+    ownership: { ...ownership, revisionId: "revision-render" },
+    program: { kind: "codex-app-server" },
     harnessAuth: preparedAuth(driver, name, false),
   });
   const rendered = storagePod(harness);
@@ -692,13 +695,16 @@ export function checkGatewayAndHarnessStorage() {
     harness: { id: "openclaw", mode: "dedicated" },
   });
   const withNode = (candidate: typeof revision) => {
-    const workload = structuredClone(harness);
     const nodeName = driver["workspaceNodeName"](candidate);
-    const program = openClawProgram(candidate.harness);
-    assert.ok(program === "native-worker" || program === "codex-app-server");
-    const nodeSetup = driver["harnessNode"](candidate, program, "kubernetes", { name: nodeName });
-    assert.ok(nodeSetup);
-    driver["addHarnessNode"](workload, nodeSetup);
+    const kind = openClawProgram(candidate.harness);
+    assert.ok(kind === "native-worker" || kind === "codex-app-server");
+    const workload = driver["deployment"]({
+      ...harnessInput,
+      ownership: { ...ownership, revisionId: candidate.id },
+      program: kind === "native-worker" ? { kind, configuration: "{}" } : { kind },
+      harnessAuth: { loginMode: "api_key", environment: [] },
+      node: driver["harnessNode"](candidate, kind, "kubernetes", { name: nodeName }),
+    });
     const { security, initialization, volumes, mounts } = storagePod(workload);
     assert.deepEqual(security, rendered.security);
     assert.match(initialization, /chmodSync\(path, 0o700\)/);
