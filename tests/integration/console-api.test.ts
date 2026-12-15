@@ -657,6 +657,27 @@ test("caller permission summaries report primary IAM decisions without authorizi
   const after = await fixture.request("GET", revisionsPath);
   assert.equal(after.status, 200);
   assert.deepEqual(after.data, before.data, "denied deployment created no revision");
+
+  // The direct policy grant above covers only the first Agent. For the previously
+  // unshared Agent, the policy read and its advice must agree on one exact Agent binding.
+  grantExact(
+    "agent-with-policy",
+    { agent: ["read"], sandbox_policy: ["read"] },
+    { kind: "agent", id: other.id },
+  );
+  const otherPath = `/namespaces/${namespace.id}/agents/${other.id}`;
+  const otherPolicy = await fixture.request("GET", `${otherPath}/sandbox-policy/networking`, {
+    session,
+  });
+  assert.equal(
+    checkedResponse(fixture, otherPolicy, SandboxPolicyViewResponse).data.policy.agentId,
+    other.id,
+  );
+  const otherSummary = await fixture.request("GET", `${otherPath}/permissions`, { session });
+  assert.equal(
+    checkedResponse(fixture, otherSummary, AgentCallerPermissionsResponse).data.sandboxPolicyRead,
+    true,
+  );
 });
 
 test("Configuration permission advice names each denied Source binding and matches save and deployment", async (t) => {

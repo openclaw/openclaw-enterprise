@@ -889,6 +889,7 @@
       "ownership": {
         "cases": {
           "the journal lists every SQL migration shipped in the controller image exactly once": "delivery/verify-artifact",
+          "receipt refusals locate the first difference in each eligible history without printing row data": "installation/upgrade",
           "the migration command reports malformed release metadata before connecting": "installation/upgrade",
           "the migration command gives redacted connection guidance only for a refused connection": "installation/upgrade"
         }

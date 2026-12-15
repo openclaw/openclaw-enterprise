@@ -13,6 +13,7 @@
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
+    "tests/integration/postgres-agent-provisioning-member.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
     "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
@@ -607,6 +608,17 @@
       }
     },
     {
+      "path": "tests/integration/postgres-agent-provisioning-member.test.ts",
+      "ownership": {
+        "scenario": "drivers/iam/grant-access"
+      },
+      "expectedTests": [
+        "a Default user provisions an Agent and owns what the worker creates",
+        "provisioning stops when its requester's account is disabled before the worker runs",
+        "provisioning that turns off gatewayManagedMode stops when its requester loses Installation administer"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-agent-provisioning-ownership.test.ts",
       "expectedTests": [
         "guided provisioning grants the requester ownership of the Agent and Configuration"
@@ -632,7 +644,39 @@
         "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
       ],
       "ownership": {
-        "scenario": "agent/first-start"
+        "cases": {
+          "provisioning API queues one job and replays only the exact same request": "agent/first-start",
+          "provisioning status judges claim liveness by the database clock, not the controller clock": "agent/first-start",
+          "provisioning worker creates the Configuration and Agent, then hands off one revision": "agent/first-start",
+          "a provisioning job whose saved repository access can no longer be delivered fails before its Agent": "agent/first-start",
+          "provisioning refuses retired installation-wide Repository access before creating resources": "agent/first-start",
+          "provisioning with the independent Repository broker rejects a disabled Codex proxy": "agent/first-start",
+          "api_key provisioning grants existing Source access and hands off one revision": "agent/first-start",
+          "codex_pat provisioning grants existing Source access and hands off one revision": "agent/first-start",
+          "a provisioning status past handoff names its deployment's wait only to a reader of that deployment": "agent/first-start",
+          "initial provisioning settles when a stop interrupts its first deployment": "agent/first-start",
+          "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs": "agent/first-start",
+          "provisioning status never pairs a job with a queue row from a later commit": "agent/first-start",
+          "a provisioning failure takes the Namespace lock before its claimed work row": "agent/first-start",
+          "provisioning takes the IAM configuration lock before the Namespace lock": "agent/first-start",
+          "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover": "agent/first-start",
+          "provisioning worker reauthorizes after admission and revoked authority creates no backend effects": "agent/first-start",
+          "disabling gatewayManagedMode during provisioning requires Installation administer": "drivers/iam/grant-access",
+          "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan": "agent/first-start",
+          "a Plugin Driver switch before the worker runs rejects the provisioning work without retrying": "agent/first-start",
+          "a new dedicated OpenClaw request without a provisioning Sandbox Driver is refused with a 409 naming it": "agent/first-start",
+          "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work": "agent/first-start",
+          "losing the selected Sandbox before the worker runs leaves provisioning retryable without effects": "agent/first-start",
+          "a permanent refusal after an unfinished Configuration write settles the write and rejects the work": "agent/first-start",
+          "a refusal whose Configuration delete fails names the orphaned Configuration, and its retry deletes it": "agent/first-start",
+          "the Configuration a refusal could not delete before losing its claim is deleted by the next refusing attempt": "agent/first-start",
+          "a lost authority after an unfinished transport write settles the write and rejects the work": "agent/first-start",
+          "a Compute gateway change before the worker runs rejects the provisioning work without retrying": "agent/first-start",
+          "a Harness authentication refusal of the caller's Configuration is named on create, replay, handoff, in the failed work and on retry": "agent/first-start",
+          "existing Agent provisioning status survives repository policy refusal while retry and IAM remain enforced": "agent/first-start",
+          "overlong retained native domain refuses opt-in before durable provisioning": "agent/first-start",
+          "native admin opt-in provisions the exact origin in the first version and preserves retry identity": "agent/first-start"
+        }
       }
     },
     {

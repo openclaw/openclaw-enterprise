@@ -95,6 +95,79 @@ function checkedWorkerEvent<T extends Readonly<Record<string, unknown>>>(
   );
   return event;
 }
+// Call after stop() joins the worker: queue settlement and worker.completed can
+// precede the finally block that records the processing-pass observation.
+async function assertRepositoryCleanupMetrics(
+  metrics: ReturnType<typeof createOccMetrics>,
+  events: WorkerEvent[],
+  operations: { deploy: number; stop: number },
+) {
+  const exposition = await metrics.exposition();
+  const completed = events.filter((event) => event.event === "worker.completed");
+  const cleanup = completed.filter((event) => event.workId?.includes(":repository_cleanup:"));
+  assert.ok(cleanup.length > 0, "the real worker must finish a repository cleanup pass");
+  const sampleTotal = (name: string, labels: Record<string, string>) =>
+    exposition.split("\n").reduce((total, line) => {
+      if (
+        !line.startsWith(`${name}{`) ||
+        !Object.entries(labels).every(([key, value]) => line.includes(`${key}="${value}"`))
+      ) {
+        return total;
+      }
+      return total + Number(line.slice(line.lastIndexOf(" ") + 1));
+    }, 0);
+  // Genuine deployment and Namespace passes can share this queue. Count those
+  // separately so cleanup cannot inflate either family, before or after deletion.
+  for (const [work_kind, passes] of [
+    ["agent_repository_cleanup", cleanup],
+    [
+      "agent_revision",
+      completed.filter(
+        (event) => event.operation === "agent_revision.reconcile" && !cleanup.includes(event),
+      ),
+    ],
+    ["namespace_ensure", completed.filter((event) => event.operation === "namespace.ensure")],
+  ] as const) {
+    for (const outcome of ["pending", "success"]) {
+      assert.equal(
+        sampleTotal("occ_reconciliation_attempts_total", { work_kind, outcome }),
+        passes.filter((event) => event.outcome === outcome).length,
+        `${work_kind} ${outcome} must count only its own finished passes`,
+      );
+    }
+    assert.equal(
+      sampleTotal("occ_reconciliation_attempt_duration_seconds_count", { work_kind }),
+      passes.length,
+      `${work_kind} must record one duration per finished pass`,
+    );
+  }
+  assert.ok(
+    sampleTotal("occ_reconciliation_attempt_duration_seconds_sum", {
+      work_kind: "agent_repository_cleanup",
+    }) > 0,
+  );
+  for (const [operation, count] of Object.entries(operations)) {
+    assert.equal(
+      sampleTotal("occ_agent_operation_duration_seconds_count", { operation }),
+      count,
+      "cleanup must not count as another completed deployment or Stop",
+    );
+  }
+  assert.doesNotMatch(exposition, /[0-9a-f]{8}-[0-9a-f]{4}-|https?:\/\//);
+  for (const line of exposition.split("\n")) {
+    if (!line.startsWith("occ_reconciliation_")) {
+      continue;
+    }
+    const labels = required(line.match(/\{([^}]*)\}/)?.[1]);
+    for (const label of labels.split(",")) {
+      assert.match(label, /^(service|work_kind|outcome|le)=/);
+    }
+  }
+  return sampleTotal("occ_reconciliation_attempts_total", {
+    work_kind: "agent_repository_cleanup",
+    outcome: "pending",
+  });
+}
 // The deletion refusal case supplies a Driver with a provisioning marker but no
 // credential deletion capability. Its marker is never called.
 type IncompleteCredentialCompute = Omit<ComputeDriver, "provisionAgentRuntimeCredentials"> & {
@@ -1273,7 +1346,13 @@ test(
     // Release blocked broker calls before setup's worker shutdown hook, including on failure.
     const cleanupBarrier = Promise.withResolvers<void>();
     context.after(() => cleanupBarrier.resolve());
-    const fixture = await setup(context, { repoDriver: repository.driver });
+    const metrics = createOccMetrics("worker", () =>
+      new PostgresMetricsSnapshot(fixture.observerPool).collect(),
+    );
+    const fixture = await setup(context, { repoDriver: repository.driver, metrics });
+    const events: WorkerEvent[] = [];
+    const emit = (event: Readonly<Record<string, unknown>>) =>
+      events.push(checkedWorkerEvent(event));
     const pendingOwner = await fixture.agent("delete-repository-unresolved");
     const missingOwner = await fixture.agent("delete-repository-missing");
     const pendingRevision = await fixture.revision(pendingOwner, 1, {
@@ -1285,7 +1364,7 @@ test(
       await cleanupBarrier.promise;
       return close(...args);
     };
-    await fixture.start(fixture.compute);
+    await fixture.start(fixture.compute, { emit });
     await Promise.all([
       fixture.work(pendingRevision, "succeeded"),
       fixture.work(missingRevision, "succeeded"),
@@ -1341,7 +1420,7 @@ test(
         fixture.actor.id,
       ],
     );
-    await fixture.start(fixture.compute);
+    await fixture.start(fixture.compute, { emit });
     await waitFor("Agent deletion to finish despite unresolved repository sessions", async () =>
       (await fixture.currentAgent(pendingOwner)) === undefined &&
       (await fixture.currentAgent(missingOwner)) === undefined
@@ -1462,6 +1541,12 @@ test(
     // Deletion finished while cleanup remained unresolved. Inventory lists live
     // Agents without settling or hiding the durable cleanup obligation.
     await fixture.stop();
+    await assertRepositoryCleanupMetrics(metrics, events, { deploy: 2, stop: 0 });
+    assert.ok(
+      events.some(
+        (event) => event.event === "worker.completed" && event.workId === retireCleanupKey,
+      ),
+    );
     const readCleanup = async () => {
       const { rows } = await fixture.observerPool.query(
         "SELECT agent_id, revision_id, state FROM occ.controller_work WHERE idempotency_key = $1",
@@ -1487,13 +1572,16 @@ test(
   requiresPostgres,
   async (context) => {
     const repository = repositoryBoundary();
-    const fixture = await setup(context, { repoDriver: repository.driver });
-    const { owner, candidate } = await fixture.admitInitialRevision("retained-sender", {
-      revision: { repositoryCredentials: repository.snapshot },
-    });
+    const metrics = createOccMetrics("worker", () =>
+      new PostgresMetricsSnapshot(fixture.observerPool).collect(),
+    );
+    const fixture = await setup(context, { repoDriver: repository.driver, metrics });
     const events: WorkerEvent[] = [];
     const emit = (event: Readonly<Record<string, unknown>>) =>
       events.push(checkedWorkerEvent(event));
+    const { owner, candidate } = await fixture.admitInitialRevision("retained-sender", {
+      revision: { repositoryCredentials: repository.snapshot },
+    });
     await fixture.start(fixture.compute, { emit });
     await fixture.work(candidate, "succeeded");
     const opened = await repositoryAttempts(fixture, candidate);
@@ -1529,6 +1617,7 @@ test(
     );
     const cleanupKey = required(pending.workId);
     await fixture.stop();
+    await assertRepositoryCleanupMetrics(metrics, events, { deploy: 1, stop: 1 });
     assert.ok(repository.calls.some(({ operation }) => operation === "close"));
     await fixture.requestDeletion(owner);
     await fixture.start(fixture.compute, { emit });
@@ -1574,7 +1663,13 @@ test(
     ]);
     const callsBeforeRefusal = [...repository.calls];
     repository.driver.close = close;
-    events.length = 0;
+    // Keep the aggregate history, but require this detached refusal to finish a
+    // new pass and add its own observation after the earlier attached failure.
+    const refusalEventStart = events.length;
+    const pendingBeforeRefusal = await assertRepositoryCleanupMetrics(metrics, events, {
+      deploy: 1,
+      stop: 1,
+    });
     await fixture.start(fixture.compute, {
       emit,
       transformDrivers(drivers) {
@@ -1592,7 +1687,8 @@ test(
     await completion(
       events,
       "retained cleanup to report the sender mismatch",
-      (event) =>
+      (event, index) =>
+        index >= refusalEventStart &&
         event.event === "worker.repository-cleanup-warning" &&
         event.workId === cleanupKey &&
         event.cause === "REPOSITORY_DRIVER_MISMATCH",
@@ -1600,13 +1696,23 @@ test(
     await completion(
       events,
       "the exact refused cleanup to remain pending",
-      (event) =>
+      (event, index) =>
+        index >= refusalEventStart &&
         event.event === "worker.completed" &&
         event.workId === cleanupKey &&
         event.outcome === "pending" &&
         event.code === "REPOSITORY_CLEANUP_PENDING",
     );
     await fixture.stop();
+    const pendingAfterRefusal = await assertRepositoryCleanupMetrics(metrics, events, {
+      deploy: 1,
+      stop: 1,
+    });
+    assert.equal(
+      pendingAfterRefusal,
+      pendingBeforeRefusal + 1,
+      "the detached wrong-sender pass must add its own pending cleanup observation",
+    );
     await fixture.work({ id: candidate.id, idempotencyKey: cleanupKey }, "queued");
     assert.deepEqual(await repositoryAttempts(fixture, candidate), baseline);
     assert.deepEqual(
@@ -1614,10 +1720,11 @@ test(
       callsBeforeRefusal,
       "wrong sender must have no boundary effects",
     );
-    await fixture.start(fixture.compute);
+    await fixture.start(fixture.compute, { emit });
     await makeWorkDue(fixture.observerPool, cleanupKey);
     await fixture.work({ id: candidate.id, idempotencyKey: cleanupKey }, "succeeded");
     await fixture.stop();
+    await assertRepositoryCleanupMetrics(metrics, events, { deploy: 1, stop: 1 });
     const settled = await repositoryAttempts(fixture, candidate);
     assert.deepEqual(settled, [
       { ...required(baseline[0]), phase: "disposed", updatedAt: required(settled[0]).updatedAt },
@@ -1761,13 +1868,19 @@ test(
   requiresPostgres,
   async (context) => {
     const repository = repositoryBoundary();
-    const fixture = await setup(context, { repoDriver: repository.driver });
+    const metrics = createOccMetrics("worker", () =>
+      new PostgresMetricsSnapshot(fixture.observerPool).collect(),
+    );
+    const fixture = await setup(context, { repoDriver: repository.driver, metrics });
+    const events: WorkerEvent[] = [];
+    const emit = (event: Readonly<Record<string, unknown>>) =>
+      events.push(checkedWorkerEvent(event));
     const { owner, candidate } = await fixture.admitInitialRevision("inventory-deleted", {
       revision: { repositoryCredentials: repository.snapshot },
     });
     const sibling = await fixture.agent("inventory-live");
     const live = await fixture.revision(sibling, 1);
-    await fixture.start(fixture.compute);
+    await fixture.start(fixture.compute, { emit });
     await Promise.all([fixture.work(candidate, "succeeded"), fixture.work(live, "succeeded")]);
     const stop = await fixture.requestStop(owner);
     await fixture.work(stop, "succeeded");
@@ -1781,6 +1894,9 @@ test(
         ? true
         : undefined;
     });
+    await fixture.stop();
+    await assertRepositoryCleanupMetrics(metrics, events, { deploy: 2, stop: 1 });
+    await fixture.start(fixture.compute, { emit });
     const beforeDeletion = await fixture.controller.getInstallationDeploymentInventory(
       fixture.actor.id,
     );
@@ -1804,6 +1920,8 @@ test(
         : undefined;
     });
     await fixture.stop();
+
+    await assertRepositoryCleanupMetrics(metrics, events, { deploy: 2, stop: 1 });
 
     // The production deletion finalizer detaches both owners, retaining the
     // immutable cleanup identity and completion. No historical row is fabricated.

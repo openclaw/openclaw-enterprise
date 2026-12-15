@@ -126,7 +126,7 @@ in the Console reads its current status.
 The OpenClaw Controller owns these transitions. Its selected Compute Driver
 reports infrastructure readiness, but does not choose whether a Namespace is
 ready. An Agent can be created while its Namespace is `provisioning`; deploying
-an Agent requires the Namespace to be `ready`.
+an Agent requires the Namespace to be `ready`. Guided creation of a Dedicated Agent includes deployment, so members and administrators must wait for `ready`.
 
 The console's **Agents** page and **Create Agent** name a Namespace that is not
 `ready`. A `provisioning` Namespace keeps **Create Agent** for drafts that need no

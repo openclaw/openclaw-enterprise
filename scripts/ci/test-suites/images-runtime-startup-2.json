@@ -226,7 +226,8 @@
           "startup rejects the removed per-Sandbox OpenShell ServiceAccount mode": "drivers/sandbox/openshell/provision",
           "shipped startup names a rejected OpenShell policy without logging its name": "drivers/sandbox/openshell/enforce-policy",
           "the OpenShell Backend names its gateway's namespace only from Service-shaped hosts": "drivers/sandbox/openshell/provision",
-          "Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest": "drivers/sandbox/strands-box/enforce-policy"
+          "Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest": "drivers/sandbox/strands-box/enforce-policy",
+          "stock Box refuses a projected service account token before deployment": "agent/deploy"
         }
       }
     },

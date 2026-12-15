@@ -468,7 +468,7 @@
           "an Agent stop yields to due work during its Gateway drain, across a restart and a second stop": "agent/deploy",
           "an Agent stop older than the convergence deadline keeps its full Gateway wait": "agent/deploy",
           "a repository cleanup stuck on an invalidated attempt logs its cause once and backs off": "observability/read-controller-logs",
-          "retained repository cleanup refuses a different sender after Agent deletion and recovers with its owner": "drivers/repo/manage-session",
+          "retained repository cleanup refuses a different sender after Agent deletion and recovers with its owner": "drivers/repo/git-access",
           "deployment inventory allows a no-repository revision only while Compute owns its Namespace": "agent/deploy",
           "Agent deletion retries teardown, removes owned state, and preserves sibling resources": "agent/deploy",
           "repeating Agent deletion recovers exhausted teardown without resetting an active claim": "agent/deploy",
@@ -504,6 +504,7 @@
       "expectedTests": [
         "deployment inventory survives retained completed repository cleanup and preserves deployment guards",
         "Agent deletion completes with unresolved repository sessions retained as evidence",
+        "retained repository cleanup refuses a different sender after Agent deletion and recovers with its owner",
         "Agent stop clears only the exact active pointer after Compute shutdown and retries safely",
         "a stop admitted after the last running check waits for the claimed revision work, then stops the Agent",
         "ordinary activation retains maintenance when a later failed deployment supersedes Stop",
