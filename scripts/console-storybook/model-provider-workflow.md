@@ -45,15 +45,19 @@ where the member cannot create Agents. The provider list should disappear.
 Switch back to Engineering to restore it. In **Creator Unavailable**,
 retry the request and check that both providers appear.
 
-Open **Pages/Model providers → Administrator**. Select **Add model provider** and
+Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
+that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
+OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
 enter a name and an HTTPS URL ending in `/v1`. Change **API format** and check
 the POST path. Select **Create connection template** and verify the same host,
 port and path. Add a model, choose the default and save. Check that editing the
 provider restores the selected Template.
 
 Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
-choose a Namespace key and change the model. Switch to **Team gateway**.
-Check that the Harness changes to OpenClaw and the previous key clears. Choose
+choose a Namespace key and switch from Codex to OpenClaw. Change the model.
+Select **Team gateway**. Both providers use port 8443, but only **Research
+inference** uses Responses. Check that only OpenClaw is available for
+**Team gateway** and the previous key clears. Choose
 **Add new credential…** and check the Template before canceling. In **Create
 Saved Provider Missing Key**, confirm the form offers to create a credential.
 These scenarios use simulated responses.

@@ -10,6 +10,7 @@ import { array, jsonRecord, present, record, text } from "./full-integration-jso
 import { reuseFixture } from "./full-integration-reuse-fixture.ts";
 import {
   jobStateProgram,
+  openShellOutputs,
   parseWorkflow,
   workflowCondition,
 } from "./full-integration-workflow-fixture.ts";
@@ -181,6 +182,7 @@ export async function fullIntegrationReuseCase(t: TestContext): Promise<void> {
         REUSED_LANES: JSON.stringify(reused),
         NEEDS_JSON: JSON.stringify({
           ...Object.fromEntries(jobs.map((name) => [name, { result: "success" }])),
+          preflight: { result: "success", outputs: openShellOutputs },
           "ci-reuse": { result, outputs: { matrix } },
           "pr-safe-same-sha": { result: parent },
         }),

@@ -42,7 +42,8 @@
       "path": "tests/browser/console-agents.test.ts",
       "ownership": {
         "cases": {
-          "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model"
+          "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
+          "Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443": "agent/switch-model"
         }
       },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]

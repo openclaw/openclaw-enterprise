@@ -40,6 +40,7 @@ jobs:
       run_all: ${{ steps.select.outputs.run_all }}
       selected_lane: ${{ steps.select.outputs.selected_lane }}
       tested_sha: ${{ steps.source.outputs.sha }}
+      openshell_lanes: ${{ steps.source-lanes.outputs.openshell_lanes }}
       has_keycloak_oidc_k3d: ${{ steps.source-lanes.outputs.has_keycloak_oidc_k3d }}
       matrix: ${{ steps.fresh-plan.outputs.matrix }}
     steps:
@@ -94,7 +95,7 @@ jobs:
           NODE
       - name: Inspect selected full-suite manifest
         id: source-lanes
-        if: steps.select.outputs.run_all == 'true'
+        if: steps.select.outputs.run_all == 'true' || steps.select.outputs.selected_lane == 'openshell'
         env:
           TEST_SOURCE: ${{ steps.source.outputs.sha }}
         run: |
@@ -102,6 +103,8 @@ jobs:
           node <<'NODE'
           const fs = require("fs");
           const suites = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/selected-test-suites.json`, "utf8"));
+          const { fullIntegrationOpenShellLanes } = require("./scripts/ci/openshell-full-integration.ts");
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `openshell_lanes=${JSON.stringify(fullIntegrationOpenShellLanes(suites.lanes))}\n`);
           const hasLane = Array.isArray(suites.groups?.full) && suites.groups.full.includes("keycloak-oidc-k3d");
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_keycloak_oidc_k3d=${hasLane ? "true" : "false"}\n`);
           NODE
@@ -590,15 +593,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [openshell-policy, openshell-installers]
+        lane: ${{ fromJSON(needs.preflight.outputs.openshell_lanes) }}
     env:
       # The packaged browser has Ubuntu's AppArmor user-namespace permission.
       OCC_TEST_BROWSER_EXECUTABLE: /usr/bin/google-chrome
       NODE_BASE_IMAGE: ${{ needs.openshell-build-inputs.outputs.node-base-image }}
       OCC_DEVELOPMENT_NODE_BASE_IMAGE: ${{ needs.openshell-build-inputs.outputs.node-base-image }}
-      CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+      CODEX_ACCESS_TOKEN: ${{ !startsWith(matrix.lane, 'openshell-private-model-') && secrets.CODEX_ACCESS_TOKEN || '' }}
+      OPENAI_API_KEY: ${{ !startsWith(matrix.lane, 'openshell-private-model-') && secrets.OPENAI_API_KEY || '' }}
+      OCC_TEST_OPENAI_MODEL: ${{ !startsWith(matrix.lane, 'openshell-private-model-') && vars.OCC_TEST_OPENAI_MODEL || '' }}
       OCC_TEST_OPENSHELL_SECRET_PROJECTION: ${{ vars.OCC_TEST_OPENSHELL_SECRET_PROJECTION || '1' }}
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_GATEWAY_IMAGE || '' }}
       OCC_TEST_KUBERNETES_AGENT_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_AGENT_IMAGE || '' }}
@@ -1000,7 +1003,7 @@ jobs:
             }
           }
           if (lane === "all" || lane === "openshell") {
-            out.openshell = { ...out.openshell, lanes: ["openshell-policy", "openshell-installers"] };
+            out.openshell = { ...out.openshell, lanes: JSON.parse(needs.preflight.outputs.openshell_lanes) };
           }
           fs.writeFileSync(`${process.env.RUNNER_TEMP}/needs.json`, JSON.stringify(out));
           NODE

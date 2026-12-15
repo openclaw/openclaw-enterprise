@@ -404,15 +404,15 @@ export const createAgentFormScenarios = {
     ...providerForm,
     name: "Saved provider with a Namespace key",
     description:
-      "Choose a saved provider, a compatible Harness and a credential for the provider’s Connection Template.",
+      "Choose between two saved providers on HTTPS port 8443. Each uses a different API format and Connection Template.",
     actions: [
       ...providerForm.actions,
       { selector: "#model-provider", value: researchProvider },
       { selector: "#agent-model-credential", value: researchCredential.id },
     ],
     steps: [
-      "Choose another offered model. In Configuration, check the selected model and return to Basics.",
-      "Select Team gateway. Check that OpenClaw is selected, the previous credential is cleared and only compatible models are offered.",
+      "For Research inference, switch from Codex to OpenClaw. Choose another offered model. In Configuration, check the selected model and return to Basics.",
+      "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
     ],
   },
   createSavedProviderMissingKey: {

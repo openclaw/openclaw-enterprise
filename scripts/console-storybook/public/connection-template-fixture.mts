@@ -451,6 +451,7 @@ export function createConnectionTemplateFixture(
   }
   const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
+    const port = 8443;
     for (const [suffix, displayName, host, method, models] of [
       [
         "24",
@@ -466,7 +467,7 @@ export function createConnectionTemplateFixture(
       [
         "25",
         "Team gateway",
-        "gateway.team.example",
+        "10.42.0.12",
         "chat/completions",
         [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
@@ -483,14 +484,14 @@ export function createConnectionTemplateFixture(
           templateId: connectionTemplateId,
           version: 1,
           createdAt,
-          destinations: [{ method: "POST", host, port: 443, path: "/v1/" + method }],
+          destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
         },
       });
       providers.set(id, {
         id,
         displayName,
         connectionTemplateId,
-        baseUrl: "https://" + host + "/v1",
+        baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         defaultModelId: models[0].id,
         models: models.map((model) => ({
