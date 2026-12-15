@@ -21,7 +21,6 @@ import type {
   PluginDesiredState,
 } from "../../packages/contracts/src/index.ts";
 import { PersistedStateInvalidError, type PlatformReadView } from "../../packages/occ/src/index.ts";
-import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import {
   adminEmail,
   createConfiguredAgent,
@@ -77,6 +76,7 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
       id: `rev_${randomUUID()}`,
       namespaceId,
       agentId: agent.id,
+      development: true,
       revision: 1,
       backendId: null,
       gatewayManagedMode: agent.gatewayManagedMode,
@@ -155,6 +155,7 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
     namespaceId,
     agentId: agent.id,
     revision: 2,
+    development: false,
     backendId: null,
     createdAt: healthyRevision.data.createdAt,
     configurationReadError: readError,
@@ -199,6 +200,7 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
     id: item.id,
     namespaceId: item.namespaceId,
     agentId: item.agentId,
+    development: item.development,
     revision: item.revision,
     backendId: item.backendId,
     configurationId: item.configurationId,
@@ -212,7 +214,10 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
   const revisions = await request<AgentRevisionListResponse["data"]>(api, "GET", revisionPath);
   assert.equal(revisions.status, 200);
   assert.deepEqual(revisions.data, [
-    revisionSummary({ ...healthyRevision.data, id: malformedRevisionId, revision: 2 }, null),
+    revisionSummary(
+      { ...healthyRevision.data, id: malformedRevisionId, revision: 2, development: false },
+      null,
+    ),
     revisionSummary(healthyRevision.data, "queued"),
   ]);
   const validDetail = await request(api, "GET", `${revisionPath}/${revision.id}`);
@@ -449,6 +454,7 @@ export async function selectNativeAdminRevision(context: TestContext): Promise<v
         id: `rev_${randomUUID()}`,
         namespaceId,
         agentId: agent.id,
+        development: true,
         revision,
         backendId: null,
         gatewayManagedMode: agent.gatewayManagedMode,
@@ -565,26 +571,12 @@ export async function refuseUnreadableDeployment(context: TestContext): Promise<
     namespaceId: namespace.id,
     name: `unreadable-history-agent-${randomUUID()}`,
     configurationId: configuration.id,
+    harnessAuth: { method: "runtime" },
   });
-  const harnessSecret = await controller.createSecret(principalId, {
-    namespaceId: namespace.id,
-    name: `unreadable-history-harness-${randomUUID()}`,
-    value: "synthetic-persistence-key",
-  });
-  await controller.updateAgent(principalId, {
-    namespaceId: namespace.id,
-    agentId: agent.id,
-    configurationId: configuration.id,
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: harnessSecret.id },
-    },
-  });
-  await grantAgentSecretOperate(pool, agent, harnessSecret.id);
   const deploy = () =>
     controller.deployAgent(
       principalId,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveHarness,
     );
   const first = await deploy();

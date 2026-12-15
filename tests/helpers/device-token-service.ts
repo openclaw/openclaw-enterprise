@@ -83,18 +83,17 @@ export async function installDeviceTokenService(
   driverId = "device-token-service",
   notifyRenewed?: ConstructorParameters<typeof OAuthAccountTokens>[4],
 ) {
-  assert.ok(secrets.privateSecrets);
   const instanceId = await controller.activateTokenServiceInstance(driverId, randomUUID());
   const owner = new OCCTokenServiceDriver(
     driverId,
     controller.installation.id,
-    secrets.privateSecrets,
+    secrets,
     instanceId,
     state,
     undefined,
     new OAuthAccountTokens(
       state,
-      secrets.privateSecrets,
+      secrets,
       controller.resolveConnectionClient.bind(controller),
       refreshCodexOAuthGrant,
       notifyRenewed,

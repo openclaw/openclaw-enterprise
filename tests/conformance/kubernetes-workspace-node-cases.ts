@@ -460,7 +460,7 @@ export async function checkActivationWorkspaceNodeRefusals() {
     ...admitted,
     configuration: admitLoggingConfiguration(admitted.configuration, "info"),
   };
-  const context = { ...authContext(revision), secretEnvironment: [] };
+  const context = authContext(revision);
   const namespace = kubernetesNamespaceName(revision.namespaceId);
   let secret:
     | (ReturnType<KubernetesComputeDriver["manifest"]> & { data: Record<string, string> })

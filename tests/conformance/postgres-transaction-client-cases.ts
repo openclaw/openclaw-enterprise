@@ -1,8 +1,12 @@
 import assert, { type AssertPredicate } from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
+import { OpenClawController } from "../../packages/occ/src/controller.ts";
 import { DependencyUnavailableError, ScopeViolationError } from "../../packages/occ/src/errors.ts";
-import { PostgresPlatformState } from "../../packages/occ/src/state/postgres-state.ts";
+import {
+  PostgresCommitOutcomeUnknownError,
+  PostgresPlatformState,
+} from "../../packages/occ/src/state/postgres-state.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { protocol, serverError } from "./postgres-transaction-protocol-fixture.ts";
@@ -149,6 +153,54 @@ export function registerTransactionClientCases(): void {
     );
     assert.equal(p.calls.length, 2);
     assert.deepEqual(p.releases, [true]);
+  });
+
+  test("an unreadable COMMIT reply cannot trigger controller compensation", async () => {
+    const installation = {
+      id: "ins_00000000-0000-4000-8000-000000000001",
+      name: "Commit outcome fixture",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const unreadable = Proxy.revocable(new Error("unreadable reply"), {});
+    unreadable.revoke();
+
+    for (const rejected of [true, false]) {
+      const p = protocol({
+        query: () => ({
+          rows: [
+            { id: installation.id, name: installation.name, created_at: installation.createdAt },
+          ],
+          rowCount: 1,
+        }),
+        commit: () => {
+          if (rejected) {
+            throw serverError("23514");
+          }
+          return {
+            rows: [],
+            rowCount: 0,
+            get command(): never {
+              throw unreadable.proxy;
+            },
+          };
+        },
+      });
+      const controller = new OpenClawController(installation, { state: p.state });
+      let compensations = 0;
+      await assert.rejects(
+        controller.transact(async () => {
+          controller.registerRollback(async () => {
+            compensations += 1;
+          });
+        }),
+        rejected ? ScopeViolationError : PostgresCommitOutcomeUnknownError,
+      );
+      assert.equal(compensations, rejected ? 1 : 0);
+      assertInstallationLookup(p.calls);
+      assert.deepEqual(p.calls.slice(2), rejected ? ["COMMIT", "ROLLBACK"] : ["COMMIT"]);
+      assert.deepEqual(p.releases, [!rejected]);
+      p.assertReleaseAttemptThenListenerRemoval();
+    }
   });
 
   test("a healthy repository query still returns before the ordinary COMMIT", async () => {

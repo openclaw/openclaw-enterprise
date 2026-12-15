@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as drainTurn, setTimeout as delay } from "node:timers/promises";
 
@@ -9,10 +13,15 @@ import {
 } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { createApi } from "../../scripts/ci/first-agent-smoke/setup.ts";
 import { observeChannelProxyWorkspaceReads } from "../../scripts/ci/first-agent-smoke/workspace-reads.ts";
+import { setEnvironment } from "../helpers/environment.ts";
+import { commandCalls, commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 
 const initial = "channel-proxy-initial-deploy";
 const move = "channel-proxy-move-deploy";
+// HTTP-only cases have no usable Kubernetes namespace and must still check both Agents.
+const noGatewayNamespace = "";
 const namespaceId = "synthetic-namespace";
 const agentId = "synthetic-agent-a";
 const peerId = "synthetic-agent-b";
@@ -30,6 +39,8 @@ type ReadReply =
   | "saved"
   | "replacement"
   | "unconfirmed"
+  | "lost-response"
+  | "unreadable-body"
   | "mismatch"
   | "invalid-json"
   | "null-envelope"
@@ -102,8 +113,13 @@ async function workspaceFixture(
             meta: workspaceMeta,
           }),
         );
+      } else if (outcome === "lost-response") {
+        response.destroy();
+      } else if (outcome === "unreadable-body") {
+        // Fetch receives the status, but cannot decode this plain text as gzip.
+        response.writeHead(504, { "content-encoding": "gzip" }).end(responseDetail);
       } else if (outcome === "invalid-json" || outcome === "unconfirmed-invalid-json") {
-        response.writeHead(outcome === "invalid-json" ? 200 : 503).end(responseDetail);
+        response.writeHead(outcome === "invalid-json" ? 200 : 502).end(responseDetail);
       } else if (outcome === "null-envelope") {
         response.end("null");
       } else {
@@ -125,9 +141,11 @@ async function workspaceFixture(
     recorder.smokeStep,
     {
       namespaceId,
-      api: async (method, path, body) => {
+      kubeconfig: "/synthetic/kubeconfig",
+      context: "synthetic-context",
+      api: async (method, path, body, options) => {
         try {
-          return await api(method, path, body);
+          return await api(method, path, body, options);
         } finally {
           // In the overlapping scenarios these are A's recovery and B's probe replies.
           if (path === agentPath && ++agentReplies === 3) {
@@ -202,6 +220,57 @@ function heldRead(t: TestContext) {
   };
 }
 
+const gatewayNamespace = "synthetic-gateway-namespace";
+const service = "gateway-ec7f827d0893";
+const slice = {
+  metadata: {
+    namespace: gatewayNamespace,
+    name: "synthetic-slice",
+    labels: { "kubernetes.io/service-name": service },
+  },
+  addressType: "IPv4",
+  endpoints: [{ addresses: ["192.0.2.7"], conditions: { ready: true, terminating: false } }],
+};
+
+function slices(items: unknown[], metadata = {}) {
+  return JSON.stringify({
+    apiVersion: "discovery.k8s.io/v1",
+    kind: "EndpointSliceList",
+    metadata: { resourceVersion: "101", ...metadata },
+    items,
+  });
+}
+
+async function gatewayReplies(t: TestContext, replies: { output: string; then?: string }[]) {
+  const directory = await mkdtemp(join(tmpdir(), "smoke-endpoints-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const calls = join(directory, "calls");
+  setEnvironment(t, { PATH: commandPath(directory), SMOKE_SLICES: directory });
+  const cases = [];
+  for (const [index, reply] of replies.entries()) {
+    await writeFile(join(directory, String(index)), reply.output);
+    cases.push(`${index + 1}) cat "$SMOKE_SLICES/${index}"; ${reply.then ?? "exit 0"} ;;`);
+  }
+  await writeCommand(
+    directory,
+    "kubectl",
+    `if [ -d /proc/self/fd ] && ! [ /proc/self/fd/2 -ef /dev/null ]; then exit 1; fi
+echo synthetic-kubectl-detail >&2
+case "$(( $(wc -l < "$SMOKE_SLICES/calls") ))" in
+${cases.join("\n")}
+*) exit 1 ;;
+esac`,
+    { log: calls },
+  );
+  return {
+    calls: () => commandCalls(calls),
+    started: () =>
+      waitUntil("pending EndpointSlice lookup", () => existsSync(join(directory, "pending"))),
+    pid: async () => Number(await readFile(join(directory, "pending"), "utf8")),
+    release: () => writeFile(join(directory, "release"), ""),
+  };
+}
+
 export function registerWorkspaceReadCases() {
   test("smoke API sends one JSON PUT and fails on HTTP 421", { timeout: 5_000 }, async (t) => {
     const edit = { content: "synthetic workspace edit café 🐾\n" };
@@ -256,7 +325,7 @@ export function registerWorkspaceReadCases() {
           "saved",
           "unconfirmed-invalid-json",
           recovering.respond,
-          "unconfirmed",
+          "unreadable-body",
           "saved",
           "saved",
           uninterrupted.respond,
@@ -298,7 +367,7 @@ export function registerWorkspaceReadCases() {
       assert.throws(fixture.assertComplete, /did not exercise both phases/);
 
       const moved = Promise.withResolvers<string>();
-      const solo = fixture.step(move, () => moved.promise);
+      const solo = fixture.move(noGatewayNamespace, () => moved.promise);
       await uninterrupted.started;
       moved.resolve("moved-revision");
       await drainTurn();
@@ -307,7 +376,10 @@ export function registerWorkspaceReadCases() {
       assert.equal(await fixture.step("channel-proxy-clear-deploy", () => "clear"), "clear");
       fixture.assertComplete();
       fixture.assertRequests();
-      assert.equal(fixture.reports.length, 4);
+      assert.deepEqual(fixture.reports.slice(5), [
+        `${move} Gateway EndpointSlices trigger=baseline-confirmed state=unknown`,
+        `${move} Gateway EndpointSlices trigger=after-confirmed state=unknown`,
+      ]);
       const observed =
         /^channel-proxy-initial-deploy workspace reads baselineConfirmed=1 duringConfirmed=1 duringUnconfirmed=1 duringMismatch=0 afterConfirmed=1 afterUnconfirmed=1 afterMismatch=0 firstUnconfirmedReadCompletedMs=(\d+) firstConfirmedAfterUnconfirmedReadCompletedMs=(\d+)$/;
       const offsets = observed.exec(fixture.reports[0] ?? "");
@@ -315,17 +387,185 @@ export function registerWorkspaceReadCases() {
       assert.ok(Number(offsets[2]) >= Number(offsets[1]));
       assert.equal(
         fixture.reports[1],
-        "channel-proxy-move-deploy workspace reads baselineConfirmed=1 duringConfirmed=1 duringUnconfirmed=0 duringMismatch=0 afterConfirmed=1 afterUnconfirmed=0 afterMismatch=0 firstUnconfirmedReadCompletedMs=-1 firstConfirmedAfterUnconfirmedReadCompletedMs=-1",
+        `${initial} workspace unconfirmed HTTP status during={"502":1,"unknown":0} after={"504":1,"unknown":0}`,
       );
       assert.equal(
         fixture.reports[2],
+        "channel-proxy-move-deploy workspace reads baselineConfirmed=1 duringConfirmed=1 duringUnconfirmed=0 duringMismatch=0 afterConfirmed=1 afterUnconfirmed=0 afterMismatch=0 firstUnconfirmedReadCompletedMs=-1 firstConfirmedAfterUnconfirmedReadCompletedMs=-1",
+      );
+      assert.equal(
+        fixture.reports[3],
         `${move} peer file check baselineConfirmed=1 during=not-attempted after=confirmed ` +
           "peerReadCompletedMs=-1",
       );
       assert.equal(
-        fixture.reports[3],
+        fixture.reports[4],
         `${move} peer save check save=not-attempted peerSaveCompletedMs=-1`,
       );
+    },
+  );
+
+  test(
+    "workspace reads sample only A's Gateway Service and drain a late lookup without blocking either Agent",
+    { timeout: 8_000 },
+    async (t) => {
+      const otherSlice = {
+        ...slice,
+        metadata: { ...slice.metadata, name: "synthetic-other" },
+        endpoints: [
+          { addresses: ["192.0.2.8"], conditions: { ready: null } },
+          { addresses: ["192.0.2.9"], conditions: { ready: true, terminating: true } },
+          { addresses: ["192.0.2.10"], conditions: { ready: false, terminating: null } },
+        ],
+      };
+      const gateway = await gatewayReplies(t, [
+        { output: slices([slice]) },
+        {
+          output: slices([]),
+          then: 'echo $$ > "$SMOKE_SLICES/pending"; while [ ! -f "$SMOKE_SLICES/release" ]; do sleep 0.01; done',
+        },
+        { output: slices([slice, otherSlice]) },
+      ]);
+      const overlap = heldRead(t);
+      const peer = heldRead(t);
+      const fixture = await workspaceFixture(
+        t,
+        ["saved", "unconfirmed", "unconfirmed-invalid-json", overlap.respond, "saved"],
+        {
+          peerReads: ["saved", peer.respond, "saved"],
+        },
+      );
+      const action = Promise.withResolvers<void>();
+      t.signal.addEventListener("abort", () => action.resolve(), { once: true });
+      let settled = false;
+      const result = fixture
+        .move(gatewayNamespace, () => action.promise)
+        .finally(() => {
+          settled = true;
+        });
+      // Both Agents can make progress while the first 503's lookup is still pending.
+      await Promise.all([gateway.started(), overlap.started, peer.started]);
+      action.resolve();
+      await drainTurn();
+      overlap.release("saved");
+      peer.release("saved");
+      await waitUntil("post-move lookup", async () => (await gateway.calls()).length >= 3);
+      assert.equal(settled, false);
+      await gateway.release();
+      await result;
+      fixture.assertRequests();
+      const request =
+        "--kubeconfig /synthetic/kubeconfig --context synthetic-context get --raw " +
+        `/apis/discovery.k8s.io/v1/namespaces/${gatewayNamespace}/endpointslices?` +
+        `labelSelector=kubernetes.io%2Fservice-name%3D${service}`;
+      assert.deepEqual(await gateway.calls(), [request, request, request]);
+      const [before, during, after] = fixture.reports.slice(4);
+      assert.equal(
+        before,
+        `${move} Gateway EndpointSlices trigger=baseline-confirmed state=listed slices=1 endpoints=1 readyNonTerminating=1 readyUnset=0 terminating=0 terminatingUnset=0`,
+      );
+      const offsets =
+        /trigger=first-unconfirmed readStatus=503 readCompletedMs=(\d+) lookupStartedMs=(\d+) lookupCompletedMs=(\d+) completion=late state=listed slices=0 endpoints=0 readyNonTerminating=0 readyUnset=0 terminating=0 terminatingUnset=0$/.exec(
+          during ?? "",
+        );
+      assert.ok(offsets);
+      assert.match(
+        fixture.reports[0] ?? "",
+        new RegExp(`firstUnconfirmedReadCompletedMs=${offsets[1]} `),
+      );
+      assert.ok(
+        Number(offsets[1]) <= Number(offsets[2]) && Number(offsets[2]) <= Number(offsets[3]),
+      );
+      assert.equal(
+        after,
+        `${move} Gateway EndpointSlices trigger=after-confirmed state=listed slices=2 endpoints=4 readyNonTerminating=2 readyUnset=1 terminating=1 terminatingUnset=2`,
+      );
+      assert.doesNotMatch(
+        fixture.reports.join("\n"),
+        /synthetic|192\.0\.2\.|ec7f827d0893|USER\.md/,
+      );
+    },
+  );
+
+  const wrongService = { ...slice.metadata, labels: { "kubernetes.io/service-name": "other" } };
+  const malformed = { addresses: ["192.0.2.7"], conditions: { ready: "false" } };
+  for (const [label, before] of Object.entries({
+    "failed command": { output: slices([]), then: "exit 1" },
+    "incomplete page": { output: slices([], { continue: "synthetic-next" }) },
+    "repeated slice": { output: slices([slice, slice]) },
+    "foreign Service": { output: slices([{ ...slice, metadata: wrongService }]) },
+    "foreign namespace": {
+      output: slices([{ ...slice, metadata: { ...slice.metadata, namespace: namespaceId } }]),
+    },
+    "malformed condition": { output: slices([{ ...slice, endpoints: [malformed] }]) },
+    "oversized reply": { output: slices([]) + " ".repeat(65536) },
+    "truncated reply": { output: slices([]).slice(0, -1) },
+  })) {
+    test(
+      `workspace Gateway samples report unknown for ${label} and count an empty slice`,
+      { timeout: 5_000 },
+      async (t) => {
+        const gateway = await gatewayReplies(t, [
+          before,
+          { output: slices([{ ...slice, endpoints: null }]) },
+        ]);
+        const overlap = heldRead(t);
+        const fixture = await workspaceFixture(t, ["saved", overlap.respond, "saved"], {
+          peerReads: ["saved", "saved"],
+        });
+        const action = Promise.withResolvers<void>();
+        const result = fixture.move(gatewayNamespace, () => action.promise);
+        await overlap.started;
+        action.resolve();
+        await drainTurn();
+        // A late 503 must not trigger a sample labelled as starting during the move.
+        overlap.release("unconfirmed");
+        await result;
+        fixture.assertRequests();
+        assert.equal((await gateway.calls()).length, 2);
+        assert.deepEqual(fixture.reports.slice(4), [
+          `${move} Gateway EndpointSlices trigger=baseline-confirmed state=unknown`,
+          `${move} Gateway EndpointSlices trigger=after-confirmed state=listed slices=1 endpoints=0 readyNonTerminating=0 readyUnset=0 terminating=0 terminatingUnset=0`,
+        ]);
+      },
+    );
+  }
+
+  test(
+    "workspace reads bound a stalled Gateway lookup and preserve the deployment error",
+    { timeout: 8_000 },
+    async (t) => {
+      const gateway = await gatewayReplies(t, [
+        { output: slices([slice]) },
+        { output: slices([]), then: 'echo $$ > "$SMOKE_SLICES/pending"; exec sleep 15' },
+      ]);
+      const overlap = heldRead(t);
+      const peer = heldRead(t);
+      const fixture = await workspaceFixture(t, ["saved", "unconfirmed", overlap.respond], {
+        peerReads: ["saved", peer.respond],
+      });
+      const action = Promise.withResolvers<void>();
+      t.signal.addEventListener("abort", () => action.resolve(), { once: true });
+      const failure = new Error("synthetic deployment failure");
+      const result = assert.rejects(
+        fixture.move(gatewayNamespace, () => action.promise),
+        (error) => error === failure,
+      );
+      await Promise.all([gateway.started(), overlap.started, peer.started]);
+      action.reject(failure);
+      await drainTurn();
+      overlap.release("saved");
+      peer.release("saved");
+      await result;
+      fixture.assertRequests();
+      const pid = await gateway.pid();
+      assert.ok(Number.isSafeInteger(pid) && pid > 0);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      assert.match(
+        fixture.reports.at(-1) ?? "",
+        /trigger=first-unconfirmed .*completion=late state=unknown$/,
+      );
+      assert.equal((await gateway.calls()).length, 2);
     },
   );
 
@@ -336,7 +576,7 @@ export function registerWorkspaceReadCases() {
       const fixture = await workspaceFixture(t, ["saved"], { peerReads: ["mismatch"] });
       let started = false;
       await assert.rejects(
-        fixture.step(move, () => {
+        fixture.move(noGatewayNamespace, () => {
           started = true;
         }),
         { message: `${move}: peer workspace read baseline mismatch` },
@@ -368,9 +608,11 @@ export function registerWorkspaceReadCases() {
   const scenarios = [
     {
       label: "post-action reads stay unconfirmed",
+      // A matching read that started during deployment cannot confirm recovery.
       overlap: "saved",
-      post: ["unconfirmed", "unconfirmed", "unconfirmed"],
+      post: ["unconfirmed", "lost-response", "unconfirmed"],
       message: "workspace read after deployment could not be confirmed",
+      statuses: `${move} workspace unconfirmed HTTP status during={"unknown":0} after={"503":2,"unknown":1}`,
     },
     {
       label: "an overlapping read returns different content",
@@ -405,7 +647,7 @@ export function registerWorkspaceReadCases() {
       });
       const action = Promise.withResolvers<void>();
       const outcome = assert.rejects(
-        fixture.step(move, () => action.promise),
+        fixture.move(noGatewayNamespace, () => action.promise),
         {
           message: `${move}: ${scenario.message}`,
         },
@@ -417,6 +659,10 @@ export function registerWorkspaceReadCases() {
       await outcome;
       assert.equal(fixture.timings[0]?.status, "ok");
       fixture.assertRequests();
+      assert.deepEqual(
+        fixture.reports.filter((line) => line.includes("workspace unconfirmed HTTP status")),
+        "statuses" in scenario ? [scenario.statuses] : [],
+      );
       assert.doesNotMatch(fixture.reports.join("\n"), /synthetic|USER\.md/);
     });
   }
@@ -549,7 +795,7 @@ export function registerWorkspaceReadCases() {
       const failure = new Error("synthetic deployment failure");
       let settled = false;
       const result = fixture
-        .step(move, () => action.promise)
+        .move(noGatewayNamespace, () => action.promise)
         .finally(() => {
           settled = true;
         });
@@ -644,6 +890,11 @@ export function registerWorkspaceReadCases() {
         fixture.reports[2],
         `${move} peer save check save=${save?.expected ?? "not-attempted"} peerSaveCompletedMs=${peerSaveMs}`,
       );
+      // A peer failure must not increase Agent A's count.
+      assert.equal(
+        fixture.reports[3],
+        `${move} workspace unconfirmed HTTP status during={"503":1,"unknown":0} after={"unknown":0}`,
+      );
       assert.doesNotMatch(fixture.reports.join("\n"), /synthetic|USER\.md/);
     });
   }
@@ -662,7 +913,7 @@ export function registerWorkspaceReadCases() {
       const action = Promise.withResolvers<void>();
       const failure = new Error("synthetic deployment failure");
       let settled = false;
-      const result = fixture.step(move, () => action.promise);
+      const result = fixture.move(noGatewayNamespace, () => action.promise);
       const outcome = assert.rejects(
         result.finally(() => {
           settled = true;

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 import {
   includeDirectCredentialSkill,
@@ -7,7 +9,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/repository-native-configuration.ts";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import { list, parseJson, record } from "../fixtures/runtime-image-startup/wire.ts";
-import { runDocker } from "../helpers/runtime-image-docker.ts";
+import { execute, runDocker } from "../helpers/runtime-image-docker.ts";
 import { gatewayLogsThroughReady } from "../helpers/runtime-image-gateway-observations.ts";
 import {
   image,
@@ -23,6 +25,27 @@ type GatewayAssetAssertions = {
   assertGatewayModelLog: (entries: unknown[], modelReference: string) => void;
   assertNoPackagingFailure: (logs: string) => void;
 };
+
+// A stale cached skill still has the right name. Compare its contents with the build input.
+async function checkInstalledSkill(container: string, name: string, source: string) {
+  const file = `deploy/runtime/${source}/SKILL.md`;
+  const revision = process.env.EXPECTED_OCC_REVISION ?? process.env.SOURCE_SHA;
+  let bytes: Buffer;
+  if (revision) {
+    assert.match(revision, /^[0-9a-f]{40}$/);
+    const args = ["--no-replace-objects", "cat-file", "blob", `${revision}:${file}`];
+    const { stdout } = await execute("git", args, {
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      encoding: "buffer",
+    });
+    bytes = stdout;
+  } else {
+    bytes = await readFile(new URL(`../../${file}`, import.meta.url));
+  }
+  const path = `/usr/local/lib/oce/skills/${name}/SKILL.md`;
+  const { stdout } = await runDocker(["exec", container, "sha256sum", path]);
+  assert.equal(stdout.split(" ")[0], createHash("sha256").update(bytes).digest("hex"), path);
+}
 
 async function listRepositorySkills(t: TestContext, configuration: OpenClawConfigurationDocument) {
   const path = await temporaryGatewayConfiguration(t, "openclaw", configuration);
@@ -121,6 +144,12 @@ export async function verifyDedicatedGatewayAssets(
   // Staging verifies a previously published image. The current image must show the REST
   // publication instructions to an Agent that inherited a selection of the bundled GitHub skill.
   if (process.env.OCC_TEST_STAGING_CODEX_VERSION === undefined) {
+    await checkInstalledSkill(
+      containerName,
+      "github-repository-rest",
+      "repository-credentials/github-repository-rest",
+    );
+    await checkInstalledSkill(containerName, "direct-credentials", "direct-credentials");
     const configuration = { agents: { defaults: { skills: ["github"] } } };
     const before = await listRepositorySkills(t, configuration);
     assert.equal(before.find((skill) => skill.name === "github")?.modelVisible, true);

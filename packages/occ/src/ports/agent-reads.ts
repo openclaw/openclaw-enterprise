@@ -5,6 +5,8 @@ import type {
   AgentRevisionMetadata,
   AgentRevisionRead,
   AgentRevisionSummaryPage,
+  CredentialSourceReference,
+  DriverRegistrationRef,
   FirstDeploymentReceipt,
 } from "@openclaw-enterprise/contracts";
 import type {
@@ -25,6 +27,8 @@ export interface AgentReadRepository {
   ): Promise<Readonly<AgentRead> | undefined>;
   listAgentsForBrowsing(namespaceId: string): Promise<readonly Readonly<AgentRead>[]>;
   findAgent(namespaceId: string, agentId: string): Promise<Readonly<Agent> | undefined>;
+  /** Retained exact identity after operational Agent teardown, when supported by State. */
+  hasDeletedAgent?(namespaceId: string, agentId: string): Promise<boolean>;
   listAgents(namespaceId: string): Promise<readonly Readonly<Agent>[]>;
   /**
    * Whether an Agent in the Namespace has exactly this name: the names the unique name
@@ -67,14 +71,32 @@ export interface AgentRevisionReadRepository {
     agentId: string,
     revisionId: string,
   ): Promise<Readonly<AgentRevision> | undefined>;
+  /** Runtime revisions in order. Excludes retired snapshots and rejects unreadable current ones. */
   listRevisions(namespaceId: string, agentId: string): Promise<readonly Readonly<AgentRevision>[]>;
+  /** Check admitted delivery, even after an operator changes the selected launcher. */
+  staticReplacementTargets(
+    source: CredentialSourceReference,
+    includeProxy: boolean,
+  ): Promise<
+    readonly {
+      readonly agentId: string;
+      readonly revisionId: string;
+      readonly computeId: string;
+      readonly inUse: boolean;
+    }[]
+  >;
+  /** Whether a retained revision requires a different Credential Proxy. */
+  hasConflictingCredentialProxyRevision(
+    selection: Pick<DriverRegistrationRef, "id" | "implementation"> | undefined,
+    source?: CredentialSourceReference,
+  ): Promise<boolean>;
   /**
-   * The Agent's revisions in revision order, as listRevisions returns them but without their
-   * saved settings, so a caller that counts or picks revisions decodes only the one it uses.
+   * All history by default. Runtime callers can exclude retired snapshots.
    */
   listRevisionMetadata(
     namespaceId: string,
     agentId: string,
+    options?: { readonly runtimeOnly?: boolean },
   ): Promise<readonly Readonly<AgentRevisionMetadata>[]>;
   /**
    * One page of the Agent's revision summaries, newest first: at most `limit` revisions numbered
@@ -84,7 +106,7 @@ export interface AgentRevisionReadRepository {
   pageRevisionSummaries(
     namespaceId: string,
     agentId: string,
-    page: { readonly before?: number; readonly limit: number },
+    page: { readonly before?: number; readonly limit: number; readonly runtimeOnly?: boolean },
   ): Promise<Readonly<AgentRevisionSummaryPage>>;
 }
 

@@ -320,6 +320,7 @@ export async function installObservabilityControlPlane(
       : undefined,
     cluster: `observability-${suffix}`,
   });
+  Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
   if (!modelTurns) {
     // The Installation's resolved provider and the fixture Agent's native configuration must agree.
     Object.assign(configuration.drivers.compute.configuration.runtime, {
@@ -672,13 +673,13 @@ export async function installObservabilityControlPlane(
     const credential = readRecord(
       await api(
         "POST",
-        `/namespaces/${namespace.id}/secrets`,
-        { name: "Fixture credential", value: sentinel },
+        `/namespaces/${namespace.id}/credential-sources`,
+        { name: "Fixture credential", type: "static", secret: sentinel },
         201,
       ),
-      "created Secret",
+      "created model credential",
     );
-    assert.ok(typeof credential.id === "string", "Expected Secret ID");
+    const credentialId = readString(credential.id, "Model credential ID");
     const configuration = createHarnessConfiguration(
       executionMode === "dedicated" ? "codex" : "openclaw",
       modelInputs ? modelInputs.model.replace(/^(?:openai|codex)\//, "") : "gpt-4.1",
@@ -705,45 +706,19 @@ export async function installObservabilityControlPlane(
         name: `Private content ${suffix}`,
         configurationId: config.id,
         executionMode,
-        harnessAuth: {
-          method: "api_key",
-          source: { kind: "secret", namespaceId: namespace.id, id: credential.id },
-        },
+        harnessAuth: { method: "credential_source", sourceId: credentialId },
+        credentialSources: [{ sourceId: credentialId }],
       },
       201,
     );
     const agent = readRecord(createdAgent, "created Agent");
-    const role = readRecord(
-      await api(
-        "POST",
-        `/namespaces/${namespace.id}/iam/roles`,
-        {
-          name: "Fixture model access",
-          permissions: [{ action: "operate", resourceKind: "secret" }],
-        },
-        201,
-      ),
-      "created IAM role",
-    );
-    await api(
-      "POST",
-      `/namespaces/${namespace.id}/iam/access-bindings`,
-      {
-        subjectKind: "identity",
-        subjectId: readString(agent.servicePrincipalId, "Agent service principal ID"),
-        roleId: readString(role.id, "IAM role ID"),
-        resourceKind: "secret",
-        resourceId: credential.id,
-      },
-      201,
-    );
     const path = `/namespaces/${namespace.id}/agents/${readString(agent.id, "Agent ID")}`;
     // The regular manual Agent workflow provisions platform-owned transport
     // credentials before admitting the first revision.
     await api("POST", `${path}/runtime-credentials`, {});
     const deploy = async () => {
       const revision = readRecord(
-        await api("POST", `${path}/deploy`, undefined, 202),
+        await api("POST", `${path}/deploy`, { development: true }, 202),
         "Agent revision",
       );
       const revisionId = readString(revision.id, "Agent revision ID");

@@ -1,14 +1,8 @@
-From: Prakash Sanker <307704256+prakash-oai@users.noreply.github.com>
-Date: Fri, 20 Nov 2026 10:39:26 -0800
-Subject: [PATCH] fix: link HTTP chat completions to their saved inputs
-
-Adapted to OpenClaw cf0b3bb0f8efd6e8f230f9e1879b9fb871db96ef; construct transcript attribution at the HTTP boundary.
-
 diff --git a/src/agents/command/session-helpers.ts b/src/agents/command/session-helpers.ts
-index 3dfe1b36044c0c2f0dfef81c229c617e498d72b3..53831e744ca1400a4ef9022ded63954fedb871de 100644
+index 270bf9da4..ecc225e06 100644
 --- a/src/agents/command/session-helpers.ts
 +++ b/src/agents/command/session-helpers.ts
-@@ -74,6 +74,7 @@
+@@ -78,6 +78,7 @@ export function prepareCommandUserTurnTranscript(
        ...(!suppressUserTurnPersistence && (recorderTranscriptText || hasTranscriptMedia)
          ? {
              input: {
@@ -17,10 +11,10 @@ index 3dfe1b36044c0c2f0dfef81c229c617e498d72b3..53831e744ca1400a4ef9022ded63954f
                ...(hasTranscriptMedia ? { media: transcriptMedia } : {}),
                senderIsOwner: params.opts.senderIsOwner,
 diff --git a/src/agents/command/types.ts b/src/agents/command/types.ts
-index 0930cb34d1d998dfce3e5bc98f1517b4a352bb85..4be82fa9f0af2dfe3a434cf190c66657c3d0858d 100644
+index 8ba87455a..81fb942cc 100644
 --- a/src/agents/command/types.ts
 +++ b/src/agents/command/types.ts
-@@ -58,6 +58,8 @@
+@@ -61,6 +61,8 @@ export type AgentCommandOpts = {
    message: string;
    /** User-visible transcript body; defaults to message and excludes runtime-only context. */
    transcriptMessage?: string;
@@ -29,16 +23,16 @@ index 0930cb34d1d998dfce3e5bc98f1517b4a352bb85..4be82fa9f0af2dfe3a434cf190c66657
    /** Durable media metadata for the user-visible transcript turn. */
    transcriptMedia?: UserTurnInput["media"];
    images?: ImageContent[];
-@@ -274,6 +276,7 @@
-   assertTurnAdmissionCurrent: undefined,
+@@ -289,6 +291,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
    operatorAuthority: undefined,
    requesterOrigin: undefined,
+   runtimePolicySessionKey: undefined,
 +  transcriptSource: undefined,
    privateCompletion: undefined,
    extraSystemPromptTurnContext: undefined,
    replyExpectation: undefined,
 diff --git a/src/gateway/openai-compatible-agent-run.ts b/src/gateway/openai-compatible-agent-run.ts
-index d87ec391c2308fa27fa7a84e5b9853b83cc408bc..3c2e7deac1e364ce075f1953ac6fc804f36abdf2 100644
+index d87ec391c..3c2e7deac 100644
 --- a/src/gateway/openai-compatible-agent-run.ts
 +++ b/src/gateway/openai-compatible-agent-run.ts
 @@ -1,7 +1,7 @@
@@ -51,7 +45,7 @@ index d87ec391c2308fa27fa7a84e5b9853b83cc408bc..3c2e7deac1e364ce075f1953ac6fc804
  import { isFailoverError, isSignalTimeoutReason } from "../agents/failover/error.js";
  import { ToolAuthorizationError } from "../agents/tool-input-error.js";
 @@ -107,6 +107,7 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
-
+ 
  export async function runOpenAiCompatibleAgentCommand(params: {
    message: string;
 +  transcriptSource?: AgentCommandOpts["transcriptSource"];
@@ -67,10 +61,10 @@ index d87ec391c2308fa27fa7a84e5b9853b83cc408bc..3c2e7deac1e364ce075f1953ac6fc804
          clientTools: params.clientTools?.length ? params.clientTools : undefined,
          extraSystemPrompt: params.extraSystemPrompt || undefined,
 diff --git a/src/gateway/openai-http.ts b/src/gateway/openai-http.ts
-index df8b311eaff311bd318f94368aa71b3cc01fa726..b7f03cb4a56f1e67e58f895b392d0c671d517446 100644
+index 8894df0eb..2e56e0dfc 100644
 --- a/src/gateway/openai-http.ts
 +++ b/src/gateway/openai-http.ts
-@@ -16,6 +16,7 @@
+@@ -16,6 +16,7 @@ import { getRuntimeConfig } from "../config/io.js";
  import type { GatewayHttpChatCompletionsConfig } from "../config/types.gateway.js";
  import { formatErrorMessage } from "../infra/errors.js";
  import { logWarn } from "../logger.js";
@@ -78,7 +72,7 @@ index df8b311eaff311bd318f94368aa71b3cc01fa726..b7f03cb4a56f1e67e58f895b392d0c67
  import {
    buildAgentMessageFromConversationEntries,
    type ConversationEntry,
-@@ -274,6 +275,7 @@
+@@ -273,6 +274,7 @@ function buildAgentPrompt(
    activeTurnContext: Pick<ActiveTurnContext, "activeUserMessageIndex" | "imageUrls">,
  ): {
    message: string;
@@ -86,15 +80,15 @@ index df8b311eaff311bd318f94368aa71b3cc01fa726..b7f03cb4a56f1e67e58f895b392d0c67
    extraSystemPrompt?: string;
  } {
    const hasActiveTurnImage =
-@@ -358,6 +360,7 @@
-
+@@ -357,6 +359,7 @@ function buildAgentPrompt(
+ 
    return {
      message,
 +    singleUserInput: conversationEntries.length === 1 && conversationEntries[0]?.role === "user",
      extraSystemPrompt: systemParts.length > 0 ? systemParts.join("\n\n") : undefined,
    };
  }
-@@ -540,6 +543,12 @@
+@@ -533,6 +536,12 @@ export async function handleOpenAiHttpRequest(
    const runAgentCommand = () =>
      runOpenAiCompatibleAgentCommand({
        message: prompt.message,
@@ -108,10 +102,10 @@ index df8b311eaff311bd318f94368aa71b3cc01fa726..b7f03cb4a56f1e67e58f895b392d0c67
        images,
        clientTools: toolChoice.tools,
 diff --git a/src/gateway/server.chat-recovered-output.test.ts b/src/gateway/server.chat-recovered-output.test.ts
-index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8fefa8df22 100644
+index 161ea90e4..b68863b59 100644
 --- a/src/gateway/server.chat-recovered-output.test.ts
 +++ b/src/gateway/server.chat-recovered-output.test.ts
-@@ -28,6 +28,7 @@
+@@ -29,6 +29,7 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
  const prefix = "The answer is";
  const answer = "The answer is 42.";
  const scenarios = ["continuation", "fallback", "terminal", "no-fallback", "settled-write"];
@@ -119,7 +113,7 @@ index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8f
  const requests = new Map<string, Record<string, unknown>[]>();
  const displayFrames: ChatDisplayFrame[] = [];
  let home: Awaited<ReturnType<typeof setupGatewayTempHome>>;
-@@ -57,7 +58,7 @@
+@@ -65,7 +66,7 @@ function writeResponse(response: ServerResponse, model: string, attempt: number)
    const writeTool = model === "settled-write" && attempt === 1;
    const failed =
      ["fallback", "terminal", "terminal-fallback", "no-fallback"].includes(model) ||
@@ -128,7 +122,7 @@ index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8f
      (model === "settled-write" && attempt === 2);
    const text = failed ? prefix : answer;
    const item = writeTool
-@@ -131,7 +132,7 @@
+@@ -139,7 +140,7 @@ beforeAll(async () => {
    });
    const baseUrl = await provider.listen();
    const providerConfig = buildMockOpenAiResponsesProvider(baseUrl).config;
@@ -137,7 +131,7 @@ index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8f
      const model = buildMockOpenAiResponsesProvider(baseUrl, id).config.models[0];
      model.maxTokens = 256;
      return model;
-@@ -141,7 +142,7 @@
+@@ -149,7 +150,7 @@ beforeAll(async () => {
      fallback: ["openai/recovered"],
      terminal: ["openai/terminal-fallback"],
    };
@@ -146,7 +140,7 @@ index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8f
      entries[scenario] = {
        model: {
          primary: `openai/${scenario}`,
-@@ -156,6 +157,7 @@
+@@ -164,6 +165,7 @@ beforeAll(async () => {
      );
    }
    const config: OpenClawConfig = {
@@ -154,7 +148,7 @@ index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8f
      agents: {
        ownership: "explicit",
        defaults: { workspace: home.workspaceDir, skipBootstrap: true, utilityModel: "" },
-@@ -192,7 +194,7 @@
+@@ -200,7 +202,7 @@ beforeAll(async () => {
    });
    // Settle catalog persistence before chat retains the initially absent session store.
    const cfg = loadConfig();
@@ -163,11 +157,10 @@ index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8f
      const owner = await loadPreparedModelRuntimeSnapshot({
        config: cfg,
        agentId,
-@@ -219,6 +221,50 @@
-     resetGatewayTestState();
+@@ -228,6 +230,50 @@ afterAll(async () => {
    }
  });
-+
+ 
 +it("links each HTTP completion to its original input across model retries and repeated sends", async () => {
 +  const sessionKey = "agent:http-input:main";
 +  const input = { role: "user", content: "What is the answer?" };
@@ -211,6 +204,7 @@ index 4cb7a810f7c8baded270543a8c84af04d17b5976..a201cf9624536e0c2f42869dbc252b8f
 +  expect(inputs[2]?.idempotencyKey).not.toBe(`${combined}:user`);
 +  expect(inputs[2]).not.toMatchObject({ __openclaw: { transport: { channel: "openai-http" } } });
 +}, 90_000);
-
++
  it.each(scenarios)(
    "Responses HTTP chat.send retains only the selected output after %s",
+   async (scenario) => {

@@ -12,6 +12,7 @@ import type {
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import defaultCodexPreset from "../../deploy/presets/default-codex.json" with { type: "json" };
 
+import { dedicatedModelDelivery } from "../../apps/controller/src/composition/installation-config.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { createConsoleAppFixture, backendFixtures } from "../helpers/console-app.mjs";
@@ -22,6 +23,19 @@ import { isRecord, nativeValues, pathRequests } from "./console-agents-browser-h
 import type { GitHubRepositoryRegistration } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
+
+export const directModelOptions = { modelSources: true, dedicatedModelDelivery };
+
+export function createModelConsoleAppFixture(
+  t: TestContext,
+  options: Record<string, unknown> = {},
+) {
+  return createConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    ...(options.sandboxDriver === undefined ? directModelOptions : { modelSources: true }),
+    ...options,
+  });
+}
 type OriginFixture = Pick<Fixture, "origin">;
 type Requests = Parameters<typeof pathRequests>[0];
 
@@ -112,19 +126,16 @@ export async function routeInstallationProvisioning(
   executionModes: HarnessExecutionMode[] = ["dedicated"],
 ) {
   await page.route(`${fixture.origin}/installation`, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: {
-          id: "ins_00000000-0000-4000-8000-000000000001",
-          name: "Console test installation",
-          createdAt: new Date().toISOString(),
-          capabilities: { agentProvisioning: { executionModes } },
-        },
-        meta: { requestId: "req_00000000-0000-4000-8000-000000000001" },
-      }),
-    });
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body: unknown = await response.json();
+    assert.ok(isRecord(body) && isRecord(body.data));
+    const actual = isRecord(body.data.capabilities) ? body.data.capabilities : {};
+    body.data.capabilities = { ...actual, agentProvisioning: { executionModes } };
+    await route.fulfill({ response, json: body });
   });
 }
 
@@ -152,43 +163,47 @@ export async function routeInstallationWithoutProvisioning(
   capabilities?: Record<string, unknown>,
 ) {
   await page.route(`${fixture.origin}/installation`, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: {
-          id: "ins_00000000-0000-4000-8000-000000000001",
-          name: "Console test installation",
-          createdAt: new Date().toISOString(),
-          ...(capabilities === undefined ? {} : { capabilities }),
-        },
-        meta: { requestId: "req_00000000-0000-4000-8000-000000000001" },
-      }),
-    });
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body: unknown = await response.json();
+    assert.ok(isRecord(body) && isRecord(body.data));
+    const actual = isRecord(body.data.capabilities) ? body.data.capabilities : {};
+    const { agentProvisioning: _agentProvisioning, ...withoutProvisioning } = actual;
+    body.data.capabilities = capabilities ?? withoutProvisioning;
+    await route.fulfill({ response, json: body });
   });
 }
 
 /**
  * Another create takes `name` after Create Agent's preflight found it free: the form's next
  * Agent create first creates that Agent, then reaches the real API, which refuses the name with
- * 409. The preflight refuses a name that is already taken (finding 2420), so only this race
- * reaches a refusal after the form saved its Secret or Configuration.
+ * 409. Reuse the submitted configuration and Source so the competing create uses the same
+ * selected credential owner and does not alter the custody being tested.
  */
 export async function raceAgentName(
   page: Page,
-  fixture: Pick<Fixture, "origin" | "createAgent">,
+  fixture: Pick<Fixture, "origin" | "request">,
   namespaceId: string,
   name: string,
 ) {
-  const url = `${fixture.origin}/namespaces/${namespaceId}/agents`;
+  const path = `/namespaces/${namespaceId}/agents`;
+  const url = `${fixture.origin}${path}`;
+  let armed = true;
   const handler = async (route: Route) => {
-    if (route.request().method() !== "POST") {
-      await route.continue();
+    if (!armed || route.request().method() !== "POST") {
+      await route.fallback();
       return;
     }
-    await page.unroute(url, handler);
-    await fixture.createAgent(namespaceId, name);
+    armed = false;
+    const body = route.request().postDataJSON();
+    assert.ok(isRecord(body));
+    const competing = await fixture.request("POST", path, { body: { ...body, name } });
+    assert.equal(competing.status, 201);
     await route.continue();
+    await page.unroute(url, handler);
   };
   await page.route(url, handler);
 }
@@ -275,6 +290,9 @@ export async function createRepositoryLaunchFixture(
     defaultPresets: [defaultCodexPreset],
     backends: [...backendFixtures, repositoryBackendFixture],
     repositoryCredentials: true,
+    modelSources: true,
+    // This fixture selects a plain Dedicated receiver with no Sandbox or Proxy.
+    dedicatedModelDelivery: () => "direct",
   });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Repository launch", { ready: true });

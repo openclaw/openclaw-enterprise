@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
-updated: 2026-12-04
-last_updated_session: authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c
+updated: 2026-12-08
+last_updated_session: authoring-run/7496ae2a-37c5-4617-9200-4874909f270e
 ---
 
 # Agent Native Admin UI Flow
@@ -114,6 +114,7 @@ Delegation neither enrolls devices nor issues reusable device tokens. Existing h
 `apps/controller/src/drivers/compute/kubernetes/index.ts:browserDelegationCredential`
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayConfiguration`
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayRewriteRouteRule`
+`apps/controller/src/drivers/compute/kubernetes/index.ts:browserRulesPublished`
 
 Compute mounts the immutable browser Secret only in the revision's Gateway.
 Inspected Repository deployments start from the read-only revision configuration.
@@ -121,6 +122,12 @@ Both `/native-browser/` rules preserve delegation and match `x-occ-identity` aga
 `^oce:v1:[0-9a-f]{64}$`. Machine identities need the machine route even
 with a service key. Machine and node routes strip the credential.
 Retirement deletes the Secret and retains profiles.
+
+Compute publishes both rules on the Agent's HTTPRoute for one Agent revision.
+Staged preparation and predecessor recovery write that route without them;
+activation then publishes them.
+`getGatewayBrowserRequest` reads the route and fails as a dependency until it
+carries both rules and names the requested Agent revision.
 
 ### 1. Console renders native admin availability
 
@@ -166,7 +173,7 @@ OCC derives the selected version's target. An administrator viewing a non-runnin
 
 The target accompanies an [`unsupported` reason](../reference/agent-native-admin.md#unsupported-reasons). `not-enabled` means the Configuration did not opt this Agent into browser chat. `configuration` means another native setting prevents access.
 
-After ownership checks, `getGatewayBrowserRequest` takes the revision, server-owned Installation/Principal IDs, mode and signal. Ownership or credential failure returns `503`; unsupported transport returns `unsupported` (`compute`). `nativeAdminAvailabilityData` omits endpoint, subject and credential headers from browser responses. No machine fallback.
+After ownership checks, `getGatewayBrowserRequest` takes the revision, server-owned Installation/Principal IDs, mode and signal. Ownership or credential failure, or browser rules that activation has not published, returns `503`; unsupported transport returns `unsupported` (`compute`). `nativeAdminAvailabilityData` omits endpoint, subject and credential headers from browser responses. No machine fallback.
 
 ### 4. OCC derives the isolated Agent host
 
@@ -343,6 +350,7 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-08 20:49: Refuse browser transport until activation publishes the browser rules for the selected Agent revision. Accompanying uncommitted changes. (authoring-run/7496ae2a-37c5-4617-9200-4874909f270e - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-04 00:56: Trace delegated subject matching before native authentication. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-03 16:46: Trace public preview publication and withdrawal. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-12-03 13:59: Header Refresh recovery. (authoring-run/0b30b8b1-2f8e-424c-9447-f2de351b9854 - b93ecdfeef719f29eda4a4228518322c907a74b2)
@@ -378,16 +386,5 @@ admin Configuration remains Pod-local.
 - 2026-11-11 01:50: Share the predecessor stop boundary. (authoring-run/01a17edc-73a7-74a3-86e5-aa8c53bfb1b9)
 
 - 2026-11-10 12:28: Describe delegated profiles, revision credentials, and private browser routing in accompanying implementation. Runtime qualification pending. (authoring-run/a88e2937-bfa9-4cff-8dfd-d108048d60d6 - eff92cc67c38da5f9f4b86a839fb3ce4281a28b6)
-
-- 2026-11-10 08:30: Add named chat and stale-version browser recovery. (authoring-run/37c71df8-7e9c-4224-bc36-e4091f387620 - eef0b3f10d0e0f4ed09fd32086c84628c41f1b93)
-
-- 2026-11-09 14:07: Consolidate browser authorization and document current-cookie logout. (authoring-run/f217fd51-af6b-4d6a-a888-b2be4880aa91 - e39be9803)
-
-- 2026-11-09 12:12: Added OIDC sessions and scoped chat. (codex/oidc-agent-chat - f1ebda062)
-- 2026-11-06 07:57: Integrate host-only exchange, repeat launches and current session ownership in accompanying changes. (authoring-run/43cf1307-6d25-4d9d-951e-55fe09a514b8 - a4c2191e73337d73ee27e7fe2c9a51cef40d99f5)
-
-- 2026-11-03 12:55: Sign-in link for unactivated page loads. (fix/native-admin-signed-out-html-fallback)
-
-- 2026-11-02 09:55: Shorten provisioning prose and link shared status definitions after rebasing. (authoring-run/275c0d0a-d040-47d3-9e52-47ff86b87ab9 - 393b1585e4b10a3232abf10c60b766d8e55d85ce)
 
 [Agent native admin documentation history](agent-native-admin/history.md) preserves the older dated entries.

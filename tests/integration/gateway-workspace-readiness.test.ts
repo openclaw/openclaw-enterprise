@@ -118,7 +118,7 @@ type GatewayRejection = {
   code: string;
   message: string;
   retryable?: boolean;
-  details?: { method?: string };
+  details?: Record<string, unknown>;
   retryAfterMs?: number;
 };
 
@@ -133,9 +133,14 @@ const historyUnavailable: GatewayRejection = {
   retryAfterMs: 250,
 };
 
-async function startModelTurnProbe(
+async function startRoutingProbe(
   t: TestContext,
-  options: { historyErrors?: GatewayRejection[]; sendError?: GatewayRejection; timeoutMs?: number },
+  options: {
+    historyErrors?: GatewayRejection[];
+    sendError?: GatewayRejection;
+    timeoutMs?: number;
+    browser?: { upgradeStatus?: number; connectError?: GatewayRejection };
+  },
 ) {
   const directory = await temporaryDirectory(t, "gateway-routing-probe-");
   const probe = join(directory, "gateway-probe.mjs");
@@ -149,7 +154,16 @@ async function startModelTurnProbe(
   const { WebSocketServer } = createRequire(controllerRequire.resolve("@openclaw/gateway-client"))(
     "ws",
   );
-  const server: ProbeServer = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  const upgradeStatus = options.browser?.upgradeStatus;
+  const server: ProbeServer = new WebSocketServer({
+    host: "127.0.0.1",
+    port: 0,
+    verifyClient:
+      upgradeStatus === undefined
+        ? undefined
+        : (_info: unknown, done: (accept: boolean, status: number, body: string) => void) =>
+            done(false, upgradeStatus, "private upgrade response"),
+  });
   t.after(async () => {
     for (const socket of server.clients) {
       socket.terminate();
@@ -171,15 +185,22 @@ async function startModelTurnProbe(
         send({ type: "res", id: request.id, ok: false, error });
       switch (request.method) {
         case "connect":
+          if (options.browser?.connectError) {
+            rejectRequest(options.browser.connectError);
+            break;
+          }
           sendResult({
             type: "hello-ok",
             protocol: 4,
             server: { version: "test", connId: "routing-probe" },
-            features: { methods: ["chat.send", "chat.history"], events: [] },
+            features: { methods: ["chat.send", "chat.history", "users.self"], events: [] },
             snapshot: {},
             auth: { role: "operator", scopes: ["operator.admin"] },
             policy: { maxPayload: 1048576, maxBufferedBytes: 1048576, tickIntervalMs: 30000 },
           });
+          break;
+        case "users.self":
+          rejectRequest({ code: "UNAVAILABLE", message: "HTTP 404 private profile error" });
           break;
         case "chat.send":
           if (options.sendError) {
@@ -210,19 +231,55 @@ async function startModelTurnProbe(
   });
   await once(server, "listening");
   const execution = execute(process.execPath, [probe], { env: {}, timeout: 10_000 });
+  const input = options.browser
+    ? { action: "browser-boundary", readProfile: true }
+    : {
+        action: "model-turn",
+        expectedMarker: workspaceMarker,
+        timeoutMs: options.timeoutMs ?? 5_000,
+      };
   execution.child.stdin?.end(
-    JSON.stringify({
-      action: "model-turn",
-      url: `ws://127.0.0.1:${server.address().port}`,
-      expectedMarker: workspaceMarker,
-      timeoutMs: options.timeoutMs ?? 5_000,
-    }),
+    JSON.stringify({ ...input, url: `ws://127.0.0.1:${server.address().port}` }),
   );
   return { execution, requests, historyTimes };
 }
 
+for (const upgradeStatus of [401, 403, 404]) {
+  test(`the browser probe reports HTTP ${upgradeStatus} from the WebSocket upgrade`, async (t) => {
+    const { execution } = await startRoutingProbe(t, { browser: { upgradeStatus } });
+    const { stdout, stderr } = await execution;
+    assert.deepEqual(JSON.parse(stdout), { connected: false, httpStatus: upgradeStatus });
+    assert.equal(stderr, "");
+  });
+}
+
+test("a Gateway refusal after upgrade reports only the delegation denial", async (t) => {
+  const authReason = "trusted_proxy_delegation_denied";
+  const connectError = {
+    code: "INVALID_REQUEST",
+    message: "HTTP 404",
+    details: { reason: "websocket-upgrade-rejected", httpStatus: 404, authReason },
+  };
+  const { execution } = await startRoutingProbe(t, { browser: { connectError } });
+  const { stdout, stderr } = await execution;
+  assert.deepEqual(JSON.parse(stdout), { connected: false, authReason });
+  assert.equal(stderr, "");
+});
+
+test("a failed profile read preserves the accepted browser hello", async (t) => {
+  const { execution } = await startRoutingProbe(t, { browser: {} });
+  const { stdout, stderr } = await execution;
+  assert.deepEqual(JSON.parse(stdout), {
+    connected: true,
+    scopes: ["operator.admin"],
+    deviceTokenIssued: false,
+    profileReadFailed: true,
+  });
+  assert.equal(stderr, "");
+});
+
 test("the routed probe keeps the sent turn while history becomes available", async (t) => {
-  const { execution, requests, historyTimes } = await startModelTurnProbe(t, {
+  const { execution, requests, historyTimes } = await startRoutingProbe(t, {
     historyErrors: [historyUnavailable, { ...historyUnavailable, retryAfterMs: 600 }],
   });
   const { stdout } = await execution;
@@ -253,7 +310,7 @@ for (const [name, error, onSend] of [
   ["send failure", { ...historyUnavailable, details: { method: "chat.send" } }, true],
 ] as const) {
   test(`the routed probe stops on ${name}`, async (t) => {
-    const { execution, requests } = await startModelTurnProbe(
+    const { execution, requests } = await startRoutingProbe(
       t,
       onSend ? { sendError: error } : { historyErrors: [error] },
     );
@@ -270,7 +327,7 @@ for (const [name, error, onSend] of [
 }
 
 test("a large history retry hint still stops at the turn deadline", async (t) => {
-  const { execution, requests } = await startModelTurnProbe(t, {
+  const { execution, requests } = await startRoutingProbe(t, {
     historyErrors: [{ ...historyUnavailable, retryAfterMs: 2_147_483_648 }],
     timeoutMs: 1_500,
   });

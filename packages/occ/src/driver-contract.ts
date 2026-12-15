@@ -69,13 +69,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "secret") {
-    return (
-      ["create", "update", "delete", "resolve"].every(
-        (operation) => typeof candidate[operation] === "function",
-      ) &&
-      (candidate.withValue === undefined || typeof candidate.withValue === "function") &&
-      (candidate.readCredentialInput === undefined ||
-        typeof candidate.readCredentialInput === "function")
+    return ["create", "update", "compareAndSwap", "delete", "withValue"].every(
+      (operation) => typeof candidate[operation] === "function",
     );
   }
   if (driver.capability === "token_service") {
@@ -104,6 +99,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
         (operation) => typeof candidate[operation] === "function",
       ) &&
+      (candidate.requiresRuntimeRetirementForStaticUpdate === undefined ||
+        candidate.requiresRuntimeRetirementForStaticUpdate === true) &&
       (candidate.notifyCredentialUpdated === undefined ||
         typeof candidate.notifyCredentialUpdated === "function")
     );
@@ -166,6 +163,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&
+      (candidate.publicCallbackPath === undefined ||
+        typeof candidate.publicCallbackPath === "function") &&
       typeof candidate.directoryContextSchema === "function" &&
       typeof candidate.lookupDirectory === "function" &&
       (candidate.validateCredentials === undefined ||
@@ -277,7 +276,12 @@ export function validNamespaceLifecycleHooks(value: unknown): value is Namespace
   return (
     typeof hooks.ensureNamespace === "function" &&
     (hooks.deleteNamespace === undefined || typeof hooks.deleteNamespace === "function") &&
-    Object.keys(hooks).every((key) => key === "ensureNamespace" || key === "deleteNamespace")
+    (hooks.cleanupIdentity === undefined ||
+      (typeof hooks.cleanupIdentity === "function" &&
+        typeof hooks.deleteNamespace === "function")) &&
+    Object.keys(hooks).every(
+      (key) => key === "ensureNamespace" || key === "deleteNamespace" || key === "cleanupIdentity",
+    )
   );
 }
 

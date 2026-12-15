@@ -123,7 +123,7 @@ export function normalizeSecretBindings(input: unknown): SecretBindings {
           Array.isArray(source) ||
           Object.keys(source).length !== 3 ||
           !("kind" in source) ||
-          (source.kind !== "secret" && source.kind !== "credential_source") ||
+          source.kind !== "credential_source" ||
           !("namespaceId" in source) ||
           typeof source.namespaceId !== "string" ||
           !source.namespaceId ||
@@ -132,7 +132,7 @@ export function normalizeSecretBindings(input: unknown): SecretBindings {
           !source.id
         ) {
           throw new Error(
-            "A secret binding requires an exact Namespace-scoped Secret or CredentialSource reference.",
+            "A secret binding requires an exact Credential Source reference in the same Namespace.",
           );
         }
         if (

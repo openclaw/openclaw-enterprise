@@ -116,7 +116,7 @@ export const LEGITIMATE_DIAGNOSTIC_TEXTS: readonly string[] = [
   "Harness environment variable GITHUB_TOKEN must be a literal or SecretKeyRef.",
   "Configuration setting models.providers.openai.apiKey must be a string: a dedicated Codex Gateway cannot apply it otherwise.",
   "Gateway routing native configuration contains unsupported auth field password.",
-  "An explicit modelProvider override requires source-backed OpenAI API-key authentication.",
+  "An explicit modelProvider override requires a Dedicated Harness with a managed OpenAI API-key Source. Direct model delivery uses the Installation provider.",
   "Provider-owned Harness must mount its ServicePrincipal token read-only at the approved path.",
   "Runtime credential delivery is unavailable.",
   "ChatGPT Admin API POST request was unavailable.",

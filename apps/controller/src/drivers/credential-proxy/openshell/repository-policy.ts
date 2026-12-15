@@ -14,10 +14,22 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
+import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import {
+  canonicalizeRepositoryRequests,
+  currentRepositoryRequest,
+  isAllowedOpenShellGitBinary,
+} from "./repository-requests.ts";
+import {
+  githubRepositoryGitRequests,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
+  githubRepositoryWriteRequests,
+  githubActionsReadRequests,
+  githubCheckStatusReadRequests,
+  isGitHubActionsReadRequest,
+  isGitHubCheckStatusReadRequest,
   isGitHubIssueCreationRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
@@ -34,10 +46,7 @@ import {
   openShellNetworkRouteMayOverlap,
 } from "../../sandbox/openshell/policy.ts";
 import { stagedCredentialPolicies } from "../../sandbox/openshell/staged-credential-policy.ts";
-import {
-  OPEN_SHELL_GIT_CREDENTIAL_BINARIES,
-  openShellGitServiceRules,
-} from "../../sandbox/openshell/git-network-policy.ts";
+import { openShellGitServiceRules } from "../../sandbox/openshell/git-network-policy.ts";
 
 function checkedGrants(
   grants: readonly RepositoryNetworkGrant[],
@@ -56,24 +65,14 @@ function checkedGrants(
   return grants;
 }
 
-/** Generic admission bounds. Exact Git service-query narrowing remains owned by this Proxy. */
+/**
+ * Generic admission bounds for every process in the Sandbox. Exact Git service-query
+ * narrowing remains owned by this Proxy.
+ */
 export function openShellRepositoryCredentialRequests(
   grants: readonly RepositoryNetworkGrant[],
 ): readonly DeploymentRequestMatch[] {
-  return checkedGrants(grants).flatMap((grant) => {
-    // Discovery may allow two service queries with the same generic method and path.
-    const requests = new Map(
-      openShellGitServiceRules(grant).map(({ allow }) => [allow.path, allow]),
-    );
-    return OPEN_SHELL_GIT_CREDENTIAL_BINARIES.flatMap((binary) =>
-      [...requests.values()].map(({ method, path }) => ({
-        binary,
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http" as const, method, path },
-      })),
-    );
-  });
+  return githubRepositoryGitRequests(checkedGrants(grants), { binary: ANY_EXECUTABLE });
 }
 
 /** Narrow admitted method/path bounds using the frozen Agent repository grants. */
@@ -104,28 +103,43 @@ export function narrowOpenShellRepositoryRoutes(
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
-  const requests = injection.allowedRequests.map(injectionRequestMatch);
+  // A retained revision renders, reads back and withdraws with its own executables.
+  const admitted = injection.allowedRequests.map(injectionRequestMatch);
+  const requests = canonicalizeRepositoryRequests(admitted);
+  if (!requests) {
+    throw new Error("The admitted repository credential policy is unsupported.");
+  }
+  // Write subtrees render as admitted; SQL checked that each rides its creation route.
+  const writes = (family: "issues" | "pulls", repository: string) =>
+    githubRepositoryWriteRequests(repository, family, { binary: ANY_EXECUTABLE }).filter(
+      (request) => admitted.some((allowed) => isDeepStrictEqual(request, allowed)),
+    );
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
-    const request = githubPullRequestCreationRequest(repository);
-    return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
+    // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
+    const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
+    const allowed = admitted.find((saved) =>
+      isDeepStrictEqual(currentRepositoryRequest(saved), request),
+    );
+    return [...(allowed ? [allowed] : []), ...writes("pulls", repository)];
   });
   const git = openShellRepositoryCredentialRequests(grants);
   const issues =
-    requests.some(isGitHubIssueCreationRequest) &&
+    admitted.some(isGitHubIssueCreationRequest) &&
     grants.every(
       ({ access, apiLimits }) =>
         limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
     )
-      ? grants.map(({ repository }) =>
+      ? grants.flatMap(({ repository }) => [
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
-        )
+          ...writes("issues", repository),
+        ])
       : [];
   const reads: DeploymentRequestMatch[] = [];
-  if (requests.some(isGitHubRepositoryReadRequest)) {
+  if (admitted.some(isGitHubRepositoryReadRequest)) {
     const ids = (revision.repositoryCredentials?.bindings ?? [])
       .map(({ grant }) => grant.repositoryId)
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -145,8 +159,39 @@ export function narrowOpenShellRepositoryRoutes(
       ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
     );
   }
-  const api = [...publication, ...issues, ...reads];
-  if (!isDeepStrictEqual(requests, [...git, ...api])) {
+  // Render checks and statuses reads as admitted, as for Actions; SQL checked each request,
+  // including the numeric-ID form GitHub uses in pagination links.
+  const all = { checks: true, statuses: true };
+  const checkStatuses = [
+    ...grants.flatMap(({ repository, apiLimits }) =>
+      apiLimits?.default === "none"
+        ? []
+        : githubCheckStatusReadRequests("repos", repository, { binary: ANY_EXECUTABLE }, all),
+    ),
+    ...(revision.repositoryCredentials?.bindings ?? [])
+      .map(({ grant }) => grant.repositoryId)
+      .filter((id) => parseGitHubNumericId(id) !== undefined)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .flatMap((id) =>
+        githubCheckStatusReadRequests("repositories", id, { binary: ANY_EXECUTABLE }, all),
+      ),
+  ].filter((request) =>
+    admitted.some(
+      (allowed) => isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+    ),
+  );
+  const actions = grants.flatMap(({ repository, apiLimits }) =>
+    apiLimits?.default === "none"
+      ? []
+      : githubActionsReadRequests(repository, "binary").filter((request) =>
+          admitted.some(
+            (allowed) => isGitHubActionsReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+          ),
+        ),
+  );
+  const api = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
+  const expected = canonicalizeRepositoryRequests([...git, ...api]);
+  if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   const rulesByPath = new Map<string, ReturnType<typeof openShellGitServiceRules>>();
@@ -175,18 +220,24 @@ export function narrowOpenShellRepositoryRoutes(
         route.endpointPath === route.path &&
         pathCovered(route.path, requestPolicy.path),
     );
+    // An exact creation route and its write subtree both yield the creation rule; it compiles once.
+    const expectedRules = expectedApi
+      .flatMap(({ requestPolicy }) =>
+        requestPolicy?.type === "http"
+          ? requestPaths(requestPolicy.path).map((p) => ({
+              allow: { method: requestPolicy.method, path: p },
+            }))
+          : [],
+      )
+      .filter(
+        ({ allow }, index, rules) =>
+          rules.findIndex(
+            (rule) => rule.allow.method === allow.method && rule.allow.path === allow.path,
+          ) === index,
+      );
     if (
       expectedApi.some(({ requestPolicy }) => requestPolicy?.path === route.path) &&
-      isDeepStrictEqual(
-        route.rules,
-        expectedApi.flatMap(({ requestPolicy }) =>
-          requestPolicy?.type === "http"
-            ? requestPaths(requestPolicy.path).map((p) => ({
-                allow: { method: requestPolicy.method, path: p },
-              }))
-            : [],
-        ),
-      )
+      isDeepStrictEqual(route.rules, expectedRules)
     ) {
       // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
       return route;
@@ -194,6 +245,7 @@ export function narrowOpenShellRepositoryRoutes(
     const rules = rulesByPath.get(route.path);
     if (
       !rules ||
+      !isAllowedOpenShellGitBinary(route.binary) ||
       route.host !== "github.com" ||
       route.port !== 443 ||
       route.endpointPath !== route.path ||
@@ -217,11 +269,13 @@ export function openShellRepositoryDeploymentPolicy(
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
+  readonly repositoryPublicRuleNames: ReadonlySet<string>;
+  readonly deploymentRuleBindings: ReadonlyMap<string, string>;
 } {
   const snapshot = revision.sandboxPolicy;
   const deployment = revision.credentialDeployment;
   const repositoryRoutes = routes.filter(({ binding }) => binding.consumer.kind === "repository");
-  if (!snapshot || !deployment || repositoryRoutes.length === 0) {
+  if (!snapshot || !deployment?.bindings.some(({ consumer }) => consumer.kind === "repository")) {
     throw new Error("The admitted Repository policy is unavailable.");
   }
   const admittedNonRepoRoutes = compileOpenShellCredentialPolicy(
@@ -252,13 +306,12 @@ export function openShellRepositoryDeploymentPolicy(
     throw new Error("A generic network grant overlaps the Repository credential route.");
   }
   const activeBindingRefs = new Set(routes.map(({ binding }) => binding.bindingRef));
-  const { idle, admitted: generic } = stagedCredentialPolicies(
-    baseline,
-    revision,
-    snapshot,
-    activeBindingRefs,
-    nativeSourceOwner,
-  );
+  const {
+    idle,
+    admitted: generic,
+    repositoryPublicRuleNames,
+    deploymentRuleBindings,
+  } = stagedCredentialPolicies(baseline, revision, snapshot, activeBindingRefs, nativeSourceOwner);
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
     throw new Error("The admitted Sandbox network policy is unavailable.");
@@ -286,5 +339,11 @@ export function openShellRepositoryDeploymentPolicy(
       ],
     };
   }
-  return { idle, generic, combined: { ...generic, network_policies: networks } };
+  return {
+    idle,
+    generic,
+    combined: { ...generic, network_policies: networks },
+    repositoryPublicRuleNames,
+    deploymentRuleBindings,
+  };
 }

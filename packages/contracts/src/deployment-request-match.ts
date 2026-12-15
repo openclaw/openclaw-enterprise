@@ -1,3 +1,4 @@
+import { hostPatternCovered, hostPatternsMayOverlap } from "./host-pattern.ts";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { ConnectionEndpoint, StaticKeyDestination } from "./connection-templates.ts";
@@ -67,17 +68,7 @@ function sameSubject(match: DeploymentRequestMatch, limit: DeploymentRequestMatc
   );
 }
 
-export function hostCovered(host: string, ceiling: string): boolean {
-  if (host === ceiling) {
-    return true;
-  }
-  if (!ceiling.startsWith("*.") || host.startsWith("*.")) {
-    return false;
-  }
-  const suffix = ceiling.slice(1);
-  const label = host.slice(0, -suffix.length);
-  return host.endsWith(suffix) && label.length > 0 && !label.includes(".");
-}
+export const hostCovered = hostPatternCovered;
 
 export function portsCovered(ports: PortRanges, allowed: PortRanges): boolean {
   if (!ports.length || ports.some(({ from, to }) => from > to)) {
@@ -201,7 +192,7 @@ export function intersectCredentialRequests(
 
 function destinationsOverlap(a: Destination, b: Destination): boolean {
   return (
-    (hostCovered(a.host, b.host) || hostCovered(b.host, a.host)) &&
+    hostPatternsMayOverlap(a.host, b.host) &&
     a.ports.some((x) => b.ports.some((y) => x.from <= y.to && y.from <= x.to))
   );
 }

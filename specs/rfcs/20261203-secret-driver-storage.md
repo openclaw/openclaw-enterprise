@@ -1,12 +1,19 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
 # Use one Secret Driver storage interface
 
 **RFC-20261203-secret-driver-storage** · Created 2026-12-03
+
+OCC TokenService now uses the five [Secret Driver operations](../../docs/reference/drivers/secret.md)
+for Source and Client storage. [#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)
+removed `privateSecrets` and `readCredentialInput`.
+[Public Secret retirement](../plans/20261126-credential-source-consolidation.md#public-secret-retirement)
+removed `resolve` and the last public storage inputs. The proposal below
+describes the original callers and the order of those changes.
 
 ## Decision
 

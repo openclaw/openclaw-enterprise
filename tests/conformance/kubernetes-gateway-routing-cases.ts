@@ -899,11 +899,7 @@ async function checkGatewayRefusalsBeforeClusterAccess(
           throw new Error("unexpected cluster access");
         };
         const label = `${configure.name}.${operation}: ${refusal.source}`;
-        await assert.rejects(
-          driver[operation](candidate, { ...authContext(candidate), secretEnvironment: [] }),
-          refusal,
-          label,
-        );
+        await assert.rejects(driver[operation](candidate, authContext(candidate)), refusal, label);
         assert.equal(accessed, false, label);
       }
     }
@@ -1180,11 +1176,7 @@ export function checkRenderedGatewaySettingsAdmission() {
   );
   const codex: RevisionHarnessDescriptor = { id: "codex", version: "1.0.0", mode: "dedicated" };
   const configuration = createHarnessConfiguration("codex", "gpt-5");
-  const authentication: HarnessAuthSnapshot = {
-    ...apiKeyAuth,
-    method: "api_key",
-    source: { ...apiKeyAuth.source, kind: "secret" },
-  };
+  const authentication: HarnessAuthSnapshot = apiKeyAuth;
   const revision = routedRevision(driver, { configuration });
   const { sandboxOrigin, sandboxPort } = sandboxSettings(
     driver["gatewaySandboxConfiguration"](revision, configuration),
@@ -1947,21 +1939,19 @@ export async function checkPodFacingGatewayListeners() {
       // Preparation refuses it like any other gateway setting, not as an admission conflict.
       if (settingFailure === undefined) {
         const other = routedRevision(driver, { configuration: { gateway: { auth: null } } });
-        settingFailure = await driver
-          .prepareRevision(other, { ...authContext(other), secretEnvironment: [] })
-          .then(
-            () => assert.fail("gateway.auth null must be refused"),
-            (error: unknown) => {
-              assert.ok(error instanceof Error);
-              return error;
-            },
-          );
+        settingFailure = await driver.prepareRevision(other, authContext(other)).then(
+          () => assert.fail("gateway.auth null must be refused"),
+          (error: unknown) => {
+            assert.ok(error instanceof Error);
+            return error;
+          },
+        );
         assert.match(settingFailure.message, /gateway\.auth /);
       }
       const SettingFailure = settingFailure.constructor;
       for (const operation of ["prepareRevision", "activateRevision"] as const) {
         await assert.rejects(
-          driver[operation](candidate, { ...authContext(candidate), secretEnvironment: [] }),
+          driver[operation](candidate, authContext(candidate)),
           (error) =>
             error instanceof Error &&
             error.constructor === SettingFailure &&

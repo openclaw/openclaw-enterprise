@@ -23,10 +23,14 @@ import { fixtureRepository } from "../fixtures/repository-credentials/github.ts"
 import { listen } from "../fixtures/repository-credentials/process.ts";
 import {
   eventually,
-  startTokenServiceScope,
+  startServiceScope,
 } from "../fixtures/repository-credentials/service-fixture.ts";
 import { appModule } from "../fixtures/repository-credentials/runtime.ts";
-import { startStaticTokenService } from "../fixtures/repository-credentials/service-resources.ts";
+import {
+  acceptsPreparedGitToken,
+  startPreparedGitFixture,
+  startServiceListeners,
+} from "../fixtures/repository-credentials/service-resources.ts";
 
 const discovery = `/${fixtureRepository}.git/info/refs?service=git-upload-pack`;
 const upload = `/${fixtureRepository}.git/git-upload-pack`;
@@ -37,36 +41,29 @@ const responseLimit = 4096;
 const discoveryOnly = [{ method: "GET", path: discovery }];
 const uploadOnly = [{ method: "POST", path: upload }];
 const completed = (bytes = 4) => ({ kind: "completed", status: 200, bytes, complete: true });
-// The peer controls only application bytes and when it reads or writes them.
-// The listener, route policy, credential ownership and TLS sender are production code.
+// The Worker socket supplies synthetic permits. The listener, session, route
+// policy and TLS sender run against a controlled upstream.
 async function startTransport(
   t: TestContext,
   onRequest: (incoming: IncomingMessage, outgoing: ServerResponse) => void,
   limits: Partial<ServiceLimits> = {},
-  { log }: { log?: AgentHandlerOptions["log"] } = {},
+  { log, trustUpstream = true }: { log?: AgentHandlerOptions["log"]; trustUpstream?: boolean } = {},
 ) {
-  const options = {
-    github: true,
-    clock: "system" as const,
-    // One exchange slot makes leaked reservations visible to the following request.
-    limits: {
-      exchanges: 1,
-      exchangesPerSession: 1,
-      exchangeMs: 10000,
-      firstHeaderMs: 5000,
-      gitFetchExchangeMs: limits.exchangeMs ?? 10000,
-      gitFetchFirstHeaderMs: limits.firstHeaderMs ?? 5000,
-      gitFetchStallMs: limits.stallMs ?? 5000,
-      ...limits,
-    },
-  };
-  const scope = await startTokenServiceScope(t, options);
-  const { resources, tls, github, config, clock } = scope;
-  assert.ok(github);
+  // One exchange slot makes leaked reservations visible to the following request.
+  const { resources, tls, config, clock } = await startServiceScope(t, {
+    exchanges: 1,
+    exchangesPerSession: 1,
+    exchangeMs: 10000,
+    firstHeaderMs: 5000,
+    gitFetchExchangeMs: limits.exchangeMs ?? 10000,
+    gitFetchFirstHeaderMs: limits.firstHeaderMs ?? 5000,
+    gitFetchStallMs: limits.stallMs ?? 5000,
+    ...limits,
+  });
   const received: { method: string | undefined; path: string | undefined }[] = [];
   const upstream = createServer(tls, (incoming, outgoing) => {
     incoming.on("error", () => {});
-    if (!github.authorize(incoming.headers.authorization)) {
+    if (!acceptsPreparedGitToken(incoming.headers.authorization)) {
       outgoing.writeHead(401).end();
       return;
     }
@@ -74,20 +71,29 @@ async function startTransport(
     onRequest(incoming, outgoing);
   });
   const origin = await listen(resources, upstream);
-  const trustedOrigins = new Set([origin]);
+  const trustedOrigins = new Set(trustUpstream ? [origin] : []);
   const logs: RefusalRecord[] = [];
-  const started = await startStaticTokenService(resources, {
+  let permits = 0;
+  const { factory, sessionInput } = await startPreparedGitFixture(resources, {
+    config,
+    clock,
+    gitOrigin: origin,
+    beforeUse: async () => {
+      permits++;
+    },
+  });
+  const started = await startServiceListeners(resources, {
     config,
     clock,
     tls,
-    github,
-    gitOrigin: origin,
+    factory,
     // Pass the caller's original set so production owns the security-relevant copy.
     trustedUpstreamOrigins: trustedOrigins,
     log: log ?? ((record: RefusalRecord) => logs.push(record)),
   });
   const { service, listeners } = started;
-  const opened = service.open({ durationSeconds: 300, profile: "git-write" });
+  const open = () => service.open(sessionInput(300));
+  const opened = open();
   return {
     config,
     tls,
@@ -95,10 +101,14 @@ async function startTransport(
     service,
     listeners,
     opened,
-    github,
+    open,
+    get permits() {
+      return permits;
+    },
     received,
     resources,
     trustedOrigins,
+    origin,
     logs,
   };
 }
@@ -382,7 +392,6 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
         await eventually(() => closed, { timeoutMs: 1000 });
       });
     }
-    assert.equal(fixture.github.issuesOfTokens.length, 0);
     assert.equal(fixture.received.length, 0);
     assert.equal((await readDiscovery(fixture)).status, 200);
   });
@@ -441,6 +450,8 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
     assert.deepEqual(fixture.logs, [
       {
         event: "repository-credentials.denied",
+        namespaceId: "namespace-fixture",
+        repositoryRef: "repo-a",
         status: 503,
         reasonCode: "unavailable",
         reason: "not_dispatched",
@@ -505,6 +516,8 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
     const basic = `Basic ${Buffer.from(`${client.gitUsername}:${bearer}`).toString("base64")}`;
     const refused = {
       event: "repository-credentials.denied",
+      namespaceId: "namespace-fixture",
+      repositoryRef: "repo-a",
       status: 400,
       reasonCode: "unsupported-request",
       reason: "request_refused",
@@ -544,8 +557,8 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
         { exchanges: 2, exchangesPerSession: 1, sockets: 8 },
       );
       const first = fixture.opened;
-      const second = fixture.service.open({ durationSeconds: 300, profile: "git-write" });
-      const third = fixture.service.open({ durationSeconds: 300, profile: "git-write" });
+      const second = fixture.open();
+      const third = fixture.open();
       const delivered = [0, 0];
       const heldClients = [first, second].map((opened, index) =>
         startRequest(fixture, {
@@ -569,6 +582,8 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
       assert.deepEqual(fixture.logs.splice(0), [
         {
           event: "repository-credentials.denied",
+          namespaceId: "namespace-fixture",
+          repositoryRef: "repo-a",
           status: 503,
           reasonCode: "exchange-capacity",
           reason: "capacity",
@@ -576,19 +591,16 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
         },
       ]);
       assert.equal(sessionStatus(fixture, first.session.sessionId).activeUses, 1);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
       assert.equal(fixture.received.length, 1);
 
       // An independent session can occupy the other slot while the first stays live.
       secondClient.outgoing.end();
       await eventually(() => delivered[1] === 4);
       assert.equal(sessionStatus(fixture, second.session.sessionId).activeUses, 1);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
       assert.equal(fixture.received.length, 2);
 
       assertRefused(await readDiscovery(fixture, { opened: third }));
       assert.equal(sessionStatus(fixture, third.session.sessionId).activeUses, 0);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
       assert.equal(fixture.received.length, 2);
 
       // Denial cannot cancel either admitted stream or replace its credential.
@@ -610,7 +622,6 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
         assert.deepEqual(await readDiscovery(fixture, { opened }), completed());
         await released(fixture, opened);
       }
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
       assert.equal(fixture.received.length, 4);
       assert.equal(sessionStatus(fixture, second.session.sessionId).activeUses, 1);
       assert.ok(heldResponses[1]);
@@ -641,12 +652,11 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
       assert.equal(excess.secure, false);
       assert.equal(admitted.closed, false);
       assert.equal(sessionStatus(fixture, fixture.opened.session.sessionId).activeUses, 0);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
       assert.equal(fixture.received.length, 0);
 
       // A full public listener cannot prevent the operator from closing authority
       // through the production Unix-socket client and control handler.
-      const other = fixture.service.open({ durationSeconds: 300, profile: "git-write" });
+      const other = fixture.open();
       const closed = await closeSession(fixture, other.session.sessionId);
       assert.notEqual(closed.state, "OPEN");
       assert.equal(admitted.closed, false);
@@ -657,36 +667,24 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
       await released(fixture);
       assert.deepEqual(await readDiscovery(fixture), completed());
       assert.equal(fixture.received.length, 2);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
     },
   );
 
   bounded("an Agent listener retains its original upstream origins", async (t) => {
-    const fixture = await startTransport(t, (incoming, outgoing) => {
-      incoming.resume();
-      outgoing.writeHead(200, replyHeaders).end("0000");
-    });
-    const api = fixture.service.open({ durationSeconds: 300, profile: "git-full" });
-    // The listener was admitted with only the Git peer. Mutating its caller's
-    // configuration afterward must not authorize the separate API destination.
-    fixture.trustedOrigins.add(fixture.github.origin);
-    const target = `/repos/${fixtureRepository}`;
-    const client = startRequest(fixture, {
-      path: target,
-      opened: api,
-      headers: { authorization: `Bearer ${api.bearer}` },
-    });
-    client.outgoing.end();
-    assert.equal((await client.result).status, 503);
-    assert.equal(
-      fixture.github.trace.filter((entry: unknown) => {
-        assert.ok(entry !== null && typeof entry === "object" && "target" in entry);
-        return entry.target === target;
-      }).length,
-      0,
+    const fixture = await startTransport(
+      t,
+      (incoming, outgoing) => {
+        incoming.resume();
+        outgoing.writeHead(200, replyHeaders).end("0000");
+      },
+      {},
+      { trustUpstream: false },
     );
-    assert.equal((await readDiscovery(fixture)).status, 200);
-    assert.deepEqual(fixture.received, discoveryOnly);
+    // Adding a destination to the caller's set after startup cannot authorize it.
+    fixture.trustedOrigins.add(fixture.origin);
+    assert.equal((await readDiscovery(fixture)).status, 503);
+    assert.equal(fixture.permits, 1);
+    assert.deepEqual(fixture.received, []);
   });
 
   for (const scenario of [
@@ -696,14 +694,14 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
       expected: {
         status: 200,
         upstreamRequests: 1,
-        issuedCredentials: 0,
+        permits: 1,
         receivedBytes: inputLimit,
       },
     },
     {
       name: "an oversized declared request is refused before acquisition or upstream dispatch",
       bytes: inputLimit + 1,
-      expected: { status: 413, upstreamRequests: 0, issuedCredentials: 0, receivedBytes: 0 },
+      expected: { status: 413, upstreamRequests: 0, permits: 0, receivedBytes: 0 },
     },
   ]) {
     bounded(scenario.name, async (t) => {
@@ -723,7 +721,7 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
       assert.equal(result.complete, true);
       assert.equal(result.status, scenario.expected.status);
       assert.equal(fixture.received.length, scenario.expected.upstreamRequests);
-      assert.equal(fixture.github.issuesOfTokens.length, scenario.expected.issuedCredentials);
+      assert.equal(fixture.permits, scenario.expected.permits);
       assert.equal(receivedBytes, scenario.expected.receivedBytes);
     });
   }
@@ -789,22 +787,11 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
   );
 
   bounded("chunked gzip enforces the wire limit even when decoded input fits", async (t) => {
-    let receivedBytes = 0;
-    let incompleteRequestClosed = false;
     const fixture = await startTransport(
       t,
       (incoming, outgoing) => {
-        incoming.on("data", (chunk: Buffer) => (receivedBytes += chunk.length));
-        incoming.once("close", () => {
-          if (!incoming.complete) {
-            incompleteRequestClosed = true;
-          }
-        });
-        incoming.once("end", () =>
-          outgoing
-            .writeHead(200, incoming.method === "POST" ? uploadReplyHeaders : replyHeaders)
-            .end("0000"),
-        );
+        incoming.resume();
+        outgoing.writeHead(200, replyHeaders).end("0000");
       },
       { gitFetchInputBytes: inputLimit },
     );
@@ -817,19 +804,13 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
       "transfer-encoding": "chunked",
     });
     client.outgoing.write(encoded.subarray(0, 1024));
-    await eventually(() => receivedBytes > 0);
     client.outgoing.end(encoded.subarray(1024));
-    assert.equal((await client.result).kind, "closed");
-    await eventually(
-      () =>
-        incompleteRequestClosed &&
-        sessionStatus(fixture, fixture.opened.session.sessionId).activeUses === 0,
-    );
-    assert.ok(receivedBytes < inputLimit);
-    assert.deepEqual(fixture.received, uploadOnly);
-    assert.equal(fixture.github.issuesOfTokens.length, 0);
+    // Prepared Git binds the whole request digest before asking the Worker.
+    assert.equal((await client.result).status, 413);
+    await released(fixture);
+    assert.equal(fixture.permits, 0);
+    assert.deepEqual(fixture.received, []);
     assert.deepEqual(await readDiscovery(fixture), completed());
-    assert.equal(fixture.received.filter((entry) => entry.method === "POST").length, 1);
   });
 
   bounded(
@@ -862,11 +843,9 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
       });
       await released(fixture);
       assert.deepEqual(fixture.received, discoveryOnly);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
       // Reusing the sole slot proves failure settled I/O and credential ownership.
       assert.deepEqual(await readDiscovery(fixture), completed());
       assert.equal(fixture.received.length, 2);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
     },
   );
 
@@ -967,7 +946,7 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
           const chunk = Buffer.alloc(64, 42);
           const client = startUpload(fixture, { "content-length": 8 * chunk.length });
           client.outgoing.write(chunk);
-          await eventually(() => receivedBytes === chunk.length);
+
           // Keep the upload progressing beyond the response-header budget while
           // staying inside its independent input, stall and total deadlines.
           for (let index = 1; index < 8; index++) {
@@ -1008,79 +987,39 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
         assert.deepEqual(fixture.received, [...uploadOnly, ...discoveryOnly]);
       });
 
-      const early = t.test("early final headers cannot restart the header deadline", async (t) => {
-        let receivedHeaders = false;
-        const fixture = await startTransport(
-          t,
-          (incoming, outgoing) => {
-            incoming.resume();
-            outgoing.writeHead(200, uploadReplyHeaders);
-            outgoing.write("0000");
-            incoming.once("end", () => {
-              let writes = 0;
-              const timer = setInterval(() => {
-                outgoing.write("0000");
-                if (++writes === 6) {
-                  clearInterval(timer);
-                  outgoing.end();
-                }
-              }, 60);
-              outgoing.once("close", () => clearInterval(timer));
-            });
-          },
-          { exchangeMs: 3000, headerMs: 1000, firstHeaderMs: 150, stallMs: 1000 },
-        );
-        const client = startUpload(
-          fixture,
-          { "content-length": 8 },
-          { onResponse: () => (receivedHeaders = true) },
-        );
-        client.outgoing.write("0000");
-        await eventually(() => receivedHeaders);
-        client.outgoing.end("0000");
-        assert.deepEqual(await client.result, completed(28));
-        assert.deepEqual(fixture.received, uploadOnly);
-      });
+      const early = t.test(
+        "a progressing response may outlast the first-header budget",
+        async (t) => {
+          const fixture = await startTransport(
+            t,
+            (incoming, outgoing) => {
+              incoming.resume();
+              outgoing.writeHead(200, uploadReplyHeaders);
+              outgoing.write("0000");
+              incoming.once("end", () => {
+                let writes = 0;
+                const timer = setInterval(() => {
+                  outgoing.write("0000");
+                  if (++writes === 6) {
+                    clearInterval(timer);
+                    outgoing.end();
+                  }
+                }, 60);
+                outgoing.once("close", () => clearInterval(timer));
+              });
+            },
+            { exchangeMs: 3000, headerMs: 1000, firstHeaderMs: 150, stallMs: 1000 },
+          );
+          const client = startUpload(fixture, { "content-length": 8 });
+          client.outgoing.end("00000000");
+          assert.deepEqual(await client.result, completed(28));
+          assert.deepEqual(fixture.received, uploadOnly);
+        },
+      );
 
       await Promise.all([progressing, missing, early]);
     },
     { concurrency: true },
-  );
-
-  bounded(
-    "a paused upstream bounds upload producer progress and resumes without data loss",
-    async (t) => {
-      let upstreamRequest: IncomingMessage | undefined;
-      let receivedBytes = 0;
-      const hash = createHash("sha256");
-      const fixture = await startTransport(
-        t,
-        (incoming, outgoing) => {
-          upstreamRequest = incoming;
-          incoming.pause();
-          incoming.on("data", (chunk: Buffer) => {
-            receivedBytes += chunk.length;
-            hash.update(chunk);
-          });
-          incoming.once("end", () => outgoing.writeHead(200, uploadReplyHeaders).end("0000"));
-        },
-        { gitFetchInputBytes: producerCapBytes },
-      );
-      // Chunked framing lets the producer decide its length while it runs.
-      const client = startUpload(fixture, { "transfer-encoding": "chunked" });
-      const producer = writePayload(client.outgoing, () => upstreamRequest !== undefined);
-      await eventually(() => upstreamRequest !== undefined);
-      const pausedBytes = await producer.stalled;
-      t.diagnostic(`Upload producer stalled at ${pausedBytes} bytes before upstream resumed.`);
-      assert.equal(receivedBytes, 0);
-      assert.ok(upstreamRequest);
-      upstreamRequest.resume();
-      assert.deepEqual(await client.result, completed());
-      assert.equal(producer.producedBytes(), pausedBytes);
-      assert.equal(receivedBytes, pausedBytes);
-      assert.equal(hash.digest("hex"), producer.digest());
-      assert.deepEqual(fixture.received, uploadOnly);
-    },
   );
 
   bounded(
@@ -1115,7 +1054,7 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
 
   for (const responseStarted of [false, true]) {
     bounded(
-      `control close ${responseStarted ? "during a live response" : "before response headers"} releases its credential and exchange slot`,
+      `control close ${responseStarted ? "during a live response" : "before response headers"} cancels exchange and releases its slot`,
       async (t) => {
         let upstreamCancelled = false;
         let inputReceived = false;
@@ -1165,16 +1104,14 @@ describe("repository credential transport bounds", { concurrency: 2 }, () => {
           active: 0,
           pending: 0,
           revoked: 0,
-          expired: 1,
+          expired: 0,
           uncertain: 0,
           auxiliaryPending: false,
         });
-        assert.equal(fixture.github.tokenState()[0]?.revoked, false);
         assert.equal((await readDiscovery(fixture)).status, 401);
         assert.equal(fixture.received.length, 1);
-        assert.equal(fixture.github.issuesOfTokens.length, 0);
         // A new session uses the sole exchange slot after the cancelled I/O settles.
-        fixture.opened = fixture.service.open({ durationSeconds: 300, profile: "git-write" });
+        fixture.opened = fixture.open();
         assert.deepEqual(await readDiscovery(fixture), completed());
         assert.equal(fixture.received.length, 2);
       },

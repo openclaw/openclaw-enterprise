@@ -106,6 +106,7 @@ function revision(driver: DockerComputeDriver, owner: Namespace): DirectDockerRe
     id: `rev_${randomUUID()}`,
     namespaceId: owner.id,
     agentId,
+    development: true,
     revision: 1,
     backendId: null,
     gatewayManagedMode: false,

@@ -13,12 +13,30 @@ import type { PluginReleaseReadRepository } from "./plugin-releases.ts";
 import type { PresetReadRepository } from "./presets.ts";
 import type { RepositorySessionReadRepository } from "./repository-sessions.ts";
 import type { OAuthCredentialReadRepository } from "./oauth-credentials.ts";
-import type { SecretReadRepository } from "./secrets.ts";
 import type { ServiceAccountReadRepository } from "./service-accounts.ts";
-import type { IAMPolicyReadRepository } from "@openclaw-enterprise/contracts";
+import type {
+  AccessBinding,
+  IAMPolicyReadRepository,
+  ResourceKind,
+  Role,
+} from "@openclaw-enterprise/contracts";
 import { deepFreeze } from "@openclaw-enterprise/utils";
 import { bindRepository } from "./repository-factory.ts";
 import type { RepositoryTransactionLifetime } from "./transaction.ts";
+
+export interface BindingTarget {
+  readonly resourceKind: ResourceKind;
+  readonly resourceId: string;
+}
+
+// OCC can narrow a list at the store before presenting a read view to the IAM Driver.
+export interface PlatformIAMPolicyReadRepository extends IAMPolicyReadRepository {
+  listRoles(namespaceId: string, ids?: ReadonlySet<string>): Promise<readonly Readonly<Role>[]>;
+  listAccessBindings(
+    namespaceId: string,
+    target?: BindingTarget,
+  ): Promise<readonly Readonly<AccessBinding>[]>;
+}
 
 export interface PlatformReadView {
   readonly sandboxPolicies: SandboxPolicyReadRepository;
@@ -31,13 +49,12 @@ export interface PlatformReadView {
   readonly presets: PresetReadRepository;
   readonly pluginReleases: PluginReleaseReadRepository;
   readonly authenticationStates: AuthenticationStateReadRepository;
-  readonly secrets: SecretReadRepository;
   readonly credentialSources: CredentialSourceReadRepository;
   readonly serviceAccounts: ServiceAccountReadRepository;
   readonly agents: AgentReadRepository;
   readonly workspaceSetups: WorkspaceSetupReadRepository;
   readonly revisions: AgentRevisionReadRepository;
-  readonly iamPolicy: IAMPolicyReadRepository;
+  readonly iamPolicy: PlatformIAMPolicyReadRepository;
   readonly repositorySessions: RepositorySessionReadRepository;
   readonly provisioning: AgentProvisioningReadRepository;
   readonly operations: PlatformOperationReadRepository;
@@ -53,11 +70,16 @@ export const platformReadMethods = deepFreeze({
     "hasRepositoryExecutionRedeployRequired",
     "hasOutstandingCredentialWithdrawalWork",
   ],
-  installations: ["findInstallation", "getInstallation"],
+  installations: [
+    "findInstallation",
+    "getInstallation",
+    "getBootstrapActor",
+    "getSandboxNetworkPolicyCeiling",
+  ],
   namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
-  pluginReleases: ["find", "list"],
+  pluginReleases: ["findPinned", "findPublished", "list", "listScope"],
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",
@@ -67,12 +89,7 @@ export const platformReadMethods = deepFreeze({
   credentialClients: ["githubPolicy", "list", "countNamespace", "find", "listCleanups"],
   oauthCredentials: ["findTokenCustody", "listDueOAuthSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
-  secrets: ["findSecret", "listSecrets", "listReferences"],
   credentialSources: [
-    "findEgressInstallation",
-    "findRevisionEgressInstallation",
-    "listCredentialPolicyReductions",
-    "isEgressMaterialRejected",
     "findCredentialSource",
     "listCredentialSources",
     "scanReadyTokenServiceSourceIds",
@@ -101,6 +118,8 @@ export const platformReadMethods = deepFreeze({
     "listRevisions",
     "findRevisionForBrowsing",
     "listRevisionsForBrowsing",
+    "staticReplacementTargets",
+    "hasConflictingCredentialProxyRevision",
     "listRevisionMetadata",
     "pageRevisionSummaries",
   ],
@@ -147,12 +166,7 @@ export function createPlatformReadView(
     keys: readonly Key[],
   ) => bindRepository(repository, lifetime, keys);
   return Object.freeze({
-    sandboxPolicies: Object.freeze({
-      ...bind(repositories.sandboxPolicies, methods.sandboxPolicies),
-      ...(repositories.sandboxPolicies.supportsRepositoryNetworkPolicy === true
-        ? { supportsRepositoryNetworkPolicy: true as const }
-        : {}),
-    }),
+    sandboxPolicies: bind(repositories.sandboxPolicies, methods.sandboxPolicies),
     operations: bind(repositories.operations, methods.operations),
     installations: bind(repositories.installations, methods.installations),
     namespaces: bind(repositories.namespaces, methods.namespaces),
@@ -163,11 +177,15 @@ export function createPlatformReadView(
     credentialClients: bind(repositories.credentialClients, methods.credentialClients),
     oauthCredentials: bind(repositories.oauthCredentials, methods.oauthCredentials),
     authenticationStates: bind(repositories.authenticationStates, methods.authenticationStates),
-    secrets: bind(repositories.secrets, methods.secrets),
     credentialSources: bind(repositories.credentialSources, methods.credentialSources),
     serviceAccounts: bind(repositories.serviceAccounts, methods.serviceAccounts),
     workspaceSetups: bind(repositories.workspaceSetups, methods.workspaceSetups),
-    agents: bind(repositories.agents, methods.agents),
+    agents: Object.freeze({
+      ...bind(repositories.agents, methods.agents),
+      ...(typeof repositories.agents.hasDeletedAgent === "function"
+        ? bind(repositories.agents, ["hasDeletedAgent"])
+        : {}),
+    }),
     revisions: bind(repositories.revisions, methods.revisions),
     iamPolicy: bind(repositories.iamPolicy, methods.iamPolicy),
     repositorySessions: bind(repositories.repositorySessions, methods.repositorySessions),
