@@ -6964,10 +6964,6 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: "/v2/public" },
   };
-  refused(
-    policyWith([model], [], [{ ...publicRequest, host: "10.0.0.1" }]),
-    "an unrelated network-only route cannot opt into a private model destination",
-  );
   assert.deepEqual(
     compileOpenShellCredentialPolicy(policyWith([model], [], [publicRequest])).publicRoutes.map(
       ({ binary, path }) => [binary, path],

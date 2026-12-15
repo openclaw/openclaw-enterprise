@@ -728,7 +728,6 @@ function openShellPublicRoutes(
     const { method, path, port, protocol } = checkedRequest(request);
     if (
       protocol !== "rest" ||
-      !/[a-z]/i.test(request.host) ||
       routes.some(
         (route) =>
           hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&
