@@ -2770,7 +2770,6 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2919,7 +2918,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
 | `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
 | `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
@@ -3000,7 +2999,6 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3127,7 +3125,6 @@ Example request
 | `data.resourceScopes` | `array<string>` | No | — |
 | `data.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.sharedGrantGroup` | `string` | No | — |
 | `data.supportedScopes` | `array<string>` | No | — |
 | `data.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3265,7 +3262,6 @@ Get one connection template
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3414,7 +3410,7 @@ Rename a connection template or create a version with updated settings
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | Yes | minimum: 1 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
 | `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
 | `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
@@ -3479,7 +3475,6 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4466,7 +4461,6 @@ List connection templates available in this Namespace
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |

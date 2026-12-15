@@ -93,6 +93,7 @@ export interface PluginFieldsOptions {
   onRecheckAccess?: ((slot?: AgentPluginCredentialSlot) => void) | null;
   onLoadTools?: ((id: string, managedConnection?: McpDiscoveryConnection) => void) | null;
   savedAgent?: boolean;
+  onAccountSelectionChange?: (editedSlot?: PluginAccountSlot) => void;
   renderAccountConnection?: (
     slot: PluginAccountSlot,
     stage: (sourceId: string) => boolean,
@@ -130,6 +131,7 @@ interface PluginTabState {
   activeId: string | null;
   query: string;
   toolQuery: string;
+  serverId?: string | undefined;
   expanded: Set<string>;
 }
 
@@ -219,17 +221,17 @@ export function bindPluginAccount(
     return;
   }
   const field = slot.toolDiscovery ? "servers" : "credentials";
-  const current = sameRelease ? policy?.[field] : undefined;
+  // Disconnect from the saved release even when the catalog now offers a different one.
+  const disconnect = sourceId === "";
+  const current = sameRelease || disconnect ? policy?.[field] : undefined;
   const bindings = isObject(current) ? { ...current } : {};
-  if (slot.toolDiscovery && sourceId !== "") {
-    bindings[slot.id] = { sourceId, tools: {} };
-  } else if (sourceId) {
-    bindings[slot.id] = sourceId;
-  } else {
+  if (disconnect) {
     delete bindings[slot.id];
+  } else {
+    selection.releaseSha256 = slot.releaseSha256;
+    bindings[slot.id] = slot.toolDiscovery ? { sourceId, tools: {} } : sourceId;
   }
   if (Object.keys(bindings).length) {
-    selection.releaseSha256 = slot.releaseSha256;
     selection.driverPolicy = { [field]: bindings };
   } else {
     delete selection.driverPolicy;
@@ -309,13 +311,16 @@ export function createPluginFields({
   onRecheckAccess = null,
   onLoadTools = null,
   savedAgent = false,
+  onAccountSelectionChange,
   renderAccountConnection,
   saveHint = "Changes are saved when you create the Agent.",
   createApproverField,
 }: PluginFieldsOptions) {
   let disabled = false;
   let configuredOnly = false;
-  const activeServer = new Map<string, string>();
+  // An unbound switch opens setup without granting access or changing the Agent draft.
+  const pendingServers = new Map<string, Set<string>>();
+  let renderedServer: string | undefined;
   let capabilitiesUnread = false;
   const tabs = [newTabState(), newTabState()] as const;
   let renderedTab: PluginTabState | null = null;
@@ -332,12 +337,17 @@ export function createPluginFields({
 
   function clearDetails(state: PluginTabState) {
     state.activeId = null;
+    state.serverId = undefined;
     state.toolQuery = "";
     state.expanded.clear();
   }
 
   function rememberExpandedTools() {
-    if (renderedTab && renderedPlugin === renderedTab.activeId) {
+    if (
+      renderedTab &&
+      renderedPlugin === renderedTab.activeId &&
+      renderedServer === renderedTab.serverId
+    ) {
       renderedTab.expanded = new Set(
         Array.from(
           detail.querySelectorAll<HTMLDetailsElement>("details[data-tool][open]"),
@@ -456,6 +466,11 @@ export function createPluginFields({
   );
   dialog.addEventListener("close", () => {
     pendingCatalogTab = null;
+    if (pendingServers.size) {
+      pendingServers.clear();
+      onAccountSelectionChange?.();
+      render();
+    }
     onCancelDiscovery?.();
     if (mayReturnFocus(dialog)) {
       configure.focus();
@@ -581,6 +596,135 @@ export function createPluginFields({
 
   function supportsManagedApproval() {
     return capabilities?.managedMcp?.approval.includes("all_actions");
+  }
+
+  function slotAccount(selected: EditableSelection, slot: AgentPluginCredentialSlot) {
+    const current = boundAccount(selected, slot);
+    const isPublic = slot.publicAccess && current === null;
+    const stale = current !== undefined && selected.releaseSha256 !== slot.releaseSha256;
+    const accountsAvailable = !catalog?.access && catalog?.accountsAvailable !== false;
+    const sources = accountsAvailable ? slot.sources : [];
+    const boundOnly =
+      savedAgent &&
+      !stale &&
+      typeof current === "string" &&
+      "boundSourceId" in slot &&
+      current === slot.boundSourceId &&
+      !sources.some(({ id }) => id === current);
+    return { current, isPublic, stale, accountsAvailable, sources, boundOnly };
+  }
+
+  function focusServer(id: string | undefined) {
+    const state = tabState();
+    if (id !== state.serverId) {
+      state.serverId = id;
+      state.expanded.clear();
+      state.toolQuery = "";
+    }
+  }
+
+  function serverSummary(selected: EditableSelection, slot: AgentPluginCredentialSlot) {
+    const { current, isPublic, sources, stale, boundOnly } = slotAccount(selected, slot);
+    if (current === undefined) {
+      return slot.publicAccess ? "Choose access" : "Needs an account";
+    }
+    if (stale) {
+      return "Release changed";
+    }
+    const account = isPublic
+      ? "Public"
+      : (sources.find(({ id }) => id === current)?.name ??
+        (boundOnly ? "Agent access only" : "Account unavailable"));
+    const count = Object.keys(serverPolicies(selected, slot)).length;
+    return `${account} · ${count} ${count === 1 ? "tool" : "tools"}`;
+  }
+
+  function startServerSetup(slot: AgentPluginCredentialSlot) {
+    const pending = pendingServers.get(slot.pluginId) ?? new Set<string>();
+    pending.add(slot.id);
+    pendingServers.set(slot.pluginId, pending);
+  }
+
+  function serverList(
+    pluginId: string,
+    selected: EditableSelection,
+    slots: readonly AgentPluginCredentialSlot[],
+  ) {
+    const pending = pendingServers.get(pluginId);
+    const checked = slots.filter((slot) => {
+      if (boundAccount(selected, slot) !== undefined) {
+        pending?.delete(slot.id);
+        return true;
+      }
+      return pending?.has(slot.id);
+    });
+    const active = checked.find((slot) => slot.id === tabState().serverId) ?? checked[0];
+    focusServer(active?.id);
+    const list = element(
+      "fieldset",
+      { className: "plugin-servers" },
+      element("legend", {}, "MCP servers"),
+      element(
+        "p",
+        { className: "hint" },
+        "Choose access and tools for each server. Turning one off clears its settings for this Agent.",
+      ),
+    );
+    for (const [index, slot] of slots.entries()) {
+      const summaryId = `${input.id}-server-${index}`;
+      const name =
+        slot.id === slot.label ? slot.label : slot.label.replace(/ account$/u, "") || slot.label;
+      const enabled = checked.includes(slot);
+      const toggle = element("input", {
+        type: "checkbox",
+        className: "plugin-tool-switch",
+        checked: enabled,
+        "aria-label": `Use ${name}`,
+        ...(enabled ? { "aria-describedby": summaryId } : {}),
+      });
+      const configureServer = () => {
+        focusServer(slot.id);
+        render();
+      };
+      toggle.addEventListener("change", () => {
+        if (toggle.checked) {
+          startServerSetup(slot);
+          configureServer();
+          return;
+        }
+        // Retire sign-in now, even if the user switches the server back on.
+        const unbound = pending?.delete(slot.id);
+        onAccountSelectionChange?.(slot);
+        if (unbound) {
+          render();
+        } else {
+          updateSelection(pluginId, (selection) => bindPluginAccount(selection, slot, ""));
+        }
+      });
+      list.append(
+        element(
+          "div",
+          { className: "plugin-server" },
+          toggle,
+          element(
+            "span",
+            { className: "plugin-server-name" },
+            name,
+            enabled
+              ? element("span", { className: "hint", id: summaryId }, serverSummary(selected, slot))
+              : null,
+          ),
+          enabled
+            ? button(slot === active ? "Editing" : "Configure", configureServer, {
+                size: "sm",
+                "aria-label": `Configure ${name}`,
+                "aria-pressed": slot === active,
+              })
+            : null,
+        ),
+      );
+    }
+    return { list, active };
   }
 
   function managedToolPicker(
@@ -1356,6 +1500,11 @@ export function createPluginFields({
         : undefined;
     const diagnostic = jsonObjectDiagnostic(input.value);
     const values = selections(diagnostic);
+    for (const id of pendingServers.keys()) {
+      if (!values?.[id]?.enabled) {
+        pendingServers.delete(id);
+      }
+    }
     const catalogLoading = !configuredOnly && catalog?.status === "loading";
     const reloadRequired = catalog?.reloadRequired === true;
     // Recovery controls must stay visible when a narrow layout shows only the detail pane.
@@ -1571,54 +1720,34 @@ export function createPluginFields({
         );
       }
       let managedTools: ManagedTools | undefined;
+      const multipleServers = hasManagedTools && credentialSlots.length > 1;
       if (selected?.enabled) {
         let slots = credentialSlots;
-        if (hasManagedTools && credentialSlots.length > 1) {
-          const chosen =
-            credentialSlots.find((slot) => slot.id === activeServer.get(entry.id)) ??
-            credentialSlots[0]!;
-          details.append(
-            select(
-              "MCP server",
-              chosen.id,
-              credentialSlots.map((slot) => [slot.id, slot.label] as const),
-              (value) => {
-                activeServer.set(entry.id, value);
-                tabState().expanded.clear();
-                tabState().toolQuery = "";
-                render();
-              },
-              true,
-            ),
-          );
-          slots = [chosen];
+        if (multipleServers) {
+          const { list, active } = serverList(entry.id, selected, credentialSlots);
+          details.append(list);
+          slots = active ? [active] : [];
         }
         for (const slot of slots) {
-          if (slot.serverUrl) {
-            details.append(
-              element("p", { className: "hint" }, element("code", {}, slot.serverUrl)),
-            );
+          const serverUrl =
+            slot.recipient?.mode === "mcp_discovery" ? slot.recipient.serverUrl : slot.serverUrl;
+          if (serverUrl) {
+            details.append(element("p", { className: "hint" }, element("code", {}, serverUrl)));
           }
-          const current = boundAccount(selected, slot);
           const savedDigest = selected.releaseSha256;
-          const isPublic = slot.publicAccess && current === null;
-          const stale =
-            (isPublic || typeof current === "string") && savedDigest !== slot.releaseSha256;
-          const accountsAvailable = !catalog?.access && catalog?.accountsAvailable !== false;
-          const sources = accountsAvailable ? slot.sources : [];
-          const boundOnly =
-            savedAgent &&
-            !stale &&
-            typeof current === "string" &&
-            "boundSourceId" in slot &&
-            current === slot.boundSourceId &&
-            !sources.some(({ id }) => id === current);
+          const { current, isPublic, stale, accountsAvailable, sources, boundOnly } = slotAccount(
+            selected,
+            slot,
+          );
+          const emptyChoice = slot.publicAccess
+            ? "Leave server disconnected"
+            : "Install without an account";
           const options: Choice[] = [
-            ["", slot.publicAccess ? "Leave server disconnected" : "Install without an account"],
+            ["", multipleServers ? "Choose access" : emptyChoice],
             ...(slot.publicAccess ? [["public", "Public (no credentials)"] as const] : []),
             ...sources.map(({ id, name }) => [id, name] as const),
           ];
-          if (boundOnly) {
+          if (boundOnly && typeof current === "string") {
             options.push([current, "Current account (Agent access only)", true, false]);
           } else if (!savedAgent && !accountsAvailable && !stale && typeof current === "string") {
             options.push([current, current, true, false]);
@@ -1630,6 +1759,9 @@ export function createPluginFields({
             const active = selections()?.[entry.id];
             return (
               active?.enabled === true &&
+              (!multipleServers ||
+                current !== undefined ||
+                pendingServers.get(entry.id)?.has(slot.id) === true) &&
               boundAccount(active, slot) === current &&
               active.releaseSha256 === savedDigest
             );
@@ -1646,7 +1778,14 @@ export function createPluginFields({
               slot.label,
               stale ? "stale" : isPublic ? "public" : typeof current === "string" ? current : "",
               options,
-              (value) => setAccount(value === "public" ? null : value),
+              (value) => {
+                // Clearing access keeps the editor open. The server switch closes it.
+                if (multipleServers && !value) {
+                  startServerSetup(slot);
+                }
+                onAccountSelectionChange?.(slot);
+                setAccount(value === "public" ? null : value);
+              },
               accountsAvailable,
               undefined,
               savedAgent ? undefined : "No account selected",
@@ -1720,7 +1859,8 @@ export function createPluginFields({
               (isPublic
                 ? accountsAvailable
                 : boundOnly || sources.some(({ id }) => id === current));
-            const discovery = managedToolPicker(entry, slot, current, selected, canDiscover);
+            const sourceId = typeof current === "string" ? current : null;
+            const discovery = managedToolPicker(entry, slot, sourceId, selected, canDiscover);
             details.append(discovery.picker);
             managedTools = discovery.managed;
           }
@@ -1730,7 +1870,7 @@ export function createPluginFields({
       const enablementOnly =
         entry.policyScope === "enablement_only" ||
         capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
-      if (selected) {
+      if (selected && !multipleServers) {
         const managedToolsHint = "Each connected server has its own list of allowed tools.";
         const policyDefaultsSupported = !enablementOnly && !hasManagedTools;
         const defaults = policyDefaultsSupported ? (selected.toolDefaults ?? {}) : {};
@@ -1901,7 +2041,7 @@ export function createPluginFields({
             ),
           );
         }
-      } else if (values !== null) {
+      } else if (!selected && values !== null) {
         const add = button(`Add ${entry.name}`, () =>
           update((all) => {
             all[entry.id] = {
@@ -2229,6 +2369,7 @@ export function createPluginFields({
         ),
       );
     }
+    renderedServer = renderedTab.serverId;
     if (previousApprovers && !retainedApprovers) {
       previousApprovers.field.pauseNames?.();
     }
@@ -2311,7 +2452,13 @@ export function createPluginFields({
       revealStatus(status, dialog);
     }
   }
-  input.addEventListener("input", () => render());
+  input.addEventListener("input", (event) => {
+    if (event.isTrusted) {
+      pendingServers.clear();
+    }
+    onAccountSelectionChange?.();
+    render();
+  });
   search.addEventListener("input", () => {
     keepConfigured();
     tabState().query = search.value;
@@ -2374,6 +2521,8 @@ export function createPluginFields({
     canRecheckAccounts,
     resetSearch() {
       // Discovery calls this when credentials or the provider change.
+      pendingServers.clear();
+      onAccountSelectionChange?.();
       for (const state of tabs) {
         clearDetails(state);
         state.query = "";
