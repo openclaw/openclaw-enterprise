@@ -38,8 +38,10 @@ The workflows and the `ci` and `full` groups still control execution.
   example a local command or an Advisory label.
 
 Both tags can apply to one case. They do not add a job or installation.
-Full Integration splits OpenShell into two jobs. Each inherits the original
-lane's tags and keeps its own files.
+In Full Integration, `openshell` selects policy and installer jobs. For sources
+that include `openshell-private-model`, it also selects separate Codex and
+OpenClaw jobs without live model credentials. Each job inherits its source
+lane's tags. Older sources keep two jobs.
 
 [Direct callers](../../scripts/ci/direct-test-callers.json) can use the same
 file in a different configuration. Native image smoke selects 26 files from

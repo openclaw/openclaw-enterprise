@@ -134,12 +134,6 @@ export function modelProviderConfiguration(
   harness: RevisionHarnessDescriptor,
   provider?: ModelProviderConfiguration,
 ): OpenClawConfigurationDocument {
-  const models = asRecord(configuration.models);
-  const providers = asRecord(models?.providers);
-  const selections = nativeOpenAiModelSelections(configuration);
-  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
-    return configuration;
-  }
   if (
     harness.id === "codex" &&
     provider !== undefined &&
@@ -150,6 +144,12 @@ export function modelProviderConfiguration(
     );
   }
   if (harness.id === "codex") {
+    return configuration;
+  }
+  const models = asRecord(configuration.models);
+  const providers = asRecord(models?.providers);
+  const selections = nativeOpenAiModelSelections(configuration);
+  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
     return configuration;
   }
   const endpoint = modelProviderBaseUrl(provider);

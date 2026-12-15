@@ -27,11 +27,14 @@ Tags do not grant access or change which failures block publication.
 | Run tags | Existing lanes | Selection |
 | --- | ---: | --- |
 | `require-on-every-merge` and `full-integ` | 21 | Mandatory QA Advisory checks that also run in Full Integration. |
-| `full-integ` | 13 | Additional Full Integration checks from QA Advisory or End2End. Keep other callers where applicable. |
+| `full-integ` | 14 | Additional Full Integration checks from QA Advisory or End2End. Keep other callers where applicable. |
 | `[]` | 22 | Neither group. Name the existing trigger or local command for each configuration. |
 
-The [lane inventory](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes)
-covers all 56 lanes. A request that matches both tags runs the case once
+The [original inventory](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes)
+had 56 lanes. [Private model tests](https://github.com/openclaw/openclaw-enterprise/pull/8785)
+bring the total to 57. The 34 Full Integration callers select 35 source lanes.
+OpenShell runs policy, installers and two private model jobs when the source
+has those tests. A request that matches both tags runs the case once
 per selected configuration. Separate requests can require fresh results.
 Keep [direct callers](../rfcs/20261130-integration-test-strategy/routing.md#callers-outside-the-lane-list)
 such as First Agent Smoke on their current triggers.
@@ -219,6 +222,7 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-15 10:04 PST — Counted private model checks under the OpenShell caller.
 - 2026-12-14 20:17 PST — Linked PR 9 and recorded the CI and demo results for `d27be9489`.
 - 2026-12-14 19:54 PST — Recorded the PR 7 and 8 updates and the PR 9 comparison against `216254c54`.
 - 2026-12-14 17:58 PST — Revised the merge and Full Integration selections.

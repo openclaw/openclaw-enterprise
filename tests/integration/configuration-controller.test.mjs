@@ -17,6 +17,7 @@ import {
   registerFilesystemConfigurationCredentialCase,
 } from "./configuration-http-lifecycle-cases.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
+import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { DockerComputeDriver } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import { SshComputeDriver } from "../../apps/controller/src/drivers/compute/ssh/index.ts";
 import test from "node:test";
@@ -135,7 +136,12 @@ function forwarder(identity, target) {
   });
 }
 
-async function sharedApp(withCompute, withConfiguration, computeImplementation) {
+async function sharedApp(
+  withCompute,
+  withConfiguration,
+  computeImplementation,
+  recordOperations = false,
+) {
   const authFixture = await (administrator ??= createTestAuthPrincipal({
     name: "Configuration Integration Administrator",
   }));
@@ -160,7 +166,7 @@ async function sharedApp(withCompute, withConfiguration, computeImplementation) 
     createController(installation) {
       controller = new OpenClawController(installation, {
         state: platformState,
-        recordOperations: false,
+        recordOperations,
         gatewayStartupSourceDelivery: (compute, owner) =>
           compute.id === "compute-configuration-integration" &&
           owner.implementation === "occ/token-service",
@@ -235,6 +241,7 @@ let namespaces = 0;
  *   computeDriver?: import("../../packages/contracts/src/index.ts").ComputeDriver,
  *   computeImplementation?: string,
  *   auditSink?: import("../../packages/audit/src/index.ts").AuditSink,
+ *   recordOperations?: boolean,
  * }} [options]
  */
 async function fixture({
@@ -245,13 +252,19 @@ async function fixture({
   // rule only for its implementations (finding 2319).
   computeImplementation = "integration-compute-substrate",
   auditSink = new InMemoryAuditSink(),
+  recordOperations = false,
 } = {}) {
   Object.assign(running, { configurationDriver, computeDriver, auditSink });
-  const shape = `${computeDriver !== undefined}/${configurationDriver !== null}/${computeImplementation}`;
+  const shape = `${computeDriver !== undefined}/${configurationDriver !== null}/${computeImplementation}/${recordOperations}`;
   if (!apps.has(shape)) {
     apps.set(
       shape,
-      sharedApp(computeDriver !== undefined, configurationDriver !== null, computeImplementation),
+      sharedApp(
+        computeDriver !== undefined,
+        configurationDriver !== null,
+        computeImplementation,
+        recordOperations,
+      ),
     );
   }
   const { grant, ...context } = await apps.get(shape);
@@ -2254,6 +2267,95 @@ test("Configuration save, Agent save and Kubernetes deployment refuse a plugin p
   });
   await updateSaved(context, agent.item, startable);
   await deployAccepted(context, agent.agentPath);
+});
+
+test("a saved Configuration that overflows the Gateway snapshot cannot replace a dedicated Agent", async () => {
+  const storage = new KubernetesConfigurationDriver({ authentication: { mode: "inCluster" } });
+  const computeDriver = kubernetesRulesOn(
+    "compute-gateway-size",
+    { gatewayRuntime: true, privateStatus: true },
+    ...configurationRules,
+    "resolveHarnessConfiguration",
+    "admitRevision",
+    "requiresStoppedPredecessors",
+  );
+  const context = await fixture({
+    recordOperations: true,
+    configurationDriver: {
+      ...createConfigurationBackend(),
+      validateSize: (values) => storage.validateSize(values),
+      validate: (configuration) => storage.validate(configuration),
+    },
+    computeDriver: {
+      ...computeDriver,
+      requiresAgentRuntimeCredentials: true,
+      async getAgentRuntimeCredentialStatus() {
+        return { transportConfigured: true };
+      },
+      async provisionAgentRuntimeCredentials() {
+        assert.fail("the Agent already has runtime credentials");
+      },
+    },
+  });
+  const values = createHarnessConfiguration("codex", "gpt-5");
+  const { agentPath, item } = await storedRowAgent(context, values, {
+    name: "Gateway size",
+    secretName: "gateway-size-key",
+    executionMode: "dedicated",
+  });
+  const { id, agentId, namespaceId } = (await deployAccepted(context, agentPath)).body.data;
+  await context.controller.transact((state) =>
+    state.agents.compareAndSetActiveRevision(namespaceId, agentId, undefined, id),
+  );
+  // Leave the revision JSON one byte below the limit after OCC adds its
+  // defaults. The Gateway projection alone makes this replacement too large.
+  const first = await context.platformState.read((view) =>
+    view.revisions.findRevision(namespaceId, agentId, id),
+  );
+  const baseline = { ...first.configuration, messages: { responsePrefix: "" } };
+  const responsePrefix = "x".repeat(1_048_575 - Buffer.byteLength(JSON.stringify(baseline)));
+  const large = { ...values, messages: { responsePrefix } };
+  await updateSaved(context, item, large);
+  const pending = context.controller.pendingOperations();
+  assert.ok(
+    pending.some(
+      (operation) =>
+        operation.kind === "agent_revision" &&
+        operation.namespaceId === namespaceId &&
+        operation.resourceId === id,
+    ),
+  );
+  assertRefused(
+    await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+    "The rendered Gateway ConfigMap exceeds 1 MiB. Shorten the Agent configuration and redeploy.",
+  );
+  await assertRevisionIds(context, agentPath, [id]);
+  assert.deepEqual(context.controller.pendingOperations(), pending);
+  await context.platformState.read(async (view) => {
+    assert.equal((await view.agents.findAgent(namespaceId, agentId)).activeRevisionId, id);
+    assert.equal(await view.agents.findPredecessorReplacement(namespaceId, agentId), undefined);
+  });
+
+  // The corrected deployment must actually start replacement of the same predecessor.
+  await updateSaved(context, item, values);
+  const next = (await deployAccepted(context, agentPath)).body.data;
+  await assertRevisionIds(context, agentPath, [next.id, id]);
+  const afterRecovery = context.controller.pendingOperations();
+  assert.equal(afterRecovery.length, pending.length + 1);
+  assert.ok(
+    afterRecovery.some(
+      (operation) =>
+        operation.kind === "agent_revision" &&
+        operation.namespaceId === namespaceId &&
+        operation.resourceId === next.id,
+    ),
+  );
+  const replacement = await context.platformState.read((view) =>
+    view.agents.findPredecessorReplacement(namespaceId, agentId),
+  );
+  assert.equal(replacement?.predecessorRevisionId, id);
+  assert.equal(replacement.candidateRevisionId, next.id);
+  assert.equal(replacement.phase, "pre-stop");
 });
 
 test("Configuration save and Kubernetes deployment refuse a Dedicated Codex Configuration without the gateway password its workspace node needs", async () => {
