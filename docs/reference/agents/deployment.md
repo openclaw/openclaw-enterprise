@@ -319,12 +319,16 @@ A miss does not authorize a resend. Follow the
 
 Use [**Stop Agent**](../console.md#stop-and-resume-an-agent) or the bodyless
 `POST /namespaces/:namespaceId/agents/:agentId/stop` with exact Agent `operate`.
-A `202` records stopped intent and queues work. The Worker reauthorizes the
-caller, stops routing and execution through Compute and clears the active
-revision after shutdown. Stop retains history, credentials, Gateway state
+Check `data.status` in the `202` response. For `active`, OCC requests shutdown
+and queues Stop. For `deleting`, unguarded Stop queues no work. Guarded Stop
+returns `409` during deletion.
+
+The Worker reauthorizes the caller and stops this Agent’s routing and execution
+through Compute. If the desired state remains `stopped`, it clears the matching
+active revision after shutdown. Stop retains history, credentials, Gateway state
 and workspace. Later deployments may
-[continue interrupted work](interrupted-turns.md). Repeated stops converge safely without
-affecting siblings.
+[continue interrupted work](interrupted-turns.md). An unguarded retry can stop
+a newer deployment.
 
 Deployment is the resume operation. It saves the next version in a new Agent revision and
 sets desired state to `running`; OCC never restarts an old version by mutating

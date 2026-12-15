@@ -170,8 +170,11 @@ Select **Stop Agent** or its row icon to review the effect. Check the Agent name
 and ID before confirming Stop or Delete. Stop requires exact Agent `operate`. It requests shutdown while
 retaining version history, credentials, gateway state, and workspace files.
 
-An accepted request means shutdown was queued; the list row shows **Stop
-requested**. **Refresh stop status** rereads the Agent's desired state and
+If Stop returns a deleting Agent, it queues no work. The row shows **Deleting**.
+For an active Agent, the row shows **Stop requested** only when the desired
+state is `stopped` and a version remains selected.
+
+**Refresh stop status** rereads the Agent's desired state and
 selected version without probing the runtime. After Stop, **Request Stop
 again** confirms a new stop intent, even without a selected version, but not
 when you can read no version, as before a first deploy (the list then shows no

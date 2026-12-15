@@ -33,6 +33,12 @@ execution.
 
 ## Direct grants and removal
 
+On opening **Access**, the Console loads direct bindings for
+this Agent and requests only their distinct Roles. It skips the Role request
+when there are no bindings. Returning to the tab reloads the grants unless
+a request is pending or the panel shows an error. Before sharing or removing
+a binding, the Console reads the full Namespace policy.
+
 **Direct Agent grants** groups explicit bindings to this Agent by subject. The
 console shows the OpenClaw Control Plane (OCC) human account display name when
 available, or the full Principal ID otherwise. Two Principals can have the same
@@ -79,12 +85,11 @@ provide access; accounts, Roles, and Agents are retained.
 Policy mutations run sequentially. Confirmed steps remain visible after a later
 failure. If the Console rejects the Principal ID before submission, correct it
 directly. If a policy request during sharing or removal fails or its outcome
-is uncertain, use **Refresh sharing** before another change. Refresh reads
-current Roles and bindings when permitted.
-Writes never retry automatically. A matching binding shows current access
-configuration but cannot confirm the outcome of an earlier request.
-
-While a share or removal runs, Agent detail stays on its page: other
+is uncertain, use **Retry** before another change. **Retry** checks
+the caller's permissions and loads direct grants before another change is
+allowed. It never repeats a share or removal.
+A matching binding proves present configuration, not the outcome of an earlier
+request. While a share or removal runs, Agent detail stays on its page: other
 versions, ← Agents, the sidebar, the Namespace selector, Back and Refresh wait, and
 the page says "This page stays open until sharing finishes." Tabs still switch.
 After **Delete**, the note shows above the deletion row. A reload or tab close

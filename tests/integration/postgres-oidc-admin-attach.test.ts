@@ -13,7 +13,7 @@ import {
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import {
   namedOidcProviders,
   readAccount,
@@ -290,16 +290,19 @@ test(
         issuer: flat.OCC_AUTH_OIDC_ISSUER,
         clientId: flatClientId,
       });
-      const audits = (await state.transact((unit) => unit.audit.list()))
-        .filter(({ action }) =>
-          /^authentication\.(method\.(attach|detach)|account\.(disable|enable))$/.test(action),
-        )
-        .map(({ action, actorId, details }) => [
-          action,
-          actorId,
-          record(details).userId,
-          record(details).providerId,
-        ]);
+      const audits = await waitFor("account change audits", async () => {
+        const matched = (await state.transact((unit) => unit.audit.list()))
+          .filter(({ action }) =>
+            /^authentication\.(method\.(attach|detach)|account\.(disable|enable))$/.test(action),
+          )
+          .map(({ action, actorId, details }) => [
+            action,
+            actorId,
+            record(details).userId,
+            record(details).providerId,
+          ]);
+        return matched.length >= 6 ? matched : undefined;
+      });
       assert.deepEqual(audits, [
         ["authentication.method.attach", adminPrincipal, admin.id, expectedProviderId],
         ["authentication.method.attach", secondPrincipal, second.id, expectedProviderId],
@@ -478,11 +481,14 @@ test(
           [providerId, racedSubject],
         );
         assert.deepEqual(owners.rows, [{ user_id: member.id }]);
-        const raceAudits = (await state.transact((unit) => unit.audit.list())).filter(
-          ({ action, details }) =>
-            action === "authentication.method.attach" &&
-            targets.some(({ id }) => id === record(details).userId),
-        );
+        const raceAudits = await waitFor("raced identity attachment audit", async () => {
+          const matched = (await state.transact((unit) => unit.audit.list())).filter(
+            ({ action, details }) =>
+              action === "authentication.method.attach" &&
+              targets.some(({ id }) => id === record(details).userId),
+          );
+          return matched.length >= 1 ? matched : undefined;
+        });
         assert.deepEqual(
           raceAudits.map(({ actorId, details }) => [actorId, record(details).userId]),
           [[await accountPrincipalId(pool, admin.id), member.id]],

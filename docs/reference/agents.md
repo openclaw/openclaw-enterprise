@@ -15,7 +15,7 @@ Creation saves the identity and exact Namespace-owned Configuration with `active
 
 Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,
 `200` for reads/updates, and `202` for deployment, stop, or deletion. Deployment
-returns the saved `AgentRevision`. Stop sets
+returns the saved `AgentRevision`. For an active Agent, Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
 
@@ -46,11 +46,18 @@ for credential permissions and [authorization](authorization.md) for grants.
 Agent list/detail and revision detail GETs omit unreadable saved settings
 without defaults, keep readable metadata and siblings, and add
 `configurationReadError` with `code: "SAVED_CONFIGURATION_UNREADABLE"` and the
-affected `field`. Revision summaries have no error field: they preserve the recorded
-Harness identity, version and mode, omitting overrides or resolved configuration
-when those settings were not recorded. Opening such a revision returns the
-metadata-only detail response. Authorization and strict mutation/runtime validation
-are unchanged; query failures still fail requests. See the
+affected `field`. Authorization and validation for changes and execution still
+apply. Query failures still fail requests.
+
+The upgrade removes settings from retired `protected` revisions. It preserves
+revision IDs, version numbers, admission timestamps, Harness identity,
+audit records and IAM bindings. OCC cannot run a retired revision. Deploy a
+new version from the same Agent's draft.
+
+Revision summaries have no error field. They retain the recorded Harness
+identity, version and mode. They omit Harness overrides and resolved settings
+for retired execution or when the settings were never recorded. In both
+cases, the detail response contains only metadata and the error. See the
 [Console warning](../guides/console/agent-details.md#unreadable-saved-settings).
 
 ## Deployment status
@@ -267,10 +274,15 @@ asynchronously. See
 [Agent identity and deployment](agents/deployment.md) for permissions,
 snapshot fields, and activation guarantees.
 
-An authorized bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop`
-sets desired state to `stopped`. The worker removes execution and routing, then
-clears `activeRevisionId`; version history, credentials, and persistent state
-remain. Cleanup includes failed candidate resources and interrupted predecessor
+A bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop` requires
+exact Agent `operate`. Check `data.status` in the `202` response.
+For `active`, OCC queues Stop. For `deleting`, unguarded Stop queues no work.
+Guarded Stop returns `409` during deletion.
+
+After execution and routing stop, the Worker clears the matching
+`activeRevisionId` if the desired state remains `stopped`. Stop retains
+history, saved Agent credentials and persistent state.
+Cleanup includes failed candidate resources and interrupted predecessor
 retirement owned by the current Compute. An unguarded retry can stop a newer
 deployment. To resume the Agent, deploy a new version. Old versions cannot be
 restarted. The new deployment may
@@ -298,7 +310,7 @@ provisioning, and workspace writes return `409`. Repeated DELETE leaves queued
 or running work unchanged.
 
 The worker reauthorizes the caller, binds the saved identity to
-Compute, retires every version, and removes runtime credentials. It
+Compute, retires each executable version, and removes runtime credentials. It
 atomically deletes the Agent, its Agent revisions, service principal, API keys, and
 exact IAM bindings and restrictions. Kubernetes retirement waits for owned Pods
 and removes owned artifacts, including workspace data. Namespace Configurations
@@ -398,6 +410,10 @@ Credential Proxy delivers managed model credentials. Direct model delivery into 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 03:15 — Distinguish Stop during deletion from queued shutdown. (authoring-run/8385b1a5-0d99-4302-9b26-5c22a33b2487 - 2045b64290ef1b771bd5530ed88b718d414086b0)
+
+- 2026-12-14: Removed access to settings saved under the retired `protected` mode. (NOT_IN_SPEC)
 
 - 2026-11-18: On Kubernetes, a turn cut by stop, replacement or deletion does not resume; see [interrupted turns](agents/interrupted-turns.md). (finding 3347)
 

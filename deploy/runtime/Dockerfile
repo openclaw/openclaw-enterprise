@@ -484,19 +484,9 @@ RUN --mount=type=secret,id=build-ca,required=false \
     XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.106.1 '; \
     rm -rf "$gh_state"
 
-COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
-COPY apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json /usr/local/lib/oce/plugins/google/release.json
-
-RUN --mount=type=secret,id=build-ca,required=false \
-    --mount=type=bind,source=deploy/runtime/google/install-gog.mts,target=/tmp/install-gog.mts \
-    --mount=type=bind,source=scripts/ci/download-pinned.sh,target=/tmp/download-pinned.sh \
-    set -eu; \
-    if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
-    mkdir -p /usr/local/lib/oce/plugins/google/bin; \
-    node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
-
 COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
 COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
+COPY apps/controller/src/drivers/compute/openclaw-mcp-tools.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
@@ -509,10 +499,11 @@ COPY --chmod=0444 deploy/runtime/openshell-public-git.gitconfig /usr/local/lib/o
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
-COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
+# The base image gives Yarn files to a numeric UID that OpenShell can select.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \
+    && chown -R 0:0 "/opt/yarn-v${YARN_VERSION:?}" \
     && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/
 # Keep the public launcher inside the package so workspace setup can find its templates.

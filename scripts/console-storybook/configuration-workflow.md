@@ -243,34 +243,19 @@ In a tall window, repeat with an extra `x` before the opening brace. Check
 that you can still resize the editor. If you make it too tall to fit alongside
 the error, the caret must stay visible. Leave the corrected draft unsaved.
 
-## Inspect, save, and withdraw repository grants
+## Inspect Namespace repository limits
 
-Open **Inspect Namespace repository limits** in **Pages / Agent detail**. Open
-**View network limits** and check both repository entries. Open **Manage rules**
-to verify that the Agent has no saved repository policy. Its earlier deployment
-requires creating a new Agent for scoped access.
+Open **Inspect Namespace repository limits** in **Pages / Agent detail**.
+Choose **View network limits**. Verify that `example/application` allows
+`read` and `example/tooling` allows `write`. These limits do not grant access
+to the Agent. Choose **Done**, then **Manage rules**. Check that the dialog
+shows network rules without repository controls. To select repositories, use
+the [Agent draft](repository-access-workflow.md).
 
-**Save Agent repository access and narrow a grant** simulates the legacy
-editor. Configure new grants in the Agent draft.
+## Remove saved network rules
 
-1. In **Manage rules**, choose **Add access** for both repositories.
-   Verify **Read-only** for application and **Contributor** for tooling.
-   Select **Save repository policy**.
-2. Reopen the dialog. Change tooling to **Read-only** and select
-   **Refresh policy**. Verify that **Read-only** remains selected. Save.
-3. Reopen the dialog. Set application to **No access** and save.
-   The story rejects this partial list. Verify the choice remains.
-   Select **Discard repository changes**.
-4. Reload the story. In **Manage rules**, choose **Set an empty repository
-   policy**, then **Save empty policy**. Verify **No grants**.
-
-In the protected execution story, remove and save the ordinary network rules
-first. Reopen **Manage rules** and select **Withdraw saved repository grants**.
-Use **Back to editing** to return to the saved grants, then open the review
-again. Select **Save empty policy** and verify that the policy has no grants. This
-story simulates the Console and API exchange.
-
-Open **Withdraw grants with an unreadable active revision**. Verify that the
-Console reports the active policy as unavailable. In **Manage rules**, review
-withdrawal and check the compatible controller and Worker instructions before
-saving.
+Open **Standalone credentials block new network rules**. Choose **Manage
+rules**. Check that you cannot add rules or edit the saved rule. Choose
+**Remove saved network rules**, review the removal, then choose **Save for
+later**. Reopen **Manage rules** and verify that no rules remain. The preview
+simulates a save without changing the running version.

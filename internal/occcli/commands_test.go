@@ -2186,6 +2186,20 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 			if !slices.Equal(calls, want) {
 				t.Fatalf("operations = %v", calls)
 			}
+			if test.notice != "" {
+				calls = nil
+				server := httptest.NewServer(handler)
+				keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
+				stderr := &runtimeNoticeWriter{err: io.ErrClosedPipe}
+				var stdout bytes.Buffer
+				cmd := New(&stdout, stderr)
+				cmd.SetArgs(append([]string{"--url", server.URL, "--service-key-file", keyFile}, args...))
+				err := cmd.Execute()
+				server.Close()
+				if !errors.Is(err, io.ErrClosedPipe) || stdout.Len() != 0 || !slices.Equal(calls, want[:2]) {
+					t.Fatalf("failed fallback notice: err = %v, stdout = %q, operations = %v", err, stdout.String(), calls)
+				}
+			}
 		})
 	}
 }

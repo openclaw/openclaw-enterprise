@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-12-11
-last_updated_session: authoring-run/b796cdf2-c3f8-497f-b267-279366f0ed1f
+updated: "2026-12-15"
+last_updated_session: "authoring-run/8385b1a5-0d99-4302-9b26-5c22a33b2487"
 ---
 
 # Console Agent sharing and removal
@@ -28,12 +28,12 @@ See the [parent flow](../platform-console.md) and the
 
 ```mermaid
 graph TD
-  A["Access tab mounts sharing panel"] --> B["Read Namespace Roles and bindings"]
+  A["Access tab mounts sharing panel"] --> B["Read direct Agent bindings and referenced Roles"]
   B -->|policy denied| K["Keep other Agent panels available"]
   B -->|policy read| H["Show current direct grants by subject"]
   H -->|human Principals listed| N["Read display names for the exact Agent"]
   N -->|available| L["Update labels by Principal ID"]
-  B --> C["Submit share for an existing Principal"]
+  H --> C["Submit share for an existing Principal"]
   C --> D["Reread policy; find or create Namespace read Role"]
   D --> E["Bind Namespace read to the exact Namespace"]
   E --> F["Find or create Agent read/administer Role"]
@@ -41,7 +41,10 @@ graph TD
   C --> P["Hold version and page changes"]
   G -->|confirmed steps| H
   G --> U["Release the hold"]
-  C -->|uncertain| Q["Block writes until policy refresh"]
+  B -->|read failure| Q["Offer Retry and block writes"]
+  C -->|uncertain| Q
+  Q -->|Retry| T["Recheck caller permissions"]
+  T --> B
   H --> R["Remove one selected Agent binding"]
 ```
 
@@ -54,15 +57,20 @@ graph TD
 The Access tab mounts sharing independently of version/configuration reads and
 native admission. Agent detail leaves the tab out when the console's Installation-access
 answer already showed the person lacks Installation administration: the policy
-endpoints require it and the API audits each denial. The panel reads the selected Namespace's existing
-`/iam/roles` and `/iam/access-bindings` endpoints, one list at a time, so a
-person whose administration ended after the page loaded gets one audited `403`.
+endpoints require it and the API audits each denial.
+
+`readDirectGrants` requests `/iam/access-bindings` for the exact Agent. It
+collects distinct Role IDs and skips `/iam/roles` if there are none.
+`roleQueries` splits the IDs into batches of at most 4,000 encoded characters.
+The panel reads one batch at a time and displays grants only after all reads
+succeed. A refusal stops the sequence after one audited `403`.
+
 On panel load, a policy `403` hides **Access**. Agent detail opens
 **Configuration** only if the page is current, **Access** is still selected
 and deletion is not underway. A current `401` expires the session.
 
 The panel is built once per page. Returning to a healthy panel reloads
-the policy with the controls disabled. **Refresh sharing** checks Agent
+the policy with the controls disabled. **Retry** checks Agent
 permissions and rechecks a remembered denial of Installation administration
 through Namespace permissions. These permission checks are unaudited. If
 administration is restored, the panel can read policy without a page reload.
@@ -92,7 +100,8 @@ state. If the name is absent or the read fails, the summary shows the full ID.
 
 `apps/controller/src/console/agents/access.mts:ensureGrant`
 
-Submission rereads policy, finds or creates an immutable Role by exact Namespace
+Before a share or removal, `mutate` calls `readPolicy` to list all Namespace
+Roles and bindings without filters. A share finds or creates a Role by Namespace
 and permissions, then binds Namespace read to the exact Namespace. Only after
 that response does it find or create the exact Agent read/administer Role and
 bind it to the selected Agent. The panel rejects an invalid Principal ID,
@@ -103,8 +112,8 @@ access here or the Agent is unavailable. The message cannot distinguish them.
 
 If a policy reread or write fails during sharing or removal, even with
 `403`, the panel shows an error and retains confirmed progress. Returning
-to the tab does not clear the error. **Refresh sharing** must succeed before
-another change. Refresh shows current grants without proving an earlier
+to the tab does not clear the error. **Retry** must succeed before
+another change. Retry shows current grants without proving an earlier
 request's outcome or replaying a write.
 
 ### 3. Hold the page while writes run
@@ -139,8 +148,8 @@ The panel retains discovery grants and explains other possible access sources.
 
 - If **Access** disappears when loading or refreshing policy, check
   Installation administration. For a denial during sharing or removal,
-  select **Refresh sharing**.
-- After an uncertain write, select **Refresh sharing** and inspect the direct
+  select **Retry**.
+- After an uncertain write, select **Retry** and inspect the direct
   grants before submitting again. A present binding does not prove an earlier
   request's outcome.
 - The real-runtime sharing case is described in
@@ -159,6 +168,9 @@ The panel retains discovery grants and explains other possible access sources.
 
 ## Changelog
 
+- 2026-12-15 03:15: Trace Retry after a denied or uncertain sharing change. (authoring-run/8385b1a5-0d99-4302-9b26-5c22a33b2487 - 2045b64290ef1b771bd5530ed88b718d414086b0)
+
+- 2026-12-14 23:41: Trace direct grant reads and Retry after an error. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
 - 2026-12-11 19:19: Show the full Principal ID in the removal confirmation. (authoring-run/b796cdf2-c3f8-497f-b267-279366f0ed1f - 65346cfd5cbe8c6a36c6090c4d82ea4fecb5d308)
 
 - 2026-12-11 19:01: Trace direct grant order and the Principal ID fallback. (authoring-run/f94c5693-8758-4ad3-b1b0-becec5479fb6 - f34adf4aa8a1832d55421bd8a5b00a07d5a5213d)
