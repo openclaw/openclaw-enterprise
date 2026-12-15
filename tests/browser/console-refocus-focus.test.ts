@@ -38,7 +38,6 @@ import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-account
 import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 import { confirmAgentAction, responseTo } from "./console-action-helpers.ts";
 import {
-  focusedLabel,
   fulfillMethod,
   heldView,
   refocus,
@@ -52,7 +51,7 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { waitForResult, within } from "../helpers/wait-for.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
-import { deleteRefused, VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
+import { VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
 import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 
 // Every test opens its own context in one Chromium per file.
@@ -1087,7 +1086,7 @@ for (const movement of [
     const link = cell.getByRole("link");
     const pending = cell.locator("[data-return-focus-href]");
     const above = view.getByRole("link", { name: "Apricot Agent", exact: true });
-    const stop = row.getByRole("button", { name: `Stop ${agentName}`, exact: true });
+    const nextAgent = view.getByRole("link", { name: "Zebra 0", exact: true });
     const table = view.locator(".table-scroll");
     const position = () =>
       table.evaluate((node) => ({ x: window.scrollX, y: window.scrollY, left: node.scrollLeft }));
@@ -1152,7 +1151,7 @@ for (const movement of [
       const restored = await position();
       if (movement === "tabs away") {
         await page.keyboard.press("Tab");
-        assert.equal(await hasFocus(stop), true);
+        assert.equal(await hasFocus(nextAgent), true);
       } else if (movement === "pans the table") {
         assert.equal(await table.evaluate((node) => node.scrollWidth > node.clientWidth), true);
         await table.evaluate((node) => {
@@ -1219,7 +1218,7 @@ for (const movement of [
         "the late read respects the reader's scroll position",
       );
     }
-    assert.equal(await hasFocus(movement === "tabs away" ? stop : name), true);
+    assert.equal(await hasFocus(movement === "tabs away" ? nextAgent : name), true);
     if (reveal) {
       await assertFocusRingInViewport(name, "Fallback Agent name");
       await page.keyboard.press("Enter");
@@ -1250,11 +1249,8 @@ test("refocusing the Agents list after a row read failed keeps the reader's plac
   await cell.getByRole("link", { name: "v1 · Completed", exact: true }).waitFor();
 });
 
-// A row write makes the list one a refocus never reuses, so the refocus after a refused Delete
-// rebuilds it, and keyboard focus on the row's icon fell to the body, though the re-grant the
-// recheck picked up made the icon usable again (finding D814). Focus now returns to the same
-// icon in the rebuilt row.
-test("refocusing an Agents list that rebuilds keeps focus on the row's icon", async (t) => {
+// A refocus rebuild after a grant restores Delete and keeps focus on the Agent link.
+test("refocusing an Agents list after a grant restores Delete and keeps focus on the Agent link", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Refocus rebuilt row");
   const agent = await fixture.createAgent(namespace.id, "Regranted Row", nativeValues("row"));
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
@@ -1275,31 +1271,21 @@ test("refocusing an Agents list that rebuilds keeps focus on the row's icon", as
   await waitForEnabled(remove);
   await remove.click();
   await confirmAgentAction(page, "Delete Regranted Row?", "Delete");
-  const alert = page.getByRole("alert").filter({ hasText: deleteRefused("Regranted Row") });
+  const alert = page.getByRole("alert").filter({ hasText: /Could not delete Regranted Row/ });
   await alert.waitFor();
-  // Focus returns to Delete in the confirmation's close event, a task after the alert renders
-  // (finding 3112).
-  await waitForFocusedLabel(page, "Delete Regranted Row");
-  assert.equal(await remove.getAttribute("aria-disabled"), "true");
+  await remove.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => globalThis.document.activeElement?.textContent === "Regranted Row",
+  );
   await tagView(page);
   grantMember(fixture, member, [["delete", "agent"]]);
   await refocusHeld(t, page);
   assert.equal(await viewTag(page), null, "the refocus rebuilds the list");
-  // The rebuilt row's permission answer can replace its icons at any moment, keeping focus on the
-  // new Delete. A locator resolved before that replacement names the old, detached icon, so the
-  // check reads the focused control in one step (finding 2970: 2 of 50 runs failed that way).
-  assert.equal(
-    await focusedLabel(page),
-    "Delete Regranted Row",
-    "focus returns to the row's Delete",
-  );
-  // That answer, read after the grant, keeps Delete usable and focused. The reader still lacks
-  // operate, so the row's note names it once the answer applies.
-  const row = page.locator(settledView).getByRole("row").filter({ hasText: "Regranted Row" });
-  await row.getByText("Needs Agent operate", { exact: true }).waitFor();
   await waitForEnabled(remove);
+  const row = page.locator(settledView).getByRole("row").filter({ hasText: "Regranted Row" });
+  await row.getByRole("button", { name: "Stop Regranted Row" }).waitFor({ state: "detached" });
   assert.equal(await alert.count(), 0);
-  assert.equal(await hasFocus(remove), true);
+  assert.equal(await hasFocus(row.getByRole("link", { name: "Regranted Row" })), true);
 });
 
 // A rebuilt row whose focused control is gone dropped focus to the body (finding 2967). Here

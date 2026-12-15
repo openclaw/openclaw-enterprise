@@ -597,7 +597,7 @@
           "generated: tests/browser/console-refocus-focus.test.ts :: `Agents list refocus keeps the reader's place on ${column} when ${change}`": "console/navigate",
           "generated: tests/browser/console-refocus-focus.test.ts :: `Agents list refocus after a replacement deployment when the reader ${movement}`": "console/navigate",
           "refocusing the Agents list after a row read failed keeps the reader's place": "console/navigate",
-          "refocusing an Agents list that rebuilds keeps focus on the row's icon": "console/navigate",
+          "refocusing an Agents list after a grant restores Delete and keeps focus on the Agent link": "drivers/iam/grant-access",
           "refocusing a rebuilt Agents list whose focused Stop is gone focuses the row's name": "console/navigate",
           "refocusing after a refused row's Agent was deleted elsewhere drops the refusal": "console/navigate",
           "refocusing the Agents list restores focus on sidebar and header controls": "console/navigate",
@@ -727,7 +727,7 @@
       "ownership": {
         "cases": {
           "a reader's disabled Deploy and authentication controls name their reasons": "agent/deploy",
-          "a reader reaches the list and Slack token controls they cannot use, and why": "drivers/channel/deliver",
+          "a reader sees an Agents list without actions and can reach disabled Slack token controls": "drivers/iam/grant-access",
           "an appointed administrator without Namespace action grants gets neutral access checks": "drivers/iam/grant-access",
           "Configure Slack on an embedded Agent is described by the execution mode": "drivers/channel/deliver",
           "the Namespace selector names no missing reason on a page without the no-Namespace panel": "console/navigate",
