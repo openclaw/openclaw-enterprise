@@ -12,7 +12,6 @@ import {
   CHANNELS_NEED_DEDICATED,
   SLACK_SETUP_HINT,
 } from "../helpers/refusal-text.mjs";
-import { AGENT_STOP_DENIED } from "../helpers/refusal-text.mjs";
 import {
   AGENT_READ,
   accessibleDescription,
@@ -107,7 +106,7 @@ test("a reader's disabled Deploy and authentication controls name their reasons"
 
 // Finding 2899: the Agents list and Slack token controls a reader cannot use were
 // natively disabled, so Tab skipped them and their reasons.
-test("a reader reaches the list and Slack token controls they cannot use, and why", async (t) => {
+test("a reader sees an Agents list without actions and can reach disabled Slack token controls", async (t) => {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
     "Reachable reader",
@@ -141,11 +140,12 @@ test("a reader reaches the list and Slack token controls they cannot use, and wh
   ]);
   const { page } = await newPage(t, fixture);
 
-  // The unavailable Stop icon stays keyboard reachable with its permission reason.
+  // With no row actions, the Agents list has no Actions column.
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, reader.credentials);
-  const stop = page.locator('button[aria-label="Stop Reachable Agent"][aria-disabled="true"]');
-  await stop.waitFor();
-  await expectReachableReason(page, stop, AGENT_STOP_DENIED);
+  await page.getByRole("link", { name: "Reachable Agent", exact: true }).waitFor();
+  await page
+    .getByRole("columnheader", { name: "Actions", exact: true })
+    .waitFor({ state: "detached" });
 
   // Credentials: each read-only Slack selector remains reachable and explains the editing
   // permission that makes it unavailable.

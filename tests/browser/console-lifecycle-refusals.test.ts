@@ -38,7 +38,6 @@ import { withholdPermissionSummary } from "./console-agents-test-support.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import {
-  AGENT_STOP_DENIED,
   GENERIC_DENIAL,
   callerDenied,
   deleteRefused,
@@ -436,7 +435,7 @@ test("a first Stop or Delete refused for another reason shows the API's text and
   }
 });
 
-test("a refused row Stop explains its grant and a refused Delete returns focus to the Agent link", async (t) => {
+test("refused row Stop and Delete return focus to the Agent link", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Refused row actions");
   const refusedRow = await fixture.createAgent(namespace.id, "Refused Row", nativeValues("row"));
   await fixture.seedActiveAgentRevision(namespace.id, refusedRow.id);
@@ -456,41 +455,26 @@ test("a refused row Stop explains its grant and a refused Delete returns focus t
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, member.credentials);
 
   const guardedRow = page.getByRole("row").filter({ hasText: "Guarded Row" });
-  await guardedRow.getByText("Needs Agent operate", { exact: true }).waitFor();
-  const guardedStop = guardedRow.getByRole("button", { name: "Stop Guarded Row", exact: true });
-  assert.equal(await accessibleDescription(guardedStop), AGENT_STOP_DENIED);
+  await guardedRow.getByRole("link", { name: "Guarded Row" }).waitFor();
+  await guardedRow.getByRole("button", { name: "Stop Guarded Row" }).waitFor({ state: "detached" });
   assert.equal(await guardedRow.getByRole("button", { name: "Delete Guarded Row" }).count(), 0);
 
   const row = page.getByRole("row").filter({ hasText: "Refused Row" });
   const stop = row.getByRole("button", { name: "Stop Refused Row", exact: true });
   const remove = row.getByRole("button", { name: "Delete Refused Row", exact: true });
-  await stop.click();
-  await confirmAgentAction(page, "Stop Refused Row?", "Stop");
-  const stopAlert = page.getByRole("alert").filter({ hasText: stopRefused("Refused Row") });
-  await stopAlert.waitFor();
-  await waitForFocusedLabel(page, "Stop Refused Row");
-  assert.equal(await accessibleDescription(stop), (await stopAlert.textContent())?.trim());
-  assert.equal(await stop.getAttribute("aria-disabled"), "true");
-  const note = row.getByText("Needs Agent operate", { exact: true });
-  const [iconBox, noteBox] = [await stop.boundingBox(), await note.boundingBox()];
-  assert.ok(iconBox && noteBox && noteBox.y - iconBox.y < 80, "the note sits under Stop");
-  assert.ok(noteBox.y + noteBox.height <= 844, "the note is in view");
-
-  await remove.click();
-  await confirmAgentAction(page, "Delete Refused Row?", "Delete");
-  await page
-    .getByRole("alert")
-    .filter({ hasText: deleteRefused("Refused Row") })
-    .waitFor();
-  await remove.waitFor({ state: "detached" });
-  const name = row.getByRole("link", { name: "Refused Row", exact: true });
-  await page.waitForFunction(
-    (label) => document.activeElement?.textContent === label,
-    "Refused Row",
-  );
-  assert.equal(await name.evaluate((node) => node.ownerDocument.activeElement === node), true);
-  assert.equal(await note.count(), 1);
-  assert.equal(await accessibleDescription(stop), AGENT_STOP_DENIED);
+  const actions = page.getByRole("columnheader", { name: "Actions", exact: true });
+  await actions.waitFor();
+  for (const [icon, action, message] of [
+    [stop, "Stop", stopRefused("Refused Row")],
+    [remove, "Delete", deleteRefused("Refused Row")],
+  ] as const) {
+    await icon.click();
+    await confirmAgentAction(page, `${action} Refused Row?`, action);
+    await page.getByRole("alert").filter({ hasText: message }).waitFor();
+    await icon.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.textContent === "Refused Row");
+  }
+  await actions.waitFor({ state: "detached" });
 
   // A permission answer read after the refusal that allows delete makes Delete available again.
   // A search that hides the row retires its pending read, and showing the row again reads anew.
@@ -502,8 +486,8 @@ test("a refused row Stop explains its grant and a refused Delete returns focus t
   await search.fill("");
   await waitForEnabled(remove);
   // A later accepted write replaces the refusal, and no icon is described by it any more.
-  await row.getByText("Needs Agent operate", { exact: true }).waitFor();
-  assert.equal(await stop.getAttribute("aria-disabled"), "true");
+  await stop.waitFor({ state: "detached" });
+  await actions.waitFor();
   await remove.click();
   await confirmAgentAction(page, "Delete Refused Row?", "Delete");
   await page.getByText("Deletion requested for Refused Row.", { exact: false }).waitFor();
@@ -568,16 +552,8 @@ test("an Agents list row refusal lifts only for a permission answer read after i
   assert.equal(await deletes[0]!.count(), 0);
 });
 
-// The Agents list worded every refused row Stop or Delete as a missing grant, in the alert and in
-// the row's note under the icon, so a refusal about something else told a person who holds the
-// grant that the row "Needs Agent operate" (finding 2958). As on the Agent page, a refusal that is
-// not about grants now shows the API's text with the Agent's name and names no grant; the row
-// waits for Refresh, since a repeat would be refused the same way. At 390 px that alert is far
-// above the row, which showed only a faded icon, and a refocus dropped it (finding D812): the row's
-// note now points to it, both icons stay reachable, described by it, and a refocus keeps it until
-// Refresh. A denial about grants, here the older API's generic one, keeps the console's sentence
-// and the row's grant note. The API's answers are fulfilled: the in-memory app has no disabled
-// identity, no permanently failed deletion work and no older API.
+// A refusal unrelated to grants displays the API's reason and prevents retry until Refresh.
+// On a phone, the row points to the alert above the table and retains it across refocus.
 test("an Agents list row refused for another reason shows the API's text and names no grant", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Other row refusals");
   const other = await fixture.createAgent(namespace.id, "Other Row", nativeValues("other-row"));
@@ -667,7 +643,7 @@ test("an Agents list row refused for another reason shows the API's text and nam
     assert.equal(await shown.count(), 0);
   }
 
-  // A grant denial is reported with its request ID. Stop keeps its reason and Delete hides.
+  // A grant denial is reported with its request ID and hides the refused action.
   const stopped = await refuse(
     "Denied Row",
     "Stop",
@@ -675,8 +651,7 @@ test("an Agents list row refused for another reason shows the API's text and nam
     "req_00000000-0000-4000-8000-000000000b03",
   );
   assert.equal(stopped.alert, stopRefused("Denied Row"));
-  assert.equal(await stopped.icon.getAttribute("aria-disabled"), "true");
-  await stopped.row.getByText("Needs Agent operate", { exact: true }).waitFor();
+  await stopped.icon.waitFor({ state: "detached" });
 
   const deleted = await refuse(
     "Denied Row",

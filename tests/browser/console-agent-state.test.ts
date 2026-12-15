@@ -4257,10 +4257,8 @@ test("Agents list row actions explain missing access and still report a refused 
   const stop = row.getByRole("button", { name: "Stop Guarded Agent" });
   const remove = row.getByRole("button", { name: "Delete Guarded Agent" });
 
-  // A refusal that arrives while the dialog is open disables confirmation and moves focus to
-  // Cancel. The redraw replaced the icon that opened the dialog, so closing it must land focus
-  // on the row's new Stop rather than dropping it to the page: Stop is unavailable with its
-  // reason, so it stays focusable and says why (finding 2926).
+  // A late permission denial disables confirmation and moves focus to Cancel.
+  // Closing the dialog returns focus to the Agent link because Stop has disappeared.
   await stop.click();
   const dialog = page.getByRole("dialog", { name: "Stop Guarded Agent?" });
   await dialog.waitFor();
@@ -4276,41 +4274,16 @@ test("Agents list row actions explain missing access and still report a refused 
   await expectReachableReason(page, confirm, AGENT_STOP_DENIED);
   await cancel.click();
   await dialog.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => {
-    const focused = globalThis.document.activeElement;
-    return (
-      focused?.getAttribute("aria-label") === "Stop Guarded Agent" &&
-      focused.getAttribute("aria-disabled") === "true"
-    );
-  });
-
-  // The real permission response hides Delete and keeps Stop reachable with its reason.
-  await row.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
+  const name = row.getByRole("link", { name: "Guarded Agent", exact: true });
+  await page.waitForFunction(
+    () => globalThis.document.activeElement?.textContent === "Guarded Agent",
+  );
+  assert.equal(await name.evaluate((node) => node.ownerDocument.activeElement === node), true);
+  await stop.waitFor({ state: "detached" });
   assert.equal(await remove.count(), 0);
-  const note = row.locator(".row-action-note");
-  const line = note.locator("[aria-hidden=true]");
-  assert.equal(await line.textContent(), "Needs Agent operate");
-  // The reserved line fits the grant: it is not cut short with an ellipsis.
-  assert.equal(
-    await note.evaluate((node) => node.scrollWidth <= node.clientWidth),
-    true,
-    "the row's note line fits",
-  );
-  assert.equal(await note.getAttribute("title"), AGENT_STOP_DENIED);
-
-  // On a narrow desktop the table scrolls to Stop and its reason.
-  await page.setViewportSize({ width: 800, height: 844 });
-  await row.getByRole("link", { name: "Guarded Agent", exact: true }).focus();
-  assert.ok(
-    await page.evaluate(
-      () => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth,
-    ),
-    "unavailable actions do not widen the page",
-  );
-  await expectReachableReason(page, stop, AGENT_STOP_DENIED);
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  assert.ok(await page.locator(".table-scroll").evaluate((node) => node.scrollLeft > 0));
-  assert.equal(await page.evaluate(() => globalThis.scrollX), 0);
+  const actions = page.getByRole("columnheader", { name: "Actions", exact: true });
+  assert.equal(await actions.count(), 0);
+  assert.equal(await row.getByText("Needs Agent operate", { exact: true }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 
   // A grant for operate makes Stop available after Refresh.
@@ -4318,6 +4291,7 @@ test("Agents list row actions explain missing access and still report a refused 
   await refresh.click();
   await stopEnabled();
   await remove.waitFor({ state: "detached" });
+  await actions.waitFor();
 
   // The read is advice, not authorization: once the grant is removed, the controller refuses the
   // confirmed write and the row reports that refusal without changing the Agent.
@@ -4428,46 +4402,24 @@ test("Agents list permission advice updates its own row without moving focus els
   // arrives. Guarded Agent's icons must update, and focus must stay where it was.
   let release = await holdGuardedAdvice();
   await login(page, fixture, listUrl(namespace.id), person.credentials);
-  await otherRow.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
   const otherLink = otherRow.getByRole("link", { name: "Other Agent" });
+  await otherLink.waitFor();
+  await otherRow.getByRole("button", { name: "Stop Other Agent" }).waitFor({ state: "detached" });
   await otherLink.focus();
   release();
-  await guardedRow.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
-  assert.equal(
-    await guardedRow.getByRole("button", { name: "Stop Guarded Agent" }).isDisabled(),
-    true,
-  );
+  const actions = page.getByRole("columnheader", { name: "Actions", exact: true });
+  await actions.waitFor({ state: "detached" });
   assert.equal(await otherLink.evaluate((node) => node.ownerDocument.activeElement === node), true);
 
-  // When the focused icon is the one the refusal disables, focus stays on it: the refused icon is
-  // still focusable, and its description says why (finding 2899).
+  // If the focused Stop disappears on recheck, focus goes to that Agent's name.
   release = await holdGuardedAdvice();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   const guardedStop = guardedRow.getByRole("button", { name: "Stop Guarded Agent" });
-  // The rebuilt row's Stop, live until the held answer: the refused one before Refresh is
-  // aria-disabled, not natively disabled (finding 2899).
-  await page.waitForFunction(() => {
-    const stop = globalThis.document.querySelector('[aria-label="Stop Guarded Agent"]');
-    return (
-      stop instanceof HTMLButtonElement &&
-      stop.disabled === false &&
-      stop.getAttribute("aria-disabled") !== "true"
-    );
-  });
   await guardedStop.focus();
   release();
-  await guardedRow.getByText(AGENT_STOP_DENIED, { exact: true }).waitFor();
-  await page.waitForFunction(() => {
-    const focused = globalThis.document.activeElement;
-    return (
-      focused?.getAttribute("aria-label") === "Stop Guarded Agent" &&
-      focused.getAttribute("aria-disabled") === "true"
-    );
-  });
-  assert.equal(
-    await guardedStop.evaluate((node) => node === globalThis.document.activeElement),
-    true,
-  );
-  assert.ok((await accessibleDescription(guardedStop)).includes(AGENT_STOP_DENIED));
+  await guardedStop.waitFor({ state: "detached" });
+  const name = guardedRow.getByRole("link", { name: "Guarded Agent" });
+  assert.equal(await name.evaluate((node) => node.ownerDocument.activeElement === node), true);
+  assert.equal(await actions.count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });

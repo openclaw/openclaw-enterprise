@@ -293,8 +293,7 @@ export function renderAgentList(context: AgentListContext) {
   // Agents whose last row action had a conflicting or unconfirmed outcome. Their actions stay
   // disabled until Refresh rereads the list, so the console never repeats an uncertain write.
   const unsettled = new Set<string>();
-  // The row action whose last write the API refused (403). Its icon is described by the alert
-  // above the table, which can sit far from the row on a narrow screen (finding 2952).
+  // The last refused row action and its alert above the table.
   let refusal: RowRefusal | null = null;
   // Every refused row action ("<id> <kind>"), with the count of permission reads started before
   // it. The row keeps the action unavailable until a later read allows it (finding 2955).
@@ -317,7 +316,7 @@ export function renderAgentList(context: AgentListContext) {
       cell: HTMLTableCellElement;
     }
   >();
-  // Advisory caller permissions per Agent. A denial disables Stop or hides Delete.
+  // Advisory caller permissions per Agent. A denial hides the corresponding row action.
   // A failed read keeps the usual path, and the API still authorizes every write.
   const permissionReads = new Map<string, RowReads>();
   // Each row's permission answer as it settles (null when it failed), for text that depends on it.
@@ -928,7 +927,7 @@ export function renderAgentList(context: AgentListContext) {
     const neverStarted = stopped && !item.activeRevisionId;
     const allowed = permissions.get(item.id);
     const refusedHere = (kind: RowAction) => refusedActions.has(`${item.id} ${kind}`);
-    const canStop = neverStarted || (allowed?.operate !== false && !refusedHere("stop"));
+    const canStop = !neverStarted && allowed?.operate !== false && !refusedHere("stop");
     const canDelete = allowed?.delete !== false && !refusedHere("delete");
     // A refusal not about grants leaves the row waiting for Refresh. The alert above the table
     // can be far above the row on a narrow screen, so the row's note points to it and repeats it
@@ -939,29 +938,12 @@ export function renderAgentList(context: AgentListContext) {
         : null;
     // Other unsettled rows wait for Refresh with only the alert, natively disabled.
     const waiting = unsettled.has(item.id) && !held;
-    const stopBlocked = !canStop || held !== null;
-    const noteId = `agent-row-note-${item.id}`;
-    // The icons are described by the reason alone, not by the line that repeats its grant.
     const reasonId = `agent-row-reason-${item.id}`;
     const badgeId = `agent-row-badge-${item.id}`;
-    // The note names the grant and who gives it (findings 2539, 2548). Its reserved line fits
-    // only the grant, so the line shows that and the whole reason is its tooltip and what
-    // assistive technology reads.
-    let restriction = null;
-    let grant = null;
-    if (held) {
-      restriction = held.text ?? null;
-      grant = held.kind === "stop" ? "Not stopped: see above" : "Not deleted: see above";
-    } else if (!canStop) {
-      restriction = AGENT_STOP_DENIED;
-      grant = "Needs Agent operate";
-    }
-    // A blocked icon whose refusal is the alert above the table is described by that alert,
-    // which names the Agent and keeps the Request ID; any other by the row's reason.
-    const reasonOf = (blocked: boolean, kind: RowAction) =>
-      !blocked ? null : refusal?.id === item.id && refusal.kind === kind ? REFUSAL_ID : reasonId;
-    const describedBy = (blocked: boolean, badge: string | null, kind: RowAction) => {
-      const ids = [reasonOf(blocked, kind), badge].filter(Boolean);
+    const reasonOf = (kind: RowAction) =>
+      held ? (held.kind === kind ? REFUSAL_ID : reasonId) : null;
+    const describedBy = (badge: string | null, kind: RowAction) => {
+      const ids = [reasonOf(kind), badge].filter(Boolean);
       return ids.length ? { "aria-describedby": ids.join(" ") } : {};
     };
     // The row's Deleting or Stop requested badge (render).
@@ -971,11 +953,10 @@ export function renderAgentList(context: AgentListContext) {
     // An icon unavailable for a reason the row shows, the note or the badge, stays in the Tab
     // order with it (finding 2899); one waiting on Refresh after an uncertain write has only the
     // alert above the table, and is natively disabled.
-    const reasonFor = (blocked: boolean, badge: boolean, kind: RowAction) =>
-      reasonOf(blocked, kind) ?? (badge && badgeShown ? badgeId : null);
-    const stop = neverStarted
-      ? null
-      : button(
+    const reasonFor = (badge: boolean, kind: RowAction) =>
+      reasonOf(kind) ?? (badge && badgeShown ? badgeId : null);
+    const stop = canStop
+      ? button(
           resourceActionIcon("stop"),
           (event) => confirmAction(item, "stop", event.currentTarget as HTMLButtonElement),
           {
@@ -986,15 +967,12 @@ export function renderAgentList(context: AgentListContext) {
             // A rebuilt row whose Stop is gone or disabled gives focus to its name (finding 2967).
             "data-refocus-fallback": `${item.id} name`,
             // A deleting or Stop requested badge explains a stopped Agent's disabled icon.
-            ...describedBy(stopBlocked, stopped ? badgeId : null, "stop"),
+            ...describedBy(stopped ? badgeId : null, "stop"),
           },
-        );
+        )
+      : null;
     if (stop) {
-      setUnavailable(
-        stop,
-        !available || stopped || !canStop,
-        waiting ? null : reasonFor(stopBlocked, stopped, "stop"),
-      );
+      setUnavailable(stop, !available || stopped, waiting ? null : reasonFor(stopped, "stop"));
     }
     const remove = canDelete
       ? button(
@@ -1006,7 +984,7 @@ export function renderAgentList(context: AgentListContext) {
             title: "Delete Agent",
             "data-refocus-key": `${item.id} delete`,
             "data-refocus-fallback": `${item.id} name`,
-            ...describedBy(held !== null, item.status === "deleting" ? badgeId : null, "delete"),
+            ...describedBy(item.status === "deleting" ? badgeId : null, "delete"),
           },
         )
       : null;
@@ -1014,17 +992,20 @@ export function renderAgentList(context: AgentListContext) {
       setUnavailable(
         remove,
         !available,
-        waiting ? null : reasonFor(held !== null, item.status === "deleting", "delete"),
+        waiting ? null : reasonFor(item.status === "deleting", "delete"),
       );
     }
-    // The note's line is reserved from the first paint, so advice that lands later only fills it.
     const note = element(
       "span",
-      { className: "row-action-note", id: noteId, ...(restriction ? { title: restriction } : {}) },
-      ...(restriction
+      { className: "row-action-note", ...(held?.text ? { title: held.text } : {}) },
+      ...(held?.text
         ? [
-            element("span", { "aria-hidden": "true" }, grant ?? ""),
-            element("span", { className: "visually-hidden", id: reasonId }, restriction),
+            element(
+              "span",
+              { "aria-hidden": "true" },
+              held.kind === "stop" ? "Not stopped: see above" : "Not deleted: see above",
+            ),
+            element("span", { className: "visually-hidden", id: reasonId }, held.text),
           ]
         : []),
     );
@@ -1033,12 +1014,7 @@ export function renderAgentList(context: AgentListContext) {
 
   function actionCellContent(actions: ReturnType<typeof rowActions>) {
     return [
-      element(
-        "div",
-        { className: "resource-row-actions" },
-        actions.stop ?? element("span", { className: "icon-button-spacer" }),
-        actions.delete,
-      ),
+      element("div", { className: "resource-row-actions" }, actions.stop, actions.delete),
       actions.note,
     ];
   }
@@ -1118,14 +1094,10 @@ export function renderAgentList(context: AgentListContext) {
         element(
           "tr",
           {},
-          ...[
-            "Agent",
-            "Execution mode",
-            "Current version",
-            "Latest deployment",
-            "Created",
-            "Actions",
-          ].map((label) => element("th", { scope: "col" }, label)),
+          ...["Agent", "Execution mode", "Current version", "Latest deployment", "Created"].map(
+            (label) => element("th", { scope: "col" }, label),
+          ),
+          element("th", { scope: "col", className: "agent-actions-heading" }, "Actions"),
         ),
       ),
     );

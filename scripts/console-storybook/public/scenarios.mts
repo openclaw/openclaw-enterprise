@@ -723,7 +723,7 @@ const authoredScenarios = {
       { selector: ".agent-stop-dialog button.danger", click: true },
     ],
     description:
-      "Permission advice allowed Stop, but the controller refuses the confirmed write, as after a removed grant. The alert names the missing Agent operate access; the row stays running. Its Stop icon takes focus back and looks unavailable, described by the alert, and the row's note under the icons says Needs Agent operate.",
+      "Permission advice allowed Stop, but the controller refuses the confirmed write, as after a removed grant. The alert names the missing Agent operate access. The row stays running, its Stop icon disappears, and focus returns to the Agent name.",
   } satisfies LocalScenario,
   agentsRowDeleteDenied: {
     group: "Pages/Agents",
@@ -868,11 +868,8 @@ const authoredScenarios = {
     deployed: true,
     readOnlyPermissionSummary: true,
     description:
-      "A read-only member can open Agent details. The list hides Create Agent and Delete. Stop remains unavailable with its Agent operate explanation.",
-    steps: [
-      "Tab through the toolbar and row. Focus skips Create Agent and Delete.",
-      "Focus Stop and check its description. Enter or Space opens no confirmation.",
-    ],
+      "A read-only member can open Agent details. The list hides Create Agent and the Actions column.",
+    steps: ["Tab through the toolbar and rows. Check that there are no row action buttons."],
     gap: "The summary is advisory. The controller still authorizes each write.",
   } satisfies LocalScenario,
   agentsRowStopPermissionDuringConfirmation: {
@@ -972,12 +969,18 @@ const authoredScenarios = {
     name: "Stop access without Create or Delete",
     deployed: true,
     readOnlyPermissionSummary: true,
-    agentPermissionSummary: { update: false, deploy: false, operate: true, delete: false },
+    rules: [
+      {
+        method: "GET",
+        suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
+        data: { update: false, deploy: false, operate: true, delete: false },
+      },
+    ],
     description:
-      "A Namespace member can stop an Agent. The list hides Create Agent and each row's Delete icon.",
+      "A Namespace member can stop Research assistant. Documentation assistant has no row actions.",
     steps: [
-      "Check that Create Agent and Delete are absent, with no permission notices for either action.",
-      "Open a Stop confirmation, then cancel. Focus returns to Stop.",
+      "Search for Documentation. The Actions column disappears. Clear the search to restore it.",
+      "Open the Stop confirmation for Research assistant, then cancel. Focus returns to Stop.",
     ],
   } satisfies LocalScenario,
   agentsCreateRestrictedEmpty: {

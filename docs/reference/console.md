@@ -71,9 +71,10 @@ Escape returns to search. Escape there clears the query. Agent headers show
 **Agent details** until an authorized read supplies the name.
 
 The Agents list hides **Create Agent** when Namespace permissions deny Agent
-`create`. Each row hides Delete when Agent permissions deny `delete`. If a Delete
-request is refused for missing access, the Console reports the refusal above the
-list and hides that row's Delete action.
+`create`. It hides Stop or Delete when Agent permissions deny that action. If
+a submitted request is refused for missing access, the list reports the refusal
+and hides the action. The Actions column appears when at least one displayed
+row has a control.
 
 When you return to **Search Agents**, a 5xx response without `Retry-After`
 hides rows and moves focus from search to **Retry**. Press Enter to retry.

@@ -2708,6 +2708,7 @@ for (const viewport of [
     const listed = await fixture.createNamespace("Member list", { ready: true });
     const empty = await fixture.createNamespace("Member empty", { ready: true });
     await fixture.createAgent(listed.id, "Member visible Agent", nativeValues("m1"));
+    // Allow row deletion so this layout check isolates the missing Create action.
     const member = await fixture.createAccountWithPolicy("agent-list-member", (principal) => {
       for (const namespace of [listed, empty]) {
         fixture.policy.roles.push({
@@ -2716,6 +2717,7 @@ for (const viewport of [
           permissions: [
             { action: "read", resourceKind: "namespace" },
             { action: "read", resourceKind: "agent" },
+            { action: "delete", resourceKind: "agent" },
           ],
         });
         fixture.policy.bindings.push({
