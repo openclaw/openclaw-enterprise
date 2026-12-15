@@ -9,8 +9,8 @@ import {
   registerChatGPTStartupRefusals,
   registerStartupDriverResolutionCases,
   registerStartupProcessResolutionCases,
-  startupDiagnostic,
 } from "./configuration-startup-resolution-cases.ts";
+import { startupDiagnostic } from "../helpers/startup-diagnostic.ts";
 import {
   registerStartupDiagnosticsCases,
   registerStartupPresetCases,
