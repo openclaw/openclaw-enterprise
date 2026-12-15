@@ -52,6 +52,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_OIDC_SCOPES` — Optional space-delimited OAuth scopes including `openid` (plus `profile` for Entra `oid`). See [OIDC settings](../settings/oidc.md).
 - `OCC_SCIM_SOURCE` — Named directory source (`auth.scim.enabled` in Helm); see [SCIM setup](../../guides/deploy/scim-users.md).
 - `OCC_SCIM_ANCHOR` — Signed identity claim, `sub` (default) or Entra `oid`.
+- `OCC_SCIM_GROUP_ALLOWLIST` — JSON array of [approved Group names](../../guides/deploy/scim-users.md#limit-group-provisioning). `[]` blocks Group writes.
 - `OCC_SCIM_BASE_URL` — Optional [SCIM endpoint](../../guides/deploy/scim-users.md) for status/response links; default `/scim/v2` on the Console origin.
 - `OCC_AUTH_OIDC_PROVIDERS` — Comma-separated list of 1–8 [named OIDC providers](../settings/oidc.md#multiple-oidc-providers); mutually exclusive with flat `OCC_AUTH_OIDC_*` vars.
 - `OCC_AUTH_OIDC_<KEY>_*` — Per-provider settings (`_` for `-`): `ISSUER`, `AUTHORIZATION_URL`, `TOKEN_URL`, `JWKS_URL`, `CLIENT_ID`, `CLIENT_SECRET`, and optional `TOKEN_AUTH`, `SCOPES`, `DISPLAY_NAME`, `ENROLLMENT`, `LEGACY_CALLBACK`.

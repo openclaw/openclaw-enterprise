@@ -5,7 +5,7 @@ import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
   isDevelopmentBrowserOrigin,
   validateAuthSecret,
-  validateScimBaseURL,
+  scimOperatorSettings,
   refuseRewrittenIpv4Host,
   refuseWrittenUserinfo,
 } from "./auth/configuration.ts";
@@ -67,6 +67,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly authBaseURL: string;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
+  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
@@ -104,6 +105,9 @@ function startupFailureCode(error: unknown): string {
   }
   if (/OCC_SCIM_BASE_URL/.test(message)) {
     return "SCIM_BASE_URL_INVALID";
+  }
+  if (/OCC_SCIM_GROUP_ALLOWLIST/.test(message)) {
+    return "SCIM_GROUP_ALLOWLIST_INVALID";
   }
   if (
     /OCC_AUTH_BASE_URL|OCC_AUTH_COOKIE_DOMAIN|OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN|OCC_AGENT_NATIVE_ADMIN_DOMAIN|Shared session cookies|Console and Agent hostnames|loopback host|loopback HTTP\(S\) URL/.test(
@@ -338,7 +342,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
   deriveSharedCookieDomain(authBaseURL, nativeAdminDomain);
 
   const humanLogin = humanLoginConfiguration(env);
-  validateScimBaseURL(env.OCC_SCIM_BASE_URL);
+  const scim = scimOperatorSettings(env);
   if (
     env.OCC_SCIM_SOURCE !== undefined &&
     (!databaseUrl ||
@@ -369,8 +373,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
     authSecret,
     auditContentSecret,
     authBaseURL,
-    ...(env.OCC_SCIM_SOURCE === undefined ? {} : { scimSource: env.OCC_SCIM_SOURCE }),
-    ...(env.OCC_SCIM_BASE_URL === undefined ? {} : { scimBaseURL: env.OCC_SCIM_BASE_URL }),
+    ...scim,
     ...humanLogin,
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),
     nativeAdmin,

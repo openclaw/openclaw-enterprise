@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { waitUntil } from "./wait-for.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
+import { scimOperatorSettings } from "../../apps/controller/src/auth/configuration.ts";
 import {
   clientAddressConfiguration,
   humanLoginConfiguration,
@@ -258,12 +259,7 @@ export async function productionSignInConfiguration(
     databaseUrl,
     authSecret,
     authBaseURL,
-    ...(environment.OCC_SCIM_SOURCE === undefined
-      ? {}
-      : { scimSource: environment.OCC_SCIM_SOURCE }),
-    ...(environment.OCC_SCIM_BASE_URL === undefined
-      ? {}
-      : { scimBaseURL: environment.OCC_SCIM_BASE_URL }),
+    ...scimOperatorSettings(environment),
     ...(environment.OCC_GATEWAY_API_KEY_PATH === undefined ? {} : { gatewayApiKeyPath: keyFile }),
     ...humanLogin,
     ...(clientAddress === undefined ? {} : { clientAddress }),

@@ -34,8 +34,9 @@ For either caller, `installation.administer` scoped to this Installation ID
 is sufficient for all SCIM settings and token operations.
 
 Grant this permission only to callers you trust to delegate provisioning.
-With group provisioning enabled, the bearer can change membership in any
-Installation Group, including groups that grant administrative access.
+By default, enabling group provisioning lets the bearer manage any Installation
+Group, including groups that grant administrative access. To limit this authority,
+[set a group allowlist](#limit-group-provisioning) before enabling Groups.
 
 ## Enable directory provisioning
 
@@ -53,15 +54,14 @@ Installation Group, including groups that grant administrative access.
    lose access. Sign-in stops creating accounts and adding memberships. The
    configured admission claim still applies. Recovery transfers are blocked.
 4. Select **Generate bearer token**. Copy the endpoint and token into the
-   provisioning application's protected settings. The token controls the entire
-   source. OCE stores only its digest and shows the token once.
+   provisioning application's protected settings. OCE stores only the token
+   digest and shows the token once.
 5. Provision a disposable user. Verify sign-in, updates, deactivation during an
    active session, reactivation and deletion. Compare directory receipts with
    OCE's account, session and audit records.
-6. Review existing group names, members and grants before selecting **Enable group
-   provisioning**. If OCE holds unlinked directory Groups, enabling provisioning
-   immediately replaces the matched groups' local membership with the saved
-   directory membership. Run a full sync and verify permissions.
+6. Review group names, members and grants before selecting **Enable group
+   provisioning**. Without an allowlist, first sync replaces a matched Group's local membership.
+   Run a full sync and verify permissions.
 
 ## Manage the bearer token and enablement
 
@@ -153,12 +153,99 @@ but `GET /Users/{id}` still returns `active: true`, stop pending retries.
 Send a SCIM PATCH to that ID replacing `active` with `false`. Read the User
 again and confirm `active: false` before relying on the withdrawal.
 
+## Limit group provisioning
+
+List the directory Group names that SCIM can manage in your Helm values.
+No OCE Group IDs or pre-created Groups are required.
+
+```yaml
+auth:
+  scim:
+    groupAllowlist:
+      - Editors
+      - Reviewers
+```
+
+Without Helm, set `OCC_SCIM_GROUP_ALLOWLIST` to the same array in JSON.
+OCE trims surrounding whitespace and matches names exactly, including
+case, for both the allowlist and `displayName` filters. Omit the list to
+keep unrestricted provisioning. An empty list (`[]`) blocks all Group
+writes. Reads, User provisioning and User deletion still work.
+
+With a list, the first push creates a new Installation Group. A name
+collision with any existing Installation Group returns `409`, even if the
+names differ only in case or surrounding whitespace. This protects local
+Groups and Groups retained after deletion. A Group already linked to the
+directory keeps its link. Review its members and grants before listing it.
+
+To require a particular directory ID, replace a name with
+`{ displayName: Editors, externalId: directory-editors }`. This checks the
+ID supplied by the directory. Even for a name-only entry, full replacements
+must retain any original `externalId`. Adding, changing or removing that ID
+returns `403` and leaves membership unchanged. The bearer can manage every
+member of an approved Group. OCE cannot distinguish upstream Groups that
+the connector maps to the same SCIM ID.
+
+### Grant a Role to an approved Group
+
+Use the Group's exact name at first sync in the
+[Installation IAM configuration](../../reference/authorization/default-users.md#installation-iam-configuration).
+For example, let **Editors** read the `default` Namespace.
+
+```yaml
+iam:
+  roles:
+    - id: reader
+      permissions: ["namespace:read"]
+  roleBindings:
+    - group: { scim: Editors }
+      role: reader
+      scope: { namespace: default }
+```
+
+You can add the binding before or after first sync. For a new grant, the
+Group's current name and any pinned `externalId` must still match the list.
+Verify access with a member account.
+Use `group: { scim: Editors }` only for a Group that SCIM creates under
+the allowlist. A string such as `group: editors` creates a local Group
+and reserves its name.
+
+### Rename or remove an approved Group
+
+To keep a Group's permissions across a rename, leave the old name listed
+and add the new name with the same `externalId` already stored in OCE.
+For example, to rename Editors to Senior Editors, use this list during the change.
+
+```yaml
+auth:
+  scim:
+    groupAllowlist:
+      - displayName: Editors
+        externalId: directory-editors
+      - displayName: Senior Editors
+        externalId: directory-editors
+```
+
+Rename the existing Group in the directory. Verify the SCIM ID and members,
+then remove the old name from the allowlist. Keep `Editors` in the Role
+binding. The original name stays reserved. If the directory omitted `externalId` at creation,
+provision a new Group under the new name and review access separately.
+A name alone cannot authorize moving permissions between Groups.
+
+**Removing a name preserves existing access.** To withdraw access, remove
+members or the Role binding and verify the result before removing the name.
+Before changing the list or bindings, pause the connector and select
+**Disable group provisioning** in OCE. Resume after all API replicas use
+the same configuration.
+
 ## Groups and memberships
 
-`/Groups` supports the same operations and pagination. On first sync, OCE
-compares Installation group names ignoring case and surrounding whitespace.
-OCE takes over the matching group or creates one if none match. Multiple
-matches return `409`. Renaming keeps both IDs and the group's role bindings.
+`/Groups` supports the same operations and pagination. Without an allowlist,
+OCE compares Installation Group names ignoring case and surrounding whitespace
+on first sync. It takes over the matching Group or creates one if none match.
+Multiple matches return `409`. A Group created under an allowlist stays
+protected from adoption even if you later omit the list.
+Renaming keeps both IDs and the Group's role bindings.
 
 First sync returns `409` if it would remove the
 recovery administrator's last Installation admin grant. Give that account
