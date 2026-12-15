@@ -246,13 +246,13 @@ const cases = [
     },
   ],
   [
-    "network policy additions refused at deploy under protected execution name the rule",
-    new ProtectedExecutionNetworkPolicyError("deploy"),
+    "network policy additions refused at save explain how to clear the rules",
+    new ProtectedExecutionNetworkPolicyError(),
     {
       status: 409,
       code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
       message:
-        "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
+        "The active version has a fixed network policy. Clear the saved additions before deploying again.",
     },
   ],
   [

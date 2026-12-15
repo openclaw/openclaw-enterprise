@@ -48,6 +48,22 @@ type PolicyBinding = ReturnType<typeof policyBinding>;
 type PolicyRole = ReturnType<typeof policyRole>;
 type DirectGrant = { binding: PolicyBinding; role: PolicyRole | undefined };
 
+// Keep even the percent-encoded request within the API's 4,000-character ids limit.
+function* roleQueries(ids: ReadonlySet<string>) {
+  let query = "";
+  for (const id of ids) {
+    const encoded = encodeURIComponent(id);
+    if (query && query.length + 1 + encoded.length > 4000) {
+      yield query;
+      query = "";
+    }
+    query = query ? `${query},${encoded}` : encoded;
+  }
+  if (query) {
+    yield query;
+  }
+}
+
 function subjectLabel({ subjectKind, subjectId }: PolicyBinding) {
   if (subjectKind === "group") {
     return "Group";
@@ -119,8 +135,7 @@ function directGrantLabel(grants: readonly DirectGrant[]) {
 // The Agent page's Access tab (spec 3.8). `onDenied` runs when the policy read is refused, after
 // the panel hides itself. `onWriting` runs with true when a share or removal starts and false
 // when it ends: the page holds version and page changes meanwhile (finding 2108). `recheck` reads
-// the policy again for a reader who returns to the tab. `rereadAccess` runs before Refresh sharing
-// reads the policy: the page rereads the caller's permission answers, which audit nothing.
+// the policy again on return. Retry first refreshes the caller's permission answers.
 export function renderAgentAccess(
   context: AgentAccessContext,
   agent: Pick<Agent, "id" | "name">,
@@ -153,7 +168,11 @@ export function renderAgentAccess(
   const acknowledge = element("input", { type: "checkbox", required: true });
   // The Agent page's one primary action is its next deployment step, not sharing.
   const share = element("button", { type: "submit" }, "Share Agent");
-  const refresh = button("Refresh sharing", () => void load({ reread: true }), { size: "sm" });
+  const retry = button("Retry", () => void load({ reread: true }), {
+    size: "sm",
+    "aria-describedby": "agent-access-error",
+  });
+  const grantsTitle = element("h3", { tabindex: "-1" }, "Direct Agent grants");
   const form = element(
     "form",
     { className: "agent-access-form" },
@@ -216,20 +235,18 @@ export function renderAgentAccess(
     element(
       "div",
       { className: "card agent-access-grants" },
-      element("h3", {}, "Direct Agent grants"),
+      grantsTitle,
       element(
         "p",
         { className: "hint" },
         "These are explicit bindings to this Agent. Labels describe direct grants, not what someone can do now. Other policy can still affect access.",
       ),
       grants,
-      refresh,
     ),
   );
 
   function render({ sharing = false } = {}) {
     const blocked = state.pending || !state.loaded || state.needsRefresh;
-    refresh.disabled = state.pending;
     // The form shows disabled while the policy loads, instead of popping in above the grants
     // once it has (finding 1410); it hides only when the policy could not be read.
     form.hidden = !state.loaded && !state.pending;
@@ -249,12 +266,17 @@ export function renderAgentAccess(
             ),
           ]
         : []),
-      ...(state.error ? [element("p", { className: "error", role: "alert" }, state.error)] : []),
+      ...(state.error
+        ? [element("p", { id: "agent-access-error", role: "alert" }, state.error)]
+        : []),
     );
     // A refusal shows in the danger status block (UX plan C1).
     const refusal = feedback.querySelector<HTMLElement>("[role=alert]");
     if (refusal) {
       setStatusTone(refusal, "danger");
+      if (state.needsRefresh && !state.pending) {
+        feedback.append(retry);
+      }
     }
     // A refusal keeps the controls reachable so it can explain why they are unavailable.
     // While sharing, keep focus on the submit button and block repeat activation.
@@ -298,20 +320,14 @@ export function renderAgentAccess(
       return;
     }
     if (state.needsRefresh) {
-      grants.append(
-        element(
-          "p",
-          { className: "muted" },
-          "Direct grants need a fresh read. Select Refresh sharing to inspect current policy.",
-        ),
-      );
+      grants.append(element("p", { className: "muted" }, "Direct grants need a fresh read."));
       return;
     }
     const direct = directBindings();
     if (!direct.length) {
       grants.append(element("p", { className: "muted" }, "No direct Agent grants."));
       if (focusedSubject) {
-        refresh.focus({ preventScroll: true });
+        grantsTitle.focus({ preventScroll: true });
       }
       return;
     }
@@ -437,7 +453,7 @@ export function renderAgentAccess(
       );
     }
     if (focusedSubject) {
-      (restoreFocus ?? refresh).focus({ preventScroll: true });
+      (restoreFocus ?? grantsTitle).focus({ preventScroll: true });
     }
   }
 
@@ -624,10 +640,33 @@ export function renderAgentAccess(
     dialog.showModal();
   }
 
-  // The two lists are read one at a time: a reader whose administration ended is refused, and
-  // audited, once. The page confirms administration when it loads and the tab can open much
-  // later, so a first open after a revoke was refused twice (finding D804), as a return was
-  // (finding D790).
+  // Read sequentially so a denial stops the remaining requests after one audited refusal.
+  async function readDirectGrants() {
+    const result = await context.request(
+      `${path}/access-bindings?resourceKind=agent&resourceId=${encodeURIComponent(agent.id)}`,
+      INSTALLATION_ADMINISTRATION,
+    );
+    const bindings = policyList(result, policyBinding);
+    const roles: PolicyRole[] = [];
+    const ids = new Set(bindings.map((binding) => binding.roleId));
+    for (const query of roleQueries(ids)) {
+      if (!context.isCurrent()) {
+        return;
+      }
+      const batch = await context.request(
+        `${path}/roles?ids=${query}`,
+        INSTALLATION_ADMINISTRATION,
+      );
+      roles.push(...policyList(batch, policyRole));
+    }
+    if (context.isCurrent()) {
+      state.bindings = bindings;
+      state.roles = roles;
+      state.loaded = true;
+    }
+  }
+
+  // Writes still need the complete Namespace policy for Role reuse and discovery.
   async function readPolicy() {
     const roles = await context.request(`${path}/roles`, INSTALLATION_ADMINISTRATION);
     const bindings = await context.request(`${path}/access-bindings`, INSTALLATION_ADMINISTRATION);
@@ -666,7 +705,9 @@ export function renderAgentAccess(
           : mutation && !state.saved
             ? describeFailure(error, { mutation, form: true, next: "" })
             : message(error, mutation);
-    state.error += " Refresh sharing to inspect current policy before another change.";
+    if (state.loaded) {
+      state.error += " Select Retry to read current policy before another change.";
+    }
     if (requestId) {
       state.error = withRequestId(state.error, requestId);
     }
@@ -676,26 +717,24 @@ export function renderAgentAccess(
     if (state.pending || !context.isCurrent()) {
       return;
     }
-    // Refresh is disabled while it reads, which drops its focus; give it back (finding 1446).
-    const refocus = document.activeElement === refresh;
+    const refocus = document.activeElement === retry;
     nameRead?.abort();
     state.names.clear();
     state.pending = true;
     state.error = null;
     render();
     try {
-      // Refresh sharing first rereads the caller's permission answers. Administration granted
-      // again after a refused share left this read refused unsent, the tab hidden and the page
-      // read-only until Refresh (finding 2943); the page now follows the new answer, and the
-      // policy is read when it confirms administration. Still revoked, the read is refused as
-      // before, with no added audited refusal.
+      // Recheck a previous refusal before sending another audited policy request.
       if (reread) {
         await rereadAccess?.();
         if (!context.isCurrent()) {
           return;
         }
       }
-      await readPolicy();
+      await readDirectGrants();
+      if (!context.isCurrent()) {
+        return;
+      }
       section.hidden = false;
       state.needsRefresh = false;
       // What the listed bindings cannot confirm is said once, in the page's disclosure. A recheck
@@ -706,6 +745,9 @@ export function renderAgentAccess(
     } catch (error) {
       if (context.isCurrent()) {
         state.loaded = false;
+        if (recheck) {
+          state.progress = [];
+        }
         if (requestFailure(error).status === 403) {
           // Sharing is an Installation administration task; hide it rather than show an error.
           section.hidden = true;
@@ -719,7 +761,7 @@ export function renderAgentAccess(
         state.pending = false;
         render();
         if (refocus && !section.hidden && document.activeElement === document.body) {
-          refresh.focus({ preventScroll: true });
+          (state.error ? retry : principal).focus({ preventScroll: true });
         }
         void loadDisplayNames();
       }
@@ -867,7 +909,7 @@ export function renderAgentAccess(
   // access can change meanwhile. An administrator revoked with the page open kept the old grants,
   // "Current policy loaded." and an enabled Remove binding (finding D790). A return to a panel
   // that shows the policy reads it again, its controls disabled meanwhile: a refusal takes the
-  // member path a page load takes. A panel that shows an error already asks for Refresh sharing.
+  // member path a page load takes. A panel that shows an error already offers Retry.
   function recheck() {
     if (state.loaded && !state.needsRefresh && !state.error) {
       void load({ recheck: true });

@@ -1,17 +1,15 @@
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
 import pg from "pg";
-import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { databaseUrl } from "../helpers/postgres-database.mjs";
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
+import { insertRetiredRevision } from "../helpers/postgres-retired-revision.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import {
   admitRepositoryNetworkPolicy,
   type AgentRevision,
-  type ComputeDriver,
+  type AgentRevisionSummaryWire,
   type RepositoryNetworkGrant,
   type SandboxNetworkGrant,
   type SandboxPolicy,
@@ -19,12 +17,11 @@ import {
   type SandboxPolicySnapshot,
 } from "../../packages/contracts/src/index.ts";
 import {
-  AuthorizationDeniedError,
   InMemoryPlatformState,
+  RetiredRevisionError,
   ScopeViolationError,
   type PlatformStateStore,
 } from "../../packages/occ/src/index.ts";
-import { assertScopedRepositoryHistory } from "../../packages/occ/src/repository-network-policy.ts";
 import { seedPlatformState } from "../conformance/platform-state-contract-fixture.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 
@@ -34,7 +31,8 @@ function storedRevisionWriter(pool: PolicyApp["pool"], originalId: string) {
   return (candidate: Pick<AgentRevision, "id" | "revision">, spec: Record<string, unknown>) =>
     pool.query(
       `INSERT INTO occ.agent_revisions
-        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,gateway_managed_mode,admitted_at)
+        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,gateway_managed_mode,
+         admitted_at)
        SELECT $1,namespace_id,agent_id,$2,backend_id,
          admitted_spec || $3::jsonb,gateway_managed_mode,now()
        FROM occ.agent_revisions WHERE id=$4`,
@@ -113,14 +111,17 @@ async function verifyLiveApplicationSnapshot(
   assert.deepEqual(await readPolicy(), applied);
 }
 
-function protectedSuccessor(revision: AgentRevision, installationId: string): AgentRevision {
+function protectedSuccessor(
+  revision: Omit<AgentRevision, "executionAdmission">,
+  installationId: string,
+) {
   const id = `rev_${randomUUID()}`;
   assert.ok(revision.sandboxDriverId);
   return {
     ...revision,
     id,
     revision: revision.revision + 1,
-    executionAdmission: { version: 3, mode: "protected" },
+    executionAdmission: { version: 3, mode: "protected" } as const,
     egressPlan: {
       id: "repository-policy-protected-plan",
       generation: 1,
@@ -168,6 +169,14 @@ export async function verifyMemoryRepositoryPolicyPersistence(): Promise<void> {
     desired,
   );
 
+  // A stopped Agent's deny-all policy cannot be reset by omitting its grants.
+  assert.equal(
+    await state.transact((unit) =>
+      unit.sandboxPolicies.save({ ...current, version: desired.version + 1 }, desired.version),
+    ),
+    undefined,
+  );
+
   const createRevision = (input: AgentRevision) =>
     state.transact((unit) => unit.revisions.createRevision(input));
   const readRevision = (id: string) =>
@@ -182,10 +191,12 @@ export async function verifyMemoryRepositoryPolicyPersistence(): Promise<void> {
   assert.deepEqual(created.sandboxPolicy?.repositoryNetworkPolicy, denyAll);
 
   const protectedRevision = protectedSuccessor(scoped, installation.id);
-  const createdProtected = await createRevision(protectedRevision);
-  assert.deepEqual(await readRevision(protectedRevision.id), createdProtected);
-  assert.deepEqual(createdProtected.sandboxPolicy?.repositoryNetworkPolicy, denyAll);
-  assert.deepEqual(createdProtected.egressPlan, protectedRevision.egressPlan);
+  await assert.rejects(
+    // @ts-expect-error An untyped caller can submit a retired admission.
+    createRevision(protectedRevision),
+    ScopeViolationError,
+  );
+  assert.equal(await readRevision(protectedRevision.id), undefined);
 }
 
 export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<void> {
@@ -195,12 +206,63 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   });
   const live = await deployAgent("Live sandbox policy");
   await verifyLiveApplicationSnapshot(state, live.namespace.id, live.agent.id, live.revision.id);
-  const ordinary = await inject(
-    "POST",
-    `/namespaces/${live.namespace.id}/agents/${live.agent.id}/deploy`,
-    { development: true },
+  const installation = await state.loadInstallation();
+  assert.ok(installation);
+  const livePath = `/namespaces/${live.namespace.id}/agents/${live.agent.id}`;
+  // A retired snapshot occupies its original position even though its settings
+  // must no longer be served to the Console or used to admit a successor.
+  const retiredId = await insertRetiredRevision(pool, live.revision.id);
+  await assert.rejects(
+    state.read((view) => view.revisions.findRevision(live.namespace.id, live.agent.id, retiredId)),
+    RetiredRevisionError,
   );
+  const detail = await inject("GET", `${livePath}/revisions/${retiredId}`);
+  assert.equal(detail.statusCode, 200, detail.body);
+  const { createdAt, ...metadata } = detail.json().data;
+  assert.deepEqual(metadata, {
+    id: retiredId,
+    namespaceId: live.namespace.id,
+    agentId: live.agent.id,
+    revision: 2,
+    development: live.revision.development,
+    backendId: live.revision.backendId,
+    configurationReadError: { code: "SAVED_CONFIGURATION_UNREADABLE", field: "configuration" },
+  });
+  // Read access can still target the exact historical record.
+  const iam = `/namespaces/${live.namespace.id}/iam`;
+  const role = await inject("POST", `${iam}/roles`, {
+    name: "Revision history reader",
+    permissions: [{ action: "read", resourceKind: "agent_revision" }],
+  });
+  assert.equal(role.statusCode, 201, role.body);
+  const binding = await inject("POST", `${iam}/access-bindings`, {
+    subjectKind: "identity",
+    subjectId: live.agent.servicePrincipalId,
+    roleId: role.json().data.id,
+    resourceKind: "agent_revision",
+    resourceId: retiredId,
+  });
+  assert.equal(binding.statusCode, 201, binding.body);
+
+  const ordinary = await inject("POST", `${livePath}/deploy`, { development: true });
   assert.equal(ordinary.statusCode, 202, ordinary.body);
+  const history = await inject("GET", `${livePath}/revisions`);
+  assert.equal(history.statusCode, 200, history.body);
+  const summaries = history.json().data as AgentRevisionSummaryWire[];
+  assert.deepEqual(
+    summaries.map(({ id, revision }) => [id, revision]),
+    [
+      [ordinary.json().data.id, 3],
+      [retiredId, 2],
+      [live.revision.id, 1],
+    ],
+  );
+  const { id, version, mode } = live.revision.harness;
+  assert.equal(summaries[1]?.createdAt, createdAt);
+  assert.deepEqual(summaries[1]?.harness, { id, version, mode });
+  assert.equal(summaries[1]?.networkProxy, undefined);
+  assert.deepEqual(summaries[0]?.harness, live.revision.harness);
+
   const { namespace, agent, revision } = await deployAgent("Repository network policy");
   const readPolicy = () => state.read((view) => view.sandboxPolicies.find(namespace.id, agent.id));
   const readRevision = (revisionId: string) =>
@@ -226,18 +288,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   };
   const stored = await readStoredSpec(revision.id);
   assert.deepEqual(stored.execution_admission, revision.executionAdmission);
-  const insertStoredRevision = (
-    candidate: Pick<AgentRevision, "id" | "revision">,
-    spec: Record<string, unknown>,
-  ) =>
-    pool.query(
-      `INSERT INTO occ.agent_revisions
-        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,gateway_managed_mode,admitted_at)
-       SELECT $1,namespace_id,agent_id,$2,backend_id,
-         admitted_spec || $3::jsonb,gateway_managed_mode,now()
-       FROM occ.agent_revisions WHERE id=$4`,
-      [candidate.id, candidate.revision, JSON.stringify(spec), revision.id],
-    );
+  const insertStoredRevision = storedRevisionWriter(pool, revision.id);
   const readerVersionConstraint = "agent_revisions_repository_policy_reader_version";
   await assert.rejects(
     insertStoredRevision(
@@ -264,7 +315,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     { repository: "example/project-d", access: "read" },
   ];
   const desired = { ...original, version: original.version + 1, repositoryNetworkPolicy: grants };
-  // Direct writers must use the same resource levels as the API.
+  // The database must reject malformed grants, including unknown resource levels.
   for (const fields of [
     { apiActions: { allow: [] } },
     { apiLimits: null },
@@ -316,7 +367,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   assert.deepEqual(await readPolicy(), desired);
 
   const legacyWrite = { ...original, version: desired.version + 1 };
-  await assert.rejects(savePolicy(legacyWrite, desired.version), ScopeViolationError);
+  assert.equal(await savePolicy(legacyWrite, desired.version), undefined);
   assert.deepEqual(await readPolicy(), desired);
 
   const baseSnapshot: SandboxPolicySnapshot = {
@@ -401,8 +452,6 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   assert.deepEqual(scoped.executionAdmission, revision.executionAdmission);
   assert.deepEqual(scoped.sandboxPolicy?.repositoryNetworkPolicy, admitted);
 
-  const installation = await state.loadInstallation();
-  assert.ok(installation);
   const protectedRevision = protectedSuccessor(scopedUnprotectedRevision, installation.id);
 
   const scope = { sandbox_driver_id: baseSnapshot.driverId, sandbox_policy: scoped.sandboxPolicy };
@@ -414,20 +463,13 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
       protectedExecutionVersion: protectedRevision.executionAdmission.version,
     },
   };
-  // Both scoped modes require the marker even when a row comes from a newer writer.
+  // A scoped policy requires the reader marker even for a direct SQL writer.
   const ordinarySpec = { ...scope, execution_admission: scoped.executionAdmission };
   const ordinaryProbe = { id: `rev_${randomUUID()}`, revision: protectedRevision.revision + 1 };
   await assert.rejects(insertStoredRevision(ordinaryProbe, ordinarySpec), {
     code: "23514",
     constraint: readerVersionConstraint,
   });
-  await assert.rejects(
-    insertStoredRevision(protectedRevision, {
-      ...protectedSpec,
-      execution_admission: protectedRevision.executionAdmission,
-    }),
-    { code: "23514", constraint: readerVersionConstraint },
-  );
   for (const repositoryNetworkPolicyVersion of [2, null, "1"]) {
     await assert.rejects(
       insertStoredRevision(ordinaryProbe, {
@@ -444,25 +486,21 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     }),
     { code: "23514", constraint: "agent_revisions_execution_admission" },
   );
-  // Protected admission preserves the egress plan and both storage reader markers.
-  await createRevision(protectedRevision);
-  const storedProtected = await readStoredSpec(protectedRevision.id);
-  assert.deepEqual(storedProtected.execution_admission, {
-    ...protectedRevision.executionAdmission,
-    ...marker,
-  });
-  assert.equal(
-    storedProtected.harness_auth.protectedExecutionVersion,
-    protectedRevision.executionAdmission.version,
+  // Only an older controller could write these rows. Neither protected format
+  // may enter the current store as an executable revision.
+  await assert.rejects(
+    // @ts-expect-error An untyped caller can submit a retired admission.
+    createRevision(protectedRevision),
+    ScopeViolationError,
   );
-  assert.deepEqual(storedProtected.egress_plan, protectedRevision.egressPlan);
-  const protectedRead = await readRevision(protectedRevision.id);
-  assert.deepEqual(protectedRead?.executionAdmission, protectedRevision.executionAdmission);
-  assert.deepEqual(protectedRead?.egressPlan, protectedRevision.egressPlan);
-  assert.deepEqual(protectedRead?.sandboxPolicy?.repositoryNetworkPolicy, admitted);
+  await assert.rejects(
+    insertStoredRevision(protectedRevision, {
+      ...protectedSpec,
+      execution_admission: { ...protectedRevision.executionAdmission, ...marker },
+    }),
+    { code: "23514", constraint: "agent_revisions_admitted_snapshot" },
+  );
 
-  // A deployment-scoped Git credential needs a finite admission and a nonempty,
-  // marked Sandbox policy in the same immutable revision.
   const successor = protectedSuccessor(protectedRevision, installation.id);
   const credentials = {
     driver: { id: "test-repo", implementation: "test" },
@@ -481,56 +519,35 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     executionAdmission: { version: 9, mode: "protected" } as const,
     repositoryCredentials: credentials,
     egressPlan: {
-      ...successor.egressPlan!,
+      ...successor.egressPlan,
       repositoryGit: credentials,
       repositoryGitAuthorization: "network-policy" as const,
     },
   };
-  await createRevision(native);
-  const network = await readStoredSpec(native.id);
-  assert.deepEqual(network.execution_admission, { ...native.executionAdmission, ...marker });
-  assert.equal(network.harness_auth.protectedExecutionVersion, 9);
-  const readNative = await readRevision(native.id);
-  assert.deepEqual(readNative?.egressPlan, native.egressPlan);
-  assert.deepEqual(readNative?.sandboxPolicy?.repositoryNetworkPolicy, admitted);
-
-  // A native draft from before the version split must not claim the standalone
-  // version, and an admitted native revision cannot carry standalone custody.
-  const invalidNativeId = `rev_${randomUUID()}`;
-  const invalidNative = {
-    ...network,
-    egress_plan: {
-      ...native.egressPlan,
-      execution: { ...native.egressPlan.execution, revisionId: invalidNativeId },
-    },
-  };
-  for (const spec of [
-    {
-      ...invalidNative,
-      execution_admission: { ...native.executionAdmission, ...marker, version: 8 },
-      harness_auth: { ...network.harness_auth, protectedExecutionVersion: 8 },
-    },
-    { ...invalidNative, credential_deployment: {} },
-  ]) {
-    await assert.rejects(
-      insertStoredRevision({ id: invalidNativeId, revision: native.revision + 1 }, spec),
-      { code: "23514", constraint: "agent_revisions_execution_admission" },
-    );
-  }
+  await assert.rejects(
+    // @ts-expect-error An older writer can still submit the retired native Git admission.
+    createRevision(native),
+    ScopeViolationError,
+  );
+  await assert.rejects(
+    insertStoredRevision(native, {
+      ...scope,
+      execution_admission: { ...native.executionAdmission, ...marker },
+      harness_auth: { ...stored.harness_auth, protectedExecutionVersion: 9 },
+      egress_plan: native.egressPlan,
+      repository_credentials: credentials,
+    }),
+    { code: "23514", constraint: "agent_revisions_admitted_snapshot" },
+  );
 
   const denyAll = { ...desired, version: desired.version + 1, repositoryNetworkPolicy: [] };
-  // The user can withdraw existing grants even after losing the Sandbox Driver.
-  const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  const enabled = await inject("PATCH", path + "/editing", { enabled: true });
-  assert.equal(enabled.statusCode, 200, enabled.body);
-  const withdrawal = await inject("PUT", path, {
-    expectedVersion: desired.version,
-    additions: [],
-    repositoryNetworkPolicy: [],
-  });
-  assert.equal(withdrawal.statusCode, 200, withdrawal.body);
+  // A historical deny-all list also needs a matching revision snapshot.
+  assert.deepEqual(await savePolicy(denyAll, desired.version), denyAll);
+  assert.equal(
+    await savePolicy({ ...original, version: denyAll.version + 1 }, denyAll.version),
+    undefined,
+  );
   assert.deepEqual(await readPolicy(), denyAll);
-  assert.deepEqual((await readPolicy())?.repositoryNetworkPolicy, []);
   assert.deepEqual(
     (await readRevision(revision.id))?.executionAdmission,
     revision.executionAdmission,
@@ -544,32 +561,12 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     admitted,
   );
 
-  const probeId = `rev_${randomUUID()}`;
-  await assert.rejects(
-    insertStoredRevision(
-      { id: probeId, revision: native.revision + 1 },
-      {
-        ...network,
-        egress_plan: {
-          ...native.egressPlan,
-          execution: { ...native.egressPlan.execution, revisionId: probeId },
-        },
-        sandbox_policy: {
-          ...baseSnapshot,
-          version: denyAll.version,
-          repositoryNetworkPolicy: snapshotPolicy([]),
-        },
-      },
-    ),
-    { code: "23514", constraint: "agent_revisions_execution_admission" },
-  );
-
   const admittedDenyAll = snapshotPolicy([]);
   assert.ok(admittedDenyAll);
   const denyAllRevision: AgentRevision = {
     ...scopedUnprotectedRevision,
     id: `rev_${randomUUID()}`,
-    revision: native.revision + 1,
+    revision: scoped.revision + 1,
     sandboxPolicy: { ...baseSnapshot, repositoryNetworkPolicy: admittedDenyAll },
   };
   // Even with the correct grants and identity, admission must use the saved version.
@@ -590,8 +587,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
 }
 
 async function policyEditor({ deployAgent, inject, state, pool }: PolicyApp) {
-  // These policy fixtures can reconcile with a Compute-only Worker.
-  const { namespace, agent, revision } = await deployAgent("Edit stored repository grants", {
+  const { namespace, agent, revision } = await deployAgent("Stored repository grants", {
     development: true,
   });
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
@@ -648,37 +644,33 @@ async function verifyUpdateWithoutRead(fixture: PolicyApp, addition: SandboxNetw
   assert.deepEqual(put.json().data, updated);
   const retained = { ...updated, repositoryNetworkPolicy: grants };
   assert.deepEqual(await stored(), retained);
-  const clear = await inject("PUT", path, {
-    expectedVersion: retained.version,
-    additions: [],
-    repositoryNetworkPolicy: [],
-  });
-  assert.equal(clear.statusCode, 403, clear.body);
-  assert.deepEqual(await stored(), retained);
 }
 
-export async function editStoredRepositoryGrants(
+export async function verifyStoredRepositoryGrants(
   fixture: PolicyApp,
   addition: SandboxNetworkGrant,
 ): Promise<void> {
   await verifyUpdateWithoutRead(fixture, addition);
   const { inject, pool, state } = fixture;
-  const { namespace, agent, revision, path, original, grants, stored, view, read, seed, deny } =
+  const { namespace, agent, revision, path, grants, stored, view, read, seed, deny } =
     await policyEditor(fixture);
   assert.equal(Object.hasOwn(await read(), "repositoryNetworkPolicy"), false);
 
-  for (const repositoryNetworkPolicy of [[], grants]) {
-    const first = await inject("PUT", path, {
-      expectedVersion: original.version,
-      additions: [],
-      repositoryNetworkPolicy,
-    });
-    assert.equal(first.statusCode, 409, first.body);
-    assert.deepEqual(await stored(), original);
-  }
-
   const existing = await seed();
   assert.deepEqual(await read(), existing);
+  for (const retiredInput of [
+    { repositoryNetworkPolicy: grants },
+    { repositoryNetworkPolicy: [] },
+    { resetLegacyRepositoryPolicy: true },
+  ]) {
+    const refused = await inject("PUT", path, {
+      expectedVersion: existing.version,
+      additions: [addition],
+      ...retiredInput,
+    });
+    assert.equal(refused.statusCode, 400, refused.body);
+    assert.deepEqual(await stored(), existing);
+  }
 
   const saved = await inject("PUT", path, {
     expectedVersion: existing.version,
@@ -719,7 +711,6 @@ export async function editStoredRepositoryGrants(
   );
   const observed = await view();
   assert.deepEqual(observed.policy, preserved);
-  assert.equal(observed.repositoryNetworkPolicySaveSupported, true);
   assert.deepEqual(observed.defaults, revision.sandboxPolicy.defaults);
   assert.equal(observed.protectedExecution, false);
   assert.equal(observed.defaultsRevisionId, id);
@@ -738,372 +729,31 @@ export async function editStoredRepositoryGrants(
   );
   assert.deepEqual(await stored(), preserved);
 
-  const withdrawal = {
+  await deny("update");
+  const forbidden = await inject("PUT", path, {
     expectedVersion: preserved.version,
     additions: [],
-    repositoryNetworkPolicy: [],
-  };
-  const stale = await inject("PUT", path, { ...withdrawal, expectedVersion: existing.version });
-  assert.equal(stale.statusCode, 409, stale.body);
-  assert.deepEqual(await stored(), preserved);
-  const updated = await inject("PUT", path, withdrawal);
-  assert.equal(updated.statusCode, 200, updated.body);
-  const cleared = {
-    ...preserved,
-    additions: [],
-    version: preserved.version + 1,
-    repositoryNetworkPolicy: [],
-  };
-  assert.deepEqual(await stored(), cleared);
-  assert.deepEqual(await read(), cleared);
-  assert.deepEqual(
-    (await revisionRead())?.sandboxPolicy?.repositoryNetworkPolicy,
-    snapshotPolicy(grants),
-  );
-  const regrant = await inject("PUT", path, {
-    ...withdrawal,
-    expectedVersion: cleared.version,
-    repositoryNetworkPolicy: grants,
   });
-  assert.equal(regrant.statusCode, 409, regrant.body);
-  assert.deepEqual(await stored(), cleared);
-
-  const reset = (policy: SandboxPolicy) =>
-    inject("PUT", path, {
-      expectedVersion: policy.version,
-      additions: policy.additions,
-      repositoryNetworkPolicy: [],
-      resetLegacyRepositoryPolicy: true,
-    });
-  const expectResetRefused = async (policy: SandboxPolicy) => {
-    const response = await reset(policy);
-    assert.equal(response.statusCode, 409, response.body);
-    assert.equal(response.json().error.code, "RESOURCE_CONFLICT");
-    assert.deepEqual(await stored(), policy);
-  };
-  await expectResetRefused(cleared);
-
-  const stop = () => inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/stop`);
-  const stopState = async () => {
-    const { rows } = await pool.query<{ state: string }>(
-      `SELECT state FROM occ.controller_work
-       WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped'
-       ORDER BY created_at DESC, idempotency_key DESC LIMIT 1`,
-      [namespace.id, agent.id],
-    );
-    return rows[0]?.state;
-  };
-  const waitForStop = (expected: "succeeded" | "failed_permanent") =>
-    waitFor(`Agent Stop ${expected}`, async () => (await stopState()) === expected || undefined);
-  const release = Promise.withResolvers<void>();
-  const stopRevision = fixture.computeDriver.stopRevision.bind(fixture.computeDriver);
-  let failStop = false;
-  let confirmingStop = false;
-  fixture.computeDriver.stopRevision = async (...args) => {
-    if (failStop) {
-      confirmingStop = true;
-      await release.promise;
-      throw new Error("Fixture Compute cannot confirm Stop");
-    }
-    return stopRevision(...args);
-  };
-  const worker = createControllerWorker({
-    pool: new pg.Pool({ connectionString: databaseUrl }),
-    drivers: createBackendWorkerDrivers(fixture.computeDriver, [], {
-      secretDriver: fixture.controller.selectedDriver("secret"),
-    }),
-    maxAttempts: 1,
-    pollIntervalMs: 20,
-    emit() {},
-  });
-  let resetPolicy: SandboxPolicy;
-  try {
-    const stopping = await stop();
-    assert.equal(stopping.statusCode, 202, stopping.body);
-    await worker.start();
-    await waitForStop("succeeded");
-
-    // Ordinary policy editing and repeated withdrawal cannot remove the deny-all fence.
-    const ordinary = await inject("PUT", path, {
-      expectedVersion: cleared.version,
-      additions: [addition],
-    });
-    assert.equal(ordinary.statusCode, 200, ordinary.body);
-    const network = { ...cleared, version: cleared.version + 1, additions: [addition] };
-    const repeated = await inject("PUT", path, {
-      ...withdrawal,
-      expectedVersion: network.version,
-      additions: [addition],
-    });
-    assert.equal(repeated.statusCode, 200, repeated.body);
-    const stillDenied = { ...network, version: network.version + 1 };
-    assert.deepEqual(await stored(), stillDenied);
-
-    // A retained revision can still need a Stop even after the active pointer is gone.
-    failStop = true;
-    const retry = await stop();
-    assert.equal(retry.statusCode, 202, retry.body);
-    await waitFor(
-      "Compute is confirming the retained revision Stop",
-      async () => (confirmingStop && (await stopState()) === "claimed") || undefined,
-    );
-    await expectResetRefused(stillDenied);
-    release.resolve();
-    await waitForStop("failed_permanent");
-    await expectResetRefused(stillDenied);
-
-    failStop = false;
-    const recover = await stop();
-    assert.equal(recover.statusCode, 202, recover.body);
-    await waitForStop("succeeded");
-    const removed = await reset(stillDenied);
-    assert.equal(removed.statusCode, 200, removed.body);
-    const { repositoryNetworkPolicy: _legacy, ...withoutLegacy } = stillDenied;
-    resetPolicy = { ...withoutLegacy, version: stillDenied.version + 1 };
-    assert.deepEqual(removed.json().data, resetPolicy);
-    assert.deepEqual(await stored(), resetPolicy);
-
-    const replacement = await inject(
-      "POST",
-      `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-      { development: true },
-    );
-    assert.equal(replacement.statusCode, 202, replacement.body);
-    const replacementId = replacement.json().data.id as string;
-    await waitFor("replacement revision reconciles without the legacy policy", async () => {
-      const work = await state.read((view) =>
-        view.operations.findWork(`agent_revision:${replacementId}:reconcile`),
-      );
-      if (work?.state === "failed_permanent") {
-        throw new Error(`Replacement revision failed: ${work.reasonCode}`);
-      }
-      return work?.state === "succeeded" || undefined;
-    });
-    const next = await state.read((view) =>
-      view.revisions.findRevision(namespace.id, agent.id, replacementId),
-    );
-    assert.equal(next?.sandboxPolicy?.repositoryNetworkPolicy, undefined);
-    assert.deepEqual(next?.sandboxPolicy?.additions, [addition]);
-    assert.deepEqual(
-      (await revisionRead())?.sandboxPolicy?.repositoryNetworkPolicy,
-      snapshotPolicy(grants),
-    );
-  } finally {
-    release.resolve();
-    await worker.stop();
-  }
-
-  await deny("update");
-  const forbidden = await reset(resetPolicy);
   assert.equal(forbidden.statusCode, 403, forbidden.body);
-  assert.deepEqual(await stored(), resetPolicy);
+  assert.deepEqual(await stored(), preserved);
 }
 
-export async function rejectStaleRepositoryPolicySave(
-  t: TestContext,
-  fixture: PolicyApp,
-  label: string,
-): Promise<void> {
-  const { pool, inject, controller, principal } = fixture;
-  const {
-    rows: [settings],
-  } = await pool.query<{ isolation: string }>(
-    "SELECT current_setting('default_transaction_isolation') AS isolation",
-  );
-  assert.equal(settings?.isolation, "repeatable read");
-
-  for (const route of ["HTTP PUT", "direct OCC"] as const) {
-    await t.test(route, async (caseContext) => {
-      const { namespace, agent, path, seed, stored } = await policyEditor(fixture);
-      const original = await seed();
-      const save = async () => {
-        if (route === "HTTP PUT") {
-          const reply = await inject("PUT", path, {
-            expectedVersion: original.version,
-            additions: [],
-            repositoryNetworkPolicy: [],
-          });
-          if (reply.statusCode === 403) {
-            assert.equal(reply.json().error.code, "FORBIDDEN");
-          }
-          return reply.statusCode;
-        }
-        try {
-          await controller.updateAgentSandboxPolicy(
-            principal.id,
-            namespace.id,
-            agent.id,
-            "networking",
-            original.version,
-            [],
-            [],
-          );
-          return 200;
-        } catch (error) {
-          if (error instanceof AuthorizationDeniedError) {
-            assert.deepEqual(error.authorization, {
-              action: "update",
-              resource: { kind: "sandbox_policy", id: original.id, namespaceId: namespace.id },
-            });
-            return 403;
-          }
-          throw error;
-        }
-      };
-      const auditCount = async () => {
-        const { rows } = await pool.query<{ count: number }>(
-          `SELECT count(*)::int AS count FROM occ.audit_events
-           WHERE namespace_id=$1 AND resource_kind='sandbox_policy'
-             AND resource_id=$2 AND outcome='success'`,
-          [namespace.id, original.id],
-        );
-        return rows[0]!.count;
-      };
-      const beforeAudit = await auditCount();
-      const writer = await pool.connect();
-      let pending: ReturnType<typeof save> | undefined;
-      try {
-        await writer.query("BEGIN");
-        const {
-          rows: [blocker],
-        } = await writer.query<{ pid: number }>(
-          "SELECT pg_backend_pid() AS pid, pg_advisory_xact_lock(hashtextextended($1, 0))",
-          ["occ:iam-configuration"],
-        );
-        assert.ok(blocker);
-
-        // A request blocked behind a real IAM writer must see the committed restriction.
-        pending = save();
-        void pending.catch(() => {});
-        await waitUntil("the scoped save waits for the IAM configuration writer", async () => {
-          const result = await pool.query(
-            `SELECT 1 FROM pg_locks locks JOIN pg_stat_activity activity USING (pid)
-             WHERE locks.locktype='advisory' AND NOT locks.granted
-               AND activity.application_name=$1 AND $2=ANY(pg_blocking_pids(locks.pid))`,
-            [label, blocker.pid],
-          );
-          return result.rowCount === 1;
-        });
-        await writer.query(
-          `INSERT INTO occ.iam_restrictions
-           (id, namespace_id, action, resource_kind, resource_id, effect)
-           VALUES ($1, $2, 'update', 'sandbox_policy', $3, 'deny')`,
-          [`restriction-${randomUUID()}`, namespace.id, original.id],
-        );
-        await writer.query("COMMIT");
-      } catch (error) {
-        await writer.query("ROLLBACK");
-        throw error;
-      } finally {
-        writer.release();
-      }
-
-      const outcome = await pending;
-      const observed = await stored();
-      const afterAudit = await auditCount();
-      caseContext.diagnostic(
-        `${route}: outcome=${outcome}, persisted version ${original.version} → ${observed.version}, success audits added=${afterAudit - beforeAudit}`,
-      );
-      assert.equal(outcome, 403);
-      assert.deepEqual(observed, original);
-      assert.equal(afterAudit, beforeAudit);
-    });
-  }
-}
-
-export async function verifyScopedDeploymentTransition(fixture: PolicyApp) {
+export async function verifyEmptyRepositoryPolicyPlacement(fixture: PolicyApp) {
   const { namespace, agent, revision, original } = await policyEditor(fixture);
   const { inject, state } = fixture;
   const next = { ...original, version: original.version + 1, repositoryNetworkPolicy: [] };
   await state.transact((unit) => unit.sandboxPolicies.save(next, original.version));
-  const deploy = () => inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
-  const denied = async () => {
-    const result = await deploy();
-    assert.equal(result.statusCode, 409, result.body);
-    // The historical empty policy cannot deploy without a native Repository Source.
-    assert.match(
-      result.json().error.message,
-      /cannot enforce this Agent's repository network policy/,
-    );
-    const history = await state.read((view) =>
-      view.revisions.listRevisions(namespace.id, agent.id),
-    );
-    assert.deepEqual(
-      history.map(({ id }) => id),
-      [revision.id],
-    );
-    assert.throws(() => assertScopedRepositoryHistory(history, true), /Create a new Agent/);
-  };
-  // A legacy Worker may still claim a queued unscoped revision without an active pointer.
-  await denied();
-  const stopped: string[] = [];
-  Object.assign(fixture.computeDriver, {
-    async stopRevision(old: Readonly<AgentRevision>) {
-      stopped.push(old.id);
-    },
-  });
-  const readWork = () =>
-    state.read((view) => view.operations.findWork(`agent_revision:${revision.id}:reconcile`));
-  const release = Promise.withResolvers<void>();
-  const compute: ComputeDriver = fixture.computeDriver;
-  const prepare = compute.prepareRevision.bind(compute);
-  let delayed = false;
-  compute.prepareRevision = async (...args) => {
-    if (!delayed) {
-      delayed = true;
-      await release.promise;
-    }
-    return prepare(...args);
-  };
-  assert.equal(compute.requiresStoppedPredecessors, undefined);
-  const create = () =>
-    createControllerWorker({
-      pool: new pg.Pool({ connectionString: databaseUrl }),
-      drivers: createBackendWorkerDrivers(fixture.computeDriver, [], {
-        secretDriver: fixture.controller.selectedDriver("secret"),
-      }),
-      maxAttempts: 4,
-      leaseDurationMs: 90000,
-      pollIntervalMs: 20,
-      emit() {},
-    });
-  const worker = create();
-  const replacement = create();
-  try {
-    await worker.start();
-    await waitFor("an unscoped write is in flight", async () => delayed || undefined);
-    const expired = await fixture.pool.query(
-      "UPDATE occ.controller_work SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE revision_id=$1 AND state='claimed'",
-      [revision.id],
-    );
-    assert.equal(expired.rowCount, 1);
-    await replacement.start();
-    await waitFor("legacy deployment is active", async () => {
-      const old = await state.read((view) => view.agents.findAgent(namespace.id, agent.id));
-      const work = await readWork();
-      if (work?.state === "failed_permanent") {
-        throw new Error(String(work.reasonCode));
-      }
-      return old?.activeRevisionId === revision.id && work?.state === "succeeded"
-        ? true
-        : undefined;
-    });
-    await denied();
-    const request = await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/stop`);
-    assert.equal(request.statusCode, 202, request.body);
-
-    await waitFor("legacy stop has retired the active revision", async () => {
-      const old = await state.read((view) => view.agents.findAgent(namespace.id, agent.id));
-      return old && !old.activeRevisionId ? true : undefined;
-    });
-    assert.ok(stopped.includes(revision.id));
-    // The claim was recovered and Stop completed while the old Driver call is parked.
-    // Its write could still reach the same Gateway, so no scoped revision may be created.
-    await denied();
-  } finally {
-    release.resolve();
-    await Promise.all([worker.stop(), replacement.stop()]);
-  }
+  const result = await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+  assert.equal(result.statusCode, 409, result.body);
+  assert.match(
+    result.json().error.message,
+    /cannot enforce this Agent's repository network policy/,
+  );
+  const history = await state.read((view) => view.revisions.listRevisions(namespace.id, agent.id));
+  assert.deepEqual(
+    history.map(({ id }) => id),
+    [revision.id],
+  );
 }
 
 const testChannelToken = "xoxb-synthetic-channel";

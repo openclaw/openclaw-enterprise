@@ -34,6 +34,7 @@ export async function importedPluginPackage(
     mcpUrl?: string;
     publicMcp?: boolean;
     secondMcpUrl?: string;
+    secondMcpName?: string;
     skillName?: string | null;
     executable?: boolean;
     referencePages?: readonly string[];
@@ -90,7 +91,7 @@ export async function importedPluginPackage(
           },
           ...(secondMcpUrl
             ? {
-                secondary: {
+                [options.secondMcpName ?? "secondary"]: {
                   type: "streamable-http",
                   url: secondMcpUrl,
                   headers: { Authorization: "Bearer ${SECONDARY_BEARER}" },
