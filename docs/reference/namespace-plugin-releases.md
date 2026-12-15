@@ -100,7 +100,7 @@ Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125
 
 The directory lists each publication. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Missing versions use `@unversioned`. Enable each release with its catalog ID and `releaseSha256`. OCC verifies the pin on save and deployment.
 
-Bundled IDs are reserved. Overlapping publications must agree on the digest for each ID. Within a scope, declared versions remain immutable after unpublishing. For changed content, publish a new version or replace an unversioned package after removal. Select and deploy the new release.
+Bundled IDs are reserved. Overlapping publications must agree on the digest for each ID. To revise a component selection, unpublish the previous release and reimport the same archive and marketplace entry. Changed selections get a new digest. A different source needs a new version unless the package was unversioned. Select and deploy the new release.
 
 Publishers can send `DELETE` to `{base}/{digest}` to unpublish in one scope. Other scopes, deployed files, credentials and drafts stay unchanged.
 

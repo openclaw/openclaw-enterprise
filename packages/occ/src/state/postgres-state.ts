@@ -1887,9 +1887,18 @@ export class PostgresPlatformState implements PlatformStateStore {
              FROM occ.plugin_releases
             WHERE (document#>>'{summary,id}' = $1 AND digest <> $2
                    AND ((published AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
-                        OR (document#>>'{summary,version}' IS NOT NULL AND namespace_id IS NOT DISTINCT FROM $3)))
+                        OR (document#>>'{summary,version}' IS NOT NULL
+                            AND namespace_id IS NOT DISTINCT FROM $3
+                            AND (document->>'archiveSha256' IS DISTINCT FROM $4
+                                 OR document->>'marketplaceEntry' IS DISTINCT FROM $5))))
                OR (digest = $2 AND namespace_id IS NOT DISTINCT FROM $3)`,
-          [summary.id, release.digest, namespaceId],
+          [
+            summary.id,
+            release.digest,
+            namespaceId,
+            release.archiveSha256,
+            release.marketplaceEntry ?? null,
+          ],
         );
         for (const row of decodeQueryRows(found)) {
           if (row.digest !== release.digest) {
