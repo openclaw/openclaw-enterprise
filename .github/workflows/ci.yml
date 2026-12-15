@@ -192,7 +192,10 @@ jobs:
           }
           const selected = tag => names.filter(lane => runTags[lane].includes(tag));
           const required = selected(merge);
-          assert.deepEqual(selected("full-integ"), groups.full.toSorted(), "Full Integration tag mismatch");
+          // The OpenShell caller also selects the private model files when present.
+          const full = groups.full.flatMap(lane => lane === "openshell" && Object.hasOwn(lanes, "openshell-private-model")
+            ? [lane, "openshell-private-model"] : [lane]);
+          assert.deepEqual(selected("full-integ"), full.sort(), "Full Integration tag mismatch");
           assert.deepEqual(required, groups.ci.toSorted(), "CI tag mismatch");
           const jobs = JSON.parse(process.env.LANE_TABLE).map(row => row.lane);
           assert.deepEqual(required, [...jobs, "runtime-image-fixture"].sort(), "CI runner mismatch");

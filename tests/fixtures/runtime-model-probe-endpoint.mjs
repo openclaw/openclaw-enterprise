@@ -26,6 +26,7 @@ const echoPattern =
     : new RegExp(process.env.PROBE_ENDPOINT_ECHO_PATTERN, "g");
 const observing = process.env.PROBE_OBSERVE_NATIVE_PORT !== undefined;
 const workspaceHistory = process.env.PROBE_ENDPOINT_WORKSPACE_HISTORY === "1";
+const privateHarness = process.env.PROBE_PRIVATE_MODEL_HARNESS;
 const publicReadJourney = process.env.PROBE_PUBLIC_READ_JOURNEY === "1";
 const slackStandIn = process.env.PROBE_SLACK_STANDIN === "1";
 const skipperFixture =
@@ -212,6 +213,60 @@ function answerEvents(model, text, tag) {
   ];
 }
 
+// Keep startup checks tool-free. On the actual user turn, ask the advertised
+// Harness tool to join two strings. A replay of the arguments cannot supply
+// the contiguous result, and each invocation has a different call ID.
+function privateModelEvents(model, { input, tools }, host) {
+  const items = Array.isArray(input) ? input : [];
+  const result = items.findLast(
+    (item) =>
+      (item.type === "function_call_output" || item.type === "custom_tool_call_output") &&
+      item.call_id?.startsWith("call_private_"),
+  );
+  if (result) {
+    const callId = result.call_id;
+    if (JSON.stringify(result.output ?? "").includes(`executed-${callId}`)) {
+      emit({ event: "private-result", host, callId });
+      return answerEvents(model, "PRIVATE_TOOL_COMPLETE", callId);
+    }
+    return answerEvents(model, "PRIVATE_TOOL_FAILED");
+  }
+  if (!JSON.stringify(input ?? "").includes("OCE_PRIVATE_TOOL")) {
+    return undefined;
+  }
+  // The managed Codex thread exposes shell execution through code mode.
+  const codex = privateHarness === "codex";
+  // Responses Lite declares tools inside developer input items.
+  const additional = items.flatMap((item) => (item.type === "additional_tools" ? item.tools : []));
+  const offered = [...(tools ?? []), ...additional].flatMap((tool) => tool.tools ?? [tool]);
+  const kind = codex ? "custom" : "function";
+  if (!offered.some((tool) => tool.name === "exec" && tool.type === kind)) {
+    emit({ event: "private-tool-missing", tools: offered.map(({ name, type }) => [name, type]) });
+    return answerEvents(model, "PRIVATE_TOOL_MISSING");
+  }
+  const callId = `call_private_${randomUUID()}`;
+  const command = `printf '%s%s' executed- ${callId}`;
+  emit({ event: "private-call", host, callId });
+  const item = { status: "completed", call_id: callId, name: "exec" };
+  return toolCallEvents(
+    model,
+    `resp_${callId}`,
+    codex
+      ? {
+          ...item,
+          type: "custom_tool_call",
+          id: `ctc_${callId}`,
+          input: `text(await tools.exec_command(${JSON.stringify({ cmd: command, login: false })}));`,
+        }
+      : {
+          ...item,
+          type: "function_call",
+          id: `fc_${callId}`,
+          arguments: JSON.stringify({ command }),
+        },
+  );
+}
+
 // The smoke's model stand-in requests a real Codex tool call. The command reads
 // the endpoint from the managed skill; the provider-only title is never supplied
 // to the model or the command before the tool output returns.
@@ -361,7 +416,7 @@ function fileAuditEvents(model, request, caller) {
   ) {
     return answerEvents(model, "AUDIT_READ_TOOL_MISSING", `AUDIT_READ_TOOL_MISSING_${id}`);
   }
-  return functionCallEvents(model, `resp_audit_read_${id}`, {
+  return toolCallEvents(model, `resp_audit_read_${id}`, {
     id: `fc_audit_read_${id}`,
     type: "function_call",
     status: "completed",
@@ -449,21 +504,26 @@ function workspaceHistoryEvents(model, request) {
     name: "read",
     arguments: JSON.stringify({ path: "gateway-history.txt" }),
   };
-  return functionCallEvents(model, "resp_gateway_history", item);
+  return toolCallEvents(model, "resp_gateway_history", item);
 }
 
-function functionCallEvents(model, id, item) {
+function toolCallEvents(model, id, item) {
   const slot = { item_id: item.id, output_index: 0 };
+  const custom = item.type === "custom_tool_call";
   const base = { id, object: "response", model, created_at: Math.floor(Date.now() / 1000) };
   return [
     { type: "response.created", response: { ...base, status: "in_progress", output: [] } },
     {
       type: "response.output_item.added",
       output_index: 0,
-      item: { ...item, arguments: "", status: "in_progress" },
+      item: { ...item, [custom ? "input" : "arguments"]: "", status: "in_progress" },
     },
-    { type: "response.function_call_arguments.delta", ...slot, delta: item.arguments },
-    { type: "response.function_call_arguments.done", ...slot, arguments: item.arguments },
+    ...(custom
+      ? [{ type: "response.custom_tool_call_input.delta", ...slot, delta: item.input }]
+      : [
+          { type: "response.function_call_arguments.delta", ...slot, delta: item.arguments },
+          { type: "response.function_call_arguments.done", ...slot, arguments: item.arguments },
+        ]),
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response: { ...base, status: "completed", output: [item] } },
   ];
@@ -674,6 +734,15 @@ const server = createServer(
       return;
     }
     const caller = callerLabel(request);
+    if (privateHarness) {
+      emit({
+        event: "private-request",
+        host: request.headers.host,
+        approvedRoute: request.method === "POST" && request.url === "/v1/responses",
+        authenticated:
+          caller === "private-model" && /^Bearer /i.test(request.headers.authorization ?? ""),
+      });
+    }
     if (caller === null) {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(rejection);
@@ -695,8 +764,10 @@ const server = createServer(
         return;
       }
       let model = "unknown";
+      let parsed;
       try {
-        model = JSON.parse(body).model;
+        parsed = JSON.parse(body);
+        model = parsed.model;
       } catch {
         // A malformed body still gets an answer; the caller validates it.
       }
@@ -722,6 +793,13 @@ const server = createServer(
         emit({ event: "turn-answered", transport: "https", status: 401 });
         return;
       }
+      if (privateHarness && parsed) {
+        const events = privateModelEvents(model, parsed, request.headers.host);
+        if (events) {
+          sseResponse(response, events);
+          return;
+        }
+      }
       response.on("close", () => emit({ event: "turn-closed", transport: "https" }));
       turn(
         "https",
@@ -739,7 +817,13 @@ const server = createServer(
 // connection, completed TLS handshake and failed handshake.
 server.on("connection", () => emit({ event: "connection" }));
 server.on("secureConnection", () => emit({ event: "secure" }));
-server.on("tlsClientError", (error) => emit({ event: "tls-error", code: error.code ?? null }));
+server.on("tlsClientError", (error, socket) =>
+  emit({
+    event: "tls-error",
+    code: error.code ?? null,
+    ...(privateHarness && { servername: socket.servername }),
+  }),
+);
 
 const sockets = new WebSocketServer({ noServer: true });
 server.on("upgrade", (request, socket, head) => {
@@ -900,7 +984,7 @@ function observe(key, value) {
   emit({ event: "observe", key, value });
 }
 
-server.listen(443, listenHost, () => {
+server.listen(privateHarness ? 8443 : 443, listenHost, () => {
   emit({ event: "listening" });
   if (!observing) {
     return;

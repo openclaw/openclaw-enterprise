@@ -479,7 +479,8 @@ function checkRunTags(suites: Record<string, unknown>, lanes: Record<string, Lan
       );
       expected.push("require-on-every-merge");
     }
-    if (full.includes(lane)) {
+    // The OpenShell caller also runs the private model files on their own runners.
+    if (full.includes(lane) || (lane === "openshell-private-model" && full.includes("openshell"))) {
       expected.push("full-integ");
     }
     assert.deepEqual(tags[lane], expected, `${lane}: run tags must match the existing groups`);

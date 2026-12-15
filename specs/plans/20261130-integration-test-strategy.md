@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–6 and three follow-ups merged. PRs 7–9 are open. PR 10 is in progress. PRs 11–14 are planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–6 and three follow-ups merged. PRs 7–10 are open. PRs 11–14 are planned. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -27,11 +27,14 @@ Tags do not grant access or change which failures block publication.
 | Run tags | Existing lanes | Selection |
 | --- | ---: | --- |
 | `require-on-every-merge` and `full-integ` | 21 | Mandatory QA Advisory checks that also run in Full Integration. |
-| `full-integ` | 13 | Additional Full Integration checks from QA Advisory or End2End. Keep other callers where applicable. |
+| `full-integ` | 14 | Additional Full Integration checks from QA Advisory or End2End. Keep other callers where applicable. |
 | `[]` | 22 | Neither group. Name the existing trigger or local command for each configuration. |
 
-The [lane inventory](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes)
-covers all 56 lanes. A request that matches both tags runs the case once
+The [original inventory](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes)
+had 56 lanes. [Private model tests](https://github.com/openclaw/openclaw-enterprise/pull/8785)
+bring the total to 57. The 34 Full Integration callers select 35 source lanes.
+OpenShell runs policy, installers and two private model jobs when the source
+has those tests. A request that matches both tags runs the case once
 per selected configuration. Separate requests can require fresh results.
 Keep [direct callers](../rfcs/20261130-integration-test-strategy/routing.md#callers-outside-the-lane-list)
 such as First Agent Smoke on their current triggers.
@@ -113,14 +116,15 @@ not establish performance.
   - [ ] Recheck the final base after PR 8 merges. Require the same cases,
     configurations, jobs, credentials and shared cleanup for each trigger
     before merging PR 9.
-- [ ] **PR 10 — In progress on PR 9.** Select mandatory tests by tag.
+- [ ] **PR 10 — Open on PR 9.** [Select mandatory tests by tag](https://github.com/openclaw/openclaw-enterprise/pull/8822).
   - [x] In `ci.yml`, select `require-on-every-merge` for full CI. Keep static checks,
     docs exceptions, PR impact selection, Smoke and one `CI Required` result.
   - [x] Check CI, Advisory and demo requests in the same QA Matrix lane action.
     Keep trigger workflows separate. Preserve job names, credentials, coverage
     recording and shared setup and teardown. Leave broad QA off by default.
   - [x] Compare the selected jobs, runner settings and shared images with PR 9.
-  - [ ] Verify hosted results, cleanup after failure and
+  - [x] Compare the first hosted run with PR 9, including results and cleanup.
+  - [ ] Verify cleanup after failure and
     [timing, isolation and gates](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
     Recheck the final base after PR 9 merges. Keep the switch off `main` until
     the required checks pass.
@@ -217,6 +221,17 @@ PR 10 matched all 28 CI matrix inputs and 319 Advisory requests. All 2,494
 Advisory job selections matched before setup and during result verification.
 A full request still plans 21 test jobs. Six share one runtime build.
 
+[PR 10 at `a478b1646`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49600248674)
+matched [PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49597899270)
+on 13,282 ordinary results, file order, concurrency and cleanup. Both passed
+39 Smoke phases and 12 demo results. The 21 lanes used 77.37 active
+runner-minutes on PR 10 and 82.57 on PR 9. `CI Required` took 25m 34s on PR 10.
+The image jobs waited 17m 32s for runners. The run missed the target.
+
+The next refresh includes [main at `dfbe49060`](https://github.com/openclaw/openclaw-enterprise/commit/dfbe49060e45028d003b3bb3c64d1045cbb5637f).
+Private model checks stay in Full Integration. Recheck the current results
+against the updated PR 9 before merging.
+
 ### Remaining work
 
 These runs do not verify the manual Azure case, Full Integration or the
@@ -229,6 +244,8 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-15 10:06 PST — Linked PR 10 and recorded the first hosted comparison.
+- 2026-12-15 10:04 PST — Counted private model checks under the OpenShell caller.
 - 2026-12-15 09:12 PST — Recorded the stack refresh, PR 10 selection and remaining merge checks.
 - 2026-12-14 20:17 PST — Linked PR 9 and recorded the CI and demo results for `d27be9489`.
 - 2026-12-14 19:54 PST — Recorded the PR 7 and 8 updates and the PR 9 comparison against `216254c54`.

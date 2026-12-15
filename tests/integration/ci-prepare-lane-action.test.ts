@@ -121,7 +121,7 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     for (const change of rejected) {
       const result = runShell(command, { ...env, ...change });
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /QA Matrix job does not match/);
+      assert.match(result.stderr, /QA Matrix job does not match.*Compare the lane/);
       assert.doesNotMatch(result.stderr, /private error text/);
     }
   }
@@ -159,6 +159,14 @@ test("focused CI selection fails before tool setup or lane preparation", async (
       { OCC_TEST_QA_SCENARIOS: "http-chat" },
     ],
   );
+  // A broken event is different from a valid request sent to the wrong job.
+  // Parser diagnostics can contain the event payload.
+  await writeFile(event, "private error text");
+  const unreadable = runShell(command, { CI_QA_REQUEST: "advisory", GITHUB_EVENT_PATH: event });
+  assert.equal(unreadable.status, 1);
+  assert.match(unreadable.stderr, /Cannot read QA Matrix inputs.*Check the event JSON/);
+  assert.doesNotMatch(unreadable.stderr, /private error text/);
+
   const validation = steps[index];
   assert.ok(validation);
   assert.equal(validation.if, "inputs.test-file != ''");

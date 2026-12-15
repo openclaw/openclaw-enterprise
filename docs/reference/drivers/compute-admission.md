@@ -43,6 +43,31 @@ bundled Kubernetes Compute, Configuration save already checked the channel
 Secret bindings (below). A stored
 Agent that fails a check still reads; its next update must fix the pair.
 
+## Gateway ConfigMap size
+
+The Kubernetes Drivers apply two size checks at 1 MiB (1,048,576 bytes).
+
+- The Configuration Driver requires the serialized [Configuration values](../configuration.md)
+  to use **less than** 1 MiB of UTF-8 JSON.
+- At deployment, Kubernetes Compute accepts **up to and including** 1 MiB
+  across the rendered `openclaw.json` and any `execution-ca.pem`. Gateway
+  defaults, Dedicated Codex model projection and runtime audit settings can
+  push a saved Configuration over this limit.
+
+If the rendered data exceeds the limit, `admitRevision` refuses deployment
+before OCC saves a revision or queues replacement of the running Agent.
+Direct deployment returns `400 INVALID_REQUEST`. Shorten the Configuration
+and deploy again.
+
+During repair, Compute can reuse a matching immutable Gateway ConfigMap
+from an earlier renderer. If the ConfigMap is missing, Compute checks the
+current rendering before creation. For an oversized rendering, the worker
+logs `worker.compute-prepare-failed` with code `KUBERNETES_CONFIGURATION_INVALID`,
+step `gateway_config_map` and a message that names the 1 MiB limit.
+The worker leaves the Gateway ConfigMap absent. Shorten the Configuration
+and deploy a new version; if an active staged managed-credential revision
+is running, complete Stop first.
+
 ## Immutable runtime inputs
 
 After `admitRevision`, OCC may call `snapshotRuntimeInputs` on the admitted

@@ -117,9 +117,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const job = resolveJob(process.env);
     console.log(`QA Matrix selection: ${job.lane} (${job.file || "whole lane"})`);
-  } catch {
-    // Event and environment values can contain private data.
-    console.error("QA Matrix job does not match the requested test selection.");
+  } catch (error) {
+    // Never print event fields, assertion values or filesystem paths.
+    if (error instanceof SyntaxError || error?.syscall === "open" || error?.syscall === "read") {
+      console.error(
+        "Cannot read QA Matrix inputs. Check the event JSON, suite index and lane manifests before retrying.",
+      );
+    } else {
+      console.error(
+        "QA Matrix job does not match the requested test selection. Compare the lane, job index, configuration and shared image with the selection plan.",
+      );
+    }
     process.exitCode = 1;
   }
 }
