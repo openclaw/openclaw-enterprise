@@ -46,16 +46,21 @@ controller/HTTP operation; callers must expect replacement when Guardrails owns
 these restrictions.
 Disabling editing preserves additions and admitted work.
 Revocation requires an explicit policy change or Agent shutdown.
-Without per-Agent network policy support, enabling editing returns HTTP 409;
-disabling it stays allowed. When the Installation selects no Sandbox Driver,
+If the Driver lacks per-Agent network policy support, enabling editing returns
+HTTP 409 even if the Agent has a saved repository list. You can still disable
+editing. When the Installation selects no Sandbox Driver,
 validate, save and apply return the same 409 right after authorization. Policy GET
 then returns `capability: null` and the cause in `unavailableReason`.
 
+Only a valid `unprotected` v2 revision permits live application. For an active
+`standalone` v8 revision, GET reports `protectedExecution: true`. OCC refuses
+new network additions and live application. An authorized editor can clear
+saved additions.
+
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,
-`capability` and `defaults` set to `null`. See `unavailableReason`. An
-authorized editor can clear saved grants. Use a compatible controller and
-Worker to inspect or stop the workload and confirm retirement.
+`capability` and `defaults` set to `null`. See `unavailableReason`.
+Use a compatible controller and Worker to inspect or stop the workload and confirm retirement.
 
 ## Installation ceiling
 
@@ -148,7 +153,7 @@ each pass; failure after sending can leave rules enforced. It does not resend.
 | `AUTHORIZATION_DENIED`                 | The requester lost Agent `manage_policy` or SandboxPolicy `update`. Ask an Installation administrator. |
 | `SANDBOX_POLICY_CEILING_CHANGED`       | The delegation ceiling no longer covers every rule. Remove those rules and save.                       |
 | `SANDBOX_POLICY_UNSUPPORTED`           | The version's Sandbox Driver cannot apply or refused the rules. Deploy instead.                        |
-| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The version runs under protected execution. Remove the saved rules.                                    |
+| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The revision cannot accept live rules. Clear the saved additions.                                      |
 | `SANDBOX_POLICY_VALIDATION_FAILED`     | The Driver settings refused the rules. Review, correct and save them.                                  |
 | `SANDBOX_POLICY_PLACEMENT_UNAVAILABLE` | The Compute Driver changed since the version deployed. Deploy a new version.                           |
 | `SANDBOX_POLICY_PROVIDER_FAILED`       | The provider reported failure or changed version. Refresh and apply again.                             |
@@ -198,37 +203,33 @@ ceiling grants nothing. Policy reads return the Namespace’s approved subset.
 Select the GitHub App Client and per-repository access in the Agent's
 `repositoryAccess`. OCC resolves a Git Source for the approved repositories
 and derives the Git-only policy when it admits the Agent revision. Deployment
-returns `409 RESOURCE_CONFLICT` if the Agent also has a separately saved
-`repositoryNetworkPolicy`, including an empty list. Omitting the field in a
-policy update retains the saved list. To remove it, follow the
-[withdrawal and reset steps](#separately-saved-repository-grants).
+returns `409 RESOURCE_CONFLICT` if the Agent also has a
+[separately saved repository policy](#separately-saved-repository-grants),
+including an empty list.
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
-A dedicated Agent with only standalone TokenService model revisions can add
-native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
+Native Git requires a supported TokenService model Source, a dedicated Harness,
+and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not
+need build-time approval.
+You can add native Git to an existing Agent regardless of earlier Git access
+or execution mode. Complete Stop before replacing an active managed
+revision. OCC checks the new scope and current approvals at deployment.
 Clear the Agent's repository selections to request withdrawal on its running
 revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ### Separately saved repository grants
 
-The Sandbox policy API retains grant lists saved by earlier versions. A policy
-GET requires Agent and SandboxPolicy `read`. If
-`repositoryNetworkPolicySaveSupported` is true, an authorized editor can
-request withdrawal or reset. PUT requires editing enabled, Agent
-`manage_policy`, SandboxPolicy `update`, and the current `expectedVersion`.
-Withdrawal and reset also require SandboxPolicy `read`.
+With Agent and SandboxPolicy `read`, GET returns the saved
+`repositoryNetworkPolicy` if present and the `repositoryNetworkPolicyCeiling`.
+The list is read-only. Agent creation and Sandbox policy PUT reject
+`repositoryNetworkPolicy` as an unknown field. PUT also rejects
+`resetLegacyRepositoryPolicy`. Saving network additions preserves the list.
+Live application fails if the saved policy or active revision contains a list,
+even an empty one.
 
-Send `additions: []` and `repositoryNetworkPolicy: []` to withdraw an existing
-list. Withdrawal keeps an empty list saved. If the Agent is running, stop it
-and wait for Stop to succeed to end live access.
-
-To remove the empty list, clear the Agent's saved Git access. Confirm that the
-Agent is stopped with no selected revision or unfinished deployment, and that
-any requested Stop has succeeded.
-Send a versioned PUT with `resetLegacyRepositoryPolicy: true`,
-`repositoryNetworkPolicy: []`, and the unchanged ordinary additions. The
-response omits the list after reset. Live apply refuses an explicit list.
+The [upgrade](../guides/deploy/production-upgrade-credentials.md) removes
+the list only for Agents with a retired `protected` revision. It leaves
+other Agents, including drafts that have never run, unchanged.
 
 When a Channel needs a bound Secret, OCC checks the saved repository policy
 and the caller's Secret access before handing the value to the Channel Driver.

@@ -198,6 +198,10 @@
             "scenario": "drivers/channel/deliver",
             "otherConfigurations": ["compose/Codex", "kubernetes/Codex"]
           },
+          "teams": {
+            "scenario": "drivers/channel/change-proxy",
+            "advisory": ["kubernetes/Codex"]
+          },
           "channel-egress-upgrade": {
             "scenario": "installation/upgrade",
             "otherConfigurations": ["kubernetes/Codex"],

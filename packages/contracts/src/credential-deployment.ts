@@ -148,7 +148,6 @@ export function isNativeStagedRepositoryRevision(
       | "namespaceId"
       | "executionAdmission"
       | "harness"
-      | "egressPlan"
       | "harnessAuth"
       | "credentialSources"
       | "credentialDeployment"
@@ -164,7 +163,6 @@ export function isNativeStagedRepositoryRevision(
   if (
     revision.executionAdmission.version !== 8 ||
     revision.executionAdmission.mode !== "standalone" ||
-    revision.egressPlan !== undefined ||
     (revision.harness.id !== "codex" && revision.harness.id !== "openclaw") ||
     revision.harness.mode !== "dedicated" ||
     !deployment ||

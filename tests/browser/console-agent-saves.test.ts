@@ -813,9 +813,9 @@ test("the Credentials and Repositories tabs are one card each with a heading gap
   );
 });
 
-// Refresh sharing, the Configuration editor's Cancel and the Create Agent shortcuts replaced or
+// Retry sharing, the Configuration editor's Cancel and the Create Agent shortcuts replaced or
 // disabled the control the reader used, dropping keyboard focus to the document (finding 1446).
-test("Refresh sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus", async (t) => {
+test("Retry sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus", async (t) => {
   const preset = JSON.parse(
     await readFile(new URL("../../deploy/presets/default-codex.json", import.meta.url), "utf8"),
   );
@@ -824,16 +824,22 @@ test("Refresh sharing, the Configuration editor and the Create Agent shortcuts k
   });
   const agent = await fixture.createAgent(namespace.id, "Kept Focus", nativeValues("focus"));
   const { page } = await newPage(t, fixture, { browser });
+  await page.route("**/iam/access-bindings?*", (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access").href);
   await page.getByRole("heading", { name: "Kept Focus" }).waitFor();
 
   const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
-  await sharing.getByText("Current policy loaded.", { exact: false }).waitFor();
-  await sharing.getByRole("button", { name: "Refresh sharing" }).focus();
+  const retry = sharing.getByRole("button", { name: "Retry", exact: true });
+  await retry.focus();
   await page.keyboard.press("Enter");
-  await sharing.getByRole("button", { name: "Refresh sharing", disabled: false }).waitFor();
-  await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
-  assert.equal(await focusedText(page), "Refresh sharing");
+  await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+  assert.equal(await retry.count(), 0);
+  assert.equal(
+    await page.evaluate(() => globalThis.document.activeElement?.id),
+    "share-principal-id",
+  );
 
   // Edit Configuration opens the editor in place of the pressed button; the editor takes
   // focus instead of the document, without scrolling the page to fit it (finding 1620).

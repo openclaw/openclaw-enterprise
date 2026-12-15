@@ -509,6 +509,7 @@ function checkPrivateStatePreparation(
   }
   if (privateMount.mountPath === "/gateway-state") {
     assert.ok(initialization.includes("/gateway-state/skill-library"));
+    assert.ok(initialization.includes("/gateway-state/delivery-queue-media"));
   }
   // Avoid recursively changing ownership of retained data on every start.
   assert.equal(security.fsGroup, 1000);
@@ -590,6 +591,7 @@ export function checkGatewayAndHarnessStorage() {
         [`${home}/client`, "client"],
         [`${home}/agents/main/agent`, "agent"],
         [`${home}/media`, "media"],
+        [`${home}/delivery-queue-media`, "delivery-queue-media"],
         [`${home}/worktrees`, "worktrees"],
         [`${home}/worktree-sources`, "worktree-sources"],
         [`${home}/skill-library`, "skill-library"],

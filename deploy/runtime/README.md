@@ -232,36 +232,6 @@ references. Follow [Build and publish production images](../../docs/guides/deplo
 for the controller and runtime build commands, registry publishing, and digest
 configuration.
 
-## Review the managed Google plugin pin
-
-Before you update the [Google release](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json),
-verify the publisher and review the [gog skill](https://clawhub.ai/steipete/skills/gog).
-Compare its digest with the pin from the repository root.
-
-```bash
-manifest=apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json
-clawhub inspect "$(jq -r .clawhub.skill "$manifest")" \
-  --version "$(jq -r .clawhub.version "$manifest")" --files --json |
-  jq -e --arg sha "$(jq -r .clawhub.skillSha256 "$manifest")" \
-    'any(.version.files[]; .path == "SKILL.md" and .sha256 == $sha)'
-```
-
-The build checks both skills, the platform [archive](https://github.com/openclaw/gogcli/releases/tag/v0.48.3),
-and the binary digest and version.
-
-After [Plugin selection](../../docs/guides/topics/plugins-configure.md#use-the-console),
-run `gog --version` on the Dedicated OpenClaw worker. The worker verifies the
-release and binary. With a bound account, it checks the Provider key, passes
-the placeholder through worker tool data and adds the [launcher](managed-cli.cjs)
-to PATH. The launcher sets `GOG_ACCESS_TOKEN` for the binary. Without a binding,
-PATH selects the binary directly. An explicit direct grant can still supply its
-own placeholder.
-
-The Gateway verifies the bundled skill. Workspace skills retain normal precedence.
-Custom file-transfer policies must let the workspace node read
-`/usr/local/lib/oce/plugins/google/skills`, its `oce-google` directory and
-`oce-google/SKILL.md`.
-
 ## Select a storage-split test image
 
 Build Gateway and Harness images from this same pinned distribution, record each

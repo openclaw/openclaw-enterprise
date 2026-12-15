@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { chmod, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
+import { teamsAttachmentFixture } from "../fixtures/teams-attachment-download.ts";
 import { execute, runDocker } from "../helpers/runtime-image-docker.ts";
 import { createModelProbeCertificates } from "../helpers/runtime-model-probe-certificates.ts";
 import {
@@ -208,7 +208,6 @@ test(
     for (const file of await readdir(directory)) {
       await chmod(join(directory, file), 0o644);
     }
-    const repository = fileURLToPath(new URL("../../", import.meta.url));
     const result = await runDocker([
       "run",
       "--rm",
@@ -222,7 +221,7 @@ test(
       "--tmpfs",
       "/tmp:rw,nosuid,nodev,size=64m,mode=1777",
       "--mount",
-      `type=bind,source=${repository},target=/checkout,readonly`,
+      `type=bind,source=${teamsAttachmentFixture},target=/teams-attachment-download.ts,readonly`,
       "--mount",
       `type=bind,source=${directory},target=/certificates,readonly`,
       "--env",
@@ -234,7 +233,7 @@ test(
       requiredImage(),
       "--test",
       "--test-reporter=tap",
-      "/checkout/tests/fixtures/teams-attachment-download.ts",
+      "/teams-attachment-download.ts",
     ]);
     assert.match(result.stdout, /# pass 1/);
     assert.match(result.stdout, /# fail 0/);

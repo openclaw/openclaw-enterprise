@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { pluginRuntimeSpecForRevision } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import { startupPhaseHelper } from "../../apps/controller/src/drivers/compute/runtime-startup.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
+import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import type {
   OpenClawConfigurationDocument,
@@ -212,7 +212,9 @@ export function registerStartupAdmission(): void {
     // OpenClaw, which installGatewayPlugins sets aside. OpenClaw's own config schema refuses the
     // same items on every Gateway, so every Configuration save refuses them.
     const unreadableItem = /id\.trim is not a function|reading 'trim'/;
-    const google = { [managedGoogleInstall.id]: { enabled: false } };
+    const gmail = managedMcpInstalls.find(({ server }) => server === "gmail");
+    assert.ok(gmail);
+    const google = { [gmail.id]: { enabled: false } };
     const approversOnly = (mode: "embedded" | "dedicated") =>
       pluginRuntimeSpecForRevision(
         revision({ harness: { id: "openclaw", version: "1.0.0", mode }, pluginApprovers: [] }),
@@ -249,9 +251,9 @@ export function registerStartupAdmission(): void {
             baseConfig: configuration,
             env: {
               OPENCLAW_MANAGED_PLUGIN_JSON: JSON.stringify({
-                id: managedGoogleInstall.id,
-                packageName: managedGoogleInstall.packageName,
-                slotId: "account",
+                id: gmail.id,
+                packageName: gmail.packageName,
+                slotId: gmail.slotId,
               }),
               OPENCLAW_PLUGIN_RUNTIME_JSON: JSON.stringify({ manifest: required(googleOnly) }),
             },

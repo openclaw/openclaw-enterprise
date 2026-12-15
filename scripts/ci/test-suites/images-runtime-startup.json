@@ -38,6 +38,13 @@
     },
     {
       "path": "tests/integration/runtime-image-startup.test.ts",
+      "ownership": {
+        "cases": {
+          "runtime image serves the bundled Teams callback with SDK authentication and no legacy listener": "delivery/start-images",
+          "runtime image's guarded fetch uses the Teams channel proxy only when Compute marks it active": "drivers/channel/change-proxy",
+          "guarded fetches use the channel proxy only when Compute marks it active": "drivers/channel/change-proxy"
+        }
+      },
       "expectedTests": [
         "runtime image applies the repository profile to a native thread shell turn",
         "runtime image shares the reviewed Codex version between the plugin and Dedicated command",

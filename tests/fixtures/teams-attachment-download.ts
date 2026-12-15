@@ -5,21 +5,27 @@ import https from "node:https";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
-import test from "node:test";
-import { pathToFileURL } from "node:url";
+import test, { type TestContext } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-// Run inside the selected native image, whose SDK guard, TLS and proxy transport are real. The
-// local CONNECT endpoint stands in for the Agent's Envoy channel listener.
-const runtimeRequire = createRequire("/app/package.json");
-const ssrfModule: unknown = await import(
-  pathToFileURL(runtimeRequire.resolve("openclaw/plugin-sdk/ssrf-runtime")).href
-);
-// The SDK is loaded from the selected image, not the controller dependency graph.
-assert.ok(ssrfModule && typeof ssrfModule === "object" && "fetchWithSsrFGuard" in ssrfModule);
-const fetchGuard = ssrfModule.fetchWithSsrFGuard;
-assert.equal(typeof fetchGuard, "function");
+// The host mounts this file. Only the selected runtime image runs the SDK check.
+export const teamsAttachmentFixture = fileURLToPath(import.meta.url);
+
+if (import.meta.main) {
+  test(
+    "guarded fetches use the channel proxy only when Compute marks it active",
+    verifyChannelProxy,
+  );
+}
 
 async function guardedFetch(): Promise<{ status: unknown; release: () => Promise<void> }> {
+  const runtimeRequire = createRequire("/app/package.json");
+  const ssrfModule: unknown = await import(
+    pathToFileURL(runtimeRequire.resolve("openclaw/plugin-sdk/ssrf-runtime")).href
+  );
+  assert.ok(ssrfModule && typeof ssrfModule === "object" && "fetchWithSsrFGuard" in ssrfModule);
+  const fetchGuard = ssrfModule.fetchWithSsrFGuard;
+  assert.equal(typeof fetchGuard, "function");
   const result: unknown = await Reflect.apply(fetchGuard as () => unknown, undefined, [
     {
       url: "https://graph.microsoft.com/content",
@@ -41,7 +47,7 @@ async function guardedFetch(): Promise<{ status: unknown; release: () => Promise
 // Compute sets OPENCLAW_PROXY_ACTIVE, with HTTPS_PROXY, only on a channel Gateway with an
 // installed Envoy binding. The SDK's guarded fetch, which Teams media downloads use, must then
 // leave through that proxy, and must not use HTTPS_PROXY without the marker.
-test("guarded fetches use the channel proxy only when Compute marks it active", async (t) => {
+async function verifyChannelProxy(t: TestContext) {
   const server = https.createServer(
     {
       key: await readFile("/certificates/key.pem"),
@@ -98,4 +104,4 @@ test("guarded fetches use the channel proxy only when Compute marks it active", 
     await download.release();
   }
   assert.deepEqual(connects, ["graph.microsoft.com:443"]);
-});
+}

@@ -2,11 +2,8 @@ import { types } from "node:util";
 import {
   admitRepositoryNetworkPolicy,
   admitSandboxRepositoryNetworkPolicy,
-  assertExecutionAdmission,
   RepositoryNetworkPolicyAdmissionError,
   type RepositoryApiMaximum,
-  type AgentRevisionRead,
-  type IAMDriver,
   type RepositoryCredentialResolution,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -14,11 +11,7 @@ import {
   type SandboxNetworkPolicyScope,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
-import {
-  DependencyUnavailableError,
-  RepositoryPolicyDeploymentConflict,
-  ResourceStateConflictError,
-} from "./errors.ts";
+import { ResourceStateConflictError } from "./errors.ts";
 
 export type RepositoryGrantPolicy = {
   repositoryNetworkPolicyAllows?(input: {
@@ -150,33 +143,9 @@ export function delegatedRepositoryCeiling(
     });
     return owner.unchanged() ? grants : [];
   } catch {
-    // Keep saved grants readable for withdrawal if delegated approvals cannot be checked.
+    // Return no authorized grants if delegated approvals cannot be checked.
     return [];
   }
-}
-
-export function bindRepositoryPolicyAuthorization(current: () => IAMDriver) {
-  const driver = current();
-  try {
-    const authorize = driver.authorize;
-    if (typeof authorize === "function") {
-      return {
-        inputs: [driver, authorize] as const,
-        assertCurrent() {
-          if (!approves(() => current() === driver && driver.authorize === authorize)) {
-            throw new ResourceStateConflictError(
-              "The selected authorization Driver changed during repository network policy admission. Reload before editing.",
-            );
-          }
-        },
-      };
-    }
-  } catch {
-    // A Driver method getter can contain private diagnostics.
-  }
-  throw new DependencyUnavailableError(
-    "The selected authorization Driver could not verify the operation.",
-  );
 }
 
 function selectedRepositoryGrantAllows(
@@ -262,55 +231,5 @@ export function admitDeploymentRepositoryPolicy(
     };
   } catch (error) {
     refuseRepositoryPolicy(error);
-  }
-}
-
-// Stop cannot fence a delayed unscoped write to shared Agent resources. A
-// standalone model revision had no Git authority and uses its own Sandbox.
-export function supportsScopedRepositoryHistory(
-  history: readonly Readonly<AgentRevisionRead>[],
-  allowStandaloneModelHistory = false,
-): boolean {
-  return history.every((revision, index) => {
-    if ("configurationReadError" in revision || revision.revision !== index + 1) {
-      return false;
-    }
-    if (revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined) {
-      return true;
-    }
-    const bindings = revision.credentialDeployment?.bindings;
-    const model = bindings?.[0];
-    const auth = revision.harnessAuth;
-    if (
-      !allowStandaloneModelHistory ||
-      revision.executionAdmission.mode !== "standalone" ||
-      revision.harness.mode !== "dedicated" ||
-      !revision.sandboxDriverId ||
-      revision.sandboxPolicy?.driverId !== revision.sandboxDriverId ||
-      revision.repositoryCredentials !== undefined ||
-      bindings?.length !== 1 ||
-      model?.consumer.kind !== "model" ||
-      auth.method !== "credential_source" ||
-      !auth.tokenServiceInstanceId ||
-      model.sourceRef.id !== auth.sourceId ||
-      revision.credentialSources?.some(({ sourceType }) => sourceType === "github-app-installation")
-    ) {
-      return false;
-    }
-    try {
-      assertExecutionAdmission(revision);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
-export function assertScopedRepositoryHistory(
-  history: readonly Readonly<AgentRevisionRead>[],
-  allowStandaloneModelHistory = false,
-): void {
-  if (!supportsScopedRepositoryHistory(history, allowStandaloneModelHistory)) {
-    throw new RepositoryPolicyDeploymentConflict("unscoped_history");
   }
 }
