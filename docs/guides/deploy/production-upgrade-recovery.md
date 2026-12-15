@@ -17,15 +17,17 @@ prior actions. Confirm preparation never finished before using fresh evidence.
 For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
 or [preserve the prepared attempt](production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable).
 
-Reconcile processes, Helm, migration, rollout and dispatch. Resume
-with unchanged paths, kubeconfig, OCC URL, scripts, flow, chart and equivalent
-candidates. Resume checks images, nodes, live state, any selected
+Verify completion against live state. `prepared` alone cannot establish an
+unfinished upgrade. Keep `completed`, which blocks resume before live access.
+After confirmed completion, clean up without repeating rollout or Doctor. Use fresh evidence for new upgrades.
+
+Reconcile processes, Helm, migration, rollout and dispatch. Preserve paths,
+kubeconfig, OCC URL, scripts, flow, chart and equivalent candidates.
+After checks, use [profile resume](production-upgrade-command.md#recover-an-interrupted-run)
+or add `--resume` and required [recovery flags](#reconcile-helm-and-migration)
+to the script. Resume checks images, nodes, live state, any selected
 `controller-compatibility-results.json` and both Secrets' UIDs and data on a
 [reference switch](immutable-installation-upgrade.md).
-
-Verify uncertain completion against live state. Preserve `completed` markers,
-which block resume before live access. Clean up without repeating rollout or
-Doctor. New upgrades need fresh evidence.
 
 ## Correct unusable comparison inputs
 
@@ -35,16 +37,14 @@ this does not establish drift.
 
 ## Clean up preflight resources
 
-Follow [preflight cleanup](production-preflight-cleanup.md) to remove recorded
-Jobs and dependencies after an interrupted preflight. Preserve the original
-evidence and `.upgrade-lock`; first confirm the helper, children and accepted
-remote operations have settled. Successful cleanup does not authorize resume,
-unlock the upgrade or establish database state.
+Keep original evidence and `.upgrade-lock`. Once the helper, children and accepted
+remote operations settle, [remove recorded Jobs and dependencies](production-preflight-cleanup.md).
+Cleanup does not authorize resume, unlock the upgrade or confirm database state.
 
 ## Resume an unfinished prepared upgrade
 
-Failed application identity or migration preflight blocks further stops and
-Helm submission. Inspect the latest `upgrade-preflight-resume.*/preflight-{api,worker,migration}.log`
+Failed application identity or migration preflight blocks further stops and Helm submission.
+Writers may already be stopped. Inspect the latest `upgrade-preflight-resume.*/preflight-{api,worker,migration}.log`
 and `preflight-*-logs.err`. Reconcile connection or migration failures and
 unknown creates. Use the original, hash-matching checkout to run
 `--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
@@ -226,35 +226,39 @@ refuses a cap too large for its 64-bit memory arithmetic before it changes anyth
 
 ## Correct an invalid Installation name
 
-The stored Installation name must follow the API Name rule: 1 to 200
-characters, with no leading or trailing whitespace, control characters, or line
-or paragraph separators. The upgrade command's startup preflight reads the name
-through OCC and checks it with the selected controller image's rule before any
-writer stops. A failure prints the rule and `INSTALLATION_NAME_INVALID`, attempts
-best-effort deletion of preflight resources, and stops; the old release keeps
-serving. Follow [safe cleanup](#clean-up-preflight-resources) before retrying. To check
-before the maintenance window, run this from the candidate checkout:
+API Names require 1–200 characters without surrounding whitespace, controls
+or line or paragraph separators. Initial preflight reports `INSTALLATION_NAME_INVALID`,
+attempts cleanup and leaves writers running. Check from the candidate checkout
+with your `--occ` executable.
 
 ```bash
-occ --output json installation get | node --input-type=module -e '
+/secure/occ/bin/occ --output json installation get | node --input-type=module -e '
 import { isName, NAME_RULE } from "./packages/contracts/src/api/plain-text.ts";
 let s = ""; for await (const c of process.stdin) s += c;
 if (!isName(JSON.parse(s).name)) { console.error(NAME_RULE); process.exit(1); }'
 ```
 
-No API renames an Installation, so correct `occ.installation.name` with the
-dedicated migrator credential (`OCC_MIGRATION_DATABASE_URL` as in
-[the upgrade baseline](upgrade-baseline.md)). Shell-quote the name; psql's
-`:'name'` quotes it for SQL:
+After shutdown begins, preserve evidence and the freeze. [Reconcile](#resume-an-unfinished-prepared-upgrade)
+live Helm, initialization Job, Pods and database first. Never restart manually.
+
+No API renames Installations. Verify the [migrator connection](upgrade-baseline.md#set-the-inputs)
+against the intended server and database. Copies can share IDs and names.
+Confirm the [backup](upgrade-baseline.md#record-the-database). Validate the replacement
+with the candidate’s `isName`. Shell-quote both names. Use the exact stored name.
 
 ```bash
-psql "$OCC_MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -v name='<intended name>' <<'SQL'
-UPDATE occ.installation SET name = :'name';
+psql -X "${OCC_MIGRATION_DATABASE_URL:?}" -v ON_ERROR_STOP=1 \
+  -v id='<expected Installation ID>' -v old='<observed name>' -v name='<intended name>' <<'SQL'
+UPDATE occ.installation SET name = :'name'
+WHERE id = :'id' AND name = :'old'
+RETURNING id, name;
 SQL
 ```
 
-psql prints `UPDATE 1`. The running API keeps the name it read at startup, so
-restart it before you check again:
+Stop unless the returned ID and name match and psql prints `UPDATE 1`. After
+shutdown, return to [prepared recovery](#resume-an-unfinished-prepared-upgrade).
+Restart only if the standalone check or initial preflight found the error,
+the old release serves and shutdown has not begun.
 
 ```bash
 kubectl --kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>' \
@@ -263,13 +267,9 @@ kubectl --kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>' \
   --namespace openclaw-system rollout status deployment/openclaw-enterprise-api
 ```
 
-The database accepts some names the rule refuses, so run the upgrade command
-again with a new evidence directory; its preflight checks the name again. If
-the candidate API and worker log
-`INSTALLATION_NAME_INVALID` after the helper stopped OCC (the name changed after
-the preflight), Helm's `--wait` has marked the candidate release `failed`:
-rename as above, follow the Helm failure steps above, then repeat the command
-with `--resume --migration-history-checked`.
+After restart, rerun this CLI check. On initial preflight failure, follow
+[cleanup](#clean-up-preflight-resources) and repeat preflight with a new
+evidence directory. Preflight rejects some names the database accepts.
 
 ## Correct values the candidate refuses
 

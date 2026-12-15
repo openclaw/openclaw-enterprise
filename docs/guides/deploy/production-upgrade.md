@@ -115,8 +115,8 @@ git rev-parse HEAD
 git status --short --untracked-files=all
 ```
 
-Continue only if HEAD matches the reviewed commit and status succeeds without
-output. The evidence directory must not exist; it is created with mode `0700`. Set the target once in the same shell:
+Require the reviewed HEAD and successful, empty status output. The evidence
+directory must not exist. The helper creates it with mode `0700`. Set the target.
 
 ```bash
 target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
@@ -127,12 +127,14 @@ target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
 
 ### Include reviewed settings
 
-Keep `--values` and `--installation` unchanged. Review private copies.
+Keep `--values` and `--installation` unchanged. Run GNU `dd` once. Stop on failure. Review both copies.
 
 ```bash
-cp /secure/occ/values.yaml /secure/occ/candidate-values.yaml
-cp /secure/occ/installation.yaml /secure/occ/candidate-installation.yaml
-chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.yaml
+(
+  umask 077
+  dd if=/secure/occ/values.yaml of=/secure/occ/candidate-values.yaml conv=excl &&
+  dd if=/secure/occ/installation.yaml of=/secure/occ/candidate-installation.yaml conv=excl
+)
 ```
 
 [Convert flat routing](gateway-routing-upgrade.md).
@@ -180,13 +182,12 @@ recommended resource values, [separately](production-installation-changes.md).
 
 ## Bind the Installation once
 
-Set `OCC_URL` and `OCC_SERVICE_KEY_FILE`. Use the API ID, not bootstrap JSON;
-skip correct annotations:
+Use your `--occ` executable for the API ID. Never use bootstrap JSON. Skip correct annotations.
 
 ```bash
 (
   set -o pipefail
-  OCC_INSTALLATION_ID=$(occ installation get --output json | jq -ser '
+  OCC_INSTALLATION_ID=$(/secure/occ/bin/occ installation get --output json | jq -ser '
     select(length == 1) | .[0].id | select(type == "string") |
     select(test("\\Ains_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\z"))
   ') &&
@@ -207,8 +208,8 @@ Never overwrite a different ID; reconcile cluster and bootstrap records.
 
 ## Rehearse before the maintenance window
 
-Add `--preflight-only --evidence-dir "${UPGRADE_EVIDENCE}-preflight"` to either
-upgrade command. Preflight checks inputs, image pairs, Helm server dry run,
+Replace `--evidence-dir "$UPGRADE_EVIDENCE"` with
+`--preflight-only --evidence-dir "${UPGRADE_EVIDENCE}-preflight"`. Preflight checks inputs, image pairs, Helm server dry run,
 Certificate admission, startup and migration compatibility while writers run.
 The migration Job uses the candidate image and the initializer's credential
 and CA. Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md)
@@ -235,7 +236,7 @@ Check node connectivity. Never force-delete OCC Pods. Verify partitioned process
 stopped despite Pod removal. Freeze Agent deployments. Settle queued and running
 work. Freeze drafts for runtime upgrades. Maintain restrictions through recovery.
 
-Omit `--preflight-only` and use unused `"$UPGRADE_EVIDENCE"`. Checks repeat.
+Remove `--preflight-only` and use fresh `"$UPGRADE_EVIDENCE"`. Checks repeat.
 
 Time both interruptions on an isolated, populated installation using separate
 endpoints, the same command, a [protected baseline](upgrade-baseline.md), and
@@ -322,8 +323,8 @@ Automatic deployments leave [development mode](../../reference/agents/deployment
 off. If preflight refuses an Agent that needs it, stop that Agent, upgrade,
 then review and deploy it manually with `--development`.
 
-Correct refused drafts. Older images and oversized Configurations can defer
-validation until deployment. Check preflight warnings.
+If initial preflight refuses a draft, correct it and retry with fresh evidence.
+Check warnings. Older images and oversized Configurations can defer validation until deployment.
 
 Before mutation, the command requires a complete authorized inventory,
 no pending deployment and a readable selected version in a ready Namespace
@@ -337,7 +338,7 @@ checksum restarts API and Worker.
 After recovery, the command deploys each recorded running Agent, confirms
 success and checks that each selected version has `Running`, `Ready` Pods on
 the requested digest. If OCC refuses deployment, correct the named Agent and
-[resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
+[resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment) with the original evidence.
 Stopped and deleting Agents remain untouched. An empty fleet updates defaults without proving startup.
 
 OpenClaw runs startup-safe migrations and plugin convergence before each gateway
