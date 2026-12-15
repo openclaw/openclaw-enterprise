@@ -592,7 +592,7 @@ function httpOrigin(value: string) {
   } catch {
     return false;
   }
-  const writtenHost = writtenUrlHost(stripped, "no-userinfo");
+  const writtenHost = writtenUrlHost(stripped);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
     url.username.length !== 0 ||
@@ -2262,10 +2262,7 @@ function buildRendered(
   const rewrittenObservabilityIpv4 =
     typeof rawObservabilityUrl === "string" &&
     parsedObservability !== undefined &&
-    ipv4HostRewritten(
-      parsedObservability,
-      writtenUrlHost(stripUrlEdges(rawObservabilityUrl), "no-userinfo"),
-    );
+    ipv4HostRewritten(parsedObservability, writtenUrlHost(stripUrlEdges(rawObservabilityUrl)));
   // A tab or newline is deleted. A backslash before the query becomes a slash. A backslash
   // in the query does not change the host. Userinfo already has its own message, including
   // when a tab sits in `http:\t//@host`.

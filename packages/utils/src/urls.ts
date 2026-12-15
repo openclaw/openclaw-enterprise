@@ -21,23 +21,15 @@ export function writtenUserinfo(value: string): boolean {
 }
 
 /**
- * Read the written hostname before URL parsing decodes escapes or expands IPv4.
- * Gateway and workspace URL checks can run before user info is validated.
- * Profiles reject it separately: skipping to an @ in a backslash path could
- * hide the real host from the installer's percent-encoding check.
+ * Read the host before URL parsing decodes escapes or expands IPv4.
+ * Stop at the path first so an @ in the path cannot hide the hostname.
  */
-export function writtenUrlHost(
-  raw: string,
-  userinfo: "skip-userinfo" | "no-userinfo",
-): string | undefined {
-  const authority = /^[a-z][a-z\d+.-]*:\/\/([^/?#]+)/i.exec(raw)?.[1];
+export function writtenUrlHost(raw: string): string | undefined {
+  const authority = /^[a-z][a-z\d+.-]*:\/\/([^/\\?#]+)/i.exec(raw)?.[1];
   if (authority === undefined) {
     return undefined;
   }
-  // Skip user info only if a host follows it. A trailing @ can be part of a
-  // path, as in a workspace URL ending in :8443\@.
-  const hostPort =
-    userinfo === "skip-userinfo" ? authority.replace(/^[^@]*@(?=[^:])/, "") : authority;
+  const hostPort = authority.slice(authority.lastIndexOf("@") + 1);
   return /^(?:\[[^\]]+\]|[^:]+)/.exec(hostPort)?.[0];
 }
 
@@ -57,7 +49,7 @@ export function ipv4HostRewritten(parsed: URL | null, writtenHost: string | unde
  */
 export function baseUrlRewritesIpv4(value: string): boolean {
   const writtenHost = /^https?:/i.test(value)
-    ? writtenUrlHost(value.replaceAll("\\", "/"), "no-userinfo")
+    ? writtenUrlHost(value.replaceAll("\\", "/"))
     : undefined;
   return ipv4HostRewritten(URL.parse(value), writtenHost);
 }

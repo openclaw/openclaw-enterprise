@@ -27,7 +27,7 @@ const MAX_CHATGPT_CREDENTIAL_TTL_SECONDS = 30 * 24 * 60 * 60;
 /** Both gateway clients parse a bare host:port as HTTP, but its entire host is literal. */
 export function gatewayEndpointRewritesIpv4(raw: string): boolean {
   if (raw.includes("://")) {
-    return ipv4HostRewritten(URL.parse(raw), writtenUrlHost(raw, "skip-userinfo"));
+    return ipv4HostRewritten(URL.parse(raw), writtenUrlHost(raw));
   }
   return ipv4HostRewritten(URL.parse(`http://${raw}`), raw.slice(0, raw.lastIndexOf(":")));
 }

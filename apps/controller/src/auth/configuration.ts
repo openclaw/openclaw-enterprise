@@ -33,7 +33,7 @@ export function rewrittenIpv4Hostname(hostname: string): boolean {
 }
 
 export function refuseRewrittenIpv4Host(setting: string, raw: string, parsed: URL): void {
-  if (!ipv4HostRewritten(parsed, writtenUrlHost(stripUrlEdges(raw), "skip-userinfo"))) {
+  if (!ipv4HostRewritten(parsed, writtenUrlHost(stripUrlEdges(raw)))) {
     return;
   }
   throw new Error(
