@@ -2741,7 +2741,10 @@ test("Without guided deployment, Create Agent saves a Source-backed draft with n
 });
 
 test("a Namespace member enrolls a TokenService model credential before saving a deployable draft", async (t) => {
-  const { fixture, namespaceId } = await repositoryPolicyConsole(t, { stateOwnedIAM: true });
+  const { fixture, namespaceId } = await repositoryPolicyConsole(t, {
+    stateOwnedIAM: true,
+    agentProvisioning: false,
+  });
   const member = await fixture.createNamespaceMember("source-member", namespaceId, [
     ...MEMBER_WRITE,
     ["read", "sandbox_policy"],

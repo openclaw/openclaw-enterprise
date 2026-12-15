@@ -13,6 +13,7 @@
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
+    "tests/integration/postgres-agent-provisioning-member.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
     "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
@@ -226,11 +227,17 @@
     },
     {
       "path": "tests/integration/postgres-staged-agent-credential-binding.test.ts",
+      "ownership": {
+        "cases": {
+          "named providers resolve a Namespace key into a frozen model route": "agent/switch-model"
+        }
+      },
       "expectedTests": [
         "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
         "public managed Source enrollment and active staged Agent withdrawal preserve custody",
         "successor admission preserves a Source's Proxy policy after removing its Gateway binding",
         "Worker honors each withdrawal requester's authority at dispatch",
+        "named providers resolve a Namespace key into a frozen model route",
         "direct template-associated Credential Sources enforce AC-1 admission and isolation"
       ]
     },
@@ -268,6 +275,7 @@
       "expectedTests": [
         "GitHub discovery publishes only reviewed accounts and enforces shared limits across Clients",
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
+        "Agent creators see shared model providers only while the current static template approves the route",
         "an administrator creates a manual OAuth template and preserves saved destination versions",
         "manual callbacks identify the exact issuer and endpoints across immutable versions",
         "OAuth consent publishes a reserved Source with owner access and audit unless retirement has started",
@@ -284,6 +292,7 @@
       ],
       "ownership": {
         "cases": {
+          "Agent creators see shared model providers only while the current static template approves the route": "agent/switch-model",
           "an administrator creates a manual OAuth template and preserves saved destination versions": "credentials/manage-source"
         }
       }
@@ -361,6 +370,17 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-agent-provisioning-member.test.ts",
+      "ownership": {
+        "scenario": "drivers/iam/grant-access"
+      },
+      "expectedTests": [
+        "a Default user provisions an Agent and owns what the worker creates",
+        "provisioning stops when its requester's account is disabled before the worker runs",
+        "provisioning that turns off gatewayManagedMode stops when its requester loses Installation administer"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-agent-provisioning-ownership.test.ts",
       "expectedTests": [
         "guided provisioning grants the requester ownership of the Agent and Configuration"
@@ -368,6 +388,11 @@
     },
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
+      "ownership": {
+        "cases": {
+          "disabling gatewayManagedMode during provisioning requires Installation administer": "drivers/iam/grant-access"
+        }
+      },
       "expectedTests": [
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",

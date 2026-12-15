@@ -8,6 +8,7 @@ import type {
   AgentRevisionRead,
   Configuration,
   HarnessAuthBinding,
+  ModelProvider,
   OpenClawConfigurationDocument,
   SecretBindings,
   RepositoryNetworkGrant,
@@ -71,6 +72,7 @@ import {
 } from "./harness-auth.mjs";
 import { renderAgentAccess } from "./access.mjs";
 import { renderNativeAdminAccess } from "./native-admin.mjs";
+import { usableProviders } from "./named-provider-choices.mjs";
 import { createAgentDeletion } from "./deletion.mjs";
 import { createAgentStop } from "./stop.mjs";
 import { gatewaySafetyControls } from "./gateway-safety.mjs";
@@ -324,7 +326,10 @@ type AuthenticationFields = ReturnType<ReturnType<typeof createHarnessAuthFields
 interface AuthenticationDraft {
   fields: AuthenticationFields;
   originalFields: AuthenticationFields;
-  baseline: Pick<Agent, "configurationId" | "harnessAuth" | "servicePrincipalId">;
+  baseline: Pick<
+    Agent,
+    "configurationId" | "harnessAuth" | "servicePrincipalId" | "modelProviderId"
+  >;
   savedAuthentication: Agent | null;
   outcomeUnknown: boolean;
   // Why the saved source's grant is outstanding, once a grant attempt answered (finding 2259).
@@ -4200,6 +4205,7 @@ export async function renderAgentDetail(
     const embeddedStartup =
       executionMode === "embedded" && configuredHarnessId(values) === "openclaw";
     const harnessSourceId =
+      !agent.modelProviderId &&
       agent.harnessAuth?.method === "credential_source" &&
       (embeddedStartup ||
         (executionMode === "dedicated" && configuredHarnessId(values) === "codex"))
@@ -4711,7 +4717,7 @@ export async function renderAgentDetail(
       updateDeployControls();
     }
     function updateDeployControls() {
-      harnessControls.hidden = callerPermissions?.deploy !== true;
+      harnessControls.hidden = Boolean(agent.modelProviderId) || callerPermissions?.deploy !== true;
       harnessControls.toggleAttribute("inert", deployPending || sourceDestinationChecking);
       const channelCredentialsBusy = Boolean(credentials?.mutationPending());
       authenticationForm?.toggleAttribute(
@@ -5169,6 +5175,9 @@ export async function renderAgentDetail(
       return {};
     }
     function requestedDestination(): string {
+      if (agent.modelProviderId) {
+        return `Use saved model provider · ${agent.modelProviderId}`;
+      }
       if (harnessChoice.value === "custom") {
         return providerUrl.value
           ? `Requested destination: ${providerUrl.value}`
@@ -5226,7 +5235,6 @@ export async function renderAgentDetail(
         focusSaveOutcome(draftActions, [], deployStatus);
         let submitted = false;
         try {
-          const harnessOverrides = requestedHarnessOverrides();
           const freshAgent = await readAgent();
           if (!context.isCurrent()) {
             return;
@@ -5251,6 +5259,7 @@ export async function renderAgentDetail(
             return;
           }
           if (
+            freshAgent.modelProviderId !== agent.modelProviderId ||
             freshAgent.executionMode !== agent.executionMode ||
             freshAgent.gatewayManagedMode !== agent.gatewayManagedMode ||
             freshAgent.backendId !== agent.backendId ||
@@ -5304,7 +5313,9 @@ export async function renderAgentDetail(
               method: "POST",
               body: {
                 development: requestedDevelopment,
-                harnessOverrides,
+                ...(freshAgent.modelProviderId
+                  ? {}
+                  : { harnessOverrides: requestedHarnessOverrides() }),
                 // Adding a first policy need not change these bindings.
                 ...(repositoryReview || firstGitHubDraft
                   ? { expectedRepositoryPolicyVersion: repositoryReview?.version ?? null }
@@ -6470,10 +6481,25 @@ export async function renderAgentDetail(
           }
         }
       }
+      let provider: ModelProvider | null | undefined;
+      if (agent.modelProviderId && tab === "credentials" && data.draft) {
+        provider = null;
+        try {
+          if (permissions?.update && (await tabContext.agentsCreateAllowed?.())) {
+            const catalog = await usableProviders(tabContext);
+            provider = catalog.find((item) => item.id === agent.modelProviderId) ?? null;
+          }
+        } catch (cause) {
+          if (requestFailure(cause).status === 401) {
+            tabContext.onExpired();
+            return;
+          }
+        }
+      }
       if (!tabContext.isCurrent()) {
         return;
       }
-      renderConfigurationTab(tabContext, tab, data, modelCapability, grantDelivery);
+      renderConfigurationTab(tabContext, tab, data, modelCapability, grantDelivery, provider);
     }
     content.style.minHeight = "";
   }
@@ -6484,6 +6510,7 @@ export async function renderAgentDetail(
     data: Details,
     modelCapability?: ModelDeliveryCapabilities,
     grantDelivery?: ModelDeliveryCapabilities["dedicatedModelDelivery"],
+    modelProvider?: ModelProvider | null,
   ) {
     const { snapshot, values, draft, executionMode } = data;
     content.append(
@@ -6730,6 +6757,7 @@ export async function renderAgentDetail(
       const { credentials, channelSourcesNote } = data;
       const retained = context.drafts.get("authentication") as AuthenticationDraft | undefined;
       const baseline = retained?.baseline ?? {
+        ...(agent.modelProviderId ? { modelProviderId: agent.modelProviderId } : {}),
         configurationId: agent.configurationId,
         harnessAuth: agent.harnessAuth,
         servicePrincipalId: agent.servicePrincipalId,
@@ -6746,6 +6774,7 @@ export async function renderAgentDetail(
           executionMode: agent.executionMode,
           configuration: values,
           ...(modelCapability ? { capabilities: modelCapability } : {}),
+          ...(modelProvider !== undefined ? { modelProvider } : {}),
           draft: retained?.fields,
           onChange: () => syncUnsavedAuthentication(),
           onStartSettled: () => recordAuthentication(),
@@ -7030,6 +7059,7 @@ export async function renderAgentDetail(
           if (
             !samePrincipal ||
             current.configurationId !== expected.configurationId ||
+            current.modelProviderId !== expected.modelProviderId ||
             !sameValue(current.harnessAuth, expected.harnessAuth)
           ) {
             say(

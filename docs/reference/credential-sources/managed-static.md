@@ -33,9 +33,12 @@ On OpenShell, a static Source enrolled with an approved Static Template can auth
 OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
 Installation-wide or belong to the Agent's Namespace.
 
-The endpoint host must be a DNS hostname. A Template can list a private IPv4
-address, but OpenShell cannot compile a credential rule for an IP literal, so
-deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
+Use a DNS name, including a Kubernetes Service name, or a private IPv4
+address in dotted decimal form (RFC 1918). Both Harnesses use the HTTPS port
+specified in the URL, or 443 if you omit it. The Static Template must approve
+that host and port. See [private endpoint checks](../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
+
+The [native transport limits](../credential-sources.md#implementation-status)
 apply to Template-backed Sources. If any process in the Sandbox sends a matching
 plaintext request, the Proxy may inject the key even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
 proposes requiring TLS by default. The exception remains until OCE ships and
@@ -49,12 +52,15 @@ the current Template, narrows any matching wildcard to that request, records
 as a Bearer credential. The Template approves the request; the Installation
 `sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
 
-- **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
+For a [saved Model Provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+OCC takes the route from the provider and checks that the Source uses its exact Template.
+Without a saved provider, the Harness selects the endpoint as follows.
+
+- **Dedicated Codex** uses `openai-responses`, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
   Standalone web search (`supportsStandaloneWebSearch: true`) is refused for
   Template-backed Sources.
-- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions` on HTTPS
-  port 443, resolved from `models.providers.openai` in the Agent Configuration or
+- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions`, resolved from `models.providers.openai` in the Agent Configuration or
   overridden through deployment `harnessOverrides.modelProvider`.
 
 ### Codex PAT

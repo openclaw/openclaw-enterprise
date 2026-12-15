@@ -1165,9 +1165,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           },
         });
       }
-      // Members can configure browser access; guided provisioning remains administrator-only.
       if (resource === "agent-capabilities" && method === "GET") {
-        const { agentProvisioning: _administratorOnly, ...capabilities } =
+        const capabilities =
           installationFixture(installationScenario(scenario), createdAt).capabilities ?? {};
         return response({ capabilities });
       }

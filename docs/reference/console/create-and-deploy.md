@@ -28,14 +28,17 @@ as the reason Dedicated OpenClaw is disabled.
    If **Use Preset** appears, fill any variables and select it. Each tab names the applied Preset.
    To keep your edits, reselect it or choose **No Preset** if none is in use.
    Apply or discard pending Preset changes before adding a model credential.
-3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI defaults to Dedicated **Codex** and also offers **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw starts Embedded. If the Installation supports direct model Source delivery, Embedded can create or reuse a ready static Credential Source.
+3. Name the Agent uniquely in its Namespace. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** (default) or **OpenClaw** (initially Embedded). Anthropic uses Embedded **OpenClaw**.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
-   Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). For a new Source, review the preset, enter a name and value, then select **Create Source**. The Console selects the saved Source. **Cancel** keeps your previous selection. Listing Sources requires `read`. Binding requires exact `operate`. Changing provider or method clears incompatible selections.
+   Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). To add one, review the preset, enter a name and value, then select **Create Source** to use it. **Cancel** keeps your selection. Listing requires Source `read`.
 
    For [managed Strands Box](../drivers/strands-box.md#use-a-managed-openai-source), use Dedicated Codex with a ready static OpenAI preset Source and no Connection Template. Leave **Gateway channel proxy** unset. In **Configure plugins**, use **More actions → Remove** for each Agent plugin, even if disabled. You can reuse the saved Source after correcting the form.
 
-   Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
-   No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
+   Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Where direct delivery is enabled, Embedded accepts only static Sources, including static Template Sources.
+
+   For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, choose a compatible Dedicated Harness. Choose or create a Namespace key from the provider’s Connection Template. Select a model under **Models offered by this provider**. The endpoint controls access, even for defaults.
+
+   Built-in providers have no default. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 
 4. Check Installation, credential, and runtime model support. Primary and
    fallback models must share a supported provider and Harness. Model changes keep
@@ -242,6 +245,7 @@ prove provider acceptance, runtime readiness, or a channel connection.
 ## Deploy a new version
 
 Select **Open draft**. Save credentials, channel bindings and Harness authentication.
+Before replacing a revision that uses Credential Proxy for inference, [stop the Agent](../agents/deployment.md#stop-and-resume).
 For a test deployment that needs [development mode](../agents/deployment.md#development-mode),
 select **Development mode** each time. Then select **Deploy new version**.
 The saved version shows your choice. A Preset or previous version cannot select it for you.

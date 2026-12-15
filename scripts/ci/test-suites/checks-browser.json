@@ -99,6 +99,11 @@
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
+      "ownership": {
+        "cases": {
+          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
@@ -171,6 +176,11 @@
     },
     {
       "path": "tests/browser/console-credential-clients.test.ts",
+      "ownership": {
+        "cases": {
+          "an administrator publishes a model provider with a matching static template for Agent creators to browse": "agent/switch-model"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

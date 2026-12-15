@@ -115,6 +115,9 @@ function revisionSummaryFromRow(row: PostgresRow): Readonly<AgentRevisionSummary
       id: harness.id,
       version: harness.version,
       mode: harness.mode,
+      ...(typeof harness.modelProviderId === "string"
+        ? { modelProviderId: harness.modelProviderId }
+        : {}),
       ...(harness.overrides === undefined ? {} : { overrides: jsonObject(harness.overrides) }),
       ...(harness.configuration === undefined
         ? {}
@@ -671,6 +674,7 @@ export function postgresRevisions(
         owner.servicePrincipalId !== revision.servicePrincipalId ||
         owner.backendId !== revision.backendId ||
         revision.gatewayManagedMode !== owner.gatewayManagedMode ||
+        revision.harness?.modelProviderId !== owner.modelProviderId ||
         !isDeepStrictEqual(revision.networkProxy, owner.networkProxy) ||
         !harnessAuthMatches(owner.harnessAuth, revision.harnessAuth) ||
         !credentialSourcesMatch(owner, revision, selected, revisionSelections)

@@ -204,9 +204,15 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-stop.test.ts",
+      "ownership": {
+        "cases": {
+          "retained repository cleanup refuses a different sender after Agent deletion and recovers with its owner": "drivers/repo/git-access"
+        }
+      },
       "expectedTests": [
         "deployment inventory survives retained completed repository cleanup and preserves deployment guards",
         "Agent deletion completes with unresolved repository sessions retained as evidence",
+        "retained repository cleanup refuses a different sender after Agent deletion and recovers with its owner",
         "Agent stop clears only the exact active pointer after Compute shutdown and retries safely",
         "a stop admitted after the last running check waits for the claimed revision work, then stops the Agent",
         "ordinary activation retains maintenance when a later failed deployment supersedes Stop",

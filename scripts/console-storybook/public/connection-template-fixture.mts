@@ -449,12 +449,94 @@ export function createConnectionTemplateFixture(
       },
     );
   }
+  const providers = new Map<string, Record<string, unknown>>();
+  if (mode === "model-providers") {
+    const port = 8443;
+    for (const [suffix, displayName, host, method, models] of [
+      [
+        "24",
+        "Research inference",
+        "inference.research.example",
+        "responses",
+        [
+          { id: "qwen3-8b", name: "Qwen3 8B" },
+          { id: "qwen3-32b" },
+          { id: "qwen3-coder", name: "Qwen3 Coder" },
+        ],
+      ],
+      [
+        "25",
+        "Team gateway",
+        "10.42.0.12",
+        "chat/completions",
+        [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
+      ],
+    ] as const) {
+      const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
+      const connectionTemplateId = "ctp_" + uuid;
+      const id = "mpr_" + uuid;
+      templates.push({
+        id: connectionTemplateId,
+        displayName: displayName + " API",
+        createdAt,
+        current: {
+          mode: "static",
+          templateId: connectionTemplateId,
+          version: 1,
+          createdAt,
+          destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
+        },
+      });
+      providers.set(id, {
+        id,
+        displayName,
+        connectionTemplateId,
+        baseUrl: `https://${host}:${port}/v1`,
+        protocol: method === "responses" ? "openai-responses" : "openai-completions",
+        defaultModelId: models[0].id,
+        models: models.map((model) => ({
+          ...model,
+          contextWindow: 32768,
+          maxTokens: 8192,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        })),
+        settingsFingerprint: suffix.repeat(32),
+      });
+    }
+  }
   return (
     path: string,
     method: string,
     body: unknown,
     query?: URLSearchParams,
   ): Response | undefined => {
+    if (
+      method === "GET" &&
+      (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
+    ) {
+      return response([...providers.values()]);
+    }
+    if (
+      isRecord(body) &&
+      ((path === "/model-providers" && method === "POST") ||
+        (path.startsWith("/model-providers/") && method === "PUT"))
+    ) {
+      const id = method === "POST" ? nextId("mpr") : path.split("/")[2]!;
+      const { expectedSettingsFingerprint, ...settings } = body;
+      if (
+        method === "PUT" &&
+        expectedSettingsFingerprint !== providers.get(id)?.settingsFingerprint
+      ) {
+        return error(409);
+      }
+      const saved = {
+        id,
+        ...settings,
+        settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
+      };
+      providers.set(id, saved);
+      return response(saved, method === "POST" ? 201 : 200);
+    }
     if (path === "/connection-templates" && method === "GET") {
       return response(templates);
     }
