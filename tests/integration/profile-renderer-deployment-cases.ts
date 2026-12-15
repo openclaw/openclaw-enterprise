@@ -216,7 +216,7 @@ export function registerDeploymentCases(): void {
       );
     }
 
-    // A % that decodes to an IPv4 address stays on ipv4HostKept's existing origin refusal.
+    // A rewritten IPv4 address gets the origin error before the percent-encoding error.
     const rewrittenIpv4 = await renderError(() =>
       render(
         "codex",

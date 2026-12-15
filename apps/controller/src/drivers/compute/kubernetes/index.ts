@@ -71,8 +71,8 @@ import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
 import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
 import {
   normalizeOpenAiBaseUrl,
-  openAiBaseUrlRewritesIpv4,
   openAiBaseUrlSpellingMessage,
+  openAiBaseUrlSpellingProblem,
 } from "../../openai-endpoint.ts";
 import {
   compareResourceQuantities,
@@ -82,6 +82,7 @@ import {
 } from "./resource-quantities.ts";
 import {
   asRecord,
+  baseUrlRewritesIpv4,
   hasControlCharacter,
   isNonEmptyString,
   numericErrorStatus,
@@ -3657,7 +3658,7 @@ function nativeRuntimeConfiguration(
       );
     }
     const endpoint = normalizeOpenAiBaseUrl(baseUrl as string);
-    if (endpoint === undefined || openAiBaseUrlRewritesIpv4(baseUrl as string)) {
+    if (endpoint === undefined || baseUrlRewritesIpv4(baseUrl as string)) {
       throw createError(
         `${setting}.baseUrl`,
         "(or models.providers.openai.baseUrl) must be an HTTPS endpoint ending in /v1 without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
@@ -4555,21 +4556,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
             "/runtime/nativeOpenClawSessionCapacity",
           );
         }
-        if (
-          options.runtime.modelProvider?.baseUrl !== undefined &&
-          (normalizeOpenAiBaseUrl(options.runtime.modelProvider?.baseUrl) === undefined ||
-            openAiBaseUrlRewritesIpv4(options.runtime.modelProvider?.baseUrl))
-        ) {
-          throw configurationConstraintFailure(
-            openAiBaseUrlSpellingMessage(
-              "Model provider endpoint",
-              options.runtime.modelProvider?.baseUrl,
-            ) ??
-              (openAiBaseUrlRewritesIpv4(options.runtime.modelProvider?.baseUrl)
-                ? "Codex model endpoint IPv4 host must be four decimal octets from 0 to 255 with no leading zeros; other spellings parse as a different address."
-                : "Codex model endpoint requires HTTPS, a nonzero port, and a path ending in /v1 without credentials, wildcards, query, or fragment."),
-            "/runtime/modelProvider/baseUrl",
-          );
+        const modelBaseUrl = options.runtime.modelProvider?.baseUrl;
+        if (modelBaseUrl !== undefined) {
+          const rewritten =
+            openAiBaseUrlSpellingProblem(modelBaseUrl) === undefined &&
+            baseUrlRewritesIpv4(modelBaseUrl);
+          if (rewritten || normalizeOpenAiBaseUrl(modelBaseUrl) === undefined) {
+            throw configurationConstraintFailure(
+              openAiBaseUrlSpellingMessage("Model provider endpoint", modelBaseUrl) ??
+                (rewritten
+                  ? "Codex model endpoint IPv4 host must be four decimal octets from 0 to 255 with no leading zeros; other spellings parse as a different address."
+                  : "Codex model endpoint requires HTTPS, a nonzero port, and a path ending in /v1 without credentials, wildcards, query, or fragment."),
+              "/runtime/modelProvider/baseUrl",
+            );
+          }
         }
         if (options.runtime.codexSeccompProfile !== undefined) {
           validateCodexSeccompProfile(options.runtime.codexSeccompProfile);
@@ -17425,10 +17425,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       provider?.supportsStandaloneWebSearch === true;
     if (openaiBaseUrl !== undefined) {
       const normalized = normalizeOpenAiBaseUrl(openaiBaseUrl);
-      if (normalized === undefined || openAiBaseUrlRewritesIpv4(openaiBaseUrl)) {
+      const rewritten =
+        openAiBaseUrlSpellingProblem(openaiBaseUrl) === undefined &&
+        baseUrlRewritesIpv4(openaiBaseUrl);
+      if (normalized === undefined || rewritten) {
         throw new ConfigurationFailure(
           openAiBaseUrlSpellingMessage("Model provider endpoint", openaiBaseUrl) ??
-            (openAiBaseUrlRewritesIpv4(openaiBaseUrl)
+            (rewritten
               ? "Codex model endpoint IPv4 host must be four decimal octets from 0 to 255 with no leading zeros; other spellings parse as a different address."
               : "Codex model endpoint requires a valid HTTPS /v1 URL with a nonzero port and no hostname wildcards."),
         );
