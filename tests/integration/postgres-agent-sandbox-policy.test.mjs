@@ -1,4 +1,4 @@
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
@@ -18,14 +18,12 @@ import {
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import { waitFor } from "../helpers/wait-for.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
-  editStoredRepositoryGrants,
-  rejectStaleRepositoryPolicySave,
-  verifyScopedDeploymentTransition,
+  verifyStoredRepositoryGrants,
+  verifyEmptyRepositoryPolicyPlacement,
   verifyChannelPolicyHandoff,
   verifyDeploymentAuthorityAfterWait,
 } from "./postgres-state-repository-network-policy-case.ts";
@@ -407,6 +405,10 @@ test(
   "deployment cannot acquire grants from an empty Driver request",
   requiresPostgres,
   async (t) => {
+    await t.test(
+      "deployment refuses repository policy returned by base Sandbox admission",
+      verifyDeploymentRepositoryRefusal,
+    );
     const fixture = await createPolicyApp(t);
     const { controller, state, pool, inject, deployAgent, grant, sandboxDriver } = fixture;
     for (const scenario of [
@@ -792,11 +794,13 @@ test(
     assert.equal((await inject("GET", base)).statusCode, 403);
     const refused = await inject("PUT", base, { expectedVersion: 2, additions: [grant] });
     assert.equal(refused.statusCode, 403, refused.body);
-    await waitUntil("policy denial records", () => state.auditDelivery.health().queuedEvents === 0);
-    const denial = await pool.query(
-      "SELECT actor_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND details#>>'{__occAuditMetadata,authorization,resource,id}' = $1",
-      [original.id],
-    );
+    const denial = await waitFor("policy denial records", async () => {
+      const result = await pool.query(
+        "SELECT actor_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND details#>>'{__occAuditMetadata,authorization,resource,id}' = $1",
+        [original.id],
+      );
+      return result.rowCount > 0 ? result : undefined;
+    });
     assert.ok(denial.rowCount > 0, "the exact-resource authorization denial must be attributable");
 
     const other = await deployAgent("Independent policy authority");
@@ -825,6 +829,13 @@ test(
   "live apply saves edits and enqueues their exact snapshot atomically",
   requiresPostgres,
   async (t) => {
+    await t.test("live apply refuses repository policy returned by base Sandbox admission", (t) =>
+      verifyLiveRepositoryRefusal(t, false),
+    );
+    await t.test(
+      "live apply refuses unsolicited repository policy when replacing a saved grant",
+      (t) => verifyLiveRepositoryRefusal(t, true),
+    );
     const { app, state, pool, inject, deployAgent, grant, providerRefusalGrant } =
       await createPolicyApp(t, true);
     const directory = await temporaryDirectory(t, "oce-policy-cli-");
@@ -1057,8 +1068,8 @@ test(
   },
 );
 
-function assertSandboxSnapshotRefused(response, canary) {
-  assert.equal(response.statusCode, 409);
+function assertSandboxSnapshotRefused(response, canary, message) {
+  assert.equal(response.statusCode, 409, message);
   assert.equal(
     response.json().error.message,
     "The Sandbox Driver cannot enforce the complete requested policy.",
@@ -1143,126 +1154,131 @@ async function observeRepositoryRefusal(t, fixture, agent, expectedAdmission) {
     const target = expectedAdmission && args[2] === undefined ? admit : admission;
     return target.apply(this, args);
   });
-  async function refuse(request, repositoryNetworkPolicy) {
+  async function refuse(request, repositoryNetworkPolicy, enumerable = true) {
     const calls = admission.mock.callCount();
     const allCalls = sandboxAdmission.mock.callCount();
     admission.mock.mockImplementationOnce(function (...args) {
-      return { ...admit.apply(this, args), repositoryNetworkPolicy };
+      return Object.defineProperty({ ...admit.apply(this, args) }, "repositoryNetworkPolicy", {
+        value: repositoryNetworkPolicy,
+        enumerable,
+      });
     });
     const response = await request();
     assert.equal(admission.mock.callCount(), calls + 1);
     const call = admission.mock.calls.at(-1);
-    assert.ok(call.result && Object.hasOwn(call.result, "repositoryNetworkPolicy"));
-    assert.deepEqual(call.result.repositoryNetworkPolicy, repositoryNetworkPolicy);
+    const field = Object.getOwnPropertyDescriptor(call.result, "repositoryNetworkPolicy");
+    assert.ok(field);
+    assert.equal(field.enumerable, enumerable);
+    assert.deepEqual(field.value, repositoryNetworkPolicy);
     if (expectedAdmission) {
       assert.equal(sandboxAdmission.mock.callCount(), allCalls + 2);
       assert.ok(sandboxAdmission.mock.calls[allCalls].result);
       assert.deepEqual(call.arguments.slice(0, 3), expectedAdmission);
     }
-    assertSandboxSnapshotRefused(response, grant.repository);
+    assertSandboxSnapshotRefused(
+      response,
+      grant.repository,
+      enumerable ? undefined : "non-enumerable repository policy must be refused before copying",
+    );
     assert.deepEqual(await observe(), before);
   }
   return { before, policy, refuse, observe };
 }
 
-test(
-  "deployment refuses repository policy returned by base Sandbox admission",
-  requiresPostgres,
-  async (t) => {
-    const fixture = await createPolicyApp(t, true);
-    const { deployAgent, inject } = fixture;
-    const { namespace, agent: starter } = await deployAgent("Repository policy fixture");
-    // First deployment: incompatible revision history cannot explain a refusal.
-    const agents = `/namespaces/${namespace.id}/agents`;
-    const created = await inject("POST", agents, {
-      name: "First deploy",
-      executionMode: "dedicated",
-      configurationId: starter.configurationId,
-      harnessAuth: { method: "runtime" },
-    });
-    assert.equal(created.statusCode, 201, created.body);
-    const agent = created.json().data;
-    const { before, policy, refuse, observe } = await observeRepositoryRefusal(t, fixture, agent);
-    assert.deepEqual(before.revisions, []);
-    const deploy = () => inject("POST", `${agents}/${agent.id}/deploy`);
-    await t.test("unsolicited repository grant", () => refuse(deploy, policy));
-    await t.test("own repository policy field set to undefined", () => refuse(deploy, undefined));
-    await t.test("ordinary deployment", async () => {
-      const response = await deploy();
-      assert.equal(response.statusCode, 202, response.body);
-      const { revisions, admissionChecks } = await observe();
-      assert.equal(admissionChecks, before.admissionChecks + 1);
-      const deployed = revisions.find(({ id }) => id === response.json().data.id);
-      assert.equal(Object.hasOwn(deployed.sandboxPolicy, "repositoryNetworkPolicy"), false);
-    });
-  },
-);
-
-for (const replace of [false, true]) {
-  const name = replace
-    ? "live apply refuses unsolicited repository policy when replacing a saved grant"
-    : "live apply refuses repository policy returned by base Sandbox admission";
-  test(name, requiresPostgres, async (t) => {
-    const fixture = await createPolicyApp(t, true);
-    const { deployAgent, inject, state, grant, providerRefusalGrant } = fixture;
-    const { namespace, agent, revision } = await deployAgent("Live application repository policy");
-    assert.equal(revision.executionAdmission.mode, "unprotected");
-    // Live apply targets the active revision. Make the ordinary fixture revision active first.
-    await state.transact(async (unit) => {
-      await unit.namespaces.lockNamespace(namespace.id);
-      const active = await unit.agents.compareAndSetActiveRevision(
-        namespace.id,
-        agent.id,
-        undefined,
-        revision.id,
-      );
-      assert.equal(active?.activeRevisionId, revision.id);
-    });
-    const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-    const enabled = await inject("PATCH", `${path}/editing`, { enabled: true });
-    assert.equal(enabled.statusCode, 200, enabled.body);
-    const additions = [{ ...providerRefusalGrant, id: "ports-demo", ports: grant.ports }];
-    let expectedAdmission;
-    if (replace) {
-      const seeded = await inject("PUT", path, { expectedVersion: 1, additions: [grant] });
-      assert.equal(seeded.statusCode, 200, seeded.body);
-      expectedAdmission = [
-        additions,
-        seeded.json().data.version + 1,
-        revision.sandboxPolicy.defaults,
-      ];
-    }
-    const observer = await observeRepositoryRefusal(t, fixture, agent, expectedAdmission);
-    const { before, policy, refuse, observe } = observer;
-    if (replace) {
-      assert.deepEqual(before.policy.additions, [grant]);
-    }
-    const version = before.policy.version + 1;
-    const body = { expectedVersion: before.policy.version, revisionId: revision.id };
-    const request = replace ? { ...body, additions } : body;
-    const apply = () => inject("POST", `${path}/apply`, request);
-    await refuse(apply, policy);
-    const accepted = await apply();
-    assert.equal(accepted.statusCode, 202, accepted.body);
-    const after = await observe();
-    const { application } = after.policy;
-    assert.equal(application.id, accepted.json().data.application.id);
-    assert.equal(application.state, "pending");
-    assert.equal(Object.hasOwn(application.snapshot, "repositoryNetworkPolicy"), false);
-    if (replace) {
-      assert.equal(after.policy.version, version);
-      assert.deepEqual(after.policy.additions, additions);
-      assert.equal(application.revisionId, revision.id);
-      assert.equal(application.policyVersion, version);
-      assert.deepEqual(application.snapshot, { ...revision.sandboxPolicy, version, additions });
-      const key = `agent:${agent.id}:reconcile:sandbox_policy:${application.id}`;
-      assert.equal(after.queued.jobs.length, before.queued.jobs.length + 1);
-      assert.deepEqual(
-        after.queued.queued_keys.toSorted(),
-        [...before.queued.queued_keys, key].sort(),
-      );
+async function verifyDeploymentRepositoryRefusal(t) {
+  const fixture = await createPolicyApp(t, true);
+  const { deployAgent, inject } = fixture;
+  const { namespace, agent: starter } = await deployAgent("Repository policy fixture");
+  // First deployment: incompatible revision history cannot explain a refusal.
+  const agents = `/namespaces/${namespace.id}/agents`;
+  const created = await inject("POST", agents, {
+    name: "First deploy",
+    executionMode: "dedicated",
+    configurationId: starter.configurationId,
+    harnessAuth: { method: "runtime" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const agent = created.json().data;
+  const { before, policy, refuse, observe } = await observeRepositoryRefusal(t, fixture, agent);
+  assert.deepEqual(before.revisions, []);
+  const deploy = () => inject("POST", `${agents}/${agent.id}/deploy`);
+  await t.test("unsolicited repository grant", () => refuse(deploy, policy));
+  await t.test("own repository policy field set to undefined", async () => {
+    // Copying drops a non-enumerable field. Check it before the ordinary undefined case.
+    for (const enumerable of [false, true]) {
+      await refuse(deploy, undefined, enumerable);
     }
   });
+  await t.test("ordinary deployment", async () => {
+    const response = await deploy();
+    assert.equal(response.statusCode, 202, response.body);
+    const { revisions, admissionChecks } = await observe();
+    assert.equal(admissionChecks, before.admissionChecks + 1);
+    const deployed = revisions.find(({ id }) => id === response.json().data.id);
+    assert.equal(Object.hasOwn(deployed.sandboxPolicy, "repositoryNetworkPolicy"), false);
+  });
+}
+
+async function verifyLiveRepositoryRefusal(t, replace) {
+  const fixture = await createPolicyApp(t, true);
+  const { deployAgent, inject, state, grant, providerRefusalGrant } = fixture;
+  const { namespace, agent, revision } = await deployAgent("Live application repository policy");
+  assert.equal(revision.executionAdmission.mode, "unprotected");
+  // Live apply targets the active revision. Make the ordinary fixture revision active first.
+  await state.transact(async (unit) => {
+    await unit.namespaces.lockNamespace(namespace.id);
+    const active = await unit.agents.compareAndSetActiveRevision(
+      namespace.id,
+      agent.id,
+      undefined,
+      revision.id,
+    );
+    assert.equal(active?.activeRevisionId, revision.id);
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+  const enabled = await inject("PATCH", `${path}/editing`, { enabled: true });
+  assert.equal(enabled.statusCode, 200, enabled.body);
+  const additions = [{ ...providerRefusalGrant, id: "ports-demo", ports: grant.ports }];
+  let expectedAdmission;
+  if (replace) {
+    const seeded = await inject("PUT", path, { expectedVersion: 1, additions: [grant] });
+    assert.equal(seeded.statusCode, 200, seeded.body);
+    expectedAdmission = [
+      additions,
+      seeded.json().data.version + 1,
+      revision.sandboxPolicy.defaults,
+    ];
+  }
+  const observer = await observeRepositoryRefusal(t, fixture, agent, expectedAdmission);
+  const { before, policy, refuse, observe } = observer;
+  if (replace) {
+    assert.deepEqual(before.policy.additions, [grant]);
+  }
+  const version = before.policy.version + 1;
+  const body = { expectedVersion: before.policy.version, revisionId: revision.id };
+  const request = replace ? { ...body, additions } : body;
+  const apply = () => inject("POST", `${path}/apply`, request);
+  await refuse(apply, policy);
+  const accepted = await apply();
+  assert.equal(accepted.statusCode, 202, accepted.body);
+  const after = await observe();
+  const { application } = after.policy;
+  assert.equal(application.id, accepted.json().data.application.id);
+  assert.equal(application.state, "pending");
+  assert.equal(Object.hasOwn(application.snapshot, "repositoryNetworkPolicy"), false);
+  if (replace) {
+    assert.equal(after.policy.version, version);
+    assert.deepEqual(after.policy.additions, additions);
+    assert.equal(application.revisionId, revision.id);
+    assert.equal(application.policyVersion, version);
+    assert.deepEqual(application.snapshot, { ...revision.sandboxPolicy, version, additions });
+    const key = `agent:${agent.id}:reconcile:sandbox_policy:${application.id}`;
+    assert.equal(after.queued.jobs.length, before.queued.jobs.length + 1);
+    assert.deepEqual(
+      after.queued.queued_keys.toSorted(),
+      [...before.queued.queued_keys, key].sort(),
+    );
+  }
 }
 
 registerSandboxPolicyWorkerRecovery(createPolicyApp);
@@ -1898,19 +1914,19 @@ test(
 );
 
 test(
-  "Agent policy HTTP preserves and withdraws stored repository grants",
+  "Agent policy HTTP preserves stored repository grants and rejects retired edits",
   requiresPostgres,
   async (t) => {
     const fixture = await createPolicyApp(t, true);
-    await editStoredRepositoryGrants(fixture, fixture.grant);
+    await verifyStoredRepositoryGrants(fixture, fixture.grant);
   },
 );
 
 test(
-  "scoped deployment refuses an Agent with unscoped history after confirmed retirement",
+  "a saved empty repository policy cannot deploy without a native Repository Source",
   requiresPostgres,
   async (t) => {
-    await verifyScopedDeploymentTransition(await createPolicyApp(t, true));
+    await verifyEmptyRepositoryPolicyPlacement(await createPolicyApp(t, true));
   },
 );
 
@@ -1935,18 +1951,3 @@ for (const boundary of /** @type {const} */ (["channel", "admission"])) {
     },
   );
 }
-
-test(
-  "PostgreSQL rejects scoped SandboxPolicy saves after IAM revocation during an advisory lock wait",
-  requiresPostgres,
-  async (t) => {
-    const label = "repository-policy-lock";
-    const fixture = await createPolicyApp(t, false, {
-      poolOptions: {
-        application_name: label,
-        options: "-c default_transaction_isolation=repeatable\\ read",
-      },
-    });
-    await rejectStaleRepositoryPolicySave(t, fixture, label);
-  },
-);

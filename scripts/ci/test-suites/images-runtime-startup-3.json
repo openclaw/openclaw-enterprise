@@ -74,8 +74,13 @@
     },
     {
       "path": "tests/integration/runtime-image-codex-local-plugins.test.ts",
+      "ownership": {
+        "cases": {
+          "stock Codex empty selection exposes no locally known fixture skills": "agent/install-skill"
+        }
+      },
       "expectedTests": [
-        "protected Codex empty selection exposes no locally known fixture skills",
+        "stock Codex empty selection exposes no locally known fixture skills",
         "stock Codex preparation loads only the selected read-only local package"
       ]
     },

@@ -1012,10 +1012,8 @@ test(
       plugins: {
         [google.id]: {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: google.digest,
-            credentials: { account: defaultsId },
-          },
+          releaseSha256: google.digest,
+          driverPolicy: { credentials: { account: defaultsId } },
         },
       },
     });

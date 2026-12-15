@@ -697,7 +697,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     });
   });
 
-  await t.test("Repository collaborator stories serve the legacy network policy", async () => {
+  await t.test("Collaborator stories keep Git separate from network rules", async () => {
     const { scenarios } = await import("../../scripts/console-storybook/public/scenarios.mts");
     for (const story of [
       "repositoryCollaborator",

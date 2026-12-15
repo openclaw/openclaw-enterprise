@@ -98,7 +98,7 @@ type AgentDetailScenario = {
   harnessId?: "openclaw";
   credentialSources?: AgentCredentialSourceBinding[];
   configurationChangedElsewhere?: { values: OpenClawConfigurationDocument };
-  policyState?: "repositoryPermissions" | "repositoryPermissionsLimited";
+  policyState?: "disabled";
   repositoryAccess?: RepositoryAccess;
   repositoryAssignmentVersion?: string;
   repositoryAssignmentChangedOnSave?: {
@@ -216,46 +216,6 @@ export function createAgentDetailScenarios({
     deploymentErrorCode: null,
   };
 
-  const repositoryPermissionsDraft = {
-    group: "Pages/Agent detail",
-    name: "Set permissions on a saved draft",
-    path: draft,
-    policyState: "repositoryPermissions",
-    repositoryAccess: {
-      defaultProfile: "git-full",
-      repositories: [{ repositoryRef: "application", profile: "github-repository" }],
-    },
-    repositoryOptions: [
-      {
-        repositoryRef: "application",
-        displayName: "example/application",
-        allowedProfiles: ["github-repository"],
-      },
-    ],
-    description:
-      "The saved Agent has a selected repository and no deployment or repository policy.",
-    steps: [
-      "Before Deploy new version, read the conditional warning about deploying without a repository policy and the need for a new Agent to add Per-repository access later.",
-      "Choose Set repository permissions above Deploy new version. In Repositories, choose Manage permissions.",
-      "Choose Enable policy editing, then Add access. Contributor is selected and Advanced is closed.",
-      "Expand Advanced, set Issues to Read-only, and save. Reopen the policy and check that Pull requests still uses the role.",
-    ],
-    gap: "The policy and deployment records are simulated. This preview cannot confirm runtime access.",
-  } satisfies AgentDetailScenario;
-
-  const repositoryPermissions = {
-    ...repositoryPermissionsDraft,
-    name: "Edit repository permissions after deployment",
-    path: `${revision}&tab=configuration`,
-    deployed: true,
-    description: "The deployed Agent has a saved Contributor policy for example/application.",
-    steps: [
-      "Choose Edit repository permissions. Check that the saved policy matches the active version. Expand Advanced and set Pull requests to No access.",
-      "Save the policy. Confirm the new policy is pending. Reopen Manage permissions and check that Issues still uses the role.",
-      "Change Contributor to Read-only and save. Reopen Manage permissions to check your choice.",
-    ],
-  } satisfies AgentDetailScenario;
-
   const configurationConflictDraft = {
     group: "Pages/Agent detail",
     path: draft,
@@ -346,6 +306,7 @@ export function createAgentDetailScenarios({
   const slackSourceId = slackSlot.sources[0]!.id;
   const microsoftGraph = {
     id: "occ-plugin:microsoft-graph@1.0.1",
+    releaseSha256: "a".repeat(64),
     name: "Microsoft Graph",
     description:
       "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
@@ -353,6 +314,7 @@ export function createAgentDetailScenarios({
   };
   const googleWorkspaceEntry = {
     id: "occ-plugin:google@1.1.2",
+    releaseSha256: "a".repeat(64),
     name: "Google Workspace",
     tools: [],
   };
@@ -412,6 +374,7 @@ export function createAgentDetailScenarios({
 
   const pluginsWhileLoading = {
     ...slackMcpBase,
+    pluginCapabilities: { ...slackMcpBase.pluginCapabilities, catalog: "combined" },
     path: draft,
     credentialSources: [],
     pluginDiscovery: {
@@ -1913,7 +1876,7 @@ export function createAgentDetailScenarios({
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
           "Reset the story and open the same picker. Open occ-plugin:google@1.1.2 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -1963,13 +1926,23 @@ export function createAgentDetailScenarios({
         ...slackMcpBase,
         name: "Load tools with the Agent's existing account grant",
         credentialSources: [],
+        pluginDiscovery: {
+          ...slackMcpBase.pluginDiscovery,
+          details: {
+            [slackPluginId]: {
+              ...slackEntry,
+              tools: [
+                ...slackPlugin.detail.tools,
+                { id: "Slack_search_public", name: "Slack_search_public", ownerId: slackPluginId },
+              ],
+            },
+          },
+        },
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: "a".repeat(64),
-              servers: { account: { sourceId: slackSourceId, toolNames: [] } },
-            },
+            releaseSha256: "a".repeat(64),
+            driverPolicy: { servers: { account: { sourceId: slackSourceId, tools: {} } } },
           },
         },
         pluginCapabilities: {
@@ -1990,8 +1963,8 @@ export function createAgentDetailScenarios({
           "The caller cannot select the Source, but the saved Agent retains its verified bound grant. The current account is read-only and Load tools can use the Agent's grant.",
         steps: [
           "Check that Current account (Agent access only) is selected but cannot be chosen as a new binding.",
-          "Choose Load tools. Both simulated MCP tools start disabled. Choose Enable all and check that both tools turn on.",
-          "Filter by send and choose Disable matching. Clear the filter. Only slack_search_public should remain enabled. Choose Disable all.",
+          "Choose Load tools. Enable slack_search_public, then Slack_search_public. The two names have separate switches and policies.",
+          "Choose Enable all. Filter by send and choose Disable matching. Clear the filter. Both search tools should remain enabled. Choose Disable all.",
           "Choose Install without an account. The Agent-only account is no longer selectable; restoring it requires credential access.",
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
@@ -2114,13 +2087,17 @@ export function createAgentDetailScenarios({
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
+            releaseSha256: "a".repeat(64),
             driverPolicy: {
-              releaseSha256: "a".repeat(64),
               servers: {
                 account: {
                   sourceId: slackSourceId,
-                  toolNames: slackPlugin.detail.tools.map(({ id }) => id),
-                  tools: { [slackSendTool.id]: { approval: "all_actions" } },
+                  tools: Object.fromEntries(
+                    slackPlugin.detail.tools.map(({ id }) => [
+                      id,
+                      id === slackSendTool.id ? { approval: "all_actions" } : {},
+                    ]),
+                  ),
                 },
               },
             },
@@ -2425,40 +2402,6 @@ export function createAgentDetailScenarios({
         },
         description:
           "The new version draft names Contributor and Read-only access and shows write limits.",
-      },
-      repositoryPermissionsDraft,
-      repositoryPermissions,
-      repositoryPermissionsLimited: {
-        ...repositoryPermissions,
-        name: "Block unlisted API resources",
-        policyState: "repositoryPermissionsLimited",
-        description:
-          "The saved limits allow both listed resources. Namespace permissions currently block issue creation.",
-        steps: [
-          "Choose Edit repository permissions. Check that unlisted API resources are blocked.",
-          "Open Advanced. Issues allows Read and create, but current permissions limit it to Read-only.",
-          "Set Issues to Read-only and save. Reopen the pending policy. Select Reset to role defaults to remove all API limits.",
-        ],
-      },
-      repositoryPermissionsDenied: {
-        ...repositoryPermissions,
-        path: `${draft}&tab=repositories`,
-        name: "Repository policy read denied",
-        readOnlyPermissionSummary: true,
-        description: "The viewer can read this draft but cannot read the repository policy.",
-        steps: [
-          "Choose Manage permissions. Check the permission guidance. The Console shows no policy or save controls.",
-        ],
-      },
-      repositoryPermissionsLoading: {
-        ...repositoryPermissions,
-        path: `${draft}&tab=repositories`,
-        name: "Repository permissions loading",
-        rules: [{ suffix: "/sandbox-policy/networking", hold: true }],
-        description: "The policy read stays pending until the Console times out.",
-        steps: [
-          "Choose Manage permissions. Check the loading message and wait for the read error.",
-        ],
       },
       repositoryEditor: {
         group: "Pages/Agent detail",
@@ -4913,7 +4856,7 @@ export function createAgentDetailRepositoryScenarios(
   const repositoryCollaborator = {
     ...repositoryEditor,
     name: "Select repository collaborator from an empty set",
-    policyState: "repositoryPermissions",
+    policyState: "disabled",
     repositoryOptions: collaboratorRepositoryOptions,
     repositoryAccess: { defaultProfile: "git-full", repositories: [] },
     description:

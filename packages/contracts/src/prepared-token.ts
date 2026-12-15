@@ -1,9 +1,7 @@
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
 import type {
   CredentialReadLifetime,
-  CredentialSourceControl,
   EgressRef,
-  EgressRoute,
   EgressSourceKey,
 } from "./drivers/credential-proxy/index.ts";
 import type { GitHubMetadataGrant } from "./prepared-github-egress.ts";
@@ -75,10 +73,6 @@ export interface PreparedTokenIssuer {
   admission(
     config: Readonly<Record<string, string>>,
   ): Pick<PreparedTokenSource, "origin" | "grant" | "schemaVersion">;
-  sourceFromRoute(
-    route: EgressRoute,
-    control: Pick<CredentialSourceControl, "sender" | "resolver">,
-  ): PreparedTokenSource | undefined;
   withdraw(source: PreparedTokenSource, signal: AbortSignal): Promise<void>;
   ready(source: PreparedTokenSource, signal: AbortSignal): Promise<boolean>;
   resolve(

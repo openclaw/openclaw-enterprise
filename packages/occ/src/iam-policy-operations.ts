@@ -998,7 +998,8 @@ export function createIAMPolicyOperations({
         const agents = await state.agents.listAgents(namespaceId);
         for (const agent of agents) {
           if (
-            (await state.revisions.findRevision(namespaceId, agent.id, resourceId)) !== undefined
+            (await state.revisions.findRevisionForBrowsing(namespaceId, agent.id, resourceId)) !==
+            undefined
           ) {
             return;
           }

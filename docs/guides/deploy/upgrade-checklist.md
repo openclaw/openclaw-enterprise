@@ -41,7 +41,7 @@ have no supported in-place upgrade command.
       [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
       [Check OIDC values for dollar signs](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
       The helper renders again and runs preflight before Stop.
-- [ ] Classify the release as controller-only, runtime-only, or coordinated.
+- [ ] Choose controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker
       can still restart existing Agent Pods once and interrupt repository-bound
       versions. Runtime upgrades create versions from current Agent and
@@ -49,18 +49,22 @@ have no supported in-place upgrade command.
       Trace inputs to the final runtime stage with
       `grep -nE '^(FROM|COPY)' deploy/runtime/Dockerfile`, including stages
       referenced by `COPY --from`. Changes to those inputs, the pinned OpenClaw
-      commit, or the Codex version require a new runtime image. For example,
-      `apps/controller/src/drivers/repo/github/access/client/` ships in the
-      runtime. The controller image supplies Pod specs such as those in
+      commit, or the Codex version require a new runtime image. The runtime
+      includes `apps/controller/src/drivers/repo/github/access/client/`.
+      The controller image supplies Pod specs such as those in
       `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts`.
       Existing Agents get changes when the controller renders their Pods again.
+- [ ] [Check fresh stock Box workspaces](upgrade-dispositions.md#check-a-fresh-strands-box-workspace).
 - [ ] Upgrade the controller first if it supports the deployed runtime.
       Otherwise, follow the release-specific sequence.
 - [ ] [Check operator access](#check-operator-access) while the incumbent serves traffic.
-- [ ] Freeze concurrent Helm changes, disable OCC autoscalers and restart automation,
-      and stop all other database writers through recovery. Freeze Agent deployments
-      and settle existing deployment work for every release; also freeze draft edits
-      for runtime releases.
+- [ ] [Pause and settle](#stop-and-recover-safely) Agent deployments and
+      [repository access saves](../repository-credentials.md#assign-repositories)
+      (manual and automated). Record pending edits. After recovery, editors
+      reload Console tabs, review edits, then resume.
+- [ ] Freeze drafts for runtime upgrades.
+- [ ] Stop other Helm and database writes through recovery.
+      Disable OCC autoscalers and automatic restarts.
 
 ### Check operator access
 
@@ -173,8 +177,7 @@ refused. Events can expire, and other admission checks can still reject creation
 
 ## Record the starting state
 
-Create a private evidence directory and record these values before mutation.
-[The pre-upgrade baseline](upgrade-baseline.md) gives commands for many:
+Before mutation, record the [baseline](upgrade-baseline.md) in a private directory.
 
 - [ ] OCC Installation ID, cluster/context, Helm release or Compose project,
       source commit, chart revision, and all running image digests.
@@ -192,9 +195,13 @@ Create a private evidence directory and record these values before mutation.
       [workspace hashes, modes and link targets](upgrade-baseline.md#record-agent-data),
       saved OpenClaw chat providers and models (including workers), session
       counts, and Gateway state.
-      Back up volumes if recovery might need Agent data.
-      Accept streams only if the producer succeeds and both ends agree
-      on archive byte count and SHA-256.
+      Back up whole Agent volumes, including dedicated Harness claims.
+      From source volume roots, record both conflicting copies
+      (check `.workspace.kubelet-created`).
+      In the isolated restore, match each to its original before
+      accepting backups or resuming writes.
+      Streamed archives require producer success and matching byte counts
+      and SHA-256 at both ends.
       Retain partial output and diagnostics.
 - [ ] Capture required stores together, including the Configuration Driver’s
       current values and dedicated Codex
@@ -204,9 +211,9 @@ Create a private evidence directory and record these values before mutation.
       in tenant storage namespaces with existing authorized access.
       Pause writers throughout or guarantee consistency across stores.
       Snapshots within one PostgreSQL recovery window can disagree.
-- [ ] At capture, sample one session per execution mode, if present.
-      If any have completed turns, choose one and note its last completed turn.
-      Record the dedicated Codex native thread ID or confirm none exists yet.
+- [ ] At capture, sample one session per populated execution mode,
+      with completed turns if available. Record its last completed turn
+      and dedicated Codex native thread ID, noting absences.
       Omit secrets and message bodies.
 - [ ] Before booking downtime, restore the database, Configuration, Gateway
       state, workspaces and Harness sessions together in isolation.
@@ -340,11 +347,10 @@ read. After a partial runtime failure, keep the healthy control plane and recove
 the affected Agents individually. Never delete persistent resources to make the
 upgrade appear clean.
 
-A write can commit after a timeout or HTTP `503`. Once the database owner
-confirms the transaction has ended, check the resource and its
-[audit record](../../flows/audit-ledger.md) with authorized reads. Do not
-retry a committed write. If the outcome remains unknown, keep writers
-paused and do not retry.
+Writes can commit after a timeout or HTTP `503`. Once the database owner
+confirms transaction completion, use authorized reads to check the resource
+and its [audit record](../../flows/audit-ledger.md). Never retry committed
+or uncertain writes. Keep writers paused while uncertain.
 
 If the candidate accepted writes, preserve them before restoring older data and
 reconcile them before reopening traffic, or repair the candidate in place.
