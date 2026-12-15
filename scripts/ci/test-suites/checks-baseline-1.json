@@ -762,7 +762,8 @@
           "Namespace provider routing grants exact revision ingress peers and retires predecessor grants": "network/enforce-egress",
           "channel callbacks use only the active revision and withdraw when the domain disappears": "drivers/channel/deliver",
           "managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps": "drivers/plugin/use-tool",
-          "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy"
+          "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy",
+          "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy"
         }
       }
     },
@@ -1923,7 +1924,8 @@
           "Configuration HTTP routes reject foreign Namespace ownership and missing admission": "drivers/configuration/apply",
           "Configuration authorization failures target the exact Configuration resource": "drivers/configuration/apply",
           "generated: tests/integration/configuration-http-lifecycle-cases.ts :: `Configuration references and immutable revisions with ${runtimeLogging ?? \"platform\"} logging`": "drivers/configuration/apply",
-          "Filesystem Configuration API rejects plaintext model writes without changing stored references": "drivers/configuration/apply"
+          "Filesystem Configuration API rejects plaintext model writes without changing stored references": "drivers/configuration/apply",
+          "a saved Configuration that overflows the Gateway snapshot cannot replace a dedicated Agent": "agent/deploy"
         }
       }
     },

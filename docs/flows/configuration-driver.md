@@ -8,16 +8,15 @@ last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
 
 ## Overview
 
-Authenticated API requests manage Namespace-owned native OpenClaw configuration documents through the selected Configuration Driver. The bundled Kubernetes implementation persists each
-document in a tenant-owned ConfigMap.
-Each Configuration requires immutable `kind: "agent"` and a server-managed
-generation; documents preserve unresolved inline SecretRefs without interpreting
-them. Agent deployment authorizes the Credential Source bindings, applies any
-selected Sandbox Driver transformation, and saves the validated values in the
-Agent revision. Identity, generation, and exact credential references are recorded separately. This flow stops when OCC persists that
-version and hands off workload reconciliation; the selected Compute Driver
-then owns the Agent gateway, while worker execution and secret resolution remain
-outside this flow's scope.
+Authenticated requests manage Namespace-owned OpenClaw configuration documents
+through the selected Configuration Driver (tenant-owned ConfigMaps on
+Kubernetes). Each Configuration requires immutable `kind: "agent"` and a
+server-managed generation, preserving unresolved inline SecretRefs. Agent
+deployment authorizes Credential Source bindings, applies any Sandbox
+transformation, validates Compute admission, and saves the version with
+separate identity, generation, and credential references. This flow stops when
+OCC hands reconciliation to Compute; worker execution and secret resolution are
+outside this flow.
 
 ## Entry Points
 
@@ -60,7 +59,10 @@ graph TD
   M --> P["Authorize Source bindings and verify the owner"]
   P --> Q["Apply optional Sandbox transform; validate configuration and Harness"]
   Q --> N["Freeze admitted values, Configuration metadata, and Source references"]
-  N --> O["Hand off saved version to reconciliation"]
+  N --> T["Provision required runtime credentials"]
+  T --> R{"Does Compute admit the revision?"}
+  R -->|no| S["Refuse deployment before replacement"]
+  R -->|yes| O["Save revision and queue reconciliation"]
 ```
 
 ## Execution Trace
@@ -172,6 +174,7 @@ Ordinary deployment retains validated Configuration and Driver identities.
 Admission rejects changed Agent bindings, Configuration content or generation,
 or selected Drivers before recording revisions and work. Provider calls remain
 outside the transaction.
+Kubernetes Compute also [checks the rendered Gateway ConfigMap](../reference/drivers/compute-admission.md#gateway-configmap-size).
 
 ## Debugging and Verification
 
