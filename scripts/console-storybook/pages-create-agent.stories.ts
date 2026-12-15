@@ -4,6 +4,12 @@ export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gatew
 
 export default { title: "Pages/Create Agent" };
 
+export const CreateSavedProvider = story("createSavedProvider");
+export const CreateSavedProviderMissingKey = story("createSavedProviderMissingKey");
+export const CreateSavedProvidersLoading = story("createSavedProvidersLoading");
+export const CreateSavedProvidersUnavailable = story("createSavedProvidersUnavailable");
+export const CreateSavedProviderEnrollmentDenied = story("createSavedProviderEnrollmentDenied");
+
 export const CreateStart = { ...story("createStart"), name: "New form" };
 export const NamespaceProvisioning = {
   ...story("createNamespaceProvisioning"),

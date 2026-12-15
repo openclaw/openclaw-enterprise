@@ -380,7 +380,76 @@ function ordinarySaveRefused(permission: "CredentialSource operate" | "Configura
 
 const mixedPicker = namespacePluginPicker("create", "mixed");
 
+const researchProvider = "mpr_00000000-0000-4000-8000-000000000024";
+const teamProvider = "mpr_00000000-0000-4000-8000-000000000025";
+const researchCredential = {
+  ...previewTemplateSource,
+  name: "Research inference key",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
+};
+const providerForm = {
+  group: "Pages/Create Agent",
+  path: create,
+  dedicatedModelDelivery: "proxy",
+  nativeWorkerSupport: "custom-image",
+  openclawExecutionModes: ["dedicated"],
+  oauthCatalog: "model-providers",
+  initialCredentialSources: [researchCredential, ...previewModelSources],
+  actions: [...form, { selector: "#agent-name", value: "Research assistant" }],
+  gap: "Simulated provider and credential metadata. The preview cannot verify key access or deployment.",
+} as const;
+
 export const createAgentFormScenarios = {
+  createSavedProvider: {
+    ...providerForm,
+    name: "Saved provider with a Namespace key",
+    description:
+      "Choose between two saved providers on HTTPS port 8443. Each uses a different API format and Connection Template.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      { selector: "#agent-model-credential", value: researchCredential.id },
+    ],
+    steps: [
+      "For Research inference, switch from Codex to OpenClaw. Choose another offered model. In Configuration, check the selected model and return to Basics.",
+      "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
+    ],
+  },
+  createSavedProviderMissingKey: {
+    ...providerForm,
+    name: "Saved provider without a matching key",
+    description:
+      "Team gateway uses Chat Completions. The Namespace has no credential for its template.",
+    actions: [...providerForm.actions, { selector: "#model-provider", value: teamProvider }],
+    steps: [
+      "Choose Add new credential… under Model credential. Check that the provider’s template is fixed.",
+      "Cancel. Confirm that the Research key cannot be selected for Team gateway.",
+    ],
+  },
+  createSavedProvidersLoading: {
+    ...providerForm,
+    name: "Saved providers loading",
+    description: "The built-in providers remain available while the catalog loads.",
+    rules: [{ suffix: "/model-providers", hold: true }],
+  },
+  createSavedProvidersUnavailable: {
+    ...providerForm,
+    name: "Saved providers unavailable",
+    description: "A failed catalog read leaves the built-in options usable.",
+    rules: [{ suffix: "/model-providers", status: 503, code: "DEPENDENCY_UNAVAILABLE" }],
+  },
+  createSavedProviderEnrollmentDenied: {
+    ...providerForm,
+    name: "Saved provider credential enrollment denied",
+    description:
+      "The credential owner refuses to save a new key. Close the dialog to choose a saved credential.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      ...createModelCredential("simulated-inference-key"),
+    ],
+    rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
+  },
   createNetworkProxy: {
     group: "Pages/Create Agent",
     name: "Gateway channel proxy",

@@ -4,6 +4,8 @@ Open `/console/` on your OCC address to manage Agents, supported Slack settings,
 workspace files, and credentials. Authorized operators can also open an Agent's
 [native admin UI](#open-the-native-admin-ui). The console has no rollback, live
 runtime health, or browser chat through OCE.
+Open [Model providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+in the sidebar to browse models before you create an Agent.
 Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
 
 See [Create and deploy Agents](console/create-and-deploy.md) or

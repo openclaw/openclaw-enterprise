@@ -1781,6 +1781,7 @@ async function canonicalData(db) {
   const migrationOwnedColumns = {
     account: ["authentication_version", "identity_only"],
     agents: [
+      "model_provider_id",
       "repository_bindings",
       "repository_access",
       "harness_auth_credential_source_id",
@@ -1965,6 +1966,7 @@ test(
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3944,6 +3946,7 @@ test(
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4090,6 +4093,13 @@ test(
             repository: "acme/site",
             namespaces: [{ namespaceId: namespace, access: "read" }],
           };
+          const readAccess = async (id) =>
+            (
+              await db.app.query(
+                "SELECT repository_access FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+                [namespace, id],
+              )
+            ).rows[0].repository_access;
           const legacyAssignment = {
             defaultProfile: "github-repository",
             githubAppClientId: clientId,
@@ -4132,7 +4142,8 @@ test(
               [JSON.stringify(legacyAssignment), namespace, agent],
             );
             await state.read(async (view) => {
-              const saved = (await view.agents.findAgent(namespace, agent))?.repositoryAccess;
+              // The predecessor schema predates columns read by the current Agent repository.
+              const saved = await readAccess(agent);
               assert.deepEqual(saved, legacyAssignment);
               const client = await view.credentialClients.find(saved.githubAppClientId);
               assert.deepEqual(client?.installations, [approval]);
@@ -4174,13 +4185,6 @@ test(
             throw error;
           }
 
-          const readAccess = async (id) =>
-            (
-              await db.app.query(
-                "SELECT repository_access FROM occ.agents WHERE namespace_id = $1 AND id = $2",
-                [namespace, id],
-              )
-            ).rows[0].repository_access;
           // Install the row trigger only after the validator is replaced, inside the migration
           // transaction. The predecessor catalog must remain admissible before migration.
           const before = await migrationCatalog(db.migrator);
@@ -6922,6 +6926,7 @@ test(
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7115,6 +7120,7 @@ test(
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7992,13 +7998,19 @@ test(
       [145, "preAdminSelectedMcpRecipients"],
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
           // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
+          // Compare all original columns across the addition of the generated static template ID.
           const templates = async () =>
-            (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
+            (
+              await db.app.query(
+                "SELECT to_jsonb(t) - 'installation_static_template_id' AS value FROM occ.connection_templates t",
+              )
+            ).rows;
           const existing = await templates();
           assert.equal(existing.length, 1);
           const before = await historyReceipts(db.migrator);
@@ -8066,6 +8078,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [148, "ALTER TABLE"],
                 [147, "GRANT"],
                 [146, "CREATE FUNCTION"],
                 [144, "ALTER TABLE"],
@@ -8218,6 +8231,10 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preModelProviders") {
+          // Interrupt the revision constraint replacement after the catalog and Agent link exist.
+          failAt =
+            "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
         } else if (history === "preNamespaceNoKeyUpdateLocks") {
           // Abort after the final function replacement so all five function updates roll back together.
           rollbackEvent = "ddl_command_end";

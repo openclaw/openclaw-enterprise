@@ -233,7 +233,13 @@
     },
     {
       "path": "tests/conformance/configuration-model-policy.test.ts",
+      "ownership": {
+        "cases": {
+          "OCC resolves only the selected provider models for Compute": "agent/switch-model"
+        }
+      },
       "expectedTests": [
+        "OCC resolves only the selected provider models for Compute",
         "model policy refusals offer only what the next deployment accepts",
         "Agent roster refusals name the setting and the fix",
         "model policy refusals name the Configuration setting"
