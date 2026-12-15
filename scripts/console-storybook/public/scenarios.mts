@@ -60,6 +60,7 @@ import {
   credentialSourceScenarios,
   previewCodexPatSource,
 } from "./scenario-groups/credential-sources.mts";
+import { modelProviderScenarios } from "./scenario-groups/model-providers.mts";
 import { settingsScenarios } from "./scenario-groups/settings.mts";
 import { signInScenarios } from "./scenario-groups/sign-in.mts";
 
@@ -1152,6 +1153,7 @@ const authoredScenarios = {
   ...namespacesScenarios,
   ...connectionTemplateScenarios,
   ...credentialSourceScenarios,
+  ...modelProviderScenarios,
   ...settingsScenarios,
   notFound: {
     group: "Pages/Navigation",
@@ -1576,10 +1578,12 @@ const authoredScenarios = {
     name: "Compact drawer scroll position",
     path: "/console/agents?namespace=ns_00000000-0000-4000-8000-000000000001",
     mobile: true,
+    debugEnabled: true,
     description:
       "The compact drawer keeps the document in place while its own contents scroll. API responses are simulated.",
     steps: [
       "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Agents page behind it stays in place.",
+      "Find Model providers in the drawer. Scroll inside Debug to see the Agent names. Check that the page behind the drawer stays in place.",
       "Choose Namespaces, then use Back. The Agents heading and search return in view.",
       "Open navigation and press Escape. Scroll Agents normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
     ],
@@ -1614,6 +1618,7 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -1644,6 +1649,7 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -1677,6 +1683,7 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -1771,6 +1778,7 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },

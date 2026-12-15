@@ -1,0 +1,562 @@
+{
+  "cmd/occ/main_test.go": {
+    "cases": {
+      "TestDevUpDockerExitsWithTheStartupScriptStatus": "installation/initialize",
+      "TestAgentLogsJSONLines": "agent/diagnose"
+    }
+  },
+  "cmd/occ/main_unix_test.go": {
+    "scenario": "cli/connect"
+  },
+  "internal/devtls/issuer_test.go": {
+    "scenario": "network/change-routing"
+  },
+  "internal/occcli/agent_logs_follow_tail_test.go": {
+    "scenario": "agent/diagnose"
+  },
+  "internal/occcli/agent_logs_no_pod_follow_test.go": {
+    "scenario": "agent/diagnose"
+  },
+  "internal/occcli/agent_policy_output_test.go": {
+    "scenario": "network/enforce-egress"
+  },
+  "internal/occcli/agent_runtime_notice_test.go": {
+    "scenario": "agent/diagnose"
+  },
+  "internal/occcli/agent_runtime_state_reason_test.go": {
+    "scenario": "agent/diagnose"
+  },
+  "internal/occcli/agent_stop_output_test.go": {
+    "scenario": "agent/deploy"
+  },
+  "internal/occcli/cli_test.go": {
+    "cases": {
+      "TestResourceRequestStopsWhenCommandContextIsCanceled": "cli/connect",
+      "TestCredentialSourceAndWithdrawalCommandsReachTheirRoutes": "credentials/manage-source",
+      "TestAgentLogsBuildsTheQueryAndDefaultsToTheActiveRevision": "agent/diagnose",
+      "TestAgentLogsFollowKeepsTheLevelOnCursorPolls": "agent/diagnose",
+      "TestAgentLogsReadsTheSandboxSourceWithoutAPod": "agent/diagnose",
+      "TestAgentLogsRejectsInvalidFlagsBeforeAnyRequest": "agent/diagnose",
+      "TestAgentLogsNameTheRevisionGrantWhenNoRevisionIsReadable": "agent/diagnose",
+      "TestAgentRuntimeAndLogsDefaultToLatestReadableRevisionWithoutActiveRevision": "agent/diagnose",
+      "TestAgentLogsDefaultToANewerRevisionWithPodsAndNameTheRevision": "agent/diagnose",
+      "TestAgentLogsNameTheOrderOfAnUnprobedOtherRevision": "agent/diagnose",
+      "TestAgentLogsNameTheOrderOfAnOtherRevisionWithPods": "agent/diagnose",
+      "TestAgentRuntimeNamesHarnessSelectionFromOneMetadataRead": "agent/diagnose",
+      "TestAgentCommandsSelectNewerPodlessHarnessStatus": "agent/diagnose",
+      "TestAgentRuntimeRetainsActiveWhenCandidateIsNotProvablyNewer": "agent/diagnose",
+      "TestAgentLogsRetainActiveWhenOnlyOlderRevisionHasPods": "agent/diagnose",
+      "TestAgentLogsFollowStopsWhenCursorResetNoticeFails": "agent/diagnose",
+      "TestAgentLogsFollowPollsTheCursorHonoursRetryAfterAndPrintsGapNotices": "agent/diagnose",
+      "TestAgentLogsExitsNonZeroWhenLogsAreUnsupportedOrUnavailable": "agent/diagnose",
+      "TestAgentRuntimePrintsPodsAndSources": "agent/diagnose",
+      "TestAgentRuntimePrintsALostHarnessSandboxFirst": "agent/diagnose",
+      "TestAgentRuntimeNamesTheExactSandboxLogsCommandForARestartingHarness": "agent/diagnose",
+      "TestAgentStopNamesTheDeployCommandThatStartsTheAgentAgain": "agent/deploy",
+      "TestCredentialSourceStaticTablesShowCanonicalMetadata": "credentials/manage-source",
+      "TestCredentialSourceDetailTableShowsTheRefreshStateWhenReported": "credentials/manage-source",
+      "TestRedirectIsReportedWithItsTargetAndNotFollowed": "cli/connect",
+      "TestOCCURLMustBeABareOrigin": "cli/connect",
+      "TestMissingConnectionSettingsNameTheSetting": "cli/connect",
+      "TestUnknownTopLevelCommandFailsInsteadOfPrintingHelp": "cli/use-command",
+      "TestExplicitEmptyFlagValuesAreRefusedBeforeAnyWork": "cli/use-command",
+      "TestAgentPolicyFlagsAreCheckedBeforeAnyRequest": "network/enforce-egress",
+      "TestPolicyUpdatePrintsConfigurationDetails": "network/enforce-egress"
+    }
+  },
+  "internal/occcli/commands_test.go": {
+    "cases": {
+      "TestAgentStopRejectsAnAcceptedResponseWithoutTheStoppedAgent": "agent/deploy",
+      "TestNamespaceTableLabelsTheAdoptedNamespaceColumn": "installation/create-namespace",
+      "TestAgentTableLabelsLifecycleSeparatelyFromDeploymentHealth": "agent/deploy",
+      "TestAgentGetShowsTheObservedHarnessSandbox": "agent/diagnose",
+      "TestResourceCommandsRejectNamesWithAHintBeforeCallingOCC": "cli/use-command",
+      "TestIDHintsKeepTheSelectedNamespace": "cli/use-command",
+      "TestIDHintsNameTheEnvironmentNamespaceWhenNoFlagIsPassed": "cli/use-command",
+      "TestMalformedIDsAreRefusedBeforeAnyRequest": "cli/use-command",
+      "TestWellFormedIDsAreStillSent": "cli/use-command",
+      "TestPresetCommandsListShowAndDeleteNamespacePresets": "agent/manage-preset",
+      "TestServiceAccountDeleteForceReportsTheUnrevokedToken": "drivers/service-account/connect",
+      "TestServiceAccountForceDeleteRejectsAMalformedSuccess": "drivers/service-account/connect",
+      "TestServiceAccountListShowsNamespaceAccounts": "drivers/service-account/connect",
+      "TestAgentRevisionsTellsRevisionsApart": "agent/deploy",
+      "TestAgentRevisionReadsExactSnapshotWithoutListing": "agent/deploy",
+      "TestAgentRevisionsStructuredOutputCarriesActiveAndStatus": "agent/deploy",
+      "TestDeploymentStatusDefaultsToTheLatestRevision": "agent/deploy",
+      "TestDeploymentStatusNamesTheRevisionItChose": "agent/deploy",
+      "TestDeploymentStatusReportsCurrentAgentBesideRecordedSuccess": "agent/deploy",
+      "TestDeploymentStatusTableShowsCleanupBesideRecordedSuccess": "agent/deploy",
+      "TestDeploymentStatusShowsModelProbeFailureCause": "agent/deploy",
+      "TestDeploymentStatusTableShowsStartupWarnings": "agent/deploy",
+      "TestDeploymentStatusTableShowsErrorAsCodeAndMessage": "agent/deploy",
+      "TestDeploymentStatusWithoutRevisionsExplainsHowToDeploy": "agent/deploy",
+      "TestJSONOutputAndTableCellsKeepAStableKeyOrder": "cli/use-command",
+      "TestServiceKeyCreateWritesAPrivateKeyFileAndNeverPrintsTheKey": "identity/manage-service-key",
+      "TestServiceKeyCreateLeavesNoKeyFileWhenItCannotSaveAKey": "identity/manage-service-key",
+      "TestServiceKeyCreateRejectsNamesTheAPIRefusesBeforeAnyRequest": "identity/manage-service-key",
+      "TestNamespaceCreateRejectsExistingNamespacesTheAPIRefuses": "installation/create-namespace",
+      "TestAgentBrowsingShowsUnreadableSavedSettings": "agent/edit-draft",
+      "TestAgentRevisionsShowTheStatusOCCListed": "agent/deploy",
+      "TestAgentRevisionsTableNamesNeutralEndings": "agent/deploy",
+      "TestAgentRevisionsPagesWithCursor": "agent/deploy",
+      "TestAgentRevisionsReportsContinuationWriteFailure": "agent/deploy",
+      "TestAgentRevisionsContinuationKeepsOverrides": "agent/deploy",
+      "TestAgentRevisionsRefusesAPageWithoutData": "agent/deploy",
+      "TestDefaultRevisionLookupStopsAtARepeatedCursor": "agent/deploy",
+      "TestDeleteRefusesASuccessOtherThanNoContent": "drivers/configuration/apply",
+      "TestIAMAccessBindingTablesDistinguishIdentityAndGroupSubjects": "drivers/iam/grant-access",
+      "TestFirstDeploymentCommandsUseExplicitRoutes": "agent/first-start",
+      "TestFirstDeploymentLostResponsePrintsExactRecoveryCommand": "agent/first-start",
+      "TestFirstDeploymentRecoveryGuidanceDistinguishesRefusals": "agent/first-start",
+      "TestFirstDeploymentDoesNotFallBackOnOlderServer": "agent/first-start",
+      "TestFirstDeploymentRejectsUnusableReceipts": "agent/first-start",
+      "TestFirstDeploymentClientRejectsDotSegmentsBeforeRequest": "agent/first-start",
+      "TestFirstDeploymentNullResponse": "agent/first-start",
+      "TestFirstDeploymentRecoveryMissWithClosedStderr": "agent/first-start",
+      "TestFirstDeploymentIntentValidationBeforeClientConstruction": "agent/first-start",
+      "TestFirstDeploymentClientGenerationBoundary": "agent/first-start",
+      "TestFirstDeploymentCLICanonicalDecimal": "agent/first-start",
+      "TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults": "agent/override-harness",
+      "TestVersionInspectsDevelopmentBuildOffline": "delivery/verify-artifact"
+    }
+  },
+  "internal/occcli/dev_standalone_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occcli/dev_test.go": {
+    "cases": {
+      "TestDevelopmentRepository": "installation/initialize",
+      "TestDevelopmentRepositoryComposeMarker": "installation/initialize",
+      "TestDevRefusesNearestInvalidCheckout": "installation/initialize",
+      "TestDevUpRejectsSandboxPolicyFlagsBeforeDockerStartup": "drivers/sandbox/openshell/enforce-policy",
+      "TestDevUpProtectedProfileEntrypoints": "installation/initialize",
+      "TestDevUpRejectsUnsupportedOrEmptySandboxPolicyFlag": "drivers/sandbox/openshell/enforce-policy",
+      "TestDevUpRejectsEmptySandboxPolicyCeilingFlag": "drivers/sandbox/openshell/enforce-policy",
+      "TestDevUpInterruptLetsTheStartupScriptCleanUp": "installation/initialize"
+    }
+  },
+  "internal/occcli/examples_test.go": {
+    "scenario": "cli/use-command"
+  },
+  "internal/occcli/help_test.go": {
+    "cases": {
+      "TestHelpForAnUnknownTopicFails": "cli/use-command",
+      "TestHelpAndCompletionIgnoreInvalidConnectionOptions": "cli/use-command",
+      "TestAgentPolicyGroupRejectsUnknownCommands": "cli/use-command",
+      "TestAgentLogsHelpNamesTheOutputFormatsItAccepts": "agent/diagnose",
+      "TestAgentUpdateHelpNamesGatewayManagedModeAndItsGrant": "agent/edit-draft"
+    }
+  },
+  "internal/occcli/installation_credentials_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occcli/installation_doctor_output_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occcli/installation_doctor_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occcli/installation_install_output_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occcli/installation_receipt_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occcli/installation_upgrade_test.go": {
+    "scenario": "installation/upgrade"
+  },
+  "internal/occcli/installation_values_test.go": {
+    "scenario": "installation/upgrade"
+  },
+  "internal/occcli/log_escape_test.go": {
+    "scenario": "agent/diagnose"
+  },
+  "internal/occcli/messages_test.go": {
+    "cases": {
+      "TestRejectedServiceKeyNamesTheKeyFileNotHeaderAdvice": "cli/connect",
+      "TestServiceKeyFileErrorsNameTheReason": "cli/connect",
+      "TestUntrustedEndpointCertificateNamesTheCABundleSetting": "cli/connect",
+      "TestLogsSinceNamesTheAcceptedUnits": "agent/diagnose",
+      "TestMissingCommandsPointAtWhatOCCOffers": "cli/use-command",
+      "TestEmptyListsSayTheyAreFilteredByReadAccess": "drivers/iam/grant-access",
+      "TestDeployNamesANewRevisionTheDeployerCannotRead": "agent/deploy",
+      "TestOrdinaryDeployLostResponseAdvisesCheckingRevisions": "agent/deploy",
+      "TestOrdinaryDeployHTTPFailure": "agent/deploy",
+      "TestOrdinaryDeployAuditLookup": "observability/trace-audit",
+      "TestOrdinaryDeployRejectsUnconfirmedRevision": "agent/deploy",
+      "TestNamespaceCreateLostResponseAdvisesCheckingNamespaces": "installation/create-namespace",
+      "TestOrdinaryDeployRefusalKeepsAPIError": "agent/deploy",
+      "TestOrdinaryStopRefusalKeepsAPIError": "agent/deploy",
+      "TestNamespaceCreateRefusalKeepsAPIError": "installation/create-namespace",
+      "TestLogsFollowSaysAccessChangedAfterARefusalMidFollow": "agent/diagnose",
+      "TestArgumentCountRefusalsNameTheExpectedIDs": "cli/use-command",
+      "TestWrongKindIDsNameTheExpectedPrefix": "cli/use-command",
+      "TestUnreachableEndpointNamesTheURLAndTheCause": "cli/connect",
+      "TestMissingNamespaceOffersTheKeyFileNamespace": "cli/connect"
+    }
+  },
+  "internal/occcli/refusals_test.go": {
+    "scenario": "drivers/iam/grant-access"
+  },
+  "internal/occcli/retain_harness_overrides_test.go": {
+    "scenario": "agent/override-harness"
+  },
+  "internal/occcli/retry_after_test.go": {
+    "cases": {
+      "TestRateLimitedErrorNamesTheRetryAfterDelay": "cli/connect",
+      "TestAgentLogFollowHonorsRetryAfterDateForms": "agent/diagnose",
+      "TestAPIErrorRendersOnlyBoundedDetails": "cli/connect",
+      "TestAPIErrorRoundsRemainingRetryDelayUp": "cli/connect"
+    }
+  },
+  "internal/occcli/service_key_umask_unix_test.go": {
+    "scenario": "identity/manage-service-key"
+  },
+  "internal/occcli/table_escape_test.go": {
+    "scenario": "cli/use-command"
+  },
+  "internal/occclient/transport_test.go": {
+    "scenario": "cli/connect"
+  },
+  "internal/occdev/agent_sandbox_rollout_diagnostics_test.go": {
+    "scenario": "drivers/sandbox/openshell/provision"
+  },
+  "internal/occdev/bootstrap_cancellation_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/bootstrap_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/browser_k3d_test.go": {
+    "scenario": "network/change-routing"
+  },
+  "internal/occdev/check_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/cluster_create_k3d_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/cluster_name_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/codex_seccomp_k3d_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/codex_seccomp_profile_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/command_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/compose_config_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/compose_process_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/compose_test.go": {
+    "cases": {
+      "TestPodmanComposeArgsPreservesFileSelection": "installation/initialize",
+      "TestPodmanComposeFileValues": "installation/initialize",
+      "TestAddComposeGatewayRoutingProjectsTrustIntoControlPlane": "network/change-routing",
+      "TestComposeNativeAdminPublishesOnlyTheOwnedHTTPSOrigin": "agent/open-native-admin",
+      "TestUpRefusesRetiredCookieDomainSettingsBeforeCreatingResources": "installation/initialize"
+    }
+  },
+  "internal/occdev/concurrent_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/controller_build_test.go": {
+    "scenario": "delivery/verify-artifact"
+  },
+  "internal/occdev/docker_browser_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/down_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/egress_k3d_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/exclusive_write_unix_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/gateway_crd_wait_test.go": {
+    "scenario": "network/change-routing"
+  },
+  "internal/occdev/gateway_k3d_test.go": {
+    "cases": {
+      "TestComposeRoutingEnablesTheClusterScopedNativeAdminHosts": "agent/open-native-admin",
+      "TestEnsureDevelopmentGatewayTLSWritesPrivateFilesAndAppliesDistinctSecrets": "network/change-routing",
+      "TestWaitDevelopmentRoutingSkipsCertificateWait": "network/change-routing",
+      "TestConfigureDevelopmentRoutingUsesHybridEndpoint": "network/change-routing",
+      "TestDevelopmentRoutingProxyCIDRsUseOnlyExactEnvoyAddresses": "network/change-routing",
+      "TestDevelopmentCRDEstablishedWaitsForTheCondition": "network/change-routing",
+      "TestRemoveDevelopmentGatewayAPICRDsPreservesOtherResources": "installation/initialize"
+    }
+  },
+  "internal/occdev/host_ports_k3d_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/iptables_k3d_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/k3d_import_test.go": {
+    "scenario": "delivery/verify-artifact"
+  },
+  "internal/occdev/keycloak_k3d_test.go": {
+    "cases": {
+      "TestDevelopmentSignInAcceptsKeycloakOnlyInTheRoutingProfile": "identity/sign-in",
+      "TestDevelopmentSignInRefusesEveryOtherProfile": "identity/sign-in",
+      "TestCheckDevelopmentProfileRefusesKeycloakSignInForDockerCompute": "identity/sign-in",
+      "TestUpRefusesKeycloakWithTheComposeControlPlane": "identity/sign-in",
+      "TestUpRefusesKeycloakReservedPortConflictsBeforeCreatingState": "identity/sign-in",
+      "TestKeycloakPublicationRequiresTheLoopback443Binding": "identity/sign-in",
+      "TestKeycloakRefusesAClusterCreatedWithoutThe443Publication": "identity/sign-in",
+      "TestKeycloakHostPortCheckFailsWhenSomethingListens": "identity/sign-in",
+      "TestKeycloakFixturesArePinnedAndEveryPlaceholderIsSet": "identity/sign-in",
+      "TestKeycloakSecretsAreWrittenOwnerOnly": "identity/sign-in",
+      "TestRealmHashWarningOnlyForAChangedRealm": "identity/sign-in",
+      "TestKeycloakManifests": "identity/sign-in",
+      "TestKeycloakTLSSecretManifestValidatesAgainstSharedGatewayCA": "identity/sign-in",
+      "TestStateRecordsKeycloakOnlyForTheRoutingProfile": "identity/sign-in",
+      "TestKeycloakSubjectIsTheRealmUsersFixedID": "identity/sign-in",
+      "TestKeycloakSignInValuesEnableOIDCForTheRecoveryAdministrator": "identity/sign-in",
+      "TestKeycloakSignInValuesRefuseAnHTTPConsoleOrAnInvalidUserID": "identity/sign-in",
+      "TestKeycloakSignInRunsTheSecondPassAndAttachesAlice": "identity/sign-in",
+      "TestKeycloakSignInStopsWhenThePasswordIsRefused": "identity/sign-in",
+      "TestDevelopmentConsoleTrustsOnlyTheBrowserCA": "identity/sign-in",
+      "TestKeycloakSignInRejectsUnownedOrInvalidService": "network/enforce-egress",
+      "TestKeycloakSecondPassUsesControlPlaneEgress": "network/enforce-egress",
+      "TestVerifyDevelopmentKeycloakClientReportsEmptyAccessTokenClearly": "identity/sign-in"
+    }
+  },
+  "internal/occdev/kubernetes_test.go": {
+    "cases": {
+      "TestImportRuntimePassesTheCheckoutSourceIdentity": "delivery/verify-artifact",
+      "TestImportRuntimeSkipsTheFirstBuildNoteWhenTheTagExists": "delivery/verify-artifact",
+      "TestBuildRuntimeFromSource": "delivery/verify-artifact",
+      "TestImportRuntimeRejectsInvalidSourceIdentityBeforeTheBuild": "delivery/verify-artifact",
+      "TestEngineImageReferenceQualifiesAPodmanLocalBuild": "delivery/verify-artifact",
+      "TestEngineImageReferenceSelectsTheRequestedTagAmongSeveral": "delivery/verify-artifact",
+      "TestEngineImageReferencePreservesADockerName": "delivery/verify-artifact",
+      "TestEngineImageReferencePreservesAFullyQualifiedName": "delivery/verify-artifact",
+      "TestEngineImageReferenceRejectsAnImageWithNoMatchingTag": "delivery/verify-artifact",
+      "TestEngineImageReferenceMatchesDefaultTagAndRegistry": "delivery/verify-artifact",
+      "TestClusterExistsMatchesOnlyTheExactName": "installation/initialize",
+      "TestWriteKubeconfigsPointsContainersAtTheServerLoadBalancer": "installation/initialize",
+      "TestDevelopmentNamespaceWaitRefusesAmbiguousOrUnownedNamespaces": "installation/initialize"
+    }
+  },
+  "internal/occdev/namespace_length_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/namespace_readiness_test.go": {
+    "cases": {
+      "TestDevelopmentNamespaceDeadlineCancelsHTTPRequest": "installation/initialize",
+      "TestDevelopmentNamespaceParentCancellation": "installation/initialize",
+      "TestDevelopmentNamespaceReady": "installation/initialize",
+      "TestReadinessContextCancelsRepositoryDiscovery": "drivers/repo/git-access"
+    }
+  },
+  "internal/occdev/namespace_recovery_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/network_k3d_test.go": {
+    "scenario": "network/enforce-egress"
+  },
+  "internal/occdev/node_dns_k3d_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/open_browser_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/openshell_assets_test.go": {
+    "scenario": "delivery/verify-artifact"
+  },
+  "internal/occdev/openshell_destination_trust_test.go": {
+    "scenario": "drivers/sandbox/openshell/enforce-policy"
+  },
+  "internal/occdev/openshell_external_test.go": {
+    "cases": {
+      "TestReadExternalOpenShellSelection": "drivers/sandbox/openshell/provision",
+      "TestOpenShellExternalAddressesTranslateIPLiteralEndpoints": "network/enforce-egress",
+      "TestExternalOpenShellInstallationAuthenticatesWithOidc": "drivers/sandbox/openshell/provision",
+      "TestExternalOpenShellHarnessEgressPolicyTargetsTheTranslatedAddress": "network/enforce-egress",
+      "TestExternalOpenShellNetworkPoliciesAdmitOnlyTheTranslatedAddress": "network/enforce-egress",
+      "TestSelectExternalOpenShellRefusesTheProtectedProfile": "installation/initialize",
+      "TestComposeControlPlaneRefusesExternalOpenShell": "installation/initialize",
+      "TestManagedSupervisorPoliciesSelectTheExternalGatewayID": "drivers/sandbox/openshell/enforce-policy",
+      "TestManagedSupervisorPoliciesKeepTheLocalGatewayPolicy": "drivers/sandbox/openshell/enforce-policy",
+      "TestReadExternalOpenShellGatewayID": "drivers/sandbox/openshell/provision",
+      "TestDestinationTrustSkipsTheExternalProfile": "drivers/sandbox/openshell/enforce-policy"
+    }
+  },
+  "internal/occdev/openshell_image_test.go": {
+    "scenario": "delivery/verify-artifact"
+  },
+  "internal/occdev/openshell_k3d_profile_test.go": {
+    "cases": {
+      "TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages": "installation/initialize",
+      "TestKubernetesOnlyOpenShellInstallationUsesInClusterServices": "drivers/sandbox/openshell/provision",
+      "TestKubernetesOnlyOpenShellGatewayAdmitsOnlyItsClients": "network/enforce-egress",
+      "TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP": "drivers/sandbox/openshell/provision",
+      "TestOpenShellImageImportRegistersThePodmanRecordedName": "delivery/verify-artifact",
+      "TestDevelopmentNodeSubnet": "network/enforce-egress",
+      "TestOpenShellImageImportTagsThePlatformChildOfAManifestList": "delivery/verify-artifact",
+      "TestOpenShellImageImportKeepsAPlainManifestSource": "delivery/verify-artifact",
+      "TestOpenShellImageImportKeepsTheSourceWhenTheChildPullFails": "delivery/verify-artifact",
+      "TestKubernetesOnlyControlPlaneKeepsPostgreSQLAcrossClusterRestart": "installation/initialize",
+      "TestKubernetesOnlyControlPlanePrecreatesCredentialsBeforeHelm": "installation/initialize",
+      "TestOpenShellCandidateSelectionRejectsIncompleteOrInvalidInputs": "delivery/verify-artifact",
+      "TestOpenShellCandidateStartupRejectsBeforeResourceEffects": "delivery/verify-artifact",
+      "TestOpenShellImageImportPreservesFailureBoundaries": "delivery/verify-artifact",
+      "TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin": "installation/initialize",
+      "TestKubernetesOnlyPostgresReadinessUsesSelectedDatabaseOverLoopback": "installation/initialize",
+      "TestAgentSandboxControllerManifestPreservesOtherResources": "drivers/sandbox/openshell/provision",
+      "TestAgentSandboxPreloadPreservesExplicitManifest": "delivery/verify-artifact",
+      "TestAgentSandboxPreloadSelectsNodeImageBeforeImport": "delivery/verify-artifact",
+      "TestAgentSandboxRejectsUnknownOrMixedNodePlatforms": "delivery/verify-artifact",
+      "TestDevelopmentChannelEgressOptInAndValidation": "network/enforce-egress"
+    }
+  },
+  "internal/occdev/openshell_k3d_test.go": {
+    "cases": {
+      "TestDevelopmentCodexSeccompAcceptsEveryReviewedProfileName": "installation/initialize",
+      "TestDevelopmentCodexSeccompAcceptsAnUnconfinedRuntimeDefaultNode": "installation/initialize",
+      "TestDevelopmentCodexSeccompRejectsUnusableResults": "installation/initialize",
+      "TestK3dCodexPreflightOrdering": "installation/initialize",
+      "TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild": "installation/initialize",
+      "TestStartupCleanupAttribution": "installation/initialize",
+      "TestRoutingFailureKeepsOnlySelectedDetails": "network/change-routing",
+      "TestDevelopmentCodexReadinessStderr": "installation/initialize",
+      "TestK3dPreflightRequiresGitWithoutPython3YQOrNode": "installation/initialize",
+      "TestK3dRollbackPreservesStateWhenImageVolumeRemains": "installation/initialize",
+      "TestInstallKubernetesControlPlaneRejectsEmptyIPsWithoutNilWrap": "installation/initialize",
+      "TestImportDevelopmentPostgresUsesRegistryWithoutEnginePull": "delivery/verify-artifact"
+    }
+  },
+  "internal/occdev/openshell_managed_chart_integration_test.go": {
+    "scenario": "drivers/sandbox/openshell/provision"
+  },
+  "internal/occdev/podman_cleanup_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/podman_compose_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/port_collision_k3d_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/profile_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/registry_k3d_test.go": {
+    "cases": {
+      "TestDevelopmentImageRegistrySelection": "delivery/verify-artifact",
+      "TestDevelopmentImageRegistrySource": "delivery/verify-artifact",
+      "TestDevelopmentImageImportPullsRegistryImagesByDigest": "delivery/verify-artifact",
+      "TestDevelopmentImageRegistryDetachesAfterTheLastSelectedImage": "delivery/verify-artifact",
+      "TestDevelopmentImageRegistryAttachEdgeCases": "delivery/verify-artifact",
+      "TestDevelopmentImageImportKeepsTheArchivePathForOtherImages": "delivery/verify-artifact",
+      "TestK3dRegistryAttachmentOrdering": "installation/initialize",
+      "TestDevelopmentRegistryImageRead": "delivery/verify-artifact",
+      "TestDevelopmentImageRevisionsReadImagesTheEngineLacksFromTheRegistry": "delivery/verify-artifact",
+      "TestDevelopmentRegistryImageWithoutALocalCopy": "delivery/verify-artifact",
+      "TestDevelopmentImageRegistryAttachmentIsRecorded": "installation/initialize",
+      "TestDevelopmentStateRegistryAttachment": "installation/initialize",
+      "TestDownDetachesARecordedRegistryAttachment": "installation/initialize",
+      "TestContainerListed": "installation/initialize",
+      "TestComposeRegistryRequiresCurrentRuntimeWithoutUnusedImageSelections": "delivery/verify-artifact",
+      "TestComposeRegistryRecoveryDetachesOnlyItsRecordedNetwork": "installation/initialize",
+      "TestRegistryNetworkAttachedTemplateMatchesStoppedContainer": "installation/initialize"
+    }
+  },
+  "internal/occdev/release_defaults_test.go": {
+    "scenario": "delivery/verify-artifact"
+  },
+  "internal/occdev/repository_k3d_test.go": {
+    "cases": {
+      "TestDevelopmentRepositoryCertificateTrustsOnlyItsBrokerHost": "drivers/repo/git-access",
+      "TestDevelopmentRepositoryInputsRejectUnapprovedNamespacePolicy": "drivers/repo/git-access",
+      "TestDevelopmentRepositoryInstallationPassesStartup": "drivers/repo/git-access",
+      "TestValidateDevelopmentRepositoryImageReadsRegistry": "delivery/verify-artifact",
+      "TestImportDevelopmentRepositoryServiceForwardsBuildCA": "delivery/verify-artifact"
+    }
+  },
+  "internal/occdev/routing_manifest_test.go": {
+    "scenario": "delivery/verify-artifact"
+  },
+  "internal/occdev/sandbox_network_policy_test.go": {
+    "cases": {
+      "TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning": "drivers/sandbox/openshell/enforce-policy",
+      "TestLocalOpenShellGitDefaults": "drivers/repo/read-public",
+      "TestSandboxNetworkPolicyRejectsAmbiguousSavedDefaults": "drivers/sandbox/openshell/enforce-policy",
+      "TestSandboxNetworkPolicySnapshotPreservesGeneratedRules": "drivers/sandbox/openshell/enforce-policy",
+      "TestSandboxPolicyCeilingStaysSeparateFromDefaultGrants": "drivers/sandbox/openshell/enforce-policy"
+    }
+  },
+  "internal/occdev/standalone_test.go": {
+    "cases": {
+      "TestStandaloneUpfrontRefusalsBeforeCreatingStateDir": "installation/initialize",
+      "TestStandaloneImageRevisionAndAutoPull": "delivery/verify-artifact",
+      "TestCheckoutChartOverridePullsOCIChartOnceAndReusesArchive": "delivery/verify-artifact",
+      "TestStandaloneStateAndSameCheckout": "installation/initialize",
+      "TestDevelopmentOCCCommandAndCleanupHints": "installation/initialize",
+      "TestStandaloneUpCheckDownLifecycleWithoutCheckoutOrDevTools": "installation/initialize",
+      "TestStandaloneStateParentHardening": "installation/initialize",
+      "TestStandaloneChartRefValidation": "delivery/verify-artifact",
+      "TestStandaloneDefenseInDepthHelpers": "installation/initialize",
+      "TestStandaloneCodexVerificationAndSeccompPreparer": "installation/initialize"
+    }
+  },
+  "internal/occdev/state_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/state_umask_unix_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/status_proxy_k3d_test.go": {
+    "cases": {
+      "TestDevelopmentStatusProxySourceIsTheNodeBridgeAddress": "network/enforce-egress",
+      "TestDevelopmentStatusProxySourceNeverAdmitsTheDefaultRoute": "network/enforce-egress",
+      "TestDevelopmentStatusProxyCidrRejectsSourcesOutsideThePodCIDR": "network/enforce-egress",
+      "TestDevelopmentInstallationAdmitsTheStatusProxySource": "network/enforce-egress",
+      "TestDevelopmentInstallationSizesAgentsFromMeasuredUse": "agent/deploy",
+      "TestDevelopmentStatusProxyWaitCancelsBlockedRouteQuery": "network/enforce-egress"
+    }
+  },
+  "internal/occdev/timing_test.go": {
+    "scenario": "delivery/verify-artifact"
+  },
+  "internal/occdev/up_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "internal/occdev/yaml_json_test.go": {
+    "scenario": "installation/initialize"
+  },
+  "scripts/interface-sketches/board.test.ts": {
+    "scenario": "tooling/publish-docs"
+  },
+  "scripts/interface-sketches/build.test.ts": {
+    "scenario": "tooling/publish-docs"
+  },
+  "scripts/interface-sketches/coupling.test.ts": {
+    "scenario": "tooling/publish-docs"
+  },
+  "scripts/interface-sketches/evidence.test.ts": {
+    "scenario": "tooling/publish-docs"
+  },
+  "scripts/interface-sketches/graph.test.ts": {
+    "scenario": "tooling/publish-docs"
+  },
+  "scripts/interface-sketches/layout.test.ts": {
+    "scenario": "tooling/publish-docs"
+  },
+  "scripts/interface-sketches/projection.test.ts": {
+    "scenario": "tooling/publish-docs"
+  },
+  "scripts/interface-sketches/render.test.ts": {
+    "scenario": "tooling/publish-docs"
+  }
+}

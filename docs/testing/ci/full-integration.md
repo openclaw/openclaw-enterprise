@@ -34,9 +34,8 @@ runs do not count toward scheduled coverage.
 
 ## Scenarios
 
-First-attempt scheduled and manual `all` runs can [reuse qualified CI results](#results-and-limits).
-Other selected lanes run fresh. Dispatch Preflight checks environment policy;
-Full Integration Aggregate requires selected results.
+Dispatch Preflight checks environment policy. Each selected lane runs in
+this attempt. Full Integration Aggregate requires all selected results.
 After preflight, the Shipped Installation QA Matrix and Slack Live can run in
 parallel on ordinary `main` runs. Release QA shares the Slack Live queue, which
 prevents overlap with Slack Live and serializes Slack jobs across runs.
@@ -123,8 +122,8 @@ after the run acquires the execution queue and repeats source and environment
 validation. It records admission before the lanes run, only when all are selected.
 
 The execution receipt, `full-integration-exercised-v1-<sha>`, expires after
-seven days. The aggregate uploads it after complete same-SHA case evidence,
-including qualified CI reuse. Each lane must record successful final cleanup
+seven days. The aggregate uploads it after it receives complete case evidence
+for the same SHA and attempt. Each lane must record successful final cleanup
 separately from file cleanup. Missing resource state cannot clear a previous cleanup
 failure on retry. It can accompany a red aggregate when all cases
 complete and case failures come from assertions. Setup errors, missing or skipped
@@ -194,30 +193,15 @@ requires a result from each selected lane. QA Advisory uses
 [parallel per-file runners](qa-advisory.md#openshell-file-coverage).
 Use the [shared cleanup procedure](run-lanes.md#results-and-cleanup) for local runs.
 
-First-attempt scheduled and manual `all` runs can reuse eligible ordinary CI
-lanes from a successful push CI run on official `main` at the exact source SHA.
-Discovery polls every 30 seconds for up to 14 minutes within the 18-minute
-reuse job timeout. Required producer jobs must pass, and current-attempt
-artifacts must contain complete case and cleanup evidence.
-Validated results must be published as `full-ci-reused-results` before their lanes
-are omitted from fresh execution. Ineligible lanes and unavailable, invalid or
-unpublished results fall back to fresh runs. Preflight supplies the full matrix
-if the optional reuse job fails or times out before completing its plan; that
-failure alone does not fail the workflow. Aggregation reads
-retained results only for a successful plan; abandoned uploads cannot replace
-fresh evidence. The aggregate applies the same
-case and cleanup rules to both sources; reuse is not independent execution.
-To confirm that reused results reached the aggregate, check that both
-`Download committed reused results` and `Combine committed reused results` succeeded.
-In [Full Integration run 43103074336](https://github.com/openclaw/openclaw-enterprise/actions/runs/43103074336/job/130836667906),
-both steps succeeded before `Aggregate full suite` failed.
+Full Integration runs its own checks even when ordinary CI passed on the same
+commit. An ordinary CI artifact cannot replace a missing result. Shared image
+caches and preparation within each job still apply.
 
 ## Files
 
 - [Full Integration workflow](../../../.github/workflows/full-integration.yml): events, approval, preflight, and execution queue admission.
 - [Execution workflow](../../../.github/workflows/full-integration-execution.yml): same-commit revalidation, selectable lanes, dependencies, and aggregate.
 - [Dispatch preflight](../../../scripts/ci/full-integration-preflight.ts): lane and environment policy.
-- [CI lane planning](../../../scripts/ci/full-integration-reuse.ts): ordinary CI lane selection and result validation.
 - [Suite index](../../../scripts/ci/test-suites.json): group membership; exact manifests are linked in Scenarios.
 - [Test runner](../../../scripts/ci/run-tests.ts): expected-case and result checks.
 - [Lane action](../../../.github/actions/run-ci-lane/action.yml): preparation and cleanup.
