@@ -281,7 +281,6 @@
     "tests/integration/github-selected-repositories.test.ts": 900,
     "tests/integration/google-id-token.test.ts": 400,
     "tests/integration/google-login-transport.test.ts": 2900,
-    "tests/integration/harness-egress-probe-diagnostics.test.ts": 800,
     "tests/integration/harness-workspace-released-k3d.test.ts": 10400,
     "tests/integration/install-script.test.ts": 3600,
     "tests/integration/installation-change-preflight.test.mjs": 30600,

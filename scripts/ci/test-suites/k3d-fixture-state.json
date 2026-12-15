@@ -32,10 +32,15 @@
     },
     {
       "path": "tests/integration/kubernetes-compute-provisioning-real.test.mjs",
+      "ownership": {
+        "cases": {
+          "real Kubernetes Compute suppresses unchanged writes, repairs drift and deletion, and rejects delayed Gateway writes and foreign ownership": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "real Kubernetes Drivers safely use and preserve an externally managed tenant namespace",
         "provisioning API retains the first deployment outcome with real Kubernetes fixture storage",
-        "real Kubernetes Compute suppresses unchanged SSA writes across pending passes and activation while repairing drift, managedFields loss, deletion, and rejecting foreign ownership"
+        "real Kubernetes Compute suppresses unchanged writes, repairs drift and deletion, and rejects delayed Gateway writes and foreign ownership"
       ]
     },
     {

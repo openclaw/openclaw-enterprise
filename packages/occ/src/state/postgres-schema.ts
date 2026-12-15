@@ -1,10 +1,7 @@
-import type { CredentialPolicyReductionState } from "../ports/credential-policy-reduction.ts";
 import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   InitialWorkspaceFiles,
   InspectedPluginPackage,
-  ProtectedEgressSource,
-  EgressInstallation,
   AgentDesiredRuntimeState,
   AgentStatus,
   CredentialSourceState,
@@ -493,7 +490,7 @@ export const credentialSources = occSchema.table(
     name: collatedText("name").notNull(),
     type: text("type").notNull(),
     config: jsonb("config").$type<Readonly<Record<string, string>>>().notNull(),
-    egress: jsonb("egress").$type<ProtectedEgressSource>(),
+    egress: jsonb("egress"),
     driverId: text("driver_id"),
     ownerCapability: text("owner_capability").$type<CredentialSourceOwnerCapability>().notNull(),
     tokenServiceInstanceId: text("token_service_instance_id").references(
@@ -768,16 +765,6 @@ export const agentRevisions = occSchema.table(
     ),
     check("agent_revisions_spec_object", sql`jsonb_typeof(${table.admittedSpec}) = 'object'`),
     check(
-      "agent_revisions_egress_scope",
-      sql`NOT (${table.admittedSpec} ? 'egress_plan') OR COALESCE(
-        jsonb_typeof(${table.admittedSpec}->'egress_plan') = 'object'
-        AND ${table.admittedSpec}->'egress_plan'->'execution'->>'namespaceId' = ${table.namespaceId}
-        AND ${table.admittedSpec}->'egress_plan'->'execution'->>'agentId' = ${table.agentId}
-        AND ${table.admittedSpec}->'egress_plan'->'execution'->>'revisionId' = ${table.id}
-        AND jsonb_typeof(${table.admittedSpec}->'egress_plan'->'routes') = 'array',
-        false)`,
-    ),
-    check(
       "agent_revisions_source_backed_repository_authorization",
       sql`CASE WHEN ${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone'
         AND ${table.admittedSpec} #> '{execution_admission,version}' = '8'::jsonb
@@ -788,13 +775,11 @@ export const agentRevisions = occSchema.table(
       ELSE NOT COALESCE((${table.admittedSpec}->'repository_credentials') ? 'authorization', false)
       END`,
     ),
-    // Migration 0060 adds this as NOT VALID, records the unprotected decision on
-    // revisions admitted before it existed and validates every stored row.
+    // Retired revisions contain summary metadata only, checked by agent_revisions_admitted_snapshot.
     check(
       "agent_revisions_execution_admission",
-      sql`COALESCE(
+      sql`${table.admittedSpec} ? 'retired' OR COALESCE(
         jsonb_typeof(${table.admittedSpec}->'execution_admission') = 'object'
-        AND occ.repository_git_network_admission_is_valid(${table.admittedSpec})
         AND (${table.admittedSpec}->'execution_admission') ?& ARRAY['version', 'mode']
         AND ((${table.admittedSpec}->'execution_admission') - 'version' - 'mode' - 'repositoryNetworkPolicyVersion') = '{}'::jsonb
         AND (
@@ -802,36 +787,6 @@ export const agentRevisions = occSchema.table(
             AND ${table.admittedSpec} #> '{execution_admission,version}' = '2'::jsonb
             AND NOT (${table.admittedSpec} ? 'egress_plan')
             AND NOT ((${table.admittedSpec}->'harness_auth') ? 'protectedExecutionVersion'))
-          OR (${table.admittedSpec}->'execution_admission'->>'mode' = 'protected'
-            AND ${table.admittedSpec} ? 'egress_plan'
-            AND ${table.admittedSpec} #> '{harness_auth,protectedExecutionVersion}'
-              = ${table.admittedSpec} #> '{execution_admission,version}'
-            AND (
-                ${table.admittedSpec} #>> '{execution_admission,version}' IN ('3','4','5','6','7','9')
-                AND CASE WHEN ${table.admittedSpec} #>> '{execution_admission,version}' = '7'
-                  THEN ${table.admittedSpec} #> '{egress_plan,policyReductionVersion}' = '2'::jsonb
-                  ELSE NOT (${table.admittedSpec}->'egress_plan' ? 'policyReductionVersion') OR
-                    (${table.admittedSpec} #>> '{execution_admission,version}' = '3' AND ${table.admittedSpec} #> '{egress_plan,policyReductionVersion}' = '1'::jsonb) END
-                AND ((${table.admittedSpec} #>> '{execution_admission,version}') IN ('4','5','6','7','9'))
-                  = ((${table.admittedSpec}->'egress_plan') ? 'repositoryGit')
-                AND (NOT ((${table.admittedSpec}->'egress_plan') ? 'repositoryGit')
-                  OR (jsonb_typeof(${table.admittedSpec}->'repository_credentials')='object'
-                    AND ${table.admittedSpec} #> '{egress_plan,repositoryGit}' = ${table.admittedSpec}->'repository_credentials'))
-                AND CASE WHEN ${table.admittedSpec} #>> '{execution_admission,version}' = '5'
-                    THEN ${table.admittedSpec} #>> '{egress_plan,repositoryGitAuthorization}' = 'online-request'
-                    WHEN ${table.admittedSpec} #>> '{execution_admission,version}' = '6' THEN
-                      ${table.admittedSpec} #>> '{egress_plan,repositoryGitAuthorization}' = 'request-hook-observed'
-                      AND ${table.admittedSpec} #>> '{egress_plan,repositoryGit,bindings,0,profile}' = 'github-installation'
-                      AND jsonb_array_length(${table.admittedSpec} #> '{egress_plan,repositoryGit,bindings}') = 1
-                    WHEN ${table.admittedSpec} #>> '{execution_admission,version}' = '9' THEN
-                      ${table.admittedSpec} #>> '{egress_plan,repositoryGitAuthorization}' = 'network-policy'
-                    ELSE NOT ((${table.admittedSpec}->'egress_plan') ? 'repositoryGitAuthorization') END
-                AND
-                jsonb_typeof(${table.admittedSpec} #> '{egress_plan,driver}') = 'object'
-                AND length(${table.admittedSpec} #>> '{egress_plan,driver,id}') > 0
-                AND length(${table.admittedSpec} #>> '{egress_plan,driver,implementation}') > 0
-                AND ${table.admittedSpec} #>> '{egress_plan,driver,configurationId}' ~ '^[0-9a-f]{64}$'
-              ))
           OR (${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone'
             AND ${table.admittedSpec} #> '{execution_admission,version}' = '8'::jsonb
             AND NOT (${table.admittedSpec} ? 'egress_plan')
@@ -874,85 +829,93 @@ export const agentRevisions = occSchema.table(
     ),
     check(
       "agent_revisions_admitted_snapshot",
-      sql`(${table.admittedSpec} ?& ARRAY[
-          'configuration_id', 'configuration_kind', 'configuration_generation',
-          'draft_spec', 'harness', 'compute', 'harness_auth'
-        ])
-        AND (${table.admittedSpec}
-          - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
-          - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
-          - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
-          - 'plugin_approvers' - 'repository_credentials' - 'egress_plan' - 'execution_admission' - 'credential_deployment') = '{}'::jsonb
-    AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'
+      sql`(${table.admittedSpec} ?& ARRAY['configuration_id', 'configuration_generation', 'harness'])
+        AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'
         AND (${table.admittedSpec}->>'configuration_id') ~ ${identifierPatterns.configuration}
-        AND jsonb_typeof(${table.admittedSpec}->'configuration_kind') = 'string'
-        AND (${table.admittedSpec}->>'configuration_kind') = 'agent'
         AND jsonb_typeof(${table.admittedSpec}->'configuration_generation') = 'number'
         AND (${table.admittedSpec}->>'configuration_generation')::numeric
           BETWEEN 1 AND 9007199254740991
         AND mod((${table.admittedSpec}->>'configuration_generation')::numeric, 1) = 0
-        AND jsonb_typeof(${table.admittedSpec}->'draft_spec') = 'object'
         AND jsonb_typeof(${table.admittedSpec}->'harness') = 'object'
-        AND ((${table.admittedSpec}->'harness') ?& ARRAY['id', 'version', 'mode', 'overrides', 'configuration'])
-        AND ((${table.admittedSpec}->'harness') - 'id' - 'version' - 'mode' - 'overrides' - 'configuration') = '{}'::jsonb
-        AND jsonb_typeof(${table.admittedSpec} #> '{harness,overrides}') = 'object'
-        AND jsonb_typeof(${table.admittedSpec} #> '{harness,configuration}') = 'object'
+        AND (${table.admittedSpec}->'harness') ?& ARRAY['id', 'version', 'mode']
         AND jsonb_typeof(${table.admittedSpec} #> '{harness,id}') = 'string'
         AND COALESCE(btrim(${table.admittedSpec} #>> '{harness,id}'), '') <> ''
         AND jsonb_typeof(${table.admittedSpec} #> '{harness,version}') = 'string'
         AND COALESCE(btrim(${table.admittedSpec} #>> '{harness,version}'), '') <> ''
         AND jsonb_typeof(${table.admittedSpec} #> '{harness,mode}') = 'string'
         AND (${table.admittedSpec} #>> '{harness,mode}') IN ('embedded', 'dedicated')
-        AND jsonb_typeof(${table.admittedSpec}->'compute') = 'object'
-        AND ((${table.admittedSpec}->'compute') ?& ARRAY['id', 'implementation'])
-        AND ((${table.admittedSpec}->'compute') - 'id' - 'implementation' - 'admission' - 'runtimeInputs') = '{}'::jsonb
-        AND jsonb_typeof(${table.admittedSpec} #> '{compute,id}') = 'string'
-        AND COALESCE(btrim(${table.admittedSpec} #>> '{compute,id}'), '') <> ''
-        AND jsonb_typeof(${table.admittedSpec} #> '{compute,implementation}') = 'string'
-        AND COALESCE(btrim(${table.admittedSpec} #>> '{compute,implementation}'), '') <> ''
-        AND (
-          NOT ((${table.admittedSpec}->'compute') ? 'admission')
-          OR (jsonb_typeof(${table.admittedSpec} #> '{compute,admission}') = 'string'
-              AND char_length(${table.admittedSpec} #>> '{compute,admission}') BETWEEN 1 AND 1024
-              AND (${table.admittedSpec} #>> '{compute,admission}') ~ '^[ -~]+$')
-        )
-        AND (
-          NOT ((${table.admittedSpec}->'compute') ? 'runtimeInputs')
-          OR (jsonb_typeof(${table.admittedSpec} #> '{compute,runtimeInputs}') = 'string'
-              AND char_length(${table.admittedSpec} #>> '{compute,runtimeInputs}') BETWEEN 1 AND 4096
-              AND (${table.admittedSpec} #>> '{compute,runtimeInputs}') ~ '^[ -~]+$')
-        )
-        AND (
-          NOT (${table.admittedSpec} ? 'sandbox_driver_id')
-          OR (
-            jsonb_typeof(${table.admittedSpec}->'sandbox_driver_id') = 'string'
-            AND COALESCE(btrim(${table.admittedSpec}->>'sandbox_driver_id'), '') <> ''
+        AND CASE WHEN ${table.admittedSpec} ? 'retired' THEN
+          ${table.admittedSpec}->'retired' = 'true'::jsonb
+          AND ${table.admittedSpec} - 'retired' - 'configuration_id' - 'configuration_generation' - 'harness' = '{}'::jsonb
+          AND (${table.admittedSpec}->'harness') - 'id' - 'version' - 'mode' = '{}'::jsonb
+          AND ${table.networkProxyUrl} IS NULL
+        ELSE
+          (${table.admittedSpec} ?& ARRAY[
+            'configuration_kind', 'draft_spec', 'compute', 'harness_auth'
+          ])
+          AND (${table.admittedSpec}
+            - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
+            - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
+            - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
+            - 'plugin_approvers' - 'repository_credentials' - 'execution_admission' - 'credential_deployment') = '{}'::jsonb
+          AND jsonb_typeof(${table.admittedSpec}->'configuration_kind') = 'string'
+          AND (${table.admittedSpec}->>'configuration_kind') = 'agent'
+          AND jsonb_typeof(${table.admittedSpec}->'draft_spec') = 'object'
+          AND ((${table.admittedSpec}->'harness') ?& ARRAY['overrides', 'configuration'])
+          AND ((${table.admittedSpec}->'harness') - 'id' - 'version' - 'mode' - 'overrides' - 'configuration') = '{}'::jsonb
+          AND jsonb_typeof(${table.admittedSpec} #> '{harness,overrides}') = 'object'
+          AND jsonb_typeof(${table.admittedSpec} #> '{harness,configuration}') = 'object'
+          AND jsonb_typeof(${table.admittedSpec}->'compute') = 'object'
+          AND ((${table.admittedSpec}->'compute') ?& ARRAY['id', 'implementation'])
+          AND ((${table.admittedSpec}->'compute') - 'id' - 'implementation' - 'admission' - 'runtimeInputs') = '{}'::jsonb
+          AND jsonb_typeof(${table.admittedSpec} #> '{compute,id}') = 'string'
+          AND COALESCE(btrim(${table.admittedSpec} #>> '{compute,id}'), '') <> ''
+          AND jsonb_typeof(${table.admittedSpec} #> '{compute,implementation}') = 'string'
+          AND COALESCE(btrim(${table.admittedSpec} #>> '{compute,implementation}'), '') <> ''
+          AND (
+            NOT ((${table.admittedSpec}->'compute') ? 'admission')
+            OR (jsonb_typeof(${table.admittedSpec} #> '{compute,admission}') = 'string'
+                AND char_length(${table.admittedSpec} #>> '{compute,admission}') BETWEEN 1 AND 1024
+                AND (${table.admittedSpec} #>> '{compute,admission}') ~ '^[ -~]+$')
           )
-        )
-        AND (
-          NOT (${table.admittedSpec} ? 'secret_bindings')
-          OR occ.secret_bindings_are_valid(${table.admittedSpec}->'secret_bindings', ${table.namespaceId})
-        )
-        AND CASE WHEN jsonb_typeof(${table.admittedSpec}->'harness_auth') = 'object' THEN
-          occ.harness_auth_is_valid((${table.admittedSpec}->'harness_auth') - 'protectedExecutionVersion', ${table.namespaceId}, true)
-        ELSE false END
-        AND (
-          NOT (${table.admittedSpec} ? 'repository_credentials')
-          OR occ.repository_credentials_are_valid(${table.admittedSpec}->'repository_credentials')
-        )
-        AND (
-          NOT (${table.admittedSpec} ? 'plugins')
-          OR jsonb_typeof(${table.admittedSpec}->'plugins') = 'object'
-        )
-        AND (
-          NOT (${table.admittedSpec} ? 'plugin_approvers')
-          OR (jsonb_typeof(${table.admittedSpec}->'plugin_approvers') = 'array'
-            AND jsonb_array_length(${table.admittedSpec}->'plugin_approvers') <= 64)
-        )
-        AND (
-          NOT (${table.admittedSpec} ? 'credential_sources')
-          OR occ.credential_source_snapshots_are_valid(${table.admittedSpec}->'credential_sources')
-        )`.inlineParams(),
+          AND (
+            NOT ((${table.admittedSpec}->'compute') ? 'runtimeInputs')
+            OR (jsonb_typeof(${table.admittedSpec} #> '{compute,runtimeInputs}') = 'string'
+                AND char_length(${table.admittedSpec} #>> '{compute,runtimeInputs}') BETWEEN 1 AND 4096
+                AND (${table.admittedSpec} #>> '{compute,runtimeInputs}') ~ '^[ -~]+$')
+          )
+          AND (
+            NOT (${table.admittedSpec} ? 'sandbox_driver_id')
+            OR (
+              jsonb_typeof(${table.admittedSpec}->'sandbox_driver_id') = 'string'
+              AND COALESCE(btrim(${table.admittedSpec}->>'sandbox_driver_id'), '') <> ''
+            )
+          )
+          AND (
+            NOT (${table.admittedSpec} ? 'secret_bindings')
+            OR occ.secret_bindings_are_valid(${table.admittedSpec}->'secret_bindings', ${table.namespaceId})
+          )
+          AND CASE WHEN jsonb_typeof(${table.admittedSpec}->'harness_auth') = 'object' THEN
+            occ.harness_auth_is_valid((${table.admittedSpec}->'harness_auth'), ${table.namespaceId}, true)
+          ELSE false END
+          AND (
+            NOT (${table.admittedSpec} ? 'repository_credentials')
+            OR occ.repository_credentials_are_valid(${table.admittedSpec}->'repository_credentials')
+          )
+          AND (
+            NOT (${table.admittedSpec} ? 'plugins')
+            OR jsonb_typeof(${table.admittedSpec}->'plugins') = 'object'
+          )
+          AND (
+            NOT (${table.admittedSpec} ? 'plugin_approvers')
+            OR (jsonb_typeof(${table.admittedSpec}->'plugin_approvers') = 'array'
+              AND jsonb_array_length(${table.admittedSpec}->'plugin_approvers') <= 64)
+          )
+          AND (
+            NOT (${table.admittedSpec} ? 'credential_sources')
+            OR occ.credential_source_snapshots_are_valid(${table.admittedSpec}->'credential_sources')
+          )
+        END`.inlineParams(),
     ),
     check(
       "agent_revisions_gateway_token_service_owner",
@@ -2478,7 +2441,7 @@ export const egressInstallations = occSchema.table(
     namespaceId: text("namespace_id").notNull(),
     revisionId: text("revision_id").notNull(),
     agentId: text("agent_id").notNull(),
-    installation: jsonb("installation").$type<EgressInstallation>().notNull(),
+    installation: jsonb("installation").notNull(),
     retired: boolean("retired").notNull().default(false),
   },
   (table) => [
@@ -2939,8 +2902,8 @@ export const credentialDeliveryReductions = occSchema.table(
     requestId: uuid("request_id"),
     expectedVersion: text("expected_version"),
     observedGeneration: text("observed_generation"),
-    policyRequest: jsonb("policy_request").$type<CredentialPolicyReductionState["request"]>(),
-    policyObserved: jsonb("policy_observed").$type<EgressInstallation>(),
+    policyRequest: jsonb("policy_request"),
+    policyObserved: jsonb("policy_observed"),
     deliveryBindingId: text("delivery_binding_id").generatedAlwaysAs(
       sql`CASE WHEN policy_request IS NULL THEN binding_id END`,
     ),

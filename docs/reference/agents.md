@@ -46,11 +46,18 @@ for credential permissions and [authorization](authorization.md) for grants.
 Agent list/detail and revision detail GETs omit unreadable saved settings
 without defaults, keep readable metadata and siblings, and add
 `configurationReadError` with `code: "SAVED_CONFIGURATION_UNREADABLE"` and the
-affected `field`. Revision summaries have no error field: they preserve the recorded
-Harness identity, version and mode, omitting overrides or resolved configuration
-when those settings were not recorded. Opening such a revision returns the
-metadata-only detail response. Authorization and strict mutation/runtime validation
-are unchanged; query failures still fail requests. See the
+affected `field`. Authorization and validation for changes and execution still
+apply. Query failures still fail requests.
+
+The upgrade removes settings from retired `protected` revisions. It preserves
+revision IDs, version numbers, admission timestamps, Harness identity,
+audit records and IAM bindings. OCC cannot run a retired revision. Deploy a
+new version from the same Agent's draft.
+
+Revision summaries have no error field. They retain the recorded Harness
+identity, version and mode. They omit Harness overrides and resolved settings
+for retired execution or when the settings were never recorded. In both
+cases, the detail response contains only metadata and the error. See the
 [Console warning](../guides/console/agent-details.md#unreadable-saved-settings).
 
 ## Deployment status
@@ -113,39 +120,35 @@ and controller restart; later deployments cannot rewrite them.
 
 ### Current runtime diagnostics
 
-A bodyless `POST` to
-`/namespaces/:namespaceId/agents/:agentId/deployments/:deploymentId/diagnostics`
-requests fresh checks for the specified Agent revision ID. It requires Agent read and operate
-plus AgentRevision read. It returns an Agent revision ID, observation time, and at
-most 32 checks. Kubernetes reports held startup failures and probes Slack
-configuration, authentication, and connectivity without sending. Missing Pods
-can yield `unknown`. Unavailable Compute diagnostics return `503`. The call changes
-no stored state and proves no model response. When OpenShell provisions the
-Harness, Compute reports `unknown` for `agent` / `runtime-status`. Check the
-separate `agent` / `sandbox` result if present. See deployment status and [Harness logs](../guides/topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs). See the [diagnostics flow](../flows/agent-deployment-diagnostics.md).
+Bodyless `POST /namespaces/:namespaceId/agents/:agentId/deployments/:deploymentId/diagnostics`
+requires Agent `read` and `operate` plus AgentRevision `read`. It returns the requested
+revision ID, observation time and up to 32 fresh checks without changing stored state
+or proving a model response. Unavailable Compute diagnostics return `503`.
+
+Kubernetes reports held startup failures and checks Slack configuration, authentication
+and connectivity without sending. Missing Pods can yield `unknown`. For OpenShell-provisioned
+Harnesses, Compute reports `unknown` for `agent` / `runtime-status`. Check `agent` / `sandbox`
+if present. See deployment status, [Harness logs](../guides/topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs)
+and the [diagnostics flow](../flows/agent-deployment-diagnostics.md).
 
 ## Backend association
 
-An Agent can reference one Installation-configured [experimental Backend](backends.md)
-through `backendId`, a nullable reference returned on Agent and AgentRevision
-responses. Create/PATCH omission, `null`, and ID validation follow the
-[association rules](backends.md#agent-association-and-immutable-deployment);
-no default is inferred.
+Agent and AgentRevision responses include nullable `backendId`. To associate an
+[experimental Backend](backends.md), select the Installation’s ChatGPT Backend.
+This choice is independent of model names and Harness selection. No default applies.
+See [association rules](backends.md#agent-association-and-immutable-deployment)
+for omission, `null` and ID validation.
 
-The reference is independent of native model names and Harness selection.
 OpenAI or Anthropic API keys and directly supplied service account tokens need
-no Backend. The ChatGPT Backend and ServiceAccount Driver issue a PAT through
-[the ServiceAccount lifecycle](service-accounts.md#account-and-credential-lifecycle).
-The Agent selects the resulting Credential Source. Creating an Agent does not
-create a provider account or issue a PAT.
+no Backend. Agent creation neither creates provider accounts nor issues PATs.
+For a PAT from the ChatGPT Backend and ServiceAccount Driver, select the Source
+issued through [the ServiceAccount lifecycle](service-accounts.md#account-and-credential-lifecycle).
 
 ## Harness authentication
 
-`harnessAuth` selects how an Agent obtains model credentials. Creation
-omission stores `null`; PATCH omission preserves the binding and explicit `null`
-clears it. Deployment requires a valid binding.
-Select a ready Credential Source in the Agent's Namespace. For example,
-include these fields in the Agent request, replacing the example ID in both places.
+Deployment requires `harnessAuth` for model access. Omission stores `null` on
+creation and preserves the binding on PATCH. PATCH with `null` clears it.
+For `credential_source`, replace both IDs with a ready Source ID from the Agent's Namespace.
 
 ```json
 {
@@ -169,13 +172,11 @@ For an OCC-issued ChatGPT ServiceAccount PAT, select the
 [issued Credential Source](service-accounts.md#version-snapshots-and-credential-delivery).
 A ServiceAccount reference in `harnessAuth` returns `409 RESOURCE_CONFLICT`.
 
-**Development upgrade limitation:** migration `0049` rejects retained
-`chatgpt_service_account` bindings in Agent drafts, any historical AgentRevision,
-or provisioning plans, and rolls back without converting them. An authorized
-operator can clear a retired binding held only in the editable Agent draft if the
-installed pre-upgrade Controller supports that update. A retired binding in any
-saved Agent revision or provisioning plan still blocks migration. For draft
-bindings and requests that never created an Agent, see
+**Development upgrade limitation** — Any `chatgpt_service_account` binding in an
+Agent draft, saved revision or provisioning plan blocks migration `0049`,
+which rolls back without conversion. Authorized operators can clear bindings held
+only in editable drafts if the installed Controller supports that update before upgrade.
+For drafts and requests that never created an Agent, see
 [clear legacy bindings](settings/operations.md#clear-legacy-managed-pat-bindings-before-0049).
 
 For managed Dedicated execution, select a compatible Sandbox and Credential Proxy.
@@ -316,7 +317,7 @@ provisioning, and workspace writes return `409`. Repeated DELETE leaves queued
 or running work unchanged.
 
 The worker reauthorizes the caller, binds the saved identity to
-Compute, retires every version, and removes runtime credentials. It
+Compute, retires each executable version, and removes runtime credentials. It
 atomically deletes the Agent, its Agent revisions, service principal, API keys, and
 exact IAM bindings and restrictions. Kubernetes retirement waits for owned Pods
 and removes owned artifacts, including workspace data. Namespace Configurations
@@ -360,35 +361,30 @@ Credential Proxy delivers managed model credentials. Direct model delivery into 
 
 ## Failure semantics
 
-- `400 INVALID_REQUEST`: The Backend ID is malformed or empty, the plugin map is
-  structurally invalid, or a runtime `modelApiKey` selector is supplied (use
-  `harnessAuth`). Also when the Namespace does not approve the repository
-  selections or `harnessAuth` refers to a credential outside the Agent's
-  Namespace. The message names the rule.
-- `404 NOT_FOUND`: The nonempty Backend ID does not name a configured Backend.
-- `401`: The session cookie is missing, invalid, expired, or revoked.
-- `403`: Your principal lacks the exact permission for the Agent or Namespace.
-- `404`: The Namespace or Agent does not exist under the requested parent,
-  or the selected Configuration does not exist in the Agent's Namespace.
-- `409 RESOURCE_CONFLICT`: Harness authentication is missing or incompatible
-  with the selected topology, or the request binds a ServiceAccount directly.
-- `409 RESOURCE_CONFLICT`: Another Agent already uses that name in the same
-  Namespace, the Namespace cannot accept new Agents, or a stopping Agent cannot
-  accept the requested mutation. Also for a standing repository approval that
-  blocks the change, and for repository bindings on a Compute Driver that cannot
-  deliver repository credentials; the message names the fix. Deploy and the
-  repository approval scope read answer it when the saved repository selections
-  are no longer approved, and deploy when the Credential Proxy cannot start the
-  Agent.
-- `409 AGENT_DELETING`: The Agent is [deleting](#deletion) and rejects the
-  mutation.
-- `409 NAMESPACE_NOT_READY`: The backing Namespace infrastructure is not ready
-  for deployment.
-- `503 DEPENDENCY_UNAVAILABLE`: A selected Harness descriptor, Compute
-  implementation, or other required dependency is unavailable.
-- `503 RUNTIME_CREDENTIALS_CLUSTER_RBAC`: The cluster denied the API
-  ServiceAccount access to the Agent's runtime credential Secrets or Deployment
-  preflight. An operator must [grant the tenant RoleBindings](../guides/deploy/production-agents.md#grant-tenant-rolebindings).
+- `400 INVALID_REQUEST` — Malformed or empty Backend ID, malformed plugin map,
+  runtime `modelApiKey` (use `harnessAuth`), unapproved repository selections
+  or unsupported authentication method. Guided provisioning rejects a
+  ServiceAccount from another Namespace. Read the error message.
+- `404 NOT_FOUND` — Well-formed Backend ID without a matching ChatGPT Backend, or
+  selected model Source missing or unready in this Namespace.
+- `401` — Missing, invalid, expired or revoked session cookie.
+- `403` — Missing exact Agent or Namespace permission.
+- `404` — Missing Namespace or Agent under the requested parent, or missing
+  Configuration in the Agent's Namespace.
+- `409 RESOURCE_CONFLICT` — Missing or incompatible Harness authentication
+  or direct ServiceAccount binding.
+- `409 RESOURCE_CONFLICT` — Duplicate name in this Namespace, Namespace closed
+  to new Agents or mutation refused during Stop. If standing approval blocks a change
+  or Compute cannot deliver repository credentials, follow the reported fix.
+  Deploy and approval scope reads reject repository selections that lost approval.
+  Deploy also fails if the Credential Proxy cannot start the Agent.
+- `409 AGENT_DELETING` — A [deleting](#deletion) Agent rejects the mutation.
+- `409 NAMESPACE_NOT_READY` — Namespace infrastructure is not ready for deployment.
+- `503 DEPENDENCY_UNAVAILABLE` — Selected Harness descriptor, Compute implementation
+  or other required dependency unavailable.
+- `503 RUNTIME_CREDENTIALS_CLUSTER_RBAC` — Cluster denied the API ServiceAccount
+  access to Agent runtime credential Secrets or Deployment preflight. An operator
+  must [grant the tenant RoleBindings](../guides/deploy/production-agents.md#grant-tenant-rolebindings).
 
 ## Related
 
@@ -416,6 +412,10 @@ Credential Proxy delivers managed model credentials. Direct model delivery into 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 01:41 — Clarify diagnostics, authentication and errors. (authoring-run/9fa71d2d-4647-4dd0-ad94-a5a46985466c - ecdb4771d23a97ee84e79c05270293f472569c1b)
+
+- 2026-12-14: Removed access to settings saved under the retired `protected` mode. (NOT_IN_SPEC)
 
 - 2026-11-18: On Kubernetes, a turn cut by stop, replacement or deletion does not resume; see [interrupted turns](agents/interrupted-turns.md). (finding 3347)
 

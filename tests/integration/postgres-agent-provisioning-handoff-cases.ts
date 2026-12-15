@@ -755,15 +755,22 @@ export function registerTransportCases() {
         // Checkpoints become readable once provisioning has saved the exact Agent.
         // The handoff must identify the Revision admitted by the worker.
         const actorId = await grantProvisioningAuditRead(fixture, namespace.id, [handoff.agentId]);
-        const audit = await fixture.requestChecked(
-          AgentAuditResponse,
-          "GET",
-          `${agentPath}/audit-events`,
-        );
-        assert.equal(audit.status, 200);
-        const checkpoints = audit.data.events
-          .filter((entry) => entry.event === "agent_lifecycle")
-          .filter((entry) => entry.action === "openclaw.agents.provision.checkpoint");
+        const checkpoints = await waitFor("provisioning checkpoint audit records", async () => {
+          const audit = await fixture.requestChecked(
+            AgentAuditResponse,
+            "GET",
+            `${agentPath}/audit-events`,
+          );
+          assert.equal(audit.status, 200);
+          const matched = audit.data.events
+            .filter((entry) => entry.event === "agent_lifecycle")
+            .filter((entry) => entry.action === "openclaw.agents.provision.checkpoint");
+          return ["configuration", "transport", "handoff"].every((phase) =>
+            matched.some((entry) => entry.provisioningPhase === phase),
+          )
+            ? matched
+            : undefined;
+        });
         for (const phase of ["configuration", "transport", "handoff"]) {
           const checkpoint = checkpoints.find((entry) => entry.provisioningPhase === phase);
           assert.ok(checkpoint, `Expected provisioning checkpoint for ${phase}`);
@@ -959,7 +966,11 @@ export function registerDeploymentHandoffCases() {
           [finished.status, finished.revision_id, finished.work_state, finished.reason_code],
           ["failed", settled.revisionId, "failed_permanent", "REVISION_STOPPED"],
         );
-        assert.equal(await handoffCheckpoints(fixture.pool, workId), 1);
+        const handoffCount = await waitFor("handoff checkpoint audit record", async () => {
+          const count = await handoffCheckpoints(fixture.pool, workId);
+          return count !== null && count > 0 ? count : undefined;
+        });
+        assert.equal(handoffCount, 1);
         const revisions = await fixture.state.read((view) =>
           view.revisions.listRevisions(namespace.id, required(job.agent_id)),
         );

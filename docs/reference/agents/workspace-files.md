@@ -26,11 +26,20 @@ Unicode and 16 KiB limits below; other names and non-strings are rejected.
 The API preserves whitespace and newlines. Create requests default to 448 KiB,
 including JSON escaping; configured controller limits take precedence.
 
-Creation uses existing permissions and stages inputs privately
-outside Agent, Configuration, and AgentRevision. First deployment applies them
-before execution. Completion prevents replay over later edits. Staged bytes are
-removed after activation or Agent deletion. Pending inputs have no read/update
-API; correction requires deleting and recreating the Agent.
+Creation uses existing permissions and stages inputs privately outside the
+Agent, Configuration, and AgentRevision. The first deployment applies the files
+before execution. Activation clears the file contents from the setup record
+and records completion so later deployments preserve your edits.
+
+[Guided provisioning](../console/create-and-deploy.md) also saves the original
+file contents in the provisioning request. Activation leaves that copy in
+place. OCE removes the setup record when it accepts Agent deletion. It
+removes the provisioning request when deletion finishes.
+
+The API cannot read or update pending files. If you lose the draft creation
+response, a matching Agent name and Configuration cannot confirm which files
+OCE staged. If you cannot verify the original submission, stop before
+deploying the draft. To correct pending files, delete and recreate the Agent.
 
 The optional `workspaceDefaultsId` is a SHA-256 defaults identity. Console sends
 the contents of all four files, including any edits, and the identity of the

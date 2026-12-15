@@ -22,7 +22,7 @@ import {
   AGENT_WITH_NODE_ENTRYPOINT,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
-  bundledReleases,
+  bundledImages,
   planPluginDeployment,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -345,9 +345,7 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
     "the dedicated worker verifies the Microsoft Graph skill and supplies its placeholder only through the direct reader",
     imageTestOptions,
     async () => {
-      const graph = bundledReleases.find(
-        ({ packageName }) => packageName === "oce-microsoft-graph",
-      );
+      const graph = bundledImages.find(({ packageName }) => packageName === "oce-microsoft-graph");
       assert.ok(graph && "skill" in graph);
       const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_OCE_SOURCE_" + "A".repeat(24);
       const settings = managedPackages({
@@ -629,11 +627,12 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           toolFilter: { include: ["ListItems"] },
         },
       });
-      const updated = await run(["UpdateItem", "ListItems"]);
+      const rawNames = ["2.Update", "ListItems", "listitems", "x".repeat(128)];
+      const updated = await run(rawNames);
       assert.deepEqual(
         asRecord(mcpServers(decodedRecord(updated.stdout).nodeHost)?.oce_mcp_documents)?.toolFilter,
         {
-          include: ["UpdateItem", "ListItems"],
+          include: rawNames,
         },
       );
       await assert.rejects(run(["List*"]), (error) =>
@@ -670,13 +669,15 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
         const ask = phase === "ask";
         const selection = {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: {
               account: {
                 sourceId: "cs_slack",
-                toolNames: tools,
-                tools: { slack_send_message: { approval: ask ? "all_actions" : "none" } },
+                tools: {
+                  slack_read_channel: {},
+                  slack_send_message: { approval: ask ? "all_actions" : "none" },
+                },
               },
             },
           },
@@ -685,7 +686,7 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           kind: "openclaw",
           selections: selected ? { [slack.id]: selection } : {},
         };
-        const [binding] = planPluginDeployment(manifest.selections).servers;
+        const [binding] = planPluginDeployment(manifest.selections).flatMap((p) => p.servers);
         // Reach native /readyz on every revision. An Ask-only extension left in
         // the registry with no servers map can otherwise stop the next launch.
         const { containerName } = await runGatewaySmoke(t, "openclaw", {
@@ -909,7 +910,7 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts",
         "apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts",
         "apps/controller/plugins/marketplace.json",
-        ...bundledReleases.map(
+        ...bundledImages.map(
           ({ packageName }) =>
             `apps/controller/plugins/${packageName}/ai.openclaw.oce/release.json`,
         ),
@@ -918,7 +919,9 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "apps/controller/src/drivers/compute/harness-egress-enrollment.ts",
         "apps/controller/src/drivers/compute/node-program.ts",
         "apps/controller/src/drivers/compute/openclaw-config-issues.ts",
+        "apps/controller/src/drivers/compute/openclaw-mcp-tools.ts",
         "apps/controller/src/drivers/compute/runtime-startup.ts",
+        "apps/controller/src/drivers/plugin/mcp-tool-name.ts",
         "apps/controller/src/drivers/plugin/runtime-translator.ts",
         "apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts",
         "packages/contracts/src/runtime-failure.ts",

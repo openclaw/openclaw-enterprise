@@ -1,4 +1,4 @@
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
@@ -149,7 +149,20 @@ test(
           payload: { name: "Outside the enrollment grant" },
         });
         assert.equal(denied.statusCode, 403, denied.body);
-        const events = await state.transact((unit) => unit.audit.list());
+        const events = await waitFor("enrollment and attachment audits", async () => {
+          const current = await state.transact((unit) => unit.audit.list());
+          const hasEnrol = current.some(
+            (event) =>
+              event.action === "authentication.account.enrol" &&
+              event.details?.userId === memberId &&
+              Boolean(event.details?.policyId),
+          );
+          const hasAttach = current.some(
+            (event) =>
+              event.action === "authentication.method.attach" && event.details?.userId === memberId,
+          );
+          return hasEnrol && hasAttach ? current : undefined;
+        });
         const enrolEvent = events.find(
           (event) =>
             event.action === "authentication.account.enrol" &&
