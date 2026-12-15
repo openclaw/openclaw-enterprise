@@ -53,7 +53,7 @@ and authorization checks. SQL migration 0078 permits and validates the new
 optional field without adding a table or column.
 
 Kubernetes captures Gateway and agent images for locally managed dedicated
-Codex revisions without protected egress, including the Gateway image used
+Codex revisions, including the Gateway image used
 for workspace initialization. Preparing or activating that same revision
 continues to use those images after Installation defaults change. A new
 revision captures the new images. It also records a non-image compatibility

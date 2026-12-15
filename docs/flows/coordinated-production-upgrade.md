@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-14
-last_updated_session: authoring-run/5274d7f1-d958-470e-ab98-4aeae0040f7d
+last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
 ---
 
 # Production image upgrade flow
@@ -169,9 +169,11 @@ labels. Separate mode (`--require-current`) needs `migration.checked-for-install
 After cleanup, preflight rechecks and records migrator and CA Secret identities.
 
 `--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-[0095/0097](production-startup.md) rejects cutover and OAuth blockers.
-Read-only legacy Proxy settlement checks repeat before Source removal.
-Cleanup advice requires refusal as the failed Job's sole migration event.
+Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
+settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
+On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
+lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
+Apply rechecks under lock.
 
 The API checks themes and parses Kubernetes-resolved Secrets
 (`apps/controller/src/auth/index.ts:humanLoginConfiguration`, `process.env`).
@@ -398,6 +400,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 - 2026-12-14 09:59: Reserve time for API preflight completion. (authoring-run/5274d7f1-d958-470e-ab98-4aeae0040f7d - 5e6de3db56a2457fdc65c2d5dbd11cec1de10f8d)
 

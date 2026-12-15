@@ -109,6 +109,130 @@
   "files": [
     {
       "path": "tests/integration/qa-matrix-real.test.mjs",
+      "ownership": {
+        "selectors": {
+          "http-chat": {
+            "scenario": "agent/chat",
+            "advisory": [
+              "compose/Codex",
+              "kubernetes/Codex",
+              "kubernetes/OpenClaw",
+              "compose/OpenClaw"
+            ]
+          },
+          "agent-audit": {
+            "scenario": "observability/trace-audit",
+            "advisory": ["compose/Codex"]
+          },
+          "console-secrets": {
+            "outcomes": {
+              "source-binding": "credentials/manage-source",
+              "namespace-deletion-blocker": "installation/remove-namespace"
+            },
+            "advisory": ["compose/Codex", "kubernetes/Codex"],
+            "otherConfigurations": ["compose/OpenClaw", "kubernetes/OpenClaw"]
+          },
+          "model-ui": {
+            "outcomes": {
+              "browser-reply": "agent/chat",
+              "provider-change": "agent/switch-model"
+            },
+            "advisory": ["compose/OpenClaw/Podman/OpenShell"],
+            "advisoryLabels": {
+              "qa-openclaw-model-ui": "kubernetes/OpenClaw"
+            },
+            "otherConfigurations": ["compose/OpenClaw"]
+          },
+          "gateway-startup-credentials": {
+            "scenario": "credentials/start-gateway",
+            "advisory": ["kubernetes/Codex"]
+          },
+          "vault-gateway-startup-credentials": {
+            "scenario": "credentials/start-gateway",
+            "advisory": ["kubernetes/Codex/Vault"]
+          },
+          "oidc-agent-chat": {
+            "aliasOf": "tests/integration/oidc-agent-chat-k3d-real.test.ts",
+            "via": "runOidcAgentChatScenario",
+            "otherConfigurations": ["kubernetes/OpenClaw"]
+          },
+          "namespace-lifecycle": {
+            "aliasOf": "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
+            "via": "verifyQaOpenShellWorkflow",
+            "otherConfigurations": ["kubernetes/OpenClaw/OpenShell"]
+          },
+          "scratch-volume": {
+            "aliasOf": "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
+            "via": "verifyQaOpenShellWorkflow",
+            "otherConfigurations": ["kubernetes/Codex/OpenShell"]
+          },
+          "openshell-optional-plugin-withdrawal": {
+            "aliasOf": "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
+            "via": "verifyOpenShellOptionalPluginWithdrawal",
+            "otherConfigurations": ["kubernetes/OpenClaw/OpenShell"]
+          },
+          "native-restart": {
+            "scenario": "agent/recover",
+            "via": "assertInterruptedGatewayTurnResumes",
+            "sharesHelperWith": "tests/integration/harness-topology-k3d-real.test.mjs",
+            "otherConfigurations": ["kubernetes/Codex"]
+          },
+          "codex-search-config": {
+            "scenario": "agent/configure-search",
+            "otherConfigurations": ["compose/Codex", "kubernetes/Codex"]
+          },
+          "harness-overrides": {
+            "scenario": "agent/override-harness",
+            "otherConfigurations": ["kubernetes/Codex/OpenShell", "kubernetes/OpenClaw/OpenShell"]
+          },
+          "git-write": {
+            "scenario": "drivers/repo/git-access",
+            "otherConfigurations": ["compose/Codex", "kubernetes/Codex"]
+          },
+          "git-push-denied": {
+            "scenario": "drivers/repo/git-access",
+            "otherConfigurations": ["compose/Codex", "kubernetes/Codex"]
+          },
+          "slack": {
+            "scenario": "drivers/channel/deliver",
+            "otherConfigurations": ["compose/Codex", "kubernetes/Codex"]
+          },
+          "channel-egress-upgrade": {
+            "scenario": "installation/upgrade",
+            "otherConfigurations": ["kubernetes/Codex"],
+            "calls": [
+              "tests/integration/channel-egress-disabled-helm-real.test.ts",
+              "tests/integration/channel-egress-upgrade-helm-real.test.ts"
+            ]
+          },
+          "openshell-template-resources": {
+            "scenario": "drivers/sandbox/openshell/provision",
+            "otherConfigurations": ["kubernetes/Codex/OpenShell/managed"]
+          },
+          "openshell-linear-read": {
+            "scenario": "drivers/plugin/use-tool",
+            "via": "verifyOpenShellLinearRead",
+            "sharesHelperWith": "tests/integration/openshell-linear-read-real.test.ts",
+            "otherConfigurations": ["kubernetes/Codex/OpenShell"]
+          },
+          "openshell-token-service-agent": {
+            "scenario": "drivers/sandbox/openshell/rotate-credential",
+            "otherConfigurations": ["kubernetes/OpenClaw/OpenShell"],
+            "calls": ["tests/integration/openshell-token-service-agent-real.test.ts"]
+          },
+          "sandbox-github-actions": {
+            "scenario": "repository/compare-downloads",
+            "targetWorkflow": "end2end",
+            "otherConfigurations": ["kubernetes/Codex/OpenShell+StrandsBox"],
+            "calls": ["tests/integration/sandbox-github-actions-real.test.ts"]
+          },
+          "scim-staging": {
+            "scenario": "identity/provision-staging",
+            "targetWorkflow": "end2end",
+            "otherConfigurations": ["staging/controller"]
+          }
+        }
+      },
       "expectedTests": ["shipped installations: canonical QA matrix"]
     }
   ]

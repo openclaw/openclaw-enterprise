@@ -39,13 +39,16 @@ JSON line to stdout for exit codes `0`, `2`, and `3`. Diagnostics go to stderr.
 
 | Exit | Meaning                                                                                                                                  |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | Done.                                                                                                                                    |
-| `2`  | Another client is connected to the database. Nothing changed; the output lists the backends.                                             |
+| `0`  | Done. `status` also exits zero while other clients are connected. Check the expected `installationId` and `otherBackends`.               |
+| `2`  | Write refused. Another client is connected or the activation lock is busy. A busy lock can leave `backends` empty. Nothing changed.      |
 | `3`  | A precondition refused the operation (`reason` in the output, for example `DISABLED_ACCOUNTS` or `ACTIVATION_REFUSED`). Nothing changed. |
 | `1`  | Configuration, credential, or database failure.                                                                                          |
 | `64` | Invalid arguments, rejected before configuration or database access.                                                                     |
 
 ## Stop every writer
+
+An empty `otherBackends` list means no other clients were visible at the time
+of the check. Keep writers stopped throughout maintenance.
 
 For `deactivate`, read the [deactivation prerequisites](#deactivate-external-sign-in)
 before stopping the API. Close ingress and pause anything that could restart

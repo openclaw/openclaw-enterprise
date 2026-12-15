@@ -229,10 +229,11 @@ the model credential. Leave the form open while you compare these choices.
    Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
    Check that it returns with the narrower access.
 2. Uncheck both repositories. **Create Agent** now requests deployment. Check
-   the warning that adding per-repository access later may require a new Agent.
-   Switch to **Access profiles** and read its hint. Return to **Per-repository
-   access** and check that the warning returns. Select `example/application`
-   again. The warning disappears and **Save Agent draft** returns.
+   the reminder to select repositories before deploying. Switch to **Access
+   profiles** and read how the default permissions work. Return to
+   **Per-repository access** and check that the reminder returns. Select
+   `example/application` again. The reminder disappears and **Save Agent
+   draft** returns.
 
 To try the simulated save, reset the story, repeat step 1 and save the draft.
 The Agent request carries the Client and repository grants. In the preview
@@ -245,9 +246,7 @@ offers the Installation-wide Client and the Client registered in Engineering.
 Select **Engineering repository App** and save the draft. This story simulates
 the Console. It does not mint a token or deploy a Source.
 
-Open **Set permissions on a saved draft** under **Pages / Agent detail**
-(`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new
-version**, then follow **Set repository permissions**. This story has a profile
-binding and simulated policy data; it does not cover an empty-binding draft or a
-confirmed deny-all policy. Neither story establishes real deployment, policy
-persistence, authorization, or runtime repository access.
+Open **Edit inherited and custom repository access** under **Pages / Agent
+detail** (`repositoryEditor`). In **Repositories**, check the default access
+and the override for `example/handbook`. Change a selection and choose
+**Cancel**. Check that the saved choices return.

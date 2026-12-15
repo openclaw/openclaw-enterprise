@@ -13,11 +13,12 @@ import {
   marketplacePackageRoots,
   packPluginArchive,
   safePath,
+  type GithubEntry,
 } from "./import-package.ts";
 
 const MiB = 1024 * 1024;
 export const maxDownloadBytes = 64 * MiB;
-const maxInflatedBytes = 128 * MiB;
+export const maxInflatedBytes = 128 * MiB;
 const maxPackageBytes = 32 * MiB;
 const maxEntries = 16_384;
 
@@ -25,6 +26,7 @@ interface Selection {
   readonly marketplaceEntries?: readonly string[];
   readonly listOnly?: boolean;
   readonly indexPath?: string;
+  readonly child?: { source: GithubEntry; marketplace: string; budget: { remaining: number } };
 }
 
 function invalid(reason: string): never {
@@ -96,7 +98,7 @@ function packageReader(
 
 async function selectFiles(
   tar: Extract,
-  { listOnly, marketplaceEntries, indexPath: requestedIndex }: Selection,
+  { listOnly, marketplaceEntries, indexPath: requestedIndex, child }: Selection,
   knownRoots?: readonly string[],
 ) {
   const files = new Map<string, PackageFile>();
@@ -106,8 +108,9 @@ async function selectFiles(
   const directories = new Set<string>();
   let indexPath: string | undefined;
   const entries = new Map<string, string | PluginPackageInspectionError>();
+  const external = new Map<string, GithubEntry>();
   const batch = (marketplaceEntries?.length ?? 0) > 1;
-  let packageRoots = marketplaceEntries ? knownRoots : [""];
+  let packageRoots = marketplaceEntries ? knownRoots : [child?.source.root ?? ""];
   let retryRoots: readonly string[] | undefined;
   let wrapper: string | undefined;
   let retained = 0;
@@ -126,6 +129,10 @@ async function selectFiles(
     }
     const path = full.slice(wrapper.length + 1);
     paths.add(full);
+    if (child && !path.startsWith(child.source.root)) {
+      stream.resume();
+      continue;
+    }
     if (type === "directory" && size === 0) {
       directories.add(path);
       stream.resume();
@@ -137,7 +144,7 @@ async function selectFiles(
     for (let dir = posix.dirname(path); dir !== "."; dir = posix.dirname(dir)) {
       directories.add(dir);
     }
-    const isMarketplaceIndex = MARKETPLACE_INDEX_PATHS.includes(path);
+    const isMarketplaceIndex = !child && MARKETPLACE_INDEX_PATHS.includes(path);
     const index = requestedIndex !== undefined ? path === requestedIndex : isMarketplaceIndex;
     const skipOtherIndex = requestedIndex !== undefined && isMarketplaceIndex && !index;
     const keep =
@@ -164,7 +171,11 @@ async function selectFiles(
       invalid("The selected GitHub package exceeds the archive file size limit.");
     }
     const bytes = await buffer(stream);
-    files.set(path, { bytes, executable: (mode & 0o111) !== 0 });
+    // Child content lives below the selected package root, never at the index path.
+    files.set(child ? "package/" + path.slice(child.source.root.length) : path, {
+      bytes,
+      executable: (mode & 0o111) !== 0,
+    });
     if (index) {
       if (indexPath) {
         invalid("Supply one marketplace index for the selected entry.");
@@ -175,7 +186,11 @@ async function selectFiles(
         const selected = new Set<string>();
         for (const name of marketplaceEntries) {
           try {
-            const { dir } = select(name);
+            const { dir, remote } = select(name, true);
+            if (remote) {
+              external.set(name, remote);
+              continue;
+            }
             entries.set(name, dir);
             selected.add(dir);
           } catch (error) {
@@ -199,6 +214,29 @@ async function selectFiles(
       }
     }
   }
+  if (child) {
+    if (!files.size) {
+      invalid("The selected package directory is missing from the referenced repository.");
+    }
+    // Keep the original marketplace metadata and bind the reviewed archive to both commits.
+    // A child is a package only. Its own marketplace declarations are never resolved.
+    return {
+      packChild(commit: string) {
+        const { source, marketplace } = child;
+        const index = {
+          marketplace,
+          repository: source.slug,
+          commit,
+          plugins: [{ ...source.entry, source: "./package" }],
+        };
+        files.set(source.indexPath, {
+          bytes: Buffer.from(JSON.stringify(index)),
+          executable: false,
+        });
+        return packPluginArchive(files);
+      },
+    };
+  }
   if (requestedIndex !== undefined && indexPath !== requestedIndex) {
     invalid("The linked marketplace index is missing from this repository.");
   }
@@ -209,7 +247,7 @@ async function selectFiles(
     if (!indexPath) {
       invalid("Supply a marketplace index for the selected entry.");
     }
-    return { archive: packageReader(files, indexPath, entries, oversized) };
+    return { archive: packageReader(files, indexPath, entries, oversized), external };
   }
   // Preserve actual local directories for Claude entries that omit a manifest, even
   // when preview metadata has filtered out every other file under that directory.
@@ -253,7 +291,10 @@ export async function readGithubSnapshot(
         }
       }
       total += chunk.length;
-      if (total > maxInflatedBytes) {
+      if (selection.child) {
+        selection.child.budget.remaining -= chunk.length;
+      }
+      if (total > maxInflatedBytes || (selection.child && selection.child.budget.remaining < 0)) {
         invalid("The GitHub archive exceeds 128 MiB when unpacked.");
       }
       yield chunk;
@@ -272,6 +313,9 @@ export async function readGithubSnapshot(
   }
   if (!commit) {
     invalid("GitHub returned a missing or mismatched commit SHA.");
+  }
+  if (selected.packChild) {
+    return { commit, archive: selected.packChild.bind(null, commit) };
   }
   return { commit, ...selected };
 }

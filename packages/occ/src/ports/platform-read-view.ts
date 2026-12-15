@@ -51,7 +51,12 @@ export const platformReadMethods = deepFreeze({
     "hasRepositoryExecutionRedeployRequired",
     "hasOutstandingCredentialWithdrawalWork",
   ],
-  installations: ["findInstallation", "getInstallation"],
+  installations: [
+    "findInstallation",
+    "getInstallation",
+    "getBootstrapActor",
+    "getSandboxNetworkPolicyCeiling",
+  ],
   namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
@@ -66,10 +71,6 @@ export const platformReadMethods = deepFreeze({
   oauthCredentials: ["findTokenCustody", "listDueOAuthSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
   credentialSources: [
-    "findEgressInstallation",
-    "findRevisionEgressInstallation",
-    "listCredentialPolicyReductions",
-    "isEgressMaterialRejected",
     "findCredentialSource",
     "listCredentialSources",
     "scanReadyTokenServiceSourceIds",
@@ -146,12 +147,7 @@ export function createPlatformReadView(
     keys: readonly Key[],
   ) => bindRepository(repository, lifetime, keys);
   return Object.freeze({
-    sandboxPolicies: Object.freeze({
-      ...bind(repositories.sandboxPolicies, methods.sandboxPolicies),
-      ...(repositories.sandboxPolicies.supportsRepositoryNetworkPolicy === true
-        ? { supportsRepositoryNetworkPolicy: true as const }
-        : {}),
-    }),
+    sandboxPolicies: bind(repositories.sandboxPolicies, methods.sandboxPolicies),
     operations: bind(repositories.operations, methods.operations),
     installations: bind(repositories.installations, methods.installations),
     namespaces: bind(repositories.namespaces, methods.namespaces),

@@ -32,7 +32,9 @@ as the reason Dedicated OpenClaw is disabled.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
    Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). For a new Source, review the preset, enter a name and value, then select **Create Source**. The Console selects the saved Source. **Cancel** keeps your previous selection. Listing Sources requires `read`. Binding requires exact `operate`. Changing provider or method clears incompatible selections.
 
-   The managed Credential Proxy accepts matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
+   For [managed Strands Box](../drivers/strands-box.md#use-a-managed-openai-source), use Dedicated Codex with a ready static OpenAI preset Source and no Connection Template. Leave **Gateway channel proxy** unset. In **Configure plugins**, use **More actions → Remove** for each Agent plugin, even if disabled. You can reuse the saved Source after correcting the form.
+
+   Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 
 4. Check Installation, credential, and runtime model support. Primary and
@@ -154,6 +156,15 @@ If the Console cannot confirm a ChatGPT OAuth sign-in started, it blocks another
 start in that form. Without the session reference it cannot poll or cancel the
 attempt. Follow [interrupted sign-in recovery](../../guides/deploy/credential-lifecycle.md#recover-an-interrupted-codex-sign-in).
 
+Only the account that started provisioning can check or retry the job.
+It still needs the required permissions. If the outcome is uncertain,
+check with the Namespace administrator before resubmitting.
+
+After Agent deletion finishes, retrying the job returns 404. Resubmitting
+the create request in the same Namespace with the same request ID can start
+a new job. The original account gets the old status URL. Another account
+gets a different URL.
+
 **Retry provisioning request** targets the accepted job, or resends the same
 request ID and Source references if admission was unconfirmed. An invalid Agent
 or version ID, or a changed or missing known version, leaves **Outcome unknown**
@@ -179,7 +190,8 @@ Configuration stays saved. A fresh draft can save another.
 An unknown Agent response may mean a successful save; the form hides rejection
 actions. Check the **Agents** list and any displayed Configuration ID's
 [exact Configuration](../configuration.md#create-read-update-and-delete) before
-starting again.
+starting again. For [initial workspace files](../agents/workspace-files.md#initial-contents-at-creation),
+check the original submission too.
 
 Repository discovery, default and custom access levels, policy checks, and save
 recovery are in [Choose repository access in the console](repository-access.md).

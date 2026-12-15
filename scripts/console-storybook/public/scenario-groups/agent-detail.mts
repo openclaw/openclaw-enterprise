@@ -16,6 +16,7 @@ import type { PluginFieldsOptions } from "../../../../apps/controller/src/consol
 import type { agentSaveGap } from "../../../../apps/controller/src/console/agents/list.mts";
 import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
+import type { installFixture } from "../fixtures.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
@@ -51,6 +52,7 @@ type AgentDetailScenario = {
   gap?: string;
   actions?: StoryAction[];
   rules?: Parameters<typeof createFixtureFetch>[0];
+  accessPolicy?: NonNullable<Parameters<typeof installFixture>[0]["accessPolicy"]>;
   nextStory?: string;
   deployed?: true;
   auth?: "oauth" | "codex_pat" | "api-source" | null;
@@ -96,7 +98,7 @@ type AgentDetailScenario = {
   harnessId?: "openclaw";
   credentialSources?: AgentCredentialSourceBinding[];
   configurationChangedElsewhere?: { values: OpenClawConfigurationDocument };
-  policyState?: "repositoryPermissions" | "repositoryPermissionsLimited";
+  policyState?: "disabled";
   repositoryAccess?: RepositoryAccess;
   repositoryAssignmentVersion?: string;
   repositoryAssignmentChangedOnSave?: {
@@ -158,6 +160,39 @@ export function createAgentDetailScenarios({
   currentVersion: string;
   candidateVersion: string;
 }) {
+  const rosterNamespaceId = "ns_00000000-0000-4000-8000-000000000001";
+  const rosterAgentId = "agt_00000000-0000-4000-8000-000000000001";
+  const rosterRoles = [
+    { name: "Research support", actions: ["read"] },
+    { name: "Research chat", actions: ["read", "operate"] },
+    { name: "Agent native administration", actions: ["read", "administer"] },
+    { name: "Research editing", actions: ["read", "update"] },
+  ] as const;
+  const rosterRole = (index: number) => `role_7e000000-0000-4000-8000-00000000000${index}`;
+  const roles = rosterRoles.map(({ name, actions }, index) => ({
+    id: rosterRole(index + 1),
+    namespaceId: rosterNamespaceId,
+    name,
+    permissions: actions.map((action) => ({ action, resourceKind: "agent" as const })),
+  }));
+  const chatPrincipal = "prn_49a93c18-631e-40ad-99c4-e8443e9c3b6e";
+  const adminPrincipal = "prn_7b422ce0-028e-46b2-aec2-f59a1340ae0c";
+  const subjects = [
+    [chatPrincipal, 2],
+    [chatPrincipal, 1],
+    [adminPrincipal, 3],
+    ["prn_05d55728-7dc3-45c0-856c-8f2dc196db1f", 4],
+    ["spn_2faa7861-3d15-4e44-8f25-85917c574c9d", 1],
+  ] as const;
+  const bindings = subjects.map(([subjectId, role], index) => ({
+    id: `binding_26b00000-0000-4000-8000-00000000000${index + 1}`,
+    namespaceId: rosterNamespaceId,
+    subjectKind: "identity" as const,
+    subjectId,
+    roleId: rosterRole(role),
+    resourceKind: "agent" as const,
+    resourceId: rosterAgentId,
+  }));
   const longPluginId =
     "codex-plugin:example-document-review-and-records-retention-workspace@openai-curated-remote";
   const pluginSelectionsWithLongId: PluginDesiredState = {
@@ -180,46 +215,6 @@ export function createAgentDetailScenarios({
     deploymentStatus: "queued",
     deploymentErrorCode: null,
   };
-
-  const repositoryPermissionsDraft = {
-    group: "Pages/Agent detail",
-    name: "Set permissions on a saved draft",
-    path: draft,
-    policyState: "repositoryPermissions",
-    repositoryAccess: {
-      defaultProfile: "git-full",
-      repositories: [{ repositoryRef: "application", profile: "github-repository" }],
-    },
-    repositoryOptions: [
-      {
-        repositoryRef: "application",
-        displayName: "example/application",
-        allowedProfiles: ["github-repository"],
-      },
-    ],
-    description:
-      "The saved Agent has a selected repository and no deployment or repository policy.",
-    steps: [
-      "Before Deploy new version, read the conditional warning about deploying without a repository policy and the need for a new Agent to add Per-repository access later.",
-      "Choose Set repository permissions above Deploy new version. In Repositories, choose Manage permissions.",
-      "Choose Enable policy editing, then Add access. Contributor is selected and Advanced is closed.",
-      "Expand Advanced, set Issues to Read-only, and save. Reopen the policy and check that Pull requests still uses the role.",
-    ],
-    gap: "The policy and deployment records are simulated. This preview cannot confirm runtime access.",
-  } satisfies AgentDetailScenario;
-
-  const repositoryPermissions = {
-    ...repositoryPermissionsDraft,
-    name: "Edit repository permissions after deployment",
-    path: `${revision}&tab=configuration`,
-    deployed: true,
-    description: "The deployed Agent has a saved Contributor policy for example/application.",
-    steps: [
-      "Choose Edit repository permissions. Check that the saved policy matches the active version. Expand Advanced and set Pull requests to No access.",
-      "Save the policy. Confirm the new policy is pending. Reopen Manage permissions and check that Issues still uses the role.",
-      "Change Contributor to Read-only and save. Reopen Manage permissions to check your choice.",
-    ],
-  } satisfies AgentDetailScenario;
 
   const configurationConflictDraft = {
     group: "Pages/Agent detail",
@@ -311,6 +306,7 @@ export function createAgentDetailScenarios({
   const slackSourceId = slackSlot.sources[0]!.id;
   const microsoftGraph = {
     id: "occ-plugin:microsoft-graph@1.0.1",
+    releaseSha256: "a".repeat(64),
     name: "Microsoft Graph",
     description:
       "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
@@ -318,6 +314,7 @@ export function createAgentDetailScenarios({
   };
   const googleWorkspaceEntry = {
     id: "occ-plugin:google@1.1.2",
+    releaseSha256: "a".repeat(64),
     name: "Google Workspace",
     tools: [],
   };
@@ -377,6 +374,7 @@ export function createAgentDetailScenarios({
 
   const pluginsWhileLoading = {
     ...slackMcpBase,
+    pluginCapabilities: { ...slackMcpBase.pluginCapabilities, catalog: "combined" },
     path: draft,
     credentialSources: [],
     pluginDiscovery: {
@@ -985,7 +983,59 @@ export function createAgentDetailScenarios({
           "Enter prn_person-demo as the existing Principal ID.",
           "Review the native-access disclosure and acknowledge it.",
           "Tab to Share Agent, press Enter once, and confirm focus remains on Share Agent when Agent access is shared.",
-          "Remove the direct binding with the red-edged destructive Remove binding button (it acts at once, with no confirmation); Namespace discovery remains available.",
+          "Expand the Principal row. Open the binding’s Actions menu and select Remove binding. Confirm the removal and check that Namespace discovery remains.",
+        ],
+      },
+      agentDirectGrantRoster: {
+        group: "Pages/Agent detail",
+        name: "Direct Agent grant roster",
+        path: `${draft}&tab=access`,
+        accessPolicy: {
+          roles,
+          bindings,
+          displayNames: [
+            { principalId: chatPrincipal, displayName: "Morgan Chen" },
+            { principalId: adminPrincipal, displayName: "Avery Patel" },
+          ],
+        },
+        description:
+          "Inspect direct grants by account display name when available. This is not a directory or an effective-access report.",
+        steps: [
+          "Compare Morgan Chen's chat grant to Avery Patel's administration grant.",
+          "Open Morgan Chen's row to compare Research chat and Research support. The permission codes are visible for each binding.",
+          "Open Role and binding IDs for Research chat, then open its Actions menu. Select Remove binding, check that the confirmation shows Morgan Chen and the full Principal ID, then cancel.",
+          "The Principal whose name is unavailable shows the full ID once and has a View Agent in OCC badge.",
+          "Expand that Principal to inspect the Research editing binding. It shows agent:read, agent:update, and Edit Agent. The Service Principal is listed separately.",
+        ],
+        gap: "Simulated policy state and writes; no deployed Agent, account directory, or effective access check.",
+      },
+      agentDirectGrantNamesDenied: {
+        group: "Pages/Agent detail",
+        name: "Direct Agent grant names unavailable",
+        path: `${draft}&tab=access`,
+        accessPolicy: { roles, bindings },
+        rules: [{ suffix: "/access-display-names", status: 403 }],
+        description: "When the name read is refused, the roster stays usable by Principal ID.",
+      },
+      agentDirectGrantRoleUnavailable: {
+        group: "Pages/Agent detail",
+        name: "Direct Agent grant with an unavailable Role",
+        path: `${draft}&tab=access`,
+        accessPolicy: { roles, bindings },
+        // A new Role and binding can appear between the two sequential policy reads.
+        rules: [
+          {
+            method: "GET",
+            suffix: "/iam/roles",
+            data: roles.filter(({ id }) => id !== rosterRole(3)),
+            once: true,
+          },
+        ],
+        description:
+          "A binding whose Role was not listed stays visible without a guessed browser grant. Refresh sharing reads the current Role and restores the label.",
+        steps: [
+          "Expand the Principal marked Browser grant unknown. The binding shows Permissions unavailable. Open Role and binding IDs to see both IDs.",
+          "Select Refresh sharing. The row shows Open Agent UI · administer when the Role is returned.",
         ],
       },
       agentSharingGranted: {
@@ -1061,7 +1111,13 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Direct Agent grant removed",
         path: `${draft}&tab=access`,
-        actions: [...shareExistingPerson, click("Remove binding")],
+        actions: [
+          ...shareExistingPerson,
+          { selector: ".agent-access-roster > li > details > summary", click: true },
+          { selector: ".agent-access-actions-trigger", click: true },
+          click("Remove binding"),
+          { selector: ".agent-access dialog .button--danger", click: true },
+        ],
         description:
           "The selected direct Agent binding was removed. Namespace discovery and unrelated grants are preserved.",
       },
@@ -1820,7 +1876,7 @@ export function createAgentDetailScenarios({
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
           "Reset the story and open the same picker. Open occ-plugin:google@1.1.2 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -1870,13 +1926,23 @@ export function createAgentDetailScenarios({
         ...slackMcpBase,
         name: "Load tools with the Agent's existing account grant",
         credentialSources: [],
+        pluginDiscovery: {
+          ...slackMcpBase.pluginDiscovery,
+          details: {
+            [slackPluginId]: {
+              ...slackEntry,
+              tools: [
+                ...slackPlugin.detail.tools,
+                { id: "Slack_search_public", name: "Slack_search_public", ownerId: slackPluginId },
+              ],
+            },
+          },
+        },
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: "a".repeat(64),
-              servers: { account: { sourceId: slackSourceId, toolNames: [] } },
-            },
+            releaseSha256: "a".repeat(64),
+            driverPolicy: { servers: { account: { sourceId: slackSourceId, tools: {} } } },
           },
         },
         pluginCapabilities: {
@@ -1897,7 +1963,8 @@ export function createAgentDetailScenarios({
           "The caller cannot select the Source, but the saved Agent retains its verified bound grant. The current account is read-only and Load tools can use the Agent's grant.",
         steps: [
           "Check that Current account (Agent access only) is selected but cannot be chosen as a new binding.",
-          "Choose Load tools. The simulated MCP tools appear and start disabled until explicitly enabled.",
+          "Choose Load tools. Enable slack_search_public, then Slack_search_public. The two names have separate switches and policies.",
+          "Choose Enable all. Filter by send and choose Disable matching. Clear the filter. Both search tools should remain enabled. Choose Disable all.",
           "Choose Install without an account. The Agent-only account is no longer selectable; restoring it requires credential access.",
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
@@ -2020,13 +2087,17 @@ export function createAgentDetailScenarios({
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
+            releaseSha256: "a".repeat(64),
             driverPolicy: {
-              releaseSha256: "a".repeat(64),
               servers: {
                 account: {
                   sourceId: slackSourceId,
-                  toolNames: [slackSendTool.id],
-                  tools: { [slackSendTool.id]: { approval: "all_actions" } },
+                  tools: Object.fromEntries(
+                    slackPlugin.detail.tools.map(({ id }) => [
+                      id,
+                      id === slackSendTool.id ? { approval: "all_actions" } : {},
+                    ]),
+                  ),
                 },
               },
             },
@@ -2042,10 +2113,11 @@ export function createAgentDetailScenarios({
         ],
         actions: [click("Configure plugins")],
         description:
-          "A previously saved tool and its Ask policy remain visible when MCP discovery fails. The operator can revoke that tool without discovering it again or selecting another account.",
+          "Two saved tools remain visible when discovery fails. The operator can revoke them without selecting another account.",
         steps: [
           "Open Slack and choose Load tools. Inspect slack_send_message, labeled Unavailable, and open Tool policy to see Require approval for set to Every action.",
-          "Disable slack_send_message. Its saved approval policy is removed and the unavailable row disappears. Choose Done and save.",
+          "Filter by send and choose Disable matching. Clear the filter. Only slack_search_public should remain.",
+          "Choose Disable all, then Done. Check that Plugin selections JSON keeps the account but removes both tools and the approval override. Save the draft.",
         ],
         gap: "The account and discovery failure are simulated. This verifies Console recovery controls.",
       },
@@ -2330,40 +2402,6 @@ export function createAgentDetailScenarios({
         },
         description:
           "The new version draft names Contributor and Read-only access and shows write limits.",
-      },
-      repositoryPermissionsDraft,
-      repositoryPermissions,
-      repositoryPermissionsLimited: {
-        ...repositoryPermissions,
-        name: "Block unlisted API resources",
-        policyState: "repositoryPermissionsLimited",
-        description:
-          "The saved limits allow both listed resources. Namespace permissions currently block issue creation.",
-        steps: [
-          "Choose Edit repository permissions. Check that unlisted API resources are blocked.",
-          "Open Advanced. Issues allows Read and create, but current permissions limit it to Read-only.",
-          "Set Issues to Read-only and save. Reopen the pending policy. Select Reset to role defaults to remove all API limits.",
-        ],
-      },
-      repositoryPermissionsDenied: {
-        ...repositoryPermissions,
-        path: `${draft}&tab=repositories`,
-        name: "Repository policy read denied",
-        readOnlyPermissionSummary: true,
-        description: "The viewer can read this draft but cannot read the repository policy.",
-        steps: [
-          "Choose Manage permissions. Check the permission guidance. The Console shows no policy or save controls.",
-        ],
-      },
-      repositoryPermissionsLoading: {
-        ...repositoryPermissions,
-        path: `${draft}&tab=repositories`,
-        name: "Repository permissions loading",
-        rules: [{ suffix: "/sandbox-policy/networking", hold: true }],
-        description: "The policy read stays pending until the Console times out.",
-        steps: [
-          "Choose Manage permissions. Check the loading message and wait for the read error.",
-        ],
       },
       repositoryEditor: {
         group: "Pages/Agent detail",
@@ -4818,7 +4856,7 @@ export function createAgentDetailRepositoryScenarios(
   const repositoryCollaborator = {
     ...repositoryEditor,
     name: "Select repository collaborator from an empty set",
-    policyState: "repositoryPermissions",
+    policyState: "disabled",
     repositoryOptions: collaboratorRepositoryOptions,
     repositoryAccess: { defaultProfile: "git-full", repositories: [] },
     description:
