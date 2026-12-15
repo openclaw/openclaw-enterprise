@@ -70,7 +70,7 @@ export function configMapPluginDelivery(name: string, payload: ImportedPluginPay
       ],
       initContainers: [],
     }),
-    // A provider-owned Harness receives the same bytes in its bounded runtime file.
+    // The Sandbox Driver transports the same archive without mounting ConfigMaps.
     nativeInput: (destination) =>
       destination === "sandbox"
         ? { nativePluginArchiveSha256, nativePluginArchive: archive }

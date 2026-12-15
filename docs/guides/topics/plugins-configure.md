@@ -83,7 +83,8 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its
-   native plugin name. On OpenClaw, check for a same-name workspace skill.
+   native plugin name. For [OpenShell delivery](../../reference/drivers/openshell-sandbox/harness-providers.md#codex-plugin-installation),
+   wait for the Harness to verify the archive. On OpenClaw, check for a same-name workspace skill.
 
 **Unpublish** removes a release from one scope. Existing deployments keep their pins.
 

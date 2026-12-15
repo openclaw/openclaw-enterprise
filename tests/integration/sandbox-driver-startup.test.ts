@@ -7,6 +7,7 @@ import {
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
+  verifyPrivateCodexPlugin,
   verifyManagedCodexModelPolicy,
 } from "./sandbox-driver-staged-harness-cases.ts";
 import {
@@ -74,6 +75,11 @@ test("OpenShell adopts an idle Sandbox and activates with model and Google Provi
   );
   await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
   await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
+});
+
+test("OpenShell stages Codex plugin files privately before activation", async (t) => {
+  await t.test("small skill", (t) => verifyPrivateCodexPlugin(t, false));
+  await t.test("skill spanning several transfers", (t) => verifyPrivateCodexPlugin(t, true));
 });
 
 test(

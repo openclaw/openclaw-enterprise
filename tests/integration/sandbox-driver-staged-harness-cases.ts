@@ -1,7 +1,8 @@
 import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { configMapPluginDelivery } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-config-maps.ts";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -182,6 +183,7 @@ async function stagedModelFixture({
   harnessId,
   agentGrant,
   graphPath,
+  runtimeManifest,
   sandboxNetworkPolicyDefaults,
   configuration = openShellWorkspaceHarnessConfiguration(),
 }: {
@@ -189,6 +191,7 @@ async function stagedModelFixture({
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
   graphPath?: string;
+  runtimeManifest?: string;
   sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
@@ -202,7 +205,15 @@ async function stagedModelFixture({
     ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
   };
   const driver = new ManagedOpenShellSandbox(configuration, selection);
-  const fixture = runtimeSandboxFixture(driver, { harnessId });
+  const fixture = runtimeSandboxFixture(driver, {
+    harnessId,
+    ...(runtimeManifest && { runtimeManifest }),
+  });
+  if (runtimeManifest) {
+    fixture.requirements.command = harnessRuntimeCommand(
+      'require("node:fs").copyFileSync(process.env.OPENCLAW_PLUGIN_RUNTIME_MANIFEST, process.env.MARKER)',
+    );
+  }
   fixture.requirements.workspaceMounts = [];
   fixture.requirements.credentialAttachments = [];
   const grant = {
@@ -1203,10 +1214,72 @@ async function verifyPublicWorkerClone(t: TestContext, gitConfigFile: string): P
   assert.equal(redirected.stdout.trim(), `${await other.ref("refs/heads/main")}\trefs/heads/main`);
 }
 
+export async function verifyPrivateCodexPlugin(t: TestContext, large: boolean) {
+  // Both single and multi-transfer installs use the real compressed payload.
+  const { agent } = configMapPluginDelivery("fixture", {
+    kind: "codex",
+    files: {
+      "plugins/example/skills/report/SKILL.md": "Summarize the report.",
+      ...(large && {
+        "plugins/example/skills/report/data.md": randomBytes(650_000).toString("base64"),
+      }),
+    },
+    gatewaySkills: [],
+  });
+  const manifest = { kind: "codex", selections: {}, ...agent!.nativeInput!("sandbox") };
+  const { gateway, driver, binding, context, sandbox } = await stagedModelFixture({
+    nativeSourceOwner: true,
+    harnessId: "codex",
+    agentGrant: false,
+    runtimeManifest: JSON.stringify(manifest),
+  });
+  const provider = [...gateway.providers.values()].find(({ config }) => config.runtime_json);
+  assert.ok(provider);
+  const runtime = provider.config.runtime_json!;
+  assert.ok(Buffer.byteLength(runtime) <= 65_536);
+  assert.equal(JSON.parse(runtime).nativePluginArchive, undefined);
+  const providers = sandbox.spec!.providers;
+  assert.ok(Array.isArray(providers));
+  gateway.sandboxes.set(sandbox.name, {
+    ...sandbox,
+    spec: {
+      ...sandbox.spec!,
+      providers: [...providers, openShellProviderName(binding.sourceRef.id)],
+    },
+  });
+  const { receipt, environment } = await prepareLocalWorker(
+    t,
+    sandbox.spec!.command,
+    async (run) => {
+      gateway.execSandbox = async ({ command, stdin }) => {
+        assert.ok(Buffer.byteLength(stdin) <= 400_000);
+        return run(command, stdin);
+      };
+      await driver.prepareStagedHarness(context, [
+        {
+          bindingRef: binding.bindingRef,
+          environment: binding.projection.environment,
+          placeholder: { kind: "runtime" },
+        },
+      ]);
+    },
+    runtime,
+  );
+  assert.equal(existsSync(receipt), false);
+  const key = openShellSourceCredentialEnvironment(binding.sourceRef.id);
+  const activate = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+    env: { ...environment, [key]: "openshell:resolve:env:s" + "a".repeat(64) + "_" + key },
+  });
+  assert.equal(activate.status, 0);
+  await waitFor("Codex receives the verified local marketplace", () => existsSync(receipt), 5000);
+  assert.deepEqual(JSON.parse(readFileSync(receipt, "utf8")), manifest);
+}
+
 async function prepareLocalWorker(
   t: TestContext,
   command: unknown,
   prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
+  runtimeManifest?: string,
 ) {
   assert.ok(Array.isArray(command));
   const home = await temporaryDirectory(t, "staged-worker-");
@@ -1214,7 +1287,17 @@ async function prepareLocalWorker(
   const planPath = join(home, ".oce-staged-harness.json");
   const caPath = join(home, "ca.pem");
   writeFileSync(caPath, getCACertificates("bundled")[0]!);
-  const environment = { ...process.env, HOME: home, MARKER: receipt, NODE_EXTRA_CA_CERTS: caPath };
+  const runtimePath = join(home, "provider.json");
+  if (runtimeManifest) {
+    writeFileSync(runtimePath, runtimeManifest);
+  }
+  const environment = {
+    ...process.env,
+    HOME: home,
+    MARKER: receipt,
+    NODE_EXTRA_CA_CERTS: caPath,
+    ...(runtimeManifest && { OPENCLAW_PLUGIN_RUNTIME_MANIFEST: runtimePath }),
+  };
   const localNodeArgs = (command: readonly string[]) => {
     const args = command.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
     // The container already prepared its HOME and /sandbox mounts in this fixture.
