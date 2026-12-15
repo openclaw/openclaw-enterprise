@@ -400,12 +400,32 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   assert.ok((await status()).expired > 0);
   await setMode("allow");
   await until("readiness recovery", async () => ready(await running()));
-  await shell(pod, daemon.name, "touch /run/tickets/stall");
-  await until("daemon-only restart", async () => {
-    const p = await running();
-    return ready(p) && daemonState(p).restartCount > daemonState(pod).restartCount;
-  });
-  assert.equal(agentState(await running()).containerID, agentState(pod).containerID);
+  const restartDaemon = async (before) => {
+    const previous = daemonState(before);
+    await shell(before, daemon.name, "touch /run/tickets/stall");
+    // A restart count can advance before kubelet updates the Pod's Ready condition.
+    // Require a fresh response after the new daemon starts, even if the old cache survives.
+    let issued;
+    await until("daemon-only restart and fresh issuance", async () => {
+      const current = await running();
+      assert.equal(current.metadata.uid, before.metadata.uid);
+      assert.equal(agentState(current).containerID, agentState(before).containerID);
+      const next = daemonState(current);
+      if (
+        !next.started ||
+        !next.ready ||
+        !next.state.running ||
+        next.restartCount <= previous.restartCount ||
+        next.containerID === previous.containerID
+      ) {
+        return false;
+      }
+      const observed = (await status()).issued;
+      issued ??= observed;
+      return observed > issued && ready(current);
+    });
+  };
+  await restartDaemon(pod);
   const sibling = await create("sibling");
   await f.deployAndWait(sibling);
   const isolated = async (p, c) => {
@@ -475,14 +495,7 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     assert.ok(ready(healthy));
     assert.equal(healthy.metadata.uid, pod.metadata.uid);
     assert.equal(agentState(healthy).containerID, agentState(pod).containerID);
-    await shell(healthy, daemon.name, "touch /run/tickets/stall");
-    await until("kubelet restarts daemon without Worker", async () => {
-      const current = await running();
-      return (
-        ready(current) && daemonState(current).restartCount > daemonState(healthy).restartCount
-      );
-    });
-    assert.equal((await running()).metadata.uid, pod.metadata.uid);
+    await restartDaemon(healthy);
     await verifyChat();
     t.diagnostic(
       "Worker offline for " +
