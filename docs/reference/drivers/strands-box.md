@@ -237,33 +237,34 @@ substitutes the key only on `POST api.openai.com/v1/responses`. Set spending
 limits because every container process can call it. Its `unprotected` admission
 excludes Git, extra endpoints, standalone search and managed plugins.
 
-When changing launchers, stop old revisions with the original Worker. Keep
-it for cleanup. Rotate or revoke retired keys. Use a fresh Agent and key.
-Omit `stockLauncher` for the receiver. Its processes can read the key.
-Select development mode on each deployment and redeploy to use a replacement.
+When changing launchers, stop old revisions with the original Worker, keep
+it for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
+Omit `stockLauncher` for the receiver (its processes can read the key);
+enable development mode per deployment and redeploy for a replacement.
 
 ### Use a managed OpenAI Source
 
-Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
+Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair); follow the image-pair steps for dedicated keys.
 
-Apply the current database migrations. Configure the Installation once.
-Select the `occ` TokenService and the
-[Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with
-the Sandbox ID. Use an OCE-managed Namespace and pin the same companion
-image in the Installation and admission policy. Leave
-`sandboxNetworkPolicyCeiling` empty.
+Apply current migrations and configure the Installation once. Select the `occ`
+TokenService and the
+[Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with the
+Sandbox ID, an OCE-managed Namespace, the same companion image in both the
+Installation and admission policy, and an empty `sandboxNetworkPolicyCeiling`.
+Managed delivery also works inside a
+[guarded EKS tenant](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+(`stockTenantAdmission`) without a RuntimeClass exemption, supporting OpenAI,
+Git, direct APIs and renewal.
 
 OCC rejects `stockLauncher.agentGrants` at startup. **Review existing grants
-before you remove that list.** Any Agent with the required permissions can
-now use a Source within the Installation limits. Every process in its Box
-can use the approved routes.
+before removing it.** Permitted Agents can use Sources within Installation
+limits, and every process in their Box shares approved routes.
 
-For each dedicated Codex Agent, [register or select a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
-Grant the deployer and Agent principal `credential_source:operate` on each
-attached Source. Save the model Source in `harnessAuth` and
-`credentialSources`, then deploy. Adding an Agent requires no OCC restart.
+For each dedicated Codex Agent, [register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source),
+grant the deployer and Agent `credential_source:operate`, save it in
+`harnessAuth` and `credentialSources`, and deploy without restarting OCC.
 
-The managed launcher does not support Plugins.
+Managed launchers do not support Plugins.
 [Additional model routes and renewal](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
 are proposed.
 

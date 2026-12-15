@@ -3715,7 +3715,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     await markRevisionRunning();
     await assertRenewal(true);
 
-    const { client: kube } = await sandbox.stagedScope(namespaceId);
+    const { client: kube } = await sandbox.stagedScope(namespaceId, t.signal);
     const rotatePath = `${base}/credential-sources/${sourceId}/rotate`;
     const readLatestMint = async () => {
       const receipt = await readReceipt();

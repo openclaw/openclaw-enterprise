@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
+import type { StockKubernetesNamespace } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
@@ -79,9 +80,10 @@ export async function preparedHarnessFixture(
 }
 
 export async function stagedStockFixture(
-  issuer?: {
+  setup?: {
     instanceId: string;
     registerSource: (namespace: Context["namespace"]) => Promise<string>;
+    stockNamespace?: StockKubernetesNamespace;
   },
   identity?: RevisionIdentity,
 ) {
@@ -91,8 +93,8 @@ export async function stagedStockFixture(
     identity ? { identity } : {},
   );
   const { namespaceId, configurationId } = context.revision;
-  const sourceId = issuer
-    ? await issuer.registerSource(context.namespace)
+  const sourceId = setup
+    ? await setup.registerSource(context.namespace)
     : "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
   const options = selection();
@@ -147,7 +149,7 @@ export async function stagedStockFixture(
       method: "credential_source",
       sourceType: "static",
       sourceId,
-      tokenServiceInstanceId: issuer?.instanceId ?? "issuer",
+      tokenServiceInstanceId: setup?.instanceId ?? "issuer",
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];
@@ -156,6 +158,7 @@ export async function stagedStockFixture(
   const sandbox = new StrandsBoxSandboxDriver(stagedOptions, {
     managed: true,
     id: driverId,
+    stockNamespace: setup?.stockNamespace,
     authentication: { mode: "inCluster" },
     routing: gatewayRouting,
     dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },

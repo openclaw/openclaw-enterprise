@@ -80,7 +80,7 @@ and extracted binaries before building.
 
 Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1` AppArmor and seccomp profiles, restored procfs masks and the matching listener certificate receipt. Qualify the Agent and a child process. Artifacts alone are insufficient.
 
-On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key and keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and the Configuration Driver verify the managed tenant UID, Gateway membership and Pod Security labels. The Secret Driver keeps Source and Client values in a separate Installation namespace.
+On [EKS 1.36](../guides/deploy/strands-box-installation.md), keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts), the Configuration Driver and the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verify the managed tenant UID, Gateway membership and Pod Security labels before sensitive Kubernetes writes, for both dedicated-key and managed Strands Box delivery. The Secret Driver keeps Source and Client values in a separate Installation namespace.
 
 For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks the bound inputs offline. Unbind requires verified Restricted enforcement. Only unbind accepts a saved Worker count of zero, after verifying a completed API-only bind.
 

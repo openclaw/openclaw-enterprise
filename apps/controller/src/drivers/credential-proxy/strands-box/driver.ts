@@ -409,7 +409,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (!observed?.current || (acknowledged !== "lost" && observed.uid !== acknowledged.uid)) {
         throw new DependencyUnavailableError("Cannot confirm the Box credential projection.");
       }
-      await this.sandbox.nudgeLauncher(retained, "material");
+      await this.sandbox.nudgeLauncher(retained, "material", context.signal);
     }
     return {
       credentialProjections: policy.bindings.map((binding) => stockCredentialProjection(binding)),
@@ -464,7 +464,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     // Compute stops the Sandbox first. Its teardown fences the Pod and removes
     // the projection. This path cannot delete material belonging to a successor.
-    const scope = await this.sandbox.stagedScope(context.namespace.id);
+    const scope = await this.sandbox.stagedScope(context.namespace.id, context.signal);
     if (
       ref.namespaceName !== scope.namespace ||
       (await readSecret({ ...scope, name: ref.resourceName }, "-material")) ||
@@ -490,7 +490,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (source.kind !== "credential_source" || !source.id) {
       refuse();
     }
-    const scope = await this.sandbox.stagedScope(source.namespaceId);
+    const scope = await this.sandbox.stagedScope(source.namespaceId, signal);
     signal.throwIfAborted();
     const selector = Object.entries(scope.labels)
       .map(([k, v]) => k + "=" + v)
@@ -645,6 +645,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       // Read the Secret and verify the pinned Pod before resolving. A competing delivery then
       // conflicts on create or resourceVersion, and a missing, terminating, replaced, or unowned
       // Pod or terminating Secret never mints or decrypts credential material.
+      await scope.verifyNamespace(signal);
       assertDeliveryActive(signal, isSettled);
       const resolved = await resolve();
       assertDeliveryActive(signal, isSettled);
@@ -666,6 +667,15 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         return;
       }
       const data = projectionData("tokens.json", { tokens: { ...tokens, [source.id]: next } });
+      // Resolving a rotating credential can outlive the Pod. Check the listener
+      // and Pod again before committing material to the guarded Namespace.
+      if (scope.isStockNamespace) {
+        const current = await this.sandbox.renewalPod(source.namespaceId, copy, signal);
+        assertDeliveryActive(signal, isSettled);
+        if (current.podUid !== target.podUid || current.podName !== target.podName) {
+          throw new DependencyUnavailableError("The original Box Pod cannot receive this renewal.");
+        }
+      }
       if (existing) {
         const resourceVersion = existing.metadata?.resourceVersion;
         if (!resourceVersion) {
@@ -673,6 +683,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
             "The Box refresh Secret is missing its resourceVersion.",
           );
         }
+        await scope.verifyNamespace(signal);
         assertDeliveryActive(signal, isSettled);
         try {
           await scope.client.patch(
@@ -702,6 +713,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
         }
       } else {
+        await scope.verifyNamespace(signal);
         assertDeliveryActive(signal, isSettled);
         try {
           await scope.client.create({
