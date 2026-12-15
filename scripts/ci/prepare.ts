@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { openclawBuildArguments, readOpenclawSource } from "../lib/openclaw-source.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
+import { usesPreparedOpenShellRuntime } from "./qa-runtime-image.mjs";
 import {
   assertRuntimeArtifactTagAvailable,
   loadRuntimeArtifact,
@@ -601,7 +602,8 @@ async function buildRuntimeImages(
     }
   };
   const importDeadlineMs =
-    runtimeArtifact && ["docker-model", "gateway-routing", "production-tui"].includes(state.lane)
+    runtimeArtifact &&
+    ["docker-model", "gateway-routing", "openshell", "production-tui"].includes(state.lane)
       ? imageBuildDeadlineMs()
       : undefined;
   const importBudgetMs = importDeadlineMs === undefined ? undefined : importDeadlineMs - Date.now();
@@ -1460,7 +1462,12 @@ async function prepareLane({
   const relativeFile = selectedLaneFile(name, file);
   const runtimeArtifact = runtimeArtifactSelection(process.env);
   if (runtimeArtifact) {
+    const openShellConsumer =
+      name === "openshell" &&
+      suiteView !== "full-integration" &&
+      usesPreparedOpenShellRuntime(relativeFile, lanePrepare(name));
     if (
+      !openShellConsumer &&
       ![
         "docker-model",
         "gateway-routing",
@@ -1471,12 +1478,10 @@ async function prepareLane({
         "images-runtime-startup-3",
       ].includes(name)
     ) {
-      throw new Error(
-        "Runtime artifacts are supported only by Docker Model Runtime, Gateway Routing, Production TUI and the ordinary image lanes.",
-      );
+      throw new Error("This lane or file cannot consume the shared runtime artifact.");
     }
     const conflictingImages = [];
-    if (name === "gateway-routing") {
+    if (name === "gateway-routing" || openShellConsumer) {
       conflictingImages.push(
         "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
         "OCC_TEST_KUBERNETES_AGENT_IMAGE",
@@ -1986,6 +1991,7 @@ async function prepareLane({
         buildController: true,
         buildRuntime: true,
         reuseEngineImages: !fullOpenShellSourceBuild,
+        runtimeArtifact,
       });
       const routing = await prepareGatewayRouting({ cluster, execFile });
       Object.assign(env, routing.env);

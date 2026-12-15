@@ -51,6 +51,7 @@ import { createHarnessConfiguration } from "../helpers/harness-configuration.ts"
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { selection as boxSelection } from "../fixtures/strands-box.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -352,7 +353,12 @@ test(
       targetAgent: { id: string; servicePrincipalId: string },
       selectedApp: typeof nativeApp,
       sourceId = nativeSource.id,
+      status: 400 | 409 = 409,
     ) => {
+      await waitUntil(
+        "prior deployment audit delivery",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
       const before = await deploymentEffects(sourceId, targetAgent);
       const refused = await inject(
         "POST",
@@ -360,9 +366,16 @@ test(
         {},
         selectedApp,
       );
-      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.statusCode, status, refused.body);
       assert.deepEqual(await deploymentEffects(sourceId, targetAgent), before);
       return refused.json().error;
+    };
+
+    const withProjection = (config: ReturnType<typeof stockBoxInstallation>) => {
+      const projected = structuredClone(config);
+      projected.drivers.compute.configuration.servicePrincipalCredentials =
+        createInstallationDriverConfiguration().drivers.compute.configuration.servicePrincipalCredentials;
+      return projected;
     };
 
     // Start without a Proxy. After the first staged deployment below, even a stopped
@@ -374,7 +387,8 @@ test(
         : "the ARM64 receiver delivers the selected model only with development enabled";
       await t.test(scenario, async (subtest) => {
         const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
-        const box = await mountStockBox(subtest, config);
+        // The direct receiver can deploy with projection. The stock launcher cannot.
+        const box = await mountStockBox(subtest, stockLauncher ? config : withProjection(config));
         const secret = randomUUID();
         const model = await createStaticSource(`${recipient} model`, { secret }, box.app);
         const target = await createDedicatedAgent(
@@ -817,6 +831,18 @@ test(
           );
         const approved = await draft();
         const other = await draft();
+
+        // The draft predates the setting change. Exercise deployment with its real bindings.
+        const projected = await mountStockBox(subtest, withProjection(stagedConfig()));
+        const creates = core.calls.createNamespacedSecret;
+        const refusal = await assertRefusedBoxDeploy(other, projected.app, model.id, 400);
+        assert.equal(refusal.code, "INVALID_REQUEST");
+        assert.match(
+          refusal.message,
+          /stock Strands Box.*servicePrincipalCredentials.mode to disabled/,
+        );
+        assert.equal(core.calls.createNamespacedSecret, creates);
+
         await assert.rejects(
           loadInstallationFile(
             subtest,
@@ -3149,7 +3175,7 @@ test(
           unit.revisions.findRevision(namespaceId, agent.id, deployed.id),
         );
         assert.ok(revision);
-        assert.equal(revision.egressPlan, undefined);
+        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
         const harness = await attachStagedBoxKubernetesHarness(subtest, {
           box: box.drivers,
           namespaceId,
@@ -3218,6 +3244,16 @@ test(
           );
           assert.equal(locked.rowCount, 1);
           const scanPid = locked.rows[0]!.pid;
+          const readLateAudit = async () => {
+            const { rows } = await pool.query(
+              `SELECT outcome, details->>'reasonCode' AS reason FROM occ.audit_events
+               WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
+                 AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
+              [namespaceId, agent.id, revision.id, model.id],
+            );
+            return rows;
+          };
+          let auditShutdownError: string | undefined;
           await withWorker(
             box.drivers,
             async () => {
@@ -3259,15 +3295,10 @@ test(
                 assert.equal(late.lastReason, "WITHDRAWAL_REVISION_RETIRED");
                 assert.ok(late.completedAt);
                 await waitUntil("late withdrawal work to finish", drained);
-                const audit = await pool.query(
-                  `SELECT outcome, details->>'reasonCode' AS reason FROM occ.audit_events
-           WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
-             AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
-                  [namespaceId, agent.id, revision.id, model.id],
+                await waitUntil(
+                  "late withdrawal audit record",
+                  async () => (await readLateAudit()).length > 0,
                 );
-                assert.deepEqual(audit.rows, [
-                  { outcome: "success", reason: "WITHDRAWAL_REVISION_RETIRED" },
-                ]);
                 const latest = await pool.query(
                   `SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2
            AND revision_id=$3 AND agent_target='credentials_withdrawn' ORDER BY created_at DESC LIMIT 1`,
@@ -3282,9 +3313,23 @@ test(
               }
             },
             1,
-            undefined,
+            (event) => {
+              if (
+                event.event === "audit.delivery_health" &&
+                (event.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT" ||
+                  event.reasonCode === "AUDIT_POOL_SHUTDOWN_TIMEOUT" ||
+                  event.reasonCode === "AUDIT_POOL_SHUTDOWN_FAILED")
+              ) {
+                auditShutdownError ??= event.reasonCode;
+              }
+            },
             workerPool,
           );
+          // Withdrawal work can finish while the Worker still has audit events to deliver.
+          assert.equal(auditShutdownError, undefined);
+          assert.deepEqual(await readLateAudit(), [
+            { outcome: "success", reason: "WITHDRAWAL_REVISION_RETIRED" },
+          ]);
         } finally {
           blocker.release(true);
         }

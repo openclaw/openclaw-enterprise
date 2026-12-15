@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-10
-last_updated_session: authoring-run/cdeec700-9410-4098-b67e-74adf604c345
+updated: 2026-12-14
+last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
 ---
 
 # Production image upgrade flow
@@ -92,6 +92,8 @@ checks profile, images and HEAD. `profile_input` requires colocated profile/rece
 Operators authenticate receipts; resume and migration apply recover journaled
 digests. Preview shows target/CA; apply and resume recheck approval.
 
+After both marker scans, `report_status` compares `os.fstat(fd)` with `path.lstat()`.
+
 Entrypoints refuse active kubectl preferences (exec plugins must disable them),
 and private snapshots reject built-in `auth-provider`. Profiled recovery rechecks
 target, CA and parameters under lock.
@@ -111,17 +113,18 @@ and live mappings. The helper disables Bash `nocasematch` for case-sensitive
 cache keys and comparisons. [Check Bash before resuming older upgrades](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
 Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
-before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
+before plan, apply or preflight. A changed controller reference also blocks
+`stockLauncher.agentGrants` in either Strands Box Installation.
+`scripts/upgrade-gateway-routing.py:validated_baseline` checks routing
+equivalence on copies, preserving originals for recovery.
 An `openai-curated` registration requires a `hosted` candidate. Other exceptions
 cover registration wrapping and retired `agentNativeAdmin.sharedCookieDomain`.
 Immutable switches require string keys.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime
-selection on the local baseline; `check_stock_box_images` checks before evidence
-allocation and after matching the live Secret. Controller-only upgrades and
-prepared recovery continue. Preparation rejects extra active Deployments or
+For separate stock Strands Box images, `preview_inputs` blocks fresh runtime
+selection locally. `check_stock_box_images` checks before evidence allocation
+and after matching the live Secret. This guard skips controller-only upgrades
+and prepared recovery. Preparation rejects extra active Deployments or
 StatefulSets matching the drain selector.
 
 `read_restart_inventory` requires complete authorized inventory without
@@ -174,10 +177,11 @@ labels. Separate mode (`--require-current`) requires `migration.checked-for-inst
 After cleanup, rechecked migrator and CA Secret identities are recorded.
 
 `--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-[0095/0097 preflight](production-startup.md) refuses cutover/OAuth blockers before
-shutdown and runs the legacy Proxy settlement check in a read-only transaction
-(rechecked before removing old Sources). Cleanup advice requires a failed Job
-whose sole migration event confirms refusal.
+Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
+settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
+On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
+lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
+Apply rechecks under lock.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
@@ -242,6 +246,10 @@ manifest namespaces and release ownership. `check-recovery` checks the original
 attempt before preflight and both application identities before rollback. Repeat
 admission before exclusive intent/dispatch; accepted or uncertain recovery allows
 readback only.
+
+Kubernetes can omit an empty `value` on an environment entry. `pod_matches` and
+`verify_workload_changes` treat that omission as `""`. Removing the entry can
+expose a value from `envFrom`. The initializer also requires the original order.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
 `verify_workload_changes` checks retired entries/placements before rollback and
@@ -398,10 +406,15 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
+- 2026-12-11 19:39: Check retired Box grants. (authoring-run/fca778a8-408b-4a61-99b7-e040b25c14fd - cc6a0d8ce2bfd9bb81610db8b5ee51bebcd768c5)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 
 - 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
+
+- 2026-12-07 22:56: Recheck the run directory. (authoring-run/dfe91d90-d549-46bf-8d83-c1cd1d654dd6 - 5ce686733db72428e47ebf5463d77c98e08c14d5)
 
 - 2026-12-07 19:00: Link Bash prerequisites. (authoring-run/a0eb1bd3-b07d-49a9-b98d-4bd7589d397e - 05e929a7471626c5fed146aa25c9f904c02de1fb)
 
@@ -417,6 +430,8 @@ requires no Agents or Secrets.
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
+- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
+
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
@@ -428,13 +443,5 @@ requires no Agents or Secrets.
 - 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
 
 - 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
-
-- 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
-
-- 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
-
-- 2026-12-02 01:18: Trace fleet read timeouts and recovery. (authoring-run/312190b3-82c8-42d6-9e6b-9e7787bbc921 - a72d6803853e6dc7467d279a24b375de99486914)
 
 [History](coordinated-production-upgrade/history.md)

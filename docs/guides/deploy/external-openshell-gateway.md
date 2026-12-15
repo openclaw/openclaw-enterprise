@@ -34,9 +34,9 @@ or the issuer uses a private certificate authority, also export
 `OCC_DEVELOPMENT_OPENSHELL_CA_FILE` with an absolute path to its PEM bundle;
 the launcher mounts it into the API and worker so both the gateway connection
 and the token request trust it. Without it the controllers' system trust store
-applies. The [protected profile](local-openshell-images.md#select-the-protected-profile)
-cannot select an external gateway, and the external gateway requires the
-Kubernetes-only control plane; the launcher refuses both combinations.
+applies. The external gateway requires the Kubernetes-only control plane.
+The launcher rejects the [retired protected profile](local-openshell-images.md#select-the-protected-profile)
+for both bundled and external Gateways.
 
 ## What the launcher changes
 

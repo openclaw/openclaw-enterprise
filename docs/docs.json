@@ -1040,6 +1040,10 @@
                     "label": "Manual Tests"
                   },
                   {
+                    "page": "testing/scenario-taxonomy",
+                    "label": "Scenario Taxonomy"
+                  },
+                  {
                     "page": "testing/fixtures-and-scenarios",
                     "label": "Fixtures and Scenarios"
                   }

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/9f84640b-92f5-4389-a242-7f858a86deff"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/a77e66ac-208d-4d99-aab3-6cda4b41b8f3"
 ---
 
 # Agent repository credential flow
@@ -124,8 +124,9 @@ applies Namespace grants and [optional limits across Clients](../reference/repos
 It reports `githubSelection.issueCreation` from the permissions in the review
 hash. The Console includes `apiLimits.pull_requests: write` when an admin
 selects Write and the App permits it. Unedited grants keep their saved limits.
-New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
-The Console and OCC require matching token permissions.
+`repositories.mts:createRepositoryFields` offers one [Git access choice](../reference/console/repository-access.md).
+`sharedWriteLimit` checks Git and PR limits; `keepSharedRead` prevents automatic
+upgrades. `accessIntent` preserves per-repository grants and reviews.
 If preflight finds a changed assignment, the Console offers **Reload draft**.
 Otherwise Save and Clear send the saved version. Unassigned Agents have none.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
@@ -242,13 +243,9 @@ retains fences and original-broker disposal evidence after pruning; transport fa
 Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
 `apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts:sessionQuery`
-require protocol 3 with `preparedOnly` for native release.
-A different selected Git Driver can prepare after a disposed standing predecessor
-passes both bounds. `sessionQuery` checks immutable admission and preserves prior custody.
-
-`apps/controller/src/drivers/repo/access/protected-repository-git-installation.ts:selectedRepositoryGrantSql`
-shares per-member selection, Driver and expiry checks between production and
-withdrawal. Frozen identities reject session replacement. Transaction locks remain.
+require protocol 3 for prepared native Git. The broker checks for an open
+`git-write` session on the active `unprotected` v2 revision. It cannot issue
+from a historical protected session. Source-backed Git uses TokenService.
 
 ### 4. Deliver and retain one complete runtime generation
 
@@ -409,6 +406,10 @@ and Pod generation without printing credentials.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 00:23: Use one Console Git access choice for selected repositories. (authoring-run/a77e66ac-208d-4d99-aab3-6cda4b41b8f3 - 0b9b1f0b6e94bb97ee81663ea174a555a0870bed)
+
+- 2026-12-14 12:22: Restrict prepared Git to native sessions. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 
 - 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
 

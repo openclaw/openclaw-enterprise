@@ -1046,8 +1046,7 @@ test("Only an administrator's session probes Installation administration and rea
     url,
   );
   assert.deepEqual([...new Set(adminReads(adminRequests))].sort(), [
-    `GET /namespaces/${namespace.id}/iam/access-bindings`,
-    `GET /namespaces/${namespace.id}/iam/roles`,
+    `GET /namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
     "GET /observability",
   ]);
   assert.deepEqual(adminDenials(), []);
@@ -2027,7 +2026,7 @@ test("Access groups exact Agent grants and removes only the selected binding", a
     agent.id,
   );
   // A familiar role name and an operate grant on another Agent do not authorize native chat here.
-  await grant(
+  const editing = await grant(
     reader.principal.id,
     "Open chat",
     [
@@ -2051,12 +2050,33 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   const service = await fixture.request("POST", `${policyPath}/service-principals`, { body: {} });
   assert.equal(service.status, 201);
   const serviceId = identifiedResource(service.data).id;
-  await grant(serviceId, "Automation", [{ action: "operate", resourceKind: "agent" }], agent.id);
+  const automation = await grant(
+    serviceId,
+    "Automation",
+    [{ action: "operate", resourceKind: "agent" }],
+    agent.id,
+  );
+  // Two subjects reference Research chat. The panel needs its permissions only once.
+  const sharedRole = await fixture.request("POST", `${policyPath}/access-bindings`, {
+    body: {
+      subjectKind: "identity",
+      subjectId: serviceId,
+      roleId: chat.roleId,
+      resourceKind: "agent",
+      resourceId: agent.id,
+    },
+  });
+  assert.equal(sharedRole.status, 201);
 
   const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
   const panel = page.getByRole("region", { name: "Share Agent", exact: true });
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
+  assert.deepEqual(iamReads(requests), [
+    `GET /iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
+    `GET /iam/roles?ids=${[admin, chat, editing, automation].map(({ roleId }) => roleId).join(",")}`,
+  ]);
   const principals = panel.getByRole("list", { name: "Principal grants", exact: true });
   assert.equal(await principals.locator(":scope > li").count(), 2, "one row per Principal");
   const summary = principals.locator("summary").filter({ hasText: "Open Agent UI · administer" });
@@ -2082,7 +2102,7 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   await serviceRow.waitFor();
   assert.doesNotMatch(await serviceRow.innerText(), /Open chat|Open Agent UI/);
   await serviceRow.click();
-  await otherSubjects.getByText("Operate Agent", { exact: true }).waitFor();
+  assert.equal(await otherSubjects.getByText("Operate Agent", { exact: true }).count(), 2);
 
   await summary.focus();
   await page.keyboard.press("Enter");
@@ -2279,20 +2299,20 @@ test("A first Access open after a revoke shows the member notice, audited once",
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await waitForIdleFetches(page);
   assert.equal(await accessTab.count(), 0);
-  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.access_bindings.list"]);
   assert.deepEqual(
     requests
       .slice(sent)
       .filter(({ path }) => path.includes("/iam/"))
       .map(({ path }) => path),
-    [`/namespaces/${namespace.id}/iam/roles`],
+    [`/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`],
   );
 });
 
 // Finding D804, the reread before a write. A share or removal reads the policy again before it
 // writes. An administrator revoked with the Access tab open was refused, and audited, twice when
 // she shared: that reread sent both lists at once. It reads one list at a time, so the revoke
-// costs one audited refusal, no write is sent, and the panel asks for Refresh sharing.
+// costs one audited refusal, no write is sent, and the panel asks for Retry.
 test("A share after a revoke rereads the policy one list at a time, audited once", async (t) => {
   // No write is sent, so the Principal ID only has to pass the console's format check.
   const { fixture, page, requests, panel, audited, sent } = await shareRefusedAfterRevoke(
@@ -2307,7 +2327,7 @@ test("A share after a revoke rereads the policy one list at a time, audited once
     ["openclaw.iam.roles.list"],
   );
   assert.deepEqual(iamReads(requests.slice(sent)), ["GET /iam/roles"]);
-  // The form waits for Refresh sharing. Its controls stay in the Tab order, described by the
+  // The form waits for Retry. Its controls stay in the Tab order, described by the
   // refusal that says so, and send nothing (class of finding 2899).
   const refusal = (await panel.getByRole("alert").textContent())?.trim();
   // The Principal ID keeps its own help first.
@@ -2327,9 +2347,9 @@ test("A share after a revoke rereads the policy one list at a time, audited once
 });
 
 // Finding 2943. A share after a revoke is refused once, settles "not an administrator" and the
-// page follows the member's answer (D795). Administration granted again, Refresh sharing sent
+// page follows the member's answer (D795). Administration granted again, Retry sent
 // nothing: the tab knew she was no administrator, so it hid the Access tab and the page stayed
-// read-only until the page's Refresh. Refresh sharing now rereads the Agent's permission answer
+// read-only until the page's Refresh. Retry now rereads the Agent's permission answer
 // and the Namespace's, neither audited, and then the policy, one list at a time. Still revoked,
 // it sends no policy read and adds no audited refusal.
 async function shareRefusedAfterRevoke(
@@ -2363,14 +2383,14 @@ function permissionReads(requests: Requests, namespaceId: string, permissionsPat
     .sort();
 }
 
-test("Refresh sharing after administration is granted again rereads access, then the policy", async (t) => {
+test("Retry after administration is granted again rereads access, then the policy", async (t) => {
   const { fixture, page, requests, regrant, stop, remove, panel, audited, ...opened } =
     await shareRefusedAfterRevoke(t, "Regranted share");
   const accessTab = page.getByRole("tab", { name: "Access", exact: true });
 
   regrant();
   const sent = requests.length;
-  await panel.getByRole("button", { name: "Refresh sharing", exact: true }).click();
+  await panel.getByRole("button", { name: "Retry", exact: true }).click();
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
   await waitForIdleFetches(page);
   assert.equal(await accessTab.getAttribute("aria-selected"), "true");
@@ -2393,7 +2413,9 @@ test("Refresh sharing after administration is granted again rereads access, then
     after.slice(0, firstPolicyRead).filter(({ path }) => path.endsWith("/permissions")).length,
     2,
   );
-  assert.deepEqual(iamReads(after), ["GET /iam/roles", "GET /iam/access-bindings"]);
+  assert.deepEqual(iamReads(after), [
+    `GET /iam/access-bindings?resourceKind=agent&resourceId=${opened.agentId}`,
+  ]);
   // The share's refusal is the only audited one.
   assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
@@ -2401,14 +2423,14 @@ test("Refresh sharing after administration is granted again rereads access, then
   await waitForEnabled(remove);
 });
 
-test("Refresh sharing while still revoked sends no policy read and adds no audited refusal", async (t) => {
+test("Retry while still revoked sends no policy read and adds no audited refusal", async (t) => {
   const { fixture, page, requests, panel, audited, ...opened } = await shareRefusedAfterRevoke(
     t,
     "Still revoked share",
   );
   const accessTab = page.getByRole("tab", { name: "Access", exact: true });
   const sent = requests.length;
-  await panel.getByRole("button", { name: "Refresh sharing", exact: true }).click();
+  await panel.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByText(ACCESS_TAB_UNAVAILABLE, { exact: true }).waitFor();
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await waitForIdleFetches(page);
@@ -2489,7 +2511,7 @@ test("A revoke the Access tab settles takes away administrator controls without 
     authorizationDenials(fixture.auditSink)
       .slice(audited)
       .map(({ action }: AuditEvent) => action),
-    ["openclaw.iam.roles.list"],
+    ["openclaw.iam.access_bindings.list"],
   );
 });
 
@@ -2542,7 +2564,7 @@ test("A revoke the Access tab settles drops the Namespaces only administration c
   assert.equal(await heading.isVisible(), true);
   assert.equal(listReads(sent).length, 1);
   // The Access tab's refused policy read is the only audited refusal; the list read adds none.
-  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.access_bindings.list"]);
 
   // Administration returns at Refresh, and then ends together with her own Namespace read
   // while the list read is in flight: the page gives way to the Namespace unavailable panel.
@@ -2800,6 +2822,7 @@ async function openAsRevocableAdministrator(
     revoke,
     stop,
     remove,
+    agentId: agent.id,
     agentUrl: `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`,
     permissionsPath,
     permissionsUrl: `${fixture.origin}${permissionsPath}`,
@@ -2943,7 +2966,7 @@ test("Plugins opened while a newer permission reread is in flight waits for it",
     0,
   );
   // The Access tab's refused policy read is the only audited refusal.
-  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.access_bindings.list"]);
 });
 
 // Finding D792. A refusal after the page confirmed administration settles nothing until the
@@ -3060,7 +3083,7 @@ test("A refused sharing read moves focus off the hidden Access tab", async (t) =
   const read = await holdRequests(
     t,
     page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/roles`,
+    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
     { method: "GET", once: true, fulfill: FORBIDDEN },
   );
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -3092,7 +3115,7 @@ test("Back to a refused Access tab opens Configuration", async (t) => {
   const read = await holdRequests(
     t,
     page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/roles`,
+    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
     { method: "GET", once: true, fulfill: FORBIDDEN },
   );
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
