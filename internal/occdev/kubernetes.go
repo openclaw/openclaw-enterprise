@@ -236,6 +236,16 @@ func developmentImageGCArgs() []string {
 const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache."
 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
+	if r.opts.Repository == "" {
+		images, err := r.resolveDevelopmentImages()
+		if err != nil {
+			return "", err
+		}
+		if err := r.ensureStandaloneDevelopmentImage(ctx, "runtime", images.runtime); err != nil {
+			return "", err
+		}
+		return r.importDevelopmentImage(ctx, s, images.runtime)
+	}
 	image := r.setting("OCC_KUBERNETES_RUNTIME_IMAGE", "openclaw-enterprise-runtime:kubernetes-quickstart")
 	if r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != "" {
 		r.progress("runtime-selected")
@@ -497,7 +507,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"iam":           map[string]any{"id": "native-iam", "configuration": map[string]any{}},
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"plugin": []map[string]any{
-				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
+				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "hosted"}},
 				{"id": "occ-plugin", "configuration": map[string]any{}},
 			},
 			"compute": map[string]any{"id": "compute-kubernetes", "configuration": map[string]any{
@@ -509,6 +519,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			}},
 		},
 	}
+	s.addSandboxNetworkPolicyDefaults(config)
 	if len(s.SandboxNetworkPolicyCeiling) == 0 {
 		delete(config, "sandboxNetworkPolicyCeiling")
 	}
@@ -532,20 +543,41 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		if s.DeploymentMode == "k3d" {
 			gatewayNamespace = s.PlatformNamespace
 		}
+		// The compute driver requires an in-cluster providerHarness route for
+		// SandboxDriver harness endpoints: the gateway Service ClusterIP for the
+		// owned profiles, or a selectorless bridge Service for an external gateway.
+		harnessPort := 8080
+		harnessLabels := map[string]string{
+			"app.kubernetes.io/name":     "openshell",
+			"app.kubernetes.io/instance": openShellGatewayService,
+		}
+		if s.openShellExternal != nil {
+			harnessPort = s.openShellExternal.port
+			harnessLabels = map[string]string{
+				"app.kubernetes.io/name":     "openshell",
+				"app.kubernetes.io/instance": "openshell-external-bridge",
+			}
+		}
 		compute["network"].(map[string]any)["providerHarness"] = map[string]any{
 			"namespace": gatewayNamespace,
-			"podLabels": map[string]string{
-				"app.kubernetes.io/name":     "openshell",
-				"app.kubernetes.io/instance": openShellGatewayService,
-			},
-			"address": openShellGatewayAddress,
-			"port":    8080,
+			"podLabels": harnessLabels,
+			"address":   openShellGatewayAddress,
+			"port":      harnessPort,
 		}
 		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, harnessResources)
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
 			"id": openShellSandboxID, "implementation": "openshell",
 		}
-		config["backend"] = []any{openShellBackendConfiguration(s)}
+		backends := []any{openShellBackendConfiguration(s)}
+		// Managed GitHub credentials require an authenticated Gateway. Public Git reads do not.
+		if s.authenticatedOpenShell() {
+			const repo = "repository-credentials"
+			backends = append(backends, map[string]any{
+				"id": "github-primary", "type": "github", "configuration": map[string]any{}, "drivers": map[string]string{"repo": repo},
+			})
+			config["repository"] = map[string]any{"id": repo, "configuration": map[string]int{"sessionDurationSeconds": 600}}
+		}
+		config["backend"] = backends
 	}
 	data, err := yaml.Marshal(config)
 	if err != nil {
@@ -567,6 +599,28 @@ func openShellCodexBinaries() []string {
 
 // openShellBackendConfiguration owns the OpenShell management connection.
 func openShellBackendConfiguration(s *developmentState) map[string]any {
+	// An operator's external gateway replaces the in-cluster one entirely, including
+	// its authenticated Service connection, so it is selected before that branch.
+	if s.openShellExternal != nil {
+		// The optional CA bundle trusts the gateway's TLS for gRPC; the same mounted
+		// bundle is exported through NODE_EXTRA_CA_CERTS so the client-credentials
+		// token request to the issuer verifies too.
+		configuration := map[string]any{
+			"endpoint":         s.openShellExternal.endpoint,
+			"auth":             openShellOidcAuthConfiguration(s.openShellExternal),
+			"requestTimeoutMs": 30000,
+		}
+		if s.openShellExternal.caPath != "" {
+			// The chart mounts the CA Secret as its own directory.
+			configuration["rootCertificatePath"] = openShellExternalCAKubernetesPath
+		}
+		return map[string]any{
+			"id":            "openshell",
+			"type":          "openshell",
+			"configuration": configuration,
+			"drivers":       map[string]string{"sandbox": openShellSandboxID},
+		}
+	}
 	if s.authenticatedOpenShell() {
 		drivers := map[string]string{"sandbox": openShellSandboxID}
 		return map[string]any{
@@ -597,6 +651,18 @@ func openShellBackendConfiguration(s *developmentState) map[string]any {
 	}
 }
 
+func openShellOidcAuthConfiguration(external *externalOpenShell) map[string]any {
+	return map[string]any{
+		"mode":             "oidcClientCredentials",
+		"tokenUrl":         external.oidcTokenURL,
+		"clientId":         external.oidcClientID,
+		"clientSecretPath": openShellClientSecretContainerPath,
+		// Keycloak and similar issuers reject client_secret_post for confidential
+		// clients; basic is the interoperable default for the client-credentials grant.
+		"tokenAuth": "client_secret_basic",
+	}
+}
+
 func openShellInstallationConfiguration(s *developmentState, harnessResources map[string]any) map[string]any {
 	return map[string]any{
 		"id": openShellSandboxID,
@@ -611,12 +677,8 @@ func openShellInstallationConfiguration(s *developmentState, harnessResources ma
 				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/oce/workspace", "readOnly": false},
 			},
 			"policy": map[string]any{
-				"process": map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
-				"networkPolicies": append([]any{
-					// Model egress comes from the credential source's OpenShell profile, which
-					// terminates TLS so the proxy can inject the key; an uninspected rule would conflict.
-					map[string]any{"name": "source-control", "endpoints": []any{map[string]any{"host": "github.com", "ports": []int{443}, "tls": "skip"}}, "binaries": []any{map[string]string{"path": "/usr/bin/git"}}},
-				}, s.SandboxNetworkPolicies...),
+				"process":         map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
+				"networkPolicies": append([]any{}, s.SandboxNetworkPolicies...),
 			},
 		},
 	}

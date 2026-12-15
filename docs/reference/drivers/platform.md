@@ -19,10 +19,10 @@ kind: reference/driver
 
 ## Overview
 
-Use Platform Drivers to run a daemon or share files with a dedicated Codex
-Harness on a single Kubernetes cluster. The operator registers manifests.
-Agent owners select registration IDs. Compute controls the Pod and its
-NetworkPolicy. The Gateway stays in a separate Pod.
+Use a Platform Driver to add a daemon, setup step, read-only files or
+approved labels to an Agent's Kubernetes Gateway Pod. The Agent must have a
+dedicated Harness. Kubernetes Compute owns the Gateway even when OpenShell
+owns the Harness. No Platform input reaches the Harness Pod.
 
 ## Interface
 
@@ -44,16 +44,14 @@ and Worker call the hooks.
 | -------------------------------------------------------------- | ----------- | --------------------------------------------------------------------- |
 | <a id="method-enable-routing"></a>`enableRouting()`            | Required    | Return deterministic TCP rules without Secret access.                 |
 | <a id="method-ensure-namespace"></a>`ensureNamespace(context)` | Required    | Check prerequisites before dependent deployments.                     |
-| <a id="method-prepare-revision"></a>`prepareRevision(context)` | Required    | Return a typed contribution from the private revision snapshot.       |
+| <a id="method-prepare-revision"></a>`prepareRevision(context)` | Required    | Return a `GatewayContribution` from the private revision snapshot.    |
 | <a id="method-cleanup-revision"></a>`cleanupRevision(context)` | Required    | Release the saved scope after Compute stops its consumers.            |
 | <a id="method-delete-namespace"></a>`deleteNamespace(context)` | Required    | Release registration resources before Compute deletes infrastructure. |
 
 ## IAM
 
 Draft edits require Agent `update`. Deployment and recovery retain the
-[Agent permissions](../agents/deployment.md). Private file operations require
-Installation `administer` and exact Namespace and Agent `read`. The importer
-and the Agent need no Secret grant. Existing Credential Source checks still apply.
+[Agent permissions](../agents/deployment.md). Selection grants no Secret access. Existing Credential Source checks still apply.
 
 ## Lifecycle
 
@@ -68,7 +66,7 @@ sequenceDiagram
     O->>C: Check inputs before replacement
     W->>D: Prepare the saved revision
     D-->>W: Return contribution
-    W->>C: Start and check the Harness
+    W->>C: Compose and check the Gateway
     alt Authority still valid
         W->>C: Reconcile the approved revision
     else Check unavailable
@@ -85,8 +83,8 @@ background. Missing registrations block dependent operations. Keep them
 installed until their Agents and Namespaces are gone.
 
 Admission saves the implementation, manifest, destinations, ConfigMap UIDs
-and digests, and private file references. A file edit takes effect after
-controller restart and redeployment. Compute checks Harness variable and mount
+and digests. A file edit takes effect after
+controller restart and redeployment. Compute checks Gateway variable and mount
 conflicts before replacement. It verifies the source ConfigMap UID and digest
 when it makes a revision copy. Maintenance checks the owned immutable copy.
 If that copy is missing, repair requires the original source. New deployments
@@ -108,7 +106,7 @@ platformPolicy:
   configMaps: [report-settings]
 ```
 
-Create the immutable ConfigMap in the Agent's Kubernetes namespace. Use this
+Create the immutable ConfigMap in the Agent's Gateway namespace. Use this
 data-only manifest.
 
 ```yaml
@@ -116,31 +114,46 @@ version: 1
 volumes:
   - name: settings
     configMap: { name: report-settings }
-harness:
+gateway:
   volumeMounts:
     - { name: settings, mountPath: /etc/reports, readOnly: true }
 ```
 
 Save `platformDrivers: [reports]` on the Agent draft and deploy. The default is
 `[]`. PATCH replaces the list and omission preserves it. Deploy `[]` to detach
-without removing assignments. A revision reports IDs in Installation order.
+from the Gateway. A revision reports IDs in Installation order.
+For `deploy-first`, send `expectedPlatformDrivers` in draft order. Supply
+the same list as a JSON query parameter for receipt recovery.
+
+### Pod labels
+
+List exact key and value pairs under `platformPolicy.podLabels` in the
+Installation. For example, set `mesh.example.org/enroll: ["enabled"]`.
+A manifest can then set `podLabels: { mesh.example.org/enroll: enabled }`.
+The default permits no labels. Conflicting values and reserved selectors,
+including OCE, Kubernetes and OpenShell identities, fail admission even
+if listed. Compute leaves Deployment selectors and Namespace labels intact.
+Check the admission webhooks and network rules each label selects before
+you approve it. Operators manage the mesh.
 
 ### Processes and access
 
 - List digest-pinned images in `platformPolicy.images`. Each process needs a
   `name` and `image`. Omit `command` to use the image entrypoint. Optional fields include `args`,
   non-secret `env`, `volumeMounts` and CPU and memory `resources.limits`.
-- If another Driver has a workload start hook, omit Harness environment
-  variables. The hook can choose names only at launch. Admission refuses the
-  combination before replacement. Read-only mounts remain available.
+- Set non-secret variables in `gateway.env` and read-only directory mounts
+  in `gateway.volumeMounts`. Keep names and paths distinct from existing
+  Gateway settings and mounts. Use `/run/tickets` for a shared cache.
+
 - One-time `initContainers` complete before `sidecars`. Sidecars use native
   restartable init containers and optional exec startup, readiness and liveness
-  probes. The Harness reads directory mounts. A writable volume must be an
+  probes. A writable volume must be an
   `emptyDir` with `medium: Memory` and a `sizeLimit`.
 - List permitted IP or CIDR TCP rules in `platformPolicy.destinations`. The
   manifest requests ports for those exact destinations. Native NetworkPolicy
-  grants access to the whole Harness Pod. DNS destinations fail admission.
-  Codex command permissions can restrict access further.
+  grants access to the whole Gateway Pod. DNS destinations fail admission.
+  A Gateway with channels must also satisfy channel egress restrictions.
+  Containers share loopback. Use only trusted images and protect local services.
 - Declare every Kubernetes API audience in `platformPolicy.apiServerAudiences`,
   including custom audiences. Then allow broker audiences in
   `platformPolicy.tokenAudiences`. The lists must be disjoint. Kubernetes
@@ -153,50 +166,22 @@ without removing assignments. A revision reports IDs in Installation order.
   `path`. Mount it read-only in one sidecar. Reopen the file on each use.
   Token rotation does not extend execution authority.
 
-For a limited Codex network profile, allow the service IP in
-`plugins.entries.codex.config.appServer.networkProxy.domains`. Compute adds
-the frozen Harness mounts, such as `/run/tickets`, to the native profile's
-read-only paths. Sidecar-only mounts stay private.
-
-### Private files
-
-Declare `credential` with `name`, `format` (`opaque` or `kerberos-keytab`),
-`target` sidecar and `subjectEnv`. Add a volume with
-`secretRef: {input: <name>, file: <relative-path>}`. Only the named sidecar
-can mount it. The mode is `0440`.
-
-Use HTTPS for
-`/namespaces/{namespaceId}/agents/{agentId}/platform-drivers/{driverId}/credential`.
-For TLS termination, configure an HTTPS public origin and the ingress peer in
-Helm `api.trustedProxy`. The ingress must replace `X-Forwarded-Proto` with the
-single value `https`. Direct loopback imports also work.
-PUT accepts `subject` and canonical base64 `file` up to 256 KiB decoded.
-Omit `expectedVersion` for the first import. Send the current version on
-rotation or DELETE. GET returns the committed version or null during a pending
-write. An unchanged result cannot rule out later publication. Stop if the
-outcome is unclear. Pending reservations block conflicting writes until
-publication or collection.
-
-The keytab validator accepts [MIT v2 records](https://web.mit.edu/kerberos/krb5-latest/doc/formats/keytab_file_format.html)
-and [Heimdal flags](https://manpages.debian.org/testing/heimdal-dev/krb5_fileformats.3.en.html)
-after the 32-bit key version. Each live key must match the subject.
-Deleted slots must contain only zero bytes.
-
-For `deploy-first`, send `expectedPlatformDrivers` in draft order and
-`expectedPlatformAssignments` as an object keyed by registration ID. Supply
-the same values as JSON query parameters for receipt recovery.
-Rotation and withdrawal invalidate dependent revisions. Redeploy to resume.
+The Gateway ServiceAccount stays stable for the Agent. Automatic token
+mounting stays off. The broker must verify the token and check its bound
+Pod UID to distinguish revisions. Keep private broker responses in a
+sidecar-only memory volume. Publish only approved output to the Gateway.
+OCE provides no import or Gateway-to-Harness file transfer.
 
 ## Limits
 
-Plain Kubernetes Codex uses a readable model credential and requires
-[development mode](../agents/deployment.md#development-mode), even with a
-data-only manifest. Shared files can contain copyable credentials. A copied
-credential can remain valid after withdrawal. Embedded and provider-managed
-Harnesses are unsupported.
+Embedded execution is unsupported. Existing
+[development mode](../agents/deployment.md#development-mode) rules apply.
+Unsandboxed Kubernetes Agents require explicit opt-in, including for
+data-only mounts. An otherwise eligible sandboxed Agent needs no extra
+opt-in. A copied credential can remain valid after withdrawal.
 
 OCC checks authority at deployment. The Worker rechecks before stopping a
-predecessor, projecting private data, activating or repairing a revision.
+predecessor, projecting inputs, activating or repairing a revision.
 An unavailable authority check defers the operation. Approved Pods keep
 running, and Kubernetes can restart containers while the Worker is offline.
 
@@ -207,11 +192,11 @@ Credential expiry remains independent.
 
 ## Troubleshooting
 
-| Symptom             | Check                                                            | Recovery and expected result                                             |
-| ------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Deployment refused  | Readiness, allowlists, ConfigMap identity and assignment version | Correct the input and deploy a new revision.                             |
-| Replacement pending | Worker health and IAM availability                               | Restore authority checks. Redeploy after confirmed withdrawal.           |
-| Sidecar unready     | Broker status and probes                                         | Restore issuance and check Pod readiness. Never print the token or file. |
+| Symptom             | Check                                                         | Recovery and expected result                                             |
+| ------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Deployment refused  | Readiness, allowlists, ConfigMap identity and label conflicts | Correct the input and deploy a new revision.                             |
+| Replacement pending | Worker health and IAM availability                            | Restore authority checks. Redeploy after confirmed withdrawal.           |
+| Sidecar unready     | Broker status and probes                                      | Restore issuance and check Pod readiness. Never print the token or file. |
 
 ## Implementations
 

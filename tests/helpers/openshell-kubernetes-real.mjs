@@ -1,4 +1,3 @@
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { DEPLOYMENT_FAILURE_STEPS, runtimeFailureCause } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
@@ -1049,17 +1048,19 @@ export function createOpenShellKubernetesFixture({
     return base.kubectl(...args);
   }
 
-  async function validatePrerequisites() {
+  async function validatePrerequisites(
+    credential = process.env.OCC_TEST_OPENSHELL_HARNESS === "openclaw" ||
+    process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim()
+      ? process.env.OPENAI_API_KEY
+      : process.env.CODEX_ACCESS_TOKEN,
+  ) {
     assert.equal(
       process.env.OCC_TEST_OPENSHELL_K3D_REAL,
       "1",
       "OCC_TEST_OPENSHELL_K3D_REAL=1 is required for the real OpenShell integration.",
     );
     assert.ok(
-      process.env.OCC_TEST_OPENSHELL_HARNESS === "openclaw" ||
-        process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim()
-        ? process.env.OPENAI_API_KEY
-        : process.env.CODEX_ACCESS_TOKEN,
+      credential,
       "The selected Harness requires OPENAI_API_KEY (native or custom endpoint) or CODEX_ACCESS_TOKEN (default Codex).",
     );
     assert.ok(
@@ -1465,6 +1466,8 @@ export function createOpenShellKubernetesFixture({
   ) {
     const namespace = gatewayNamespaceFor(workspace);
     const instance = openShellGatewayServiceName(workspace);
+    const { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } =
+      await import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts");
     await applyOpenShellGatewayNetworkPolicies(workspace, namespace);
     await ensureOpenShellJwtSecret(namespace, instance);
     function installChart(release, chart, values) {

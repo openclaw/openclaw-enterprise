@@ -1,3 +1,4 @@
+import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -12,7 +13,7 @@ import {
   KubernetesManifestPlatformDriver,
   validateManifest,
 } from "../../apps/controller/src/drivers/platform/manifest.ts";
-import { KubernetesPlatformSandbox } from "../../apps/controller/src/drivers/platform/sandbox.ts";
+import { GatewayPlatformPolicy } from "../../apps/controller/src/drivers/platform/gateway-policy.ts";
 
 const image = "registry.test/reader@sha256:" + "a".repeat(64);
 const identity = {
@@ -53,7 +54,7 @@ test("Platform declarations bind one file and deterministically normalize routes
 test("private projections cannot be redirected or shared across consumers", () => {
   validateManifest(valid);
   for (const changes of [
-    { harness: { volumeMounts: [mount] } },
+    { gateway: { volumeMounts: [mount] } },
     { initContainers: [{ ...daemon, name: "init" }] },
     { sidecars: [{ ...daemon, volumeMounts: [{ ...mount, subPath: "id/token" }] }] },
     { sidecars: [{ ...daemon, volumeMounts: [{ ...mount, readOnly: false }] }] },
@@ -78,14 +79,14 @@ test("private projections cannot be redirected or shared across consumers", () =
         },
       ],
     },
-    { harness: { env: [{ name: "LD_PRELOAD", value: "other" }] } },
+    { gateway: { env: [{ name: "LD_PRELOAD", value: "other" }] } },
   ]) {
     assert.throws(() => validateManifest({ ...valid, ...changes }), /Invalid Platform manifest/);
   }
 });
 
-test("combined Harness inputs and targets must fit the Installation ceiling", () => {
-  const sandbox = new KubernetesPlatformSandbox({
+test("combined Gateway inputs and targets must fit the Installation ceiling", () => {
+  const sandbox = new GatewayPlatformPolicy({
     images: [image],
     apiServerAudiences: ["cluster-api"],
     tokenAudiences: ["test-broker"],
@@ -93,7 +94,7 @@ test("combined Harness inputs and targets must fit the Installation ceiling", ()
   for (const apiServerAudiences of [undefined, [], ["cluster-api", "other-api"]]) {
     assert.throws(
       () =>
-        new KubernetesPlatformSandbox({
+        new GatewayPlatformPolicy({
           ...(apiServerAudiences && { apiServerAudiences }),
           tokenAudiences: ["cluster-api"],
         }),
@@ -102,10 +103,7 @@ test("combined Harness inputs and targets must fit the Installation ceiling", ()
   }
   const manifest = validateManifest(valid);
   sandbox.validate(dedicated, [manifest]);
-  assert.throws(
-    () => sandbox.validate({ ...dedicated, sandboxDriverId: "external" }, [manifest]),
-    /exceeds Installation policy/,
-  );
+  sandbox.validate({ ...dedicated, sandboxDriverId: "openshell", development: false }, [manifest]);
   assert.throws(
     () =>
       sandbox.validate({ ...dedicated, harness: { ...dedicated.harness, mode: "embedded" } }, [
@@ -118,14 +116,14 @@ test("combined Harness inputs and targets must fit the Installation ceiling", ()
     /exceeds Installation policy/,
   );
   assert.throws(
-    () => new KubernetesPlatformSandbox({}).validate(dedicated, [manifest]),
+    () => new GatewayPlatformPolicy({}).validate(dedicated, [manifest]),
     /exceeds Installation policy/,
   );
   const data = (mountPath: string) =>
     validateManifest({
       version: 1,
       volumes: [{ name: "shared", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }],
-      harness: { volumeMounts: [{ name: "shared", mountPath, readOnly: true }] },
+      gateway: { volumeMounts: [{ name: "shared", mountPath, readOnly: true }] },
     });
   sandbox.validate(dedicated, [data("/run/data"), data("/run/data2")]);
   assert.throws(
@@ -168,7 +166,7 @@ test("both configuration readers reject credentials in decoded nested values", a
   assert.deepEqual(loadManifest().manifest.sidecars?.[0]?.args, [benign]);
 });
 
-test("Compute refuses unknown hook variable collisions before invoking the hook", () => {
+test("Compute refuses reserved Gateway variables before replacement", () => {
   const options = createInstallationDriverConfiguration().drivers.compute.configuration;
   const driver = new KubernetesComputeDriver(options, {
     lifecycleDrivers: [
@@ -195,10 +193,19 @@ test("Compute refuses unknown hook variable collisions before invoking the hook"
   };
   const manifest = validateManifest({
     version: 1,
-    harness: { env: [{ name: "SERVICE_FILE", value: "/run/reports/data" }] },
+    gateway: { env: [{ name: "SERVICE_FILE", value: "/run/reports/data" }] },
   });
   const revision = { ...base, platform: [{ ...pin, manifest }] };
-  assert.throws(() => driver.validatePlatform(revision), /workload start hook/);
+  // Dedicated launch hooks target the Harness, so matching names stay isolated.
+  driver.validatePlatform(revision);
+  const conflict = validateManifest({
+    version: 1,
+    gateway: { env: [{ name: "LOG_FORMAT", value: "test" }] },
+  });
+  assert.throws(
+    () => driver.validatePlatform({ ...revision, platform: [{ ...pin, manifest: conflict }] }),
+    /variable conflicts with the Gateway/,
+  );
   new KubernetesComputeDriver(options).validatePlatform(revision);
   driver.validatePlatform({
     ...base,
@@ -208,9 +215,89 @@ test("Compute refuses unknown hook variable collisions before invoking the hook"
         manifest: validateManifest({
           version: 1,
           volumes: [{ name: "data", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }],
-          harness: { volumeMounts: [{ name: "data", mountPath: "/run/reports", readOnly: true }] },
+          gateway: { volumeMounts: [{ name: "data", mountPath: "/run/reports", readOnly: true }] },
         }),
       },
     ],
   });
+});
+
+test("only explicitly approved Gateway Pod labels compose, even when the policy lists selectors", () => {
+  const key = "sidecar.istio.io/inject";
+  const policy = new GatewayPlatformPolicy({
+    podLabels: {
+      [key]: ["true", "false"],
+      "openshell.ai/workload": ["bad"],
+      "supervisor.openshell.ai/name": ["bad"],
+      "openclaw.dev/revision": ["bad"],
+      "app.kubernetes.io/name": ["bad"],
+      "pod-template-hash": ["bad"],
+    },
+  });
+  const labels = (name: string, value: string) =>
+    validateManifest({ version: 1, podLabels: { [name]: value } });
+  const ok = labels(key, "true");
+  policy.validate(dedicated, [ok, ok]);
+  for (const denied of [
+    labels(key, "false"),
+    labels("openshell.ai/workload", "bad"),
+    labels("supervisor.openshell.ai/name", "bad"),
+    labels(key, "other"),
+    labels("other", "yes"),
+    labels("openclaw.dev/revision", "bad"),
+    labels("app.kubernetes.io/name", "bad"),
+    labels("pod-template-hash", "bad"),
+  ]) {
+    assert.throws(() => policy.validate(dedicated, [ok, denied]), /exceeds Installation policy/);
+  }
+});
+
+test("Gateway channel protection takes precedence over approved Platform routes and labels", () => {
+  const options = createInstallationDriverConfiguration().drivers.compute.configuration;
+  const listener = channelEgressOptions.listenerPortStart;
+  const route = (address: string, port: number) => ({
+    destination: { kind: "ip", address },
+    ports: [port],
+  });
+  const internal = route("10.20.0.10", 443);
+  const external = route("1.1.1.1", 443);
+  const protectedPort = route("10.20.0.10", listener);
+  const driver = new KubernetesComputeDriver(
+    { ...options, runtime: { ...options.runtime, channelEgress: channelEgressOptions } },
+    {
+      channelDrivers: slackChannelDrivers,
+      platformPolicy: {
+        destinations: [internal, external, protectedPort],
+        podLabels: { "k8s-app": ["kube-dns"] },
+      },
+    },
+  );
+  const validate = (destination: ReturnType<typeof route>, podLabels?: Record<string, string>) => {
+    const manifest = validateManifest({
+      version: 1,
+      destinations: [destination],
+      ...(podLabels && { podLabels }),
+    });
+    driver.validatePlatform({
+      ...dedicated,
+      configuration: {
+        ...createHarnessConfiguration("codex", "gpt-6-astra"),
+        channels: { slack: { enabled: true } },
+      },
+      platform: [
+        {
+          registration: { id: "reports", manifestPath: "/etc/reports.yaml" },
+          id: "reports",
+          manifest,
+          configMaps: [],
+          digest: "",
+          implementation: "kubernetes-manifest-v1",
+        },
+      ],
+    });
+  };
+  validate(internal);
+  assert.throws(() => validate(external), /direct public egress/);
+  assert.throws(() => validate(protectedPort), /protected channel listener/);
+  assert.throws(() => validate(internal, { "k8s-app": "kube-dns" }), /network selector/);
 });

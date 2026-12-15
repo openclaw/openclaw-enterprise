@@ -156,6 +156,13 @@ export function validAuthorizationEvidence(value: unknown): value is Authorizati
   ].every((entries) => Array.isArray(entries) && entries.every(isNonEmptyString));
 }
 
+export function writesInstallationCeiling(operation: OccApiRoute): boolean {
+  return (
+    operation.operationId === "validateInstallationSandboxNetworkPolicyCeiling" ||
+    operation.operationId === "updateInstallationSandboxNetworkPolicyCeiling"
+  );
+}
+
 export function writesSandboxPolicy(operation: OccApiRoute): boolean {
   return [
     "validateAgentSandboxPolicy",
@@ -171,7 +178,8 @@ export function authorizesBeforeBody(operation: OccApiRoute): boolean {
     operation.operationId === "updatePreset" ||
     operation.operationId === "createConfiguration" ||
     operation.operationId === "updateConfiguration" ||
-    writesSandboxPolicy(operation)
+    writesSandboxPolicy(operation) ||
+    writesInstallationCeiling(operation)
   );
 }
 
@@ -290,7 +298,6 @@ export interface RequestAdmission {
   readonly getAdmission: (request: FastifyRequest) => AdmittedCaller | undefined;
   readonly getContext: (request: FastifyRequest) => RequestContext | undefined;
   readonly selectedIAMDriver: () => IAMDriver;
-  readonly requireProtectedImport: (request: FastifyRequest) => void;
   readonly requireWorkspaceFileCsrf: (request: FastifyRequest, requireOrigin: boolean) => void;
   readonly pluginDiscoveryRequestSignal: (reply: FastifyReply) => AbortSignal;
   readonly requireInstallationAdmin: RequireInstallationAdmin;
@@ -340,34 +347,6 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     } catch {
       throw dependencyUnavailable();
     }
-  }
-
-  function requireProtectedImport(request: FastifyRequest): void {
-    if (request.protocol === "https") {
-      return;
-    }
-    const peer = request.raw.socket.remoteAddress;
-    const forwarded = request.headers["x-forwarded-proto"];
-    const ingress = peer && deps.trustedProxies?.trusts(peer);
-    if (
-      !ingress &&
-      forwarded === undefined &&
-      peer &&
-      ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(peer)
-    ) {
-      return;
-    }
-    // Fastify keeps trustProxy disabled. Only the configured TLS ingress
-    // may attest to the external protocol, never an arbitrary caller.
-    if (
-      ingress &&
-      publicOrigin &&
-      new URL(publicOrigin).protocol === "https:" &&
-      forwarded === "https"
-    ) {
-      return;
-    }
-    throw failure(400, "INVALID_REQUEST", "Private imports require HTTPS.");
   }
 
   function requireWorkspaceFileCsrf(request: FastifyRequest, requireOrigin: boolean): void {
@@ -500,6 +479,10 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     const params = request.params as Record<string, unknown>;
     if (
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
+      operation.operationId !== "listIAMRoles" &&
+      operation.operationId !== "listIAMAccessBindings" &&
+      operation.operationId !== "getPluginReleaseDetails" &&
+      operation.operationId !== "getInstallationPluginReleaseDetails" &&
       operation.operationId !== "listRepositoryOptions" &&
       operation.operationId !== "listAgentRepositoryOptions" &&
       operation.operationId !== "listGitHubAppInstallations" &&
@@ -510,6 +493,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       operation.operationId !== "listAgentRevisions" &&
       operation.operationId !== "listAgentAuditEvents" &&
       operation.operationId !== "listDeletedAgents" &&
+      operation.operationId !== "listUsableConnectionTemplates" &&
       operation.operationId !== "listEligibleOAuthClients" &&
       operation.operationId !== "listAgentAutomations" &&
       operation.operationId !== "listAgentAutomationRuns" &&
@@ -731,6 +715,10 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
     }
     const params = request.params as Record<string, string>;
+    if (writesInstallationCeiling(operation)) {
+      await requireInstallationAdmin(request, operation, context);
+      return;
+    }
     if (writesSandboxPolicy(operation)) {
       if (!isSandboxFacet(params.facet)) {
         throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
@@ -795,7 +783,6 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     getAdmission: (request) => admissions.get(request),
     getContext: (request) => contexts.get(request),
     selectedIAMDriver,
-    requireProtectedImport,
     requireWorkspaceFileCsrf,
     pluginDiscoveryRequestSignal,
     requireInstallationAdmin,

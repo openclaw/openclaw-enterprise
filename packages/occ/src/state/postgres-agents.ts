@@ -77,6 +77,7 @@ function predecessorReplacementFromJson(
 
 function agentMetadataFromRow(row: PostgresRow): Readonly<AgentMetadata> {
   const activeRevisionId = optionalText(row, "active_revision_id");
+  const modelProviderId = optionalText(row, "model_provider_id");
 
   const desiredRuntimeState = text(row, "desired_runtime_state");
   if (desiredRuntimeState !== "running" && desiredRuntimeState !== "stopped") {
@@ -87,6 +88,7 @@ function agentMetadataFromRow(row: PostgresRow): Readonly<AgentMetadata> {
     namespaceId: text(row, "namespace_id"),
     name: text(row, "name"),
     configurationId: text(row, "configuration_id"),
+    ...(modelProviderId === undefined ? {} : { modelProviderId }),
     backendId: row.backend_id === null ? null : text(row, "backend_id"),
     executionMode: text(row, "execution_mode") as Agent["executionMode"],
     gatewayManagedMode: boolean(row, "gateway_managed_mode"),
@@ -238,7 +240,7 @@ export function postgresAgentRepositories(
   ): Promise<PostgresRow | undefined> => {
     const found = decodeQueryRows(
       await client.query(
-        `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
+        `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.model_provider_id, a.execution_mode,
                     a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
                     a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.platform_drivers, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id
              FROM occ.agents AS a
@@ -299,7 +301,7 @@ export function postgresAgentRepositories(
   const listAgentRows = async (namespaceId: string): Promise<PostgresRow[]> => {
     const found = decodeQueryRows(
       await client.query(
-        `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
+        `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.model_provider_id, a.execution_mode,
                       a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
                       a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.platform_drivers, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id
                FROM occ.agents AS a
@@ -312,7 +314,6 @@ export function postgresAgentRepositories(
   };
 
   const sandboxPolicies: SandboxPolicyRepository = {
-    supportsRepositoryNetworkPolicy: true,
     find: async (namespaceId, agentId) => {
       const row = decodeQueryRows(
         await client.query(
@@ -326,7 +327,10 @@ export function postgresAgentRepositories(
     },
     save: async (policy, expectedVersion) => {
       const result = await client.query(
-        "UPDATE occ.sandbox_policies SET version = $4, document = $5::jsonb WHERE namespace_id = $1 AND agent_id = $2 AND id = $3 AND version = $6 RETURNING document",
+        `UPDATE occ.sandbox_policies SET version = $4, document = $5::jsonb
+         WHERE namespace_id = $1 AND agent_id = $2 AND id = $3 AND version = $6
+           AND (NOT (document ? 'repositoryNetworkPolicy') OR $5::jsonb ? 'repositoryNetworkPolicy')
+         RETURNING document`,
         [
           policy.namespaceId,
           policy.agentId,
@@ -408,20 +412,11 @@ export function postgresAgentRepositories(
       const tenants = decodeQueryRows(
         await client.query(
           "SELECT id FROM occ.namespaces WHERE deleted_at IS NULL AND status='ready' AND id>$1 AND NOT platform_ready @> $2::text[] ORDER BY id LIMIT $3",
-          [cursor.namespace, ids, limit],
+          [cursor, ids, limit],
         ),
       );
       const namespaces = tenants.map((n) => ({ id: text(n, "id") }));
-      const agents = decodeQueryRows(
-        await client.query(
-          `SELECT id,namespace_id FROM occ.agents WHERE id>$1 AND platform_state @? '$.imports[*] ? (@.status != "current")' ORDER BY id LIMIT $2`,
-          [cursor.agent, limit],
-        ),
-      );
-      return {
-        namespaces,
-        agents: agents.map((a) => ({ id: text(a, "id"), namespaceId: text(a, "namespace_id") })),
-      };
+      return { namespaces };
     },
     platformState: async (ns, id) => {
       const row = decodeQueryRows(
@@ -433,7 +428,9 @@ export function postgresAgentRepositories(
       if (!row) {
         throw new ScopeViolationError("Agent unavailable.");
       }
-      return immutableCopy(row.platform_state as import("../platform-files.ts").PlatformAgentState);
+      return immutableCopy(
+        row.platform_state as import("../ports/agent-reads.ts").PlatformAgentState,
+      );
     },
     tryHoldPlatformEffect: async (key) => {
       const result = decodeQueryRows(
@@ -542,9 +539,9 @@ export function postgresAgentRepositories(
            (id, namespace_id, name, configuration_id, backend_id, execution_mode,
              service_principal_id, harness_auth, active_revision_id, created_at, plugins,
              plugin_approvers, repository_access, credential_sources, gateway_managed_mode, plugin_driver,
-             network_proxy_url, network_proxy_credential_source_id, platform_drivers)
+             network_proxy_url, network_proxy_credential_source_id, model_provider_id,platform_drivers)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::jsonb, $12::jsonb,
-                    $13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18, $19)`,
+                    $13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18, $19,$20)`,
         [
           saved.id,
           saved.namespaceId,
@@ -564,6 +561,7 @@ export function postgresAgentRepositories(
           saved.pluginDriver === undefined ? null : JSON.stringify(saved.pluginDriver),
           saved.networkProxy?.url ?? null,
           saved.networkProxy?.credentialSourceId ?? null,
+          saved.modelProviderId ?? null,
           saved.platformDrivers ?? [],
         ],
       );
@@ -588,6 +586,7 @@ export function postgresAgentRepositories(
       gatewayManagedMode,
       pluginDriver,
       networkProxy,
+      modelProviderId,
       platformDrivers,
     ) => {
       if (harnessAuth !== undefined) {
@@ -617,13 +616,14 @@ export function postgresAgentRepositories(
                    credential_sources = CASE WHEN $15::boolean THEN $16::jsonb ELSE a.credential_sources END,
                    gateway_managed_mode = COALESCE($17::boolean, a.gateway_managed_mode),
                    plugin_driver = CASE WHEN $18::boolean THEN $19::jsonb ELSE a.plugin_driver END,
-                   platform_drivers = COALESCE($23::text[], a.platform_drivers),
+                   platform_drivers = COALESCE($25::text[], a.platform_drivers),
                    network_proxy_url = CASE WHEN $20::boolean THEN $21::text ELSE a.network_proxy_url END,
-                   network_proxy_credential_source_id = CASE WHEN $20::boolean THEN $22::text ELSE a.network_proxy_credential_source_id END
+                   network_proxy_credential_source_id = CASE WHEN $20::boolean THEN $22::text ELSE a.network_proxy_credential_source_id END,
+                   model_provider_id = CASE WHEN $23::boolean THEN $24::text ELSE a.model_provider_id END
                FROM occ.namespaces AS n
                WHERE a.namespace_id = $1 AND a.id = $2
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
-                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
+                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.model_provider_id, a.execution_mode,
                           a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
                           a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.platform_drivers, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
           [
@@ -653,6 +653,8 @@ export function postgresAgentRepositories(
             networkProxy !== undefined,
             networkProxy?.url ?? null,
             networkProxy?.credentialSourceId ?? null,
+            modelProviderId !== undefined,
+            modelProviderId ?? null,
             platformDrivers ?? null,
           ],
         ),
@@ -672,7 +674,7 @@ export function postgresAgentRepositories(
                WHERE a.namespace_id = $1 AND a.id = $2
                 AND a.active_revision_id IS NOT DISTINCT FROM $3::text
                   AND n.id = a.namespace_id AND n.deleted_at IS NULL
-                  RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
+                  RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.model_provider_id, a.execution_mode,
                           a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
                           a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.platform_drivers, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
           [namespaceId, agentId, expectedRevisionId ?? null, candidateRevisionId],
@@ -687,7 +689,7 @@ export function postgresAgentRepositories(
                FROM occ.namespaces AS n
                WHERE a.namespace_id = $1 AND a.id = $2 AND a.active_revision_id = $3
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
-                RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
+                RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.model_provider_id, a.execution_mode,
                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.platform_drivers, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
           [namespaceId, agentId, expectedRevisionId],
@@ -704,7 +706,7 @@ export function postgresAgentRepositories(
                WHERE a.namespace_id = $1 AND a.id = $2
                  AND a.desired_runtime_state = ANY($3::text[])
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
-                RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
+                RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.model_provider_id, a.execution_mode,
                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.platform_drivers, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
           [namespaceId, agentId, expectedStates, next],
@@ -724,7 +726,7 @@ export function postgresAgentRepositories(
                WHERE a.namespace_id = $1 AND a.id = $2
                  AND a.status = ANY($3::text[])
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
-               RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
+               RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.model_provider_id, a.execution_mode,
                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.platform_drivers, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
           [namespaceId, agentId, expectedStatuses, next],

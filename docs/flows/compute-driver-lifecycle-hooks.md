@@ -40,7 +40,7 @@ graph TD
     D -->|delete Namespace| H["OCC checks eligibility and cleans registrations"]
     E -->|success| I["Report ready"]
     F -->|Platform selection| P["Check saved inputs and current execution authority"]
-    P -->|allowed| Q["Confine the Harness"]
+    P -->|allowed| Q["Compose the Gateway Pod"]
     P -->|unavailable| R["Defer changes and keep the serving revision"]
     P -->|withdrawn| G
     Q -->|ready| J
@@ -154,16 +154,19 @@ workload bindings.
 
 For [Platform Drivers](../reference/drivers/platform.md),
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` saves
-selected manifests, routing rules and file identities. It reads external assets
-before taking row locks, then compares the current selection and assignments
-under the Agent lock. Compute checks reserved inputs before replacement.
-`apps/controller/src/worker.ts:preparePlatformContext` checks current authority
-and invokes the saved registrations. Kubernetes Compute checks their
-contributions and applies revision grants.
-`apps/controller/src/drivers/platform/sandbox.ts:KubernetesPlatformSandbox.confine`
-renders native init containers, sidecars and Harness mounts. Kubernetes probes
-and restarts continue during Worker outages. An unavailable IAM decision defers
-deployment. A confirmed denial queues withdrawal when reconciliation resumes.
+selected manifests, routing rules and ConfigMap identities. It reads external
+assets before taking row locks and checks the selection again under the Agent
+lock. Compute checks reserved inputs before replacement.
+`apps/controller/src/worker.ts:preparePlatformContext` checks authority
+and invokes each saved registration.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:writeGatewayDeployment`
+uses `preparePlatform` during preparation, activation and repair.
+`apps/controller/src/drivers/platform/gateway-policy.ts:GatewayPlatformPolicy.confine`
+adds labels, native sidecars, init containers, variables and mounts only to the
+Gateway template. Compute stages immutable copies and revision grants in
+the Gateway namespace. Kubernetes probes and restarts continue during Worker
+outages. An unavailable IAM decision defers deployment. A confirmed denial
+queues withdrawal when reconciliation resumes.
 
 ### 5. Revoke access before stopping owned resources
 
@@ -183,17 +186,15 @@ Namespace deletion. It verifies any existing network before teardown and removes
 after the remaining resources. The worker settles deletion only from the resulting
 `namespaceDeleted` observation.
 
-`packages/occ/src/platform-files.ts:createPlatformFiles` records withdrawals
-and queues release when an assignment changes. A reservation lock serializes
-Secret writes and collection. Publication rechecks authority and the current
-version under the Agent lock. Worker `commitRevisionTransition` queues release
-on terminal candidate failure.
+Worker `recordPlatformWithdrawal` queues release on confirmed withdrawal or
+terminal candidate failure.
+
 `packages/occ/src/state/postgres-work-queue.ts:recoverStale` records release
 with an exhausted, unpublished deployment. `releasePlatform` closes credentials and stops
 the exact revision. Compute deletes its copies and NetworkPolicy.
 Worker `cleanupPlatform` calls the saved registrations in reverse order.
 Each audit event records its one-based `cleanupSequence` within the revision.
-Retired imports remain until their consumers drain.
+See [Platform Driver verification](../testing/ci.md#platform-driver).
 
 ## Debugging and Verification
 
@@ -226,6 +227,8 @@ Retired imports remain until their consumers drain.
 ## Changelog
 
 - 2026-12-09 10:23: Preserve approved execution during outages and recover failed candidate cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - db97706c8)
+
+- 2026-12-15 11:54: Trace Gateway composition and revision cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - c9046ce6d)
 
 - 2026-12-09 09:50: Trace Platform preflight, reservation locking and failed candidate release. (01a2585b-a432-7670-aa3f-b280ae628f9e - 68229c47e)
 

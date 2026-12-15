@@ -15,6 +15,7 @@ import {
   humanLoginConfiguration,
   type HumanLoginConfiguration,
 } from "./auth/index.ts";
+import { OidcSettingsError } from "./auth/oidc.ts";
 import { readFile } from "node:fs/promises";
 import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import { isIP } from "node:net";
@@ -153,6 +154,9 @@ function startupFailureCode(error: unknown): string {
 
 /** The log fields that name a startup failure: its `code`, and for some causes, more. */
 export function startupFailureFields(error: unknown) {
+  if (error instanceof OidcSettingsError) {
+    return { code: "OIDC_PROVIDER_SETTINGS_INVALID", reason: error.reason };
+  }
   if (error instanceof OpenShellAuditPoolSizeError) {
     return { code: "DATABASE_CONFIGURATION_INVALID", reason: error.message };
   }
@@ -163,7 +167,10 @@ export function startupFailureFields(error: unknown) {
     return {
       code: "OIDC_ENROLLMENT_ROLE_INVALID",
       reason:
-        "Set auth.oidc.enrollment.createAccount.role.id to an Installation-scoped Role from the Installation iam configuration.",
+        "Use an existing Installation-scoped Role from the Installation iam configuration. " +
+        "For flat OIDC set auth.oidc.enrollment.createAccount.role.id. " +
+        "For named OIDC set createAccount.role.id in OCC_AUTH_OIDC_KEY_ENROLLMENT. " +
+        "Replace KEY with the uppercase provider key. Change hyphens to underscores.",
     };
   }
   return (
@@ -330,13 +337,13 @@ function configuration(env: ApiEnvironment): ApiSettings {
 
   deriveSharedCookieDomain(authBaseURL, nativeAdminDomain);
 
-  // { google?, oidc? }: each configured provider carries the recovery user ID.
   const humanLogin = humanLoginConfiguration(env);
   validateScimBaseURL(env.OCC_SCIM_BASE_URL);
   if (
     env.OCC_SCIM_SOURCE !== undefined &&
     (!databaseUrl ||
-      !humanLogin.oidc ||
+      humanLogin.oidcProviders?.length !== 1 ||
+      humanLogin.oidcProviders[0]?.key !== undefined ||
       humanLogin.passwordSignIn !== "recovery-only" ||
       !/^[a-z][a-z0-9-]{0,62}$/.test(env.OCC_SCIM_SOURCE))
   ) {

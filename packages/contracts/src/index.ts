@@ -1,5 +1,5 @@
 export { isLabelGlob, hostPatternsMayOverlap } from "./host-pattern.ts";
-import type { Static } from "typebox";
+import Type, { type Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
 import type { AuditContentDescriptor } from "./audit-content.ts";
@@ -8,17 +8,18 @@ import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
-import type { PluginConnectionRelease } from "./drivers/plugin/import-package.ts";
+import {
+  PluginReleaseSchema,
+  type PluginRelease,
+  type PluginReleaseMap,
+  publishedPluginId,
+} from "./drivers/plugin/import-package.ts";
 import type {
   ComputeAgentProvisioningCapabilities,
   RepositoryWorkerRestartDisposition,
 } from "./drivers/compute/index.ts";
 import type { DriverCapability, DriverRegistrationRef } from "./drivers/index.ts";
-import type {
-  ExecutionAdmission,
-  ProtectedEgressSource,
-  ProxyPlan,
-} from "./drivers/credential-proxy/index.ts";
+import type { ExecutionAdmission } from "./drivers/credential-proxy/index.ts";
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
 
 export type { NetworkDestinationRule } from "./network-destination.ts";
@@ -33,53 +34,22 @@ export {
 } from "./network-destination.ts";
 
 export type {
-  CredentialPolicyReduction,
-  CredentialPolicyObservation,
-  CredentialPolicyReducer,
   EgressRef,
   EgressSourceKey,
   ExecutionAdmission,
-  StaticEgressSource,
   CredentialReadLifetime,
   EgressExecution,
-  InferenceGrant,
-  EgressBinding,
-  EgressRoute,
-  ProxyPlan,
   RepositoryGitDeliveryProfile,
-  RepositoryGitRecipient,
-  EgressInstallation,
-  EgressRequest,
-  InferenceOperation,
   StaticMaterialEvidence,
-  ProtectedEgressSource,
-  EgressOperation,
   EgressMaterialEvidence,
   EgressSelectionEvidence,
-  EgressRefusal,
-  EgressResponse,
-  ProxyRevisionContext,
-  CredentialProviderDefinition,
-  CredentialSourceControl,
+  NoMaterialSelection,
   CredentialUpdateNotification,
   CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
-export type {
-  CredentialProxyBinding,
-  CredentialProxyExchange,
-  EgressPeer,
-  CapturedEgressUse,
-  EgressExchangeOwner,
-  AcceptedEgressAssociation,
-  AuthorizedSend,
-  EgressResolution,
-  EgressSendDecision,
-  EgressStreamProgress,
-  EgressStreamLease,
-} from "./credential-proxy-exchange.ts";
-export { egressAssociationInstallation } from "./credential-proxy-exchange.ts";
+export type { AcceptedEgressAssociation, AuthorizedSend } from "./credential-proxy-exchange.ts";
 export type {
   PreparedTokenGrant,
   PreparedTokenSource,
@@ -112,21 +82,8 @@ export type {
   PreparedGitHubPullResult,
 } from "./prepared-github-egress.ts";
 export {
-  credentialFreeMetadataType,
-  credentialFreeProviderRef,
-  credentialFreeMetadataGrant,
-} from "./credential-free-metadata.ts";
-export type {
-  CredentialFreeMetadataGrant,
-  CredentialFreeEgressSource,
-  NoMaterialSelection,
-} from "./credential-free-metadata.ts";
-export {
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
-  repositoryGitRecipientFields,
-  validRepositoryGitRecipient,
-  protectedRepositoryGitAdmission,
 } from "./drivers/credential-proxy/index.ts";
 
 export type {
@@ -143,6 +100,7 @@ export {
   requireConfiguration,
   serializeStartupConfiguration,
 } from "./configuration-definition.ts";
+export type { InstallationSandboxNetworkPolicyCeiling } from "./sandbox-policy.ts";
 export type { SandboxPolicyDecision } from "./sandbox-policy.ts";
 export type { SandboxPolicyViewWire } from "./api/sandbox-policy.ts";
 export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandbox-policy.ts";
@@ -150,6 +108,7 @@ import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -161,6 +120,8 @@ export {
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
   SandboxNetworkPolicyConfiguration,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
 } from "./sandbox-policy.ts";
@@ -215,6 +176,7 @@ export {
   ConnectionTemplateValidationError,
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
+  isApprovedDestinationHost,
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
@@ -341,8 +303,24 @@ export type OpenShellTlsFiles = {
 };
 
 type OpenShellMutualTls = OpenShellTlsFiles & { readonly mode: "mtls" };
+type OpenShellOidcClientCredentials = {
+  readonly mode: "oidcClientCredentials";
+  /** Absolute https token URL; http only to a numeric loopback address. */
+  readonly tokenUrl: string;
+  readonly clientId: string;
+  /** Absolute path to the client secret, mirroring bearerTokenFile. */
+  readonly clientSecretPath: string;
+  readonly tokenAuth?: "client_secret_post" | "client_secret_basic";
+  /** The gateway's expected audience, not the client ID. */
+  readonly audience?: string;
+  readonly scope?: string;
+};
+
 type OpenShellBackendAuth =
-  OpenShellUnauthenticated | OpenShellBearerTokenFile | OpenShellMutualTls;
+  | OpenShellUnauthenticated
+  | OpenShellBearerTokenFile
+  | OpenShellMutualTls
+  | OpenShellOidcClientCredentials;
 
 /** Connection settings for one OpenShell gateway deployment; no workspace policy. */
 export interface OpenShellBackendConfiguration {
@@ -399,7 +377,10 @@ export interface InstallationCapabilities {
   readonly pluginCatalogs?: readonly {
     readonly harnessId: "openclaw" | "codex";
     readonly pluginPolicies: PluginPolicyCapabilities & { readonly driver: PluginDriverIdentity };
-    readonly pluginDiscovery?: { readonly credential: "required" | "none" };
+    readonly pluginDiscovery?: {
+      readonly credential: "required" | "none";
+      readonly catalog: import("./drivers/plugin/index.ts").PluginCatalogKind;
+    };
   }[];
   /** Present only when dedicated native OpenClaw can be admitted. */
   readonly nativeWorkers?: { readonly support: "pinned-runtime" | "custom-image" };
@@ -482,6 +463,15 @@ export {
   normalizeInferenceBaseUrl,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "./model-providers.ts";
+
+// The Console serves this browser-safe dependency graph after erasing TypeScript.
+// Both the workspace and the published package include these sources.
+export const modelProviderBrowserModules = {
+  modelProviders: new URL("../src/model-providers.ts", import.meta.url),
+  connectionTemplates: new URL("../src/connection-templates.ts", import.meta.url),
+  requestPath: new URL("../src/request-path.ts", import.meta.url),
+} as const;
+
 export interface Installation {
   readonly id: string;
   readonly name: string;
@@ -665,7 +655,6 @@ export type CredentialSource =
 export interface LegacyCredentialSource {
   readonly ownerCapability: "credential_gateway" | "credential_proxy";
   readonly driverId: string;
-  readonly egress?: ProtectedEgressSource;
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
@@ -693,6 +682,7 @@ export interface OAuthTemplateSourceConsentMetadata
   readonly destinations: readonly ConnectionEndpoint[];
   readonly resource?: string;
   readonly mcpServerUrl?: string;
+  readonly mcpServers?: readonly { readonly serverUrl: string; readonly resource: string }[];
 }
 
 export type OAuthBuiltinCodexSourceConsentMetadata = OAuthBuiltinCodexSourceConsent;
@@ -949,6 +939,7 @@ export interface PluginApprover {
 export type PluginApprovers = readonly PluginApprover[];
 
 export interface PluginDesiredSelection {
+  readonly releaseSha256?: string;
   readonly enabled: boolean;
   readonly approvers?: PluginApprovers;
   readonly toolDefaults?: PluginToolDefaults;
@@ -971,6 +962,10 @@ export interface PluginToolCatalogEntry {
 }
 
 export interface PluginPolicyCapabilities {
+  /** Modes the Harness can enforce for selected MCP tools, from any package. */
+  readonly managedMcp?: {
+    readonly approval: readonly ("all_actions" | "none")[];
+  };
   /** Per-plugin policy scope; unlisted plugins use the Driver defaults. */
   readonly policyScopeByPlugin?: Readonly<
     Record<string, "enablement_only" | "tool_human_approval">
@@ -1000,10 +995,12 @@ export interface AgentPluginCredentialSlot {
   readonly id: string;
   readonly label: string;
   readonly serverUrl?: string;
+  /** The slot permits anonymous selection. The endpoint may still require authentication. */
+  readonly publicAccess?: true;
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
-    | { readonly mode: "manual"; readonly tokenUrl: string }
+    | { readonly mode: "manual" }
     | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly resource: string };
   readonly sources: readonly { readonly id: string; readonly name: string }[];
 }
@@ -1021,6 +1018,8 @@ export interface PluginCatalogLink {
 export interface PluginCatalogEntry {
   readonly id: string;
   readonly name: string;
+  /** Display only. Never part of a plugin selection or release pin. */
+  readonly sourceLabel?: string;
   readonly remoteId?: string;
   readonly description?: string;
   /** Public HTTPS presentation image; may expire and is never selection state. */
@@ -1031,6 +1030,7 @@ export interface PluginCatalogEntry {
   readonly available?: boolean;
   readonly unavailableReason?: string;
   readonly unavailableHelp?: PluginCatalogLink;
+  readonly releaseSha256?: string;
   readonly selectableWithoutTools?: boolean;
   readonly policyScope?: "enablement_only";
   readonly tools: readonly PluginToolCatalogEntry[] | null;
@@ -1044,13 +1044,43 @@ export interface PluginCatalogPage {
   readonly credentialSlots?: readonly AgentPluginCredentialSlot[];
 }
 
-export function importedPluginDigest(id: string): string | undefined {
-  return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
+export function isManagedPluginId(id: string) {
+  // Native OpenClaw entries also accept the prefix, but have no release version.
+  return id.startsWith("occ-plugin:") && id.includes("@");
+}
+
+/** The directory and Agent picker add these display fields only when reading the catalog. */
+export type PluginCatalogRelease = PluginRelease & {
+  readonly sourceLabel?: string;
+  readonly logo?: string;
+};
+
+export function managedPluginEntry(release: PluginCatalogRelease): PluginCatalogEntry {
+  const { id, name, description, skills, mcpServers } = release;
+  return {
+    id,
+    name: release.displayName ?? name,
+    ...(release.sourceLabel && { sourceLabel: release.sourceLabel }),
+    ...(description !== undefined && { description }),
+    ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    releaseSha256: release.digest,
+    selectableWithoutTools: skills.length > 0,
+    tools: [],
+  };
+}
+
+export function managedCatalogEntries(releases: readonly PluginCatalogRelease[], query?: string) {
+  const q = query?.toLowerCase() ?? "";
+  return releases
+    .map(managedPluginEntry)
+    .filter(({ id, name, description, sourceLabel }) =>
+      [id, name, description, sourceLabel].some((value) => value?.toLowerCase().includes(q)),
+    );
 }
 
 export interface PluginRevisionState {
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
-  readonly importedReleases?: Readonly<Record<string, PluginConnectionRelease>>;
+  readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
   readonly plugins: PluginDesiredState;
 }
@@ -1104,68 +1134,33 @@ export function normalizePluginDesiredState(
   return immutableCopy(plugins as PluginDesiredState);
 }
 
+const pluginRevision = Type.Object(
+  {
+    driver: PluginDriverIdentitySchema,
+    plugins: PluginDesiredStateSchema,
+    importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
+  },
+  { additionalProperties: false },
+);
+
 export function validPluginRevisionState(value: unknown): value is PluginRevisionState | undefined {
   if (value === undefined) {
     return true;
   }
-  const record = asRecord(value);
-  if (
-    record === undefined ||
-    Object.keys(record).some(
-      (key) => key !== "driver" && key !== "plugins" && key !== "importedReleases",
-    )
-  ) {
+  if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
     return false;
   }
-  if (!validPluginDriverIdentity(record.driver) || record.plugins === undefined) {
+  const { driver, plugins, importedReleases = {} } = value as PluginRevisionState;
+  if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
-  try {
-    const selections = normalizePluginDesiredState(record.plugins, (message) => {
-      throw new Error(message);
-    });
-    const pins = asRecord(record.importedReleases);
-    const ids = Object.keys(selections ?? {}).filter(
-      (id) => selections?.[id]?.enabled && importedPluginDigest(id),
-    );
-    if (
-      (record.importedReleases !== undefined && !pins) ||
-      Object.keys(pins ?? {}).length !== ids.length ||
-      !ids.every((id) => {
-        const pin = asRecord(pins?.[id]);
-        if (
-          !pin ||
-          pin.digest !== importedPluginDigest(id) ||
-          !isNonEmptyString(pin.name) ||
-          !Array.isArray(pin.mcpServers) ||
-          Object.keys(pin).length !== 3
-        ) {
-          return false;
-        }
-        const names = new Set<string>();
-        return pin.mcpServers.every((value: unknown) => {
-          const server = asRecord(value);
-          if (
-            !server ||
-            !isNonEmptyString(server.name) ||
-            names.has(server.name) ||
-            !isNonEmptyString(server.url) ||
-            (server.bearerEnv !== undefined && !isNonEmptyString(server.bearerEnv)) ||
-            Object.keys(server).some((field) => !["name", "url", "bearerEnv"].includes(field))
-          ) {
-            return false;
-          }
-          names.add(server.name);
-          return true;
-        });
-      })
-    ) {
+  return Object.entries(importedReleases).every(([id, release]) => {
+    if (!plugins[id]?.enabled || id !== release.id || id !== publishedPluginId(release)) {
       return false;
     }
-  } catch {
-    return false;
-  }
-  return true;
+    const names = release.mcpServers.map((server) => server.name);
+    return new Set(names).size === names.length;
+  });
 }
 
 /**
@@ -1393,7 +1388,6 @@ export interface AgentRevision extends Scope {
   /** Private selected owner for this revision's upstream proxy Source. */
   readonly networkProxyTokenServiceInstanceId?: string;
   readonly executionAdmission: ExecutionAdmission;
-  readonly egressPlan?: ProxyPlan;
   /** Immutable staged credential and network authority for this revision's selected Proxy. */
   readonly credentialDeployment?: DeploymentPolicy & {
     readonly driver: DriverRegistrationRef;
@@ -1480,9 +1474,6 @@ export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevi
     ...revision,
     ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     executionAdmission: immutableCopy(revision.executionAdmission),
-    ...(revision.egressPlan === undefined
-      ? {}
-      : { egressPlan: immutableCopy(revision.egressPlan) }),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -1857,18 +1848,24 @@ export type {
 } from "./drivers/sandbox/index.ts";
 export {
   canonicalPluginPackageContent,
+  pluginReleaseSummary,
+  publishedPluginId,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {
-  ImportedPluginSkill,
-  ImportedMcpServer,
-  PluginConnectionRelease,
+  PluginSkillFiles,
+  PluginMcpServer,
+  PluginRelease,
+  PluginReleaseMap,
+  PluginPresentation,
+  PluginSkill,
   InspectedPluginPackage,
 } from "./drivers/plugin/import-package.ts";
 export type {
   PluginDriver,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
+  PluginCatalogKind,
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,
@@ -1880,6 +1877,7 @@ export type {
 export type {
   RepositoryWorkerRestartDisposition,
   ComputeDriver,
+  ResolvedModelProvider,
   CredentialAttachmentStatus,
   AgentChatCompletionsEndpoint,
   AgentChatCompletionsResolution,
@@ -1947,6 +1945,7 @@ export {
 } from "./api/agent-audit.ts";
 export {
   ConnectionTemplateSchema,
+  CreateConnectionTemplateBody,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
@@ -1970,6 +1969,8 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
+export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
 export {
   ScimConfigurationStatusSchema,
   ScimConfigurationMutationSchema,
@@ -2039,23 +2040,6 @@ export {
 } from "./workspace-defaults.ts";
 
 export type {
-  ProtectedRepositoryGitAuthority,
-  RepositoryGitBinding,
-  ProtectedRepositoryGitMaterial,
-  ProtectedGitHubRepositoryMaterial,
-  ProtectedGitHubInstallationMaterial,
-  GitHubInstallationSendDecision,
-  GitHubInstallationSendPermit,
-  RepositoryGitInstallationFence,
-  RepositoryGitMaterialVersion,
-  RepositoryGitSendDecision,
-  RepositoryGitAuthority,
-  RepositoryGitOnlineAllow,
-  RepositoryGitOnlineDecision,
-  RepositoryGitSendPermit,
-} from "./protected-repository-git.ts";
-
-export type {
   NamespaceLifecycleFailure,
   NamespaceEnsureResult,
   NamespaceDeleteResult,
@@ -2095,6 +2079,7 @@ export {
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,
+  requestCovered,
   validateInjectionRules,
 } from "./deployment-request-match.ts";
 
@@ -2163,6 +2148,5 @@ export type {
   PlatformContainer,
   PlatformMount,
   PlatformVolume,
-  PlatformFile,
-  RuntimeContribution,
+  GatewayContribution,
 } from "./drivers/platform/index.ts";

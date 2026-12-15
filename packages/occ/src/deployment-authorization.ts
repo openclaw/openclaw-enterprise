@@ -19,7 +19,6 @@ export interface FirstDeploymentIntent {
   readonly key: string;
   readonly expectedConfigurationId: string;
   readonly expectedPlatformDrivers?: readonly string[];
-  readonly expectedPlatformAssignments?: Readonly<Record<string, string>>;
   readonly expectedGeneration: number;
 }
 

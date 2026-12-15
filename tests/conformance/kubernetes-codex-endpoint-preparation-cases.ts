@@ -206,8 +206,10 @@ export async function checkExplicitCodexProviderProjection(
     });
     const models = renderedRecord(document.models, "rendered model settings");
     const providers = renderedRecord(models.providers, "rendered model providers");
+    const codexProvider = renderedRecord(providers.codex, "Codex provider");
+    assert.equal(codexProvider.nativeCodexRouting, true);
     assert.deepEqual(
-      sortByModelId(renderedModels(providers.codex)),
+      sortByModelId(renderedModels(codexProvider)),
       sortByModelId([
         {
           id: "openai-compatible/vendor/organization/model",

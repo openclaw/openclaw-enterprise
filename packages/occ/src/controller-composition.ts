@@ -1,4 +1,3 @@
-import { createPlatformFiles, platformStoreIdentity, readPlatformFile } from "./platform-files.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   parseRepositoryNetworkPolicyCeiling,
@@ -55,6 +54,7 @@ import {
 } from "./controller-resource-values.ts";
 import { AgentRuntimeObservations } from "./agent-runtime-observations.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
+import { createModelProviderOperations } from "./model-provider-operations.ts";
 import { createPluginReleases } from "./plugin-releases.ts";
 import { deviceAuthorizationCipher } from "./device-authorization.ts";
 import { createDeviceAuthorizationFlow } from "./device-authorization-flow.ts";
@@ -568,6 +568,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    pluginDrivers: () => drivers.enabledPluginDrivers(),
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
     transact: transactions.transact,
@@ -681,7 +682,8 @@ export function createControllerComposition(
     repositoryCeiling: (namespaceId) =>
       repositoryPolicy.namespaceRepositoryNetworkPolicyCeiling(namespaceId),
     installationId: admittedInstallation.id,
-    ceiling: sandboxNetworkPolicyCeiling,
+    ceilingSeed: sandboxNetworkPolicyCeiling,
+    ceilingSeedSupplied: options.sandboxNetworkPolicyCeiling !== undefined,
     authority,
     transactions,
     record: workRecorder.record,
@@ -773,9 +775,8 @@ export function createControllerComposition(
   });
   const agentPlugins = createAgentPluginValidation({
     authority,
-    pluginDriver: (harnessId, forConfiguration) =>
-      drivers.pluginDriver(harnessId, forConfiguration),
-    computeImplementation: () => selectedCompute().implementation,
+    pluginDriver: (harnessId, selections) => drivers.pluginDriver(harnessId, selections),
+    selectedCompute,
     sandboxImplementation: () => drivers.selection("sandbox")?.implementation,
   });
   function dedicatedModelDelivery() {
@@ -786,7 +787,7 @@ export function createControllerComposition(
     );
   }
   const pluginDiscovery = createPluginDiscovery({
-    dedicatedModelDelivery,
+    enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
     transactions,
     authority,
     qualifyPluginCredentialSource: agentCredentialAccess.qualifyPluginCredentialSource,
@@ -798,9 +799,10 @@ export function createControllerComposition(
     validatePluginPlacement: agentPlugins.validatePluginPlacement,
   });
   const pluginReleases = createPluginReleases({
+    installationId: admittedInstallation.id,
     authority,
     transactions,
-    pluginDriver: () => drivers.pluginDriver("openclaw"),
+    pluginDriver: () => drivers.enabledPluginDrivers().find((driver) => driver.inspectPackage),
   });
   const modelCredentialSourcePresets = () =>
     drivers.hasSelection("credential_proxy") && drivers.hasSelection("token_service")
@@ -981,6 +983,7 @@ export function createControllerComposition(
     nativeWorkers,
   });
   const provisioningWorker = createProvisioningWorker({
+    holdAuthority: authority.holdAuthority,
     installationId: admittedInstallation.id,
     now: resourceValues.now,
     timestamp: resourceValues.timestamp,
@@ -989,6 +992,7 @@ export function createControllerComposition(
     authorizeRecord: provisioningRequests.authorizeProvisioningRecord,
     bindCreator: iamPolicy.bindCreator,
     ensureAgentOperateGrants: agentCredentialAccess.ensureAgentOperateGrants,
+    auditAgentOperateGrant: agentCredentialAccess.auditAgentOperateGrant,
     backendId: (ref) => resolveAgentBackendId(backendMap, ref),
     repository: repositoryPolicy,
     hasConfigurationDriver: () => drivers.hasSelection("configuration"),
@@ -1002,25 +1006,21 @@ export function createControllerComposition(
     credentialPolicy: options,
     transactions,
     authority,
-    verifyPlatformFile: async (ns, agent, driver, file) => {
-      await readPlatformFile(
-        drivers.selectedDriver("secret"),
-        admittedInstallation.id,
-        ns,
-        agent,
-        driver,
-        file,
-      );
-    },
     channels: deploymentChannels,
     harnessAuth: harnessAuthOperations,
     repositoryPolicy,
     prepareGitHubAppSource: managedCredentialSources.prepareDeploymentGitHubAppSource,
     sandboxPolicy: sandboxPolicyOperations,
     plugins: agentPlugins,
+    prepareHostedAccountRequests: async (principalId, input) => {
+      const delivery = dedicatedModelDelivery();
+      if (delivery === "direct" || delivery === "interceptor") {
+        return undefined;
+      }
+      return pluginDiscovery.prepareHostedAccountRequests(principalId, input);
+    },
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
-    pluginDriver: (harnessId, forConfiguration) =>
-      drivers.pluginDriver(harnessId, forConfiguration),
+    pluginDriver: (harnessId, selections) => drivers.pluginDriver(harnessId, selections),
     selectedCompute,
     sandboxDriver: sandboxPolicyOperations.sandboxDriver,
     nativeWorkers,
@@ -1034,7 +1034,10 @@ export function createControllerComposition(
     agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,
     supportsCredentialDeployment: options.supportsCredentialDeployment,
-    sandboxNetworkPolicyCeiling,
+    sandboxNetworkPolicyCeiling: () =>
+      transactions.read(
+        async (state) => (await sandboxPolicyOperations.requireInstallationCeiling(state)).rules,
+      ),
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     credentialAccess: agentCredentialAccess,
@@ -1083,22 +1086,12 @@ export function createControllerComposition(
         if (current.platformReady?.includes(driver.id)) {
           return;
         }
-        if (driver.manifest.credential) {
-          await platformStoreIdentity(
-            drivers.selectedDriver("secret"),
-            admittedInstallation.id,
-            true,
-          );
-        }
         await driver.ensureNamespace({
           installationId: admittedInstallation.id,
           namespace,
           signal,
           registration: driver.registration,
           settings: driver.manifest,
-          secrets: drivers.hasSelection("secret")
-            ? publicController.selectedDriver("secret")
-            : undefined,
         });
         signal.throwIfAborted();
         const latest = await unit.namespaces.lockNamespace(namespace.id);
@@ -1130,9 +1123,6 @@ export function createControllerComposition(
             signal,
             registration: driver.registration,
             settings: driver.manifest,
-            secrets: drivers.hasSelection("secret")
-              ? publicController.selectedDriver("secret")
-              : undefined,
           };
           return {
             id: "platform:" + driver.id,
@@ -1175,12 +1165,6 @@ export function createControllerComposition(
   }
   return {
     installation: admittedInstallation,
-    platformCredential: createPlatformFiles(
-      admittedInstallation.id,
-      transactions,
-      authority,
-      drivers,
-    ),
     agentCredentialRetry,
     agentCredentialWithdrawal,
     agentDrafts,
@@ -1194,6 +1178,11 @@ export function createControllerComposition(
     getInstallationDeploymentInventory,
     iamPolicy,
     installationCapabilityQueries,
+    modelProviders: createModelProviderOperations({
+      installationId: admittedInstallation.id,
+      authority,
+      transactions,
+    }),
     namespaces,
     ensurePlatform,
     observeNamespaceLifecycle,

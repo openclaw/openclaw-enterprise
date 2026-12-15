@@ -258,7 +258,12 @@
       "path": "tests/integration/qa-fixture-results.test.ts"
     },
     {
-      "path": "tests/integration/qa-fixture-inputs.test.ts"
+      "path": "tests/integration/qa-fixture-inputs.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShift QA refuses an inherited model credential override": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/compose-network.test.ts"
@@ -472,10 +477,20 @@
       "path": "tests/integration/ci-prepare-image-cache.test.ts"
     },
     {
-      "path": "tests/integration/migration-source-refusal.test.ts"
+      "path": "tests/integration/migration-source-refusal.test.ts",
+      "ownership": {
+        "cases": {
+          "receipt refusals locate the first difference in each eligible history without printing row data": "installation/upgrade"
+        }
+      }
     },
     {
-      "path": "tests/integration/ci-prepare.test.ts"
+      "path": "tests/integration/ci-prepare.test.ts",
+      "ownership": {
+        "cases": {
+          "CI requires registered scenarios and reuse of existing test fixtures": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-prepare-lane-action.test.ts",
@@ -563,7 +578,13 @@
       "path": "tests/conformance/plugin-runtime-policy.test.ts"
     },
     {
-      "path": "tests/conformance/plugin-driver.test.ts"
+      "path": "tests/conformance/plugin-driver.test.ts",
+      "ownership": {
+        "cases": {
+          "Google grants only the selected Gmail tool on the reviewed MCP server": "drivers/plugin/use-tool",
+          "only active MCP servers reserve worker names when an Agent combines Google and an import": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
       "path": "tests/conformance/slack-channel-directory.test.ts"
@@ -742,7 +763,12 @@
       "expectedTests": ["a broker restart cannot accept bound admissions without durable fencing"]
     },
     {
-      "path": "tests/conformance/repository-credentials-registry.test.ts"
+      "path": "tests/conformance/repository-credentials-registry.test.ts",
+      "ownership": {
+        "cases": {
+          "selected repository standing approval binds permissions and rechecks the registry": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/conformance/repository-material-store.test.ts",
@@ -818,7 +844,8 @@
       "path": "tests/conformance/module-policy.test.ts",
       "expectedTests": [
         "repository source obeys its dependency policy with exact current exceptions",
-        "repository policy allows a public root and rejects a new HTTP Driver import"
+        "repository policy allows a public root and rejects a new HTTP Driver import",
+        "repository policy keeps Gateway client imports in the controller gateway directory"
       ]
     },
     {
@@ -885,7 +912,12 @@
       "path": "tests/integration/gateway-workspace-readiness.test.ts"
     },
     {
-      "path": "tests/integration/openshell-full-integration.test.ts"
+      "path": "tests/integration/openshell-full-integration.test.ts",
+      "ownership": {
+        "cases": {
+          "all OpenShell receipts are required by targeted and full aggregation": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/openshell-stock-destination-ca.test.ts",

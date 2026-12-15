@@ -80,7 +80,6 @@ type FixtureOptions = PluginProofInputOptions & {
     policy: Record<string, unknown>;
   };
   codexCredential?: CodexCredential;
-  pluginDriverConfiguration?: Record<string, unknown>;
 };
 type ControllerApp = Awaited<ReturnType<typeof composeProduction>>;
 type InjectOptions = Exclude<
@@ -163,17 +162,11 @@ function createServiceKeyControllerRequest(app: ControllerApp, serviceKey: strin
     method: NonNullable<InjectOptions["method"]>,
     url: string,
     payload?: InjectOptions["payload"],
-    ingress?: { peer: string; proto?: string },
   ): Promise<ResponseEnvelope> => {
     const response = await app.inject({
       method,
       url,
-      ...(ingress && { remoteAddress: ingress.peer }),
-      headers: {
-        "x-api-key": serviceKey,
-        host: ingress ? new URL(authBaseURL).host : "127.0.0.1",
-        ...(ingress?.proto && { "x-forwarded-proto": ingress.proto }),
-      },
+      headers: { "x-api-key": serviceKey, host: "127.0.0.1" },
       ...(payload === undefined ? {} : { payload }),
     });
     const body: unknown = response.body.length === 0 ? undefined : response.json<unknown>();
@@ -271,6 +264,9 @@ function createAgentPluginApi({
         executionMode,
         ...(backendId === undefined ? {} : { backendId }),
         ...(harnessAuth === undefined ? {} : { harnessAuth }),
+        ...(harnessAuth?.method === "credential_source"
+          ? { credentialSources: [{ sourceId: harnessAuth.sourceId }] }
+          : {}),
       }),
       201,
       AgentResponse,
@@ -341,7 +337,6 @@ function installationConfiguration({
   codexImage,
   pluginDriverId,
   platform,
-  pluginDriverConfiguration,
   codexServiceAccountImport,
   workspaceGateway,
 }: Pick<
@@ -350,7 +345,6 @@ function installationConfiguration({
 > & {
   pluginDriverId: FixtureOptions["pluginDriverId"];
   platform: FixtureOptions["platform"];
-  pluginDriverConfiguration: Record<string, unknown>;
   codexServiceAccountImport: CodexServiceAccountImport | undefined;
   workspaceGateway: WorkspaceGateway | undefined;
 }) {
@@ -440,7 +434,7 @@ function installationConfiguration({
         platform: platform.registrations,
         token_service: { id: "occ", configuration: {} },
       }),
-      plugin: [{ id: pluginDriverId, configuration: pluginDriverConfiguration }],
+      plugin: [{ id: pluginDriverId, configuration: {} }],
       ...(codexServiceAccountImport === undefined
         ? {}
         : { service_account: { id: "chatgpt-service-accounts", configuration: {} } }),
@@ -611,14 +605,7 @@ function sanitizedPluginProofWorkerEvents(events: readonly WorkerEvent[], revisi
 
 export async function createPluginDriverRealFixture(
   context: FixtureContext,
-  {
-    scenario,
-    pluginDriverId,
-    databaseUrl,
-    codexCredential,
-    platform,
-    pluginDriverConfiguration = {},
-  }: FixtureOptions,
+  { scenario, pluginDriverId, databaseUrl, codexCredential, platform }: FixtureOptions,
 ) {
   const inputs = selectPluginProofInputs({ scenario, pluginDriverId, databaseUrl });
   const { gatewayImage, codexImage, databaseUrl: selectedDatabaseUrl } = inputs;
@@ -760,10 +747,7 @@ export async function createPluginDriverRealFixture(
     "clusterrole",
     `${proofPrefix}-tenant-${suffix}`,
     "--verb=create,get,list,patch,update,delete",
-    "--resource=deployments.apps,services,serviceaccounts,configmaps,endpointslices.discovery.k8s.io,networkpolicies.networking.k8s.io,resourcequotas,limitranges,persistentvolumeclaims,jobs.batch" +
-      (workspaceGateway
-        ? ",httproutes.gateway.networking.k8s.io,securitypolicies.gateway.envoyproxy.io"
-        : ""),
+    "--resource=deployments.apps,services,serviceaccounts,configmaps,endpointslices.discovery.k8s.io,networkpolicies.networking.k8s.io,resourcequotas,limitranges,persistentvolumeclaims,jobs.batch,httproutes.gateway.networking.k8s.io,securitypolicies.gateway.envoyproxy.io",
   );
   await kubectl(
     "create",
@@ -819,7 +803,6 @@ export async function createPluginDriverRealFixture(
           codexImage,
           pluginDriverId,
           platform,
-          pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
         }),
@@ -836,7 +819,6 @@ export async function createPluginDriverRealFixture(
           codexImage,
           pluginDriverId,
           platform,
-          pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
         }),
@@ -869,7 +851,7 @@ export async function createPluginDriverRealFixture(
 
   const [
     { PostgresPlatformState },
-    { createPostgresControllerAuth, clientAddressConfiguration },
+    { createPostgresControllerAuth },
     { loadInstallationConfiguration },
     { composeProduction },
     { createControllerWorker },
@@ -951,9 +933,6 @@ export async function createPluginDriverRealFixture(
     authSecret,
     authBaseURL,
     nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
-    ...(platform && {
-      clientAddress: clientAddressConfiguration({ OCC_AUTH_TRUSTED_PROXY_CIDRS: "192.0.2.1/32" })!,
-    }),
     drivers: apiDrivers,
     ...(serviceAccountDriverFactory === undefined ? {} : { serviceAccountDriverFactory }),
   });
@@ -1468,7 +1447,6 @@ export async function createPluginDriverRealFixture(
       convergenceTimeoutMs?: number,
     ) => {
       if (registrations) {
-        const { readFile, writeFile } = await import("node:fs/promises");
         const config = JSON.parse(await readFile(workerConfigurationPath, "utf8"));
         config.drivers.platform = registrations;
         await writeFile(workerConfigurationPath, JSON.stringify(config));
@@ -1481,12 +1459,6 @@ export async function createPluginDriverRealFixture(
       cleanupState.worker = makeWorker(reloaded, convergenceTimeoutMs);
       await cleanupState.worker.start();
     },
-    provisionTransport: async (id: string) => {
-      const password = await provisionAgentTransportSecret(directory, tenantNamespace, id);
-      gatewayPasswords.set(id, password);
-      return password;
-    },
-    platformNamespace,
     createAgent: agentApi.createAgent,
     createCodexServiceAccountFromToken,
     selectPlugin: agentApi.selectPlugin,

@@ -5,17 +5,13 @@ import {
   validPluginDriverIdentity,
   type Agent,
   type AgentRevision,
-  type AgentNetworkProxy,
   type BackendRef,
   type ComputeDriver,
   type Configuration,
   type ConfigurationDriver,
-  type CredentialSourceReference,
-  type HarnessAuthBinding,
   type Namespace,
   type PluginApprovers,
   type PluginDesiredSelection,
-  type SecretBindings,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
@@ -42,6 +38,7 @@ import {
   normalizeProvisioningWorkspace,
   PROVISIONING_DEPLOYMENT_PENDING,
   parseProvisioningPlan,
+  provisioningSources,
 } from "./agent-provisioning.ts";
 import type { ClaimedWork } from "./controller-work.ts";
 import {
@@ -49,6 +46,7 @@ import {
   AgentDeletingError,
   AuditAppendUnavailableError,
   AuthorizationDeniedError,
+  CallerStateDeniedError,
   ComputeGatewaySettingError,
   ComputeProvisioningRefusedError,
   ComputeRepositoryCredentialsUnsupportedError,
@@ -178,11 +176,13 @@ interface ProvisioningWorkerDependencies {
   readonly now: () => Date;
   readonly timestamp: () => string;
   readonly nextId: (kind: "configuration" | "agent") => string;
+  readonly holdAuthority: (state: PlatformUnitOfWork) => Promise<void>;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authorizeRecord: ReturnType<
     typeof createProvisioningRequests
   >["authorizeProvisioningRecord"];
   readonly bindCreator: IAMPolicyOperations["bindCreator"];
+  readonly auditAgentOperateGrant: AgentCredentialAccess["auditAgentOperateGrant"];
   readonly ensureAgentOperateGrants: AgentCredentialAccess["ensureAgentOperateGrants"];
   readonly backendId: (ref: BackendRef | undefined) => string | null;
   readonly repository: Pick<
@@ -319,6 +319,8 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
               "The Agent provisioning lifecycle changed before handoff.",
             );
           }
+          await dependencies.holdAuthority(state);
+          await state.installations.holdSandboxNetworkPolicyCeiling("shared");
           await fenceAgentProvisioning(state, claim);
           const revision = await handoffClaim.run(claim, () =>
             dependencies.deploy(
@@ -617,6 +619,10 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     // Take it before the Namespace lock: applying the configuration holds it exclusively and
     // then locks each Namespace it writes a configured binding into.
     await state.installations.holdIAMConfiguration("shared");
+    // Serialize account disablement with each checkpoint, including the first Owner grants.
+    if (!(await state.installations.holdPrincipalAccount(record.actorId))) {
+      throw new CallerStateDeniedError("The account that requested provisioning is disabled.");
+    }
     const namespace = await lockNamespace(state, record.namespaceId);
     if (namespace.status !== "ready") {
       throw new NamespaceNotReadyError();
@@ -1124,15 +1130,12 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       if (!provisioningBefore(current, "configuration")) {
         return current;
       }
-      const namespace = await lockNamespace(state, current.namespaceId);
-      if (namespace.status !== "ready") {
-        throw new NamespaceNotReadyError();
-      }
+      const { namespaceId } = current;
       const planRecord = asRecord(current.plan);
       if (planRecord === undefined) {
         throw new ScopeViolationError("The provisioning plan is invalid.");
       }
-      const name = planRecord?.name;
+      const name = planRecord.name;
       if (!isName(name)) {
         throw new ScopeViolationError("The provisioning Agent name is invalid.");
       }
@@ -1142,20 +1145,20 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         );
       }
       const backendId = dependencies.backendId(planRecord.backendId as BackendRef | undefined);
-      const options = savedAgentOptions(namespace.id, planRecord);
+      const options = savedAgentOptions(namespaceId, planRecord);
       const workspace = normalizeProvisioningWorkspace(
         planRecord.initialWorkspaceFiles,
         planRecord.workspaceDefaultsId,
       );
       const existingMetadata = await state.configurations.lockConfiguration(
-        namespace.id,
+        namespaceId,
         configurationId,
       );
       let metadata = existingMetadata;
       if (metadata === undefined) {
         metadata = await state.configurations.createConfiguration({
           id: configurationId,
-          namespaceId: namespace.id,
+          namespaceId,
           kind: "agent",
           generation: configuration.generation,
           ...(plan.configuration.secretBindings === undefined
@@ -1167,7 +1170,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         await dependencies.bindCreator(state, record.actorId, {
           kind: "configuration",
           id: metadata.id,
-          namespaceId: namespace.id,
+          namespaceId,
         });
       }
       const agentId =
@@ -1175,16 +1178,17 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         (isNonEmptyString(planRecord.reservedAgentId)
           ? planRecord.reservedAgentId
           : dependencies.nextId("agent"));
-      let agent = await state.agents.lockAgent(namespace.id, agentId);
+      let agent = await state.agents.lockAgent(namespaceId, agentId);
       const createdAgent = agent === undefined;
       if (agent === undefined) {
         agent = await state.agents.createAgent({
           id: agentId,
-          namespaceId: namespace.id,
+          namespaceId,
           name,
           configurationId: metadata.id,
           backendId,
           harnessAuth: plan.harnessAuth,
+          ...(plan.modelProviderId === undefined ? {} : { modelProviderId: plan.modelProviderId }),
           // Guided provisioning has one model source; store it in the canonical
           // list so the same binding and withdrawal invariants govern deployment.
           ...(plan.harnessAuth.method === "credential_source"
@@ -1205,13 +1209,13 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         await dependencies.bindCreator(state, record.actorId, {
           kind: "agent",
           id: agent.id,
-          namespaceId: namespace.id,
+          namespaceId,
         });
       }
       if (createdAgent && workspace.initialWorkspaceFiles !== undefined) {
         await state.workspaceSetups.create({
           id: crypto.randomUUID(),
-          namespaceId: namespace.id,
+          namespaceId,
           agentId,
           ...(workspace.workspaceDefaultsId === undefined
             ? {}
@@ -1220,14 +1224,15 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           completed: false,
         });
       }
-      const grantSources = await provisioningGrantSources(state, namespace.id, {
-        ...(plan.configuration.secretBindings === undefined
-          ? {}
-          : { secretBindings: plan.configuration.secretBindings }),
-        harnessAuth: plan.harnessAuth,
-        ...(plan.networkProxy === undefined ? {} : { networkProxy: plan.networkProxy }),
-      });
-      await dependencies.ensureAgentOperateGrants(state, namespace.id, agent, grantSources);
+      // The provisioning fence already locked and authorized these Sources in this transaction.
+      for (const binding of await dependencies.ensureAgentOperateGrants(
+        state,
+        namespaceId,
+        agent,
+        provisioningSources(namespaceId, plan),
+      )) {
+        await dependencies.auditAgentOperateGrant(state, record.actorId, agent, binding);
+      }
       return commitProvisioningCheckpoint(state, claim, {
         completedPhase: "configuration",
         status: "running",
@@ -1365,35 +1370,6 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       receipt.owner !== pending.owner ||
       receipt.targetId !== pending.targetId
     );
-  }
-
-  async function provisioningGrantSources(
-    state: PlatformUnitOfWork,
-    namespaceId: string,
-    input: {
-      readonly secretBindings?: SecretBindings;
-      readonly harnessAuth: HarnessAuthBinding | null;
-      readonly networkProxy?: AgentNetworkProxy;
-    },
-  ): Promise<readonly CredentialSourceReference[]> {
-    const sourceIds = new Set(
-      Object.values(input.secretBindings ?? {}).map(({ source }) => source.id),
-    );
-    if (input.networkProxy?.credentialSourceId !== undefined) {
-      sourceIds.add(input.networkProxy.credentialSourceId);
-    }
-    const sources: CredentialSourceReference[] = [];
-    if (input.harnessAuth?.method === "credential_source") {
-      sourceIds.add(input.harnessAuth.sourceId);
-    }
-    for (const id of sourceIds) {
-      const source = await state.credentialSources.lockCredentialSource(namespaceId, id);
-      if (source === undefined || source.state !== "ready") {
-        throw new ScopeViolationError("Agent provisioning credential source is unavailable.");
-      }
-      sources.push({ kind: "credential_source", namespaceId, id: source.id });
-    }
-    return Object.freeze(sources);
   }
 
   return { processAgentProvisioning, guardAgentProvisioning, guardProvisioningConfiguration };

@@ -2,7 +2,7 @@
 
 OpenClaw can continue eligible interrupted work by sending a new internal input to
 the same retained session. The continuation uses saved context and checks the
-session owner's current authority. It does not restore a process or tool handle.
+original requester's current permissions. It does not restore a process or tool handle.
 
 A message that a signed-in user sends from the Agent UI while a turn runs steers
 that turn: OCE keeps OpenClaw's default queue mode, `steer`.
@@ -128,10 +128,16 @@ Agent's state and find out what ran.
 
 ## Native enforcement and limits
 
-Native OpenClaw checks session identity, the owner's current authority, and
-explicit cancellation before admitting continuation. Its optional restart-scope
-fields and policy remain unchanged. OCE does not set the scope; new work created
-without one uses normal native restart eligibility.
+Native OpenClaw checks session identity, the original requester's current
+permissions, and explicit cancellation before it continues a turn. A graceful
+Gateway shutdown saves the requester's sign-in for this check. If the Gateway
+process dies before it can save that information for a direct Codex chat,
+OpenClaw refuses to resume the turn. The chat explains that it could not check
+the requester's permissions. Check the workspace and any external effects
+before you send a new message. A remote command can still finish.
+
+OCE leaves the optional restart scope unset. OpenClaw applies its normal
+recovery rules to new work.
 
 A retained nonempty scope does not match an unset startup scope. Previously scoped
 unfinished work may therefore be refused during the transition, including queued
@@ -143,8 +149,8 @@ These are native Gateway authority checks. OCC's native browser proxy uses a
 shared native identity; it does not give each OCC user a distinct native profile.
 See [native authority](../agent-native-admin.md#native-authority-and-drift).
 
-A surviving Codex turn can finish before adoption. Recovery waits for up to two
-minutes of polling and refuses takeover if it stays active; an in-flight read
+After admission, a surviving Codex turn can finish before adoption. Recovery
+waits for up to two minutes of polling and refuses takeover if it stays active; an in-flight read
 keeps its native RPC timeout. The reply then tells the user that the Gateway
 restarted, that the work is still running and its result is not in this
 reply, and to send a new message after it finishes. Completed or explicitly cancelled work does not

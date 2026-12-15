@@ -11,7 +11,7 @@ import {
   type PlatformNamespaceContext,
   type PlatformRegistration,
   type PlatformRevisionContext,
-  type RuntimeContribution,
+  type GatewayContribution,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import { Type, type TProperties, type TSchema } from "typebox";
@@ -65,14 +65,6 @@ const container = {
 const schema = object({
   version: Type.Literal(1),
   destinations: list(NetworkDestinationRuleSchema, 128),
-  credential: Type.Optional(
-    object({
-      name,
-      format: Type.Union([Type.Literal("opaque"), Type.Literal("kerberos-keytab")]),
-      target: name,
-      subjectEnv: variable,
-    }),
-  ),
   volumes: list(
     Type.Union([
       object({ name, emptyDir: object({ medium: Type.Literal("Memory"), sizeLimit: memory }) }),
@@ -82,7 +74,6 @@ const schema = object({
           name: Type.String({ pattern: "^[a-z0-9][a-z0-9.-]*$", maxLength: 253 }),
         }),
       }),
-      object({ name, secretRef: object({ input: name, file: relative }) }),
       object({
         name,
         projected: object({
@@ -104,7 +95,8 @@ const schema = object({
     8,
   ),
   initContainers: list(object(container), 8),
-  harness: Type.Optional(object(consumer)),
+  gateway: Type.Optional(object(consumer)),
+  podLabels: Type.Optional(Type.Record(Type.String(), Type.String({ maxLength: 63 }))),
 });
 
 function requireValid(condition: unknown): asserts condition {
@@ -148,7 +140,7 @@ export function validateManifest(input: unknown): PlatformManifest {
   const sidecars = manifest.sidecars ?? [];
   const processes = [...(manifest.initContainers ?? []), ...sidecars];
   const volumes = manifest.volumes ?? [];
-  const consumers = [...processes, ...(manifest.harness ? [manifest.harness] : [])];
+  const consumers = [...processes, ...(manifest.gateway ? [manifest.gateway] : [])];
   distinct(volumes.map((v) => v.name));
   distinct(processes.map((p) => p.name));
   for (const process of processes) {
@@ -167,10 +159,10 @@ export function validateManifest(input: unknown): PlatformManifest {
     for (const mount of consumer.volumeMounts ?? []) {
       const volume = volumes.find((v) => v.name === mount.name);
       requireValid(
-        volume && (mount.readOnly || (consumer !== manifest.harness && "emptyDir" in volume)),
+        volume && (mount.readOnly || (consumer !== manifest.gateway && "emptyDir" in volume)),
       );
       requireValid(
-        !/^\/(?:app|proc|sys|dev|bin|sbin|usr|lib\d*|home|root|tmp|var|runtime-state|runtime-temporary|sandbox|harness-workspace-state)(?:\/|$)/.test(
+        !/^\/(?:app|proc|sys|dev|bin|sbin|usr|lib\d*|home|root|tmp|var|runtime-state|runtime-temporary|sandbox|gateway-state|harness-workspace-state)(?:\/|$)/.test(
           mount.mountPath,
         ),
       );
@@ -181,10 +173,8 @@ export function validateManifest(input: unknown): PlatformManifest {
       );
     }
   }
-  const file = manifest.credential;
-  requireValid(volumes.filter((v) => "secretRef" in v).length === (file ? 1 : 0));
   for (const volume of volumes) {
-    if (!("secretRef" in volume || "projected" in volume)) {
+    if (!("projected" in volume)) {
       continue;
     }
     const readers = consumers.flatMap((c) =>
@@ -192,23 +182,11 @@ export function validateManifest(input: unknown): PlatformManifest {
     );
     const reader = sidecars.find((c) => c === readers[0]);
     requireValid(readers.length === 1 && reader);
-    if ("secretRef" in volume) {
-      requireValid(
-        file &&
-          volume.secretRef.input === file.name &&
-          reader.name === file.target &&
-          !reader.env?.some((e) => e.name === file.subjectEnv),
-      );
-      if (file.subjectEnv !== "OCE_PRINCIPAL") {
-        checkVariable(file.subjectEnv);
-      }
-    } else {
-      requireValid(
-        !/kubernetes|openclaw|^oce$|^occ$/i.test(
-          volume.projected.sources[0].serviceAccountToken.audience,
-        ),
-      );
-    }
+    requireValid(
+      !/kubernetes|openclaw|^oce$|^occ$/i.test(
+        volume.projected.sources[0].serviceAccountToken.audience,
+      ),
+    );
   }
   return immutableCopy({
     ...manifest,
@@ -268,12 +246,10 @@ export class KubernetesManifestPlatformDriver implements PlatformDriver {
 
   async ensureNamespace(context: PlatformNamespaceContext) {
     context.signal.throwIfAborted();
-    requireValid(
-      context.registration.id === this.id && (!this.manifest.credential || context.secrets),
-    );
+    requireValid(context.registration.id === this.id);
   }
 
-  async prepareRevision(context: PlatformRevisionContext): Promise<RuntimeContribution> {
+  async prepareRevision(context: PlatformRevisionContext): Promise<GatewayContribution> {
     context.signal.throwIfAborted();
     const { frozen } = context;
     requireValid(
@@ -282,12 +258,9 @@ export class KubernetesManifestPlatformDriver implements PlatformDriver {
         digest(frozen.manifest) === frozen.digest,
     );
     const manifest = validateManifest(frozen.manifest);
-    requireValid(manifest.credential?.format === frozen.file?.format);
-    requireValid(Boolean(manifest.credential) === Boolean(frozen.file));
     return {
       registrationId: this.id,
       manifest,
-      ...(frozen.file && { file: { ...frozen.file, mode: 0o440 as const } }),
     };
   }
 

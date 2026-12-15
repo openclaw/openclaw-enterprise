@@ -155,7 +155,10 @@ account joined none.
 With [OIDC enrollment](../authentication/team-enrollment.md#select-admission-and-initial-access)
 configured, eligible accounts can join locally managed Groups at sign-in. If the enrollment policy omits `groupIds`, OCC uses
 `defaultUserGroups`. An explicit `groupIds` list replaces those defaults for
-enrollment, and `[]` adds no memberships. OCC preserves all other memberships.
+enrollment, and `[]` disables only fixed assignments. OCC preserves all other memberships,
+except those in [mapped Groups](../authentication/team-enrollment.md#map-claim-values-to-groups):
+a configured `groupMappings` rule adds a membership at sign-in and removes it
+when the claim no longer selects it.
 OCC applies an initial Role binding only if enrollment creates the account.
 
 Removing a Group binding and disabling an account have different results:
@@ -270,12 +273,24 @@ A Default user cannot read the Installation, so the console's Create Agent
 reads `GET /namespaces/:namespaceId/agent-capabilities` instead. The caller
 needs `agent:create` in that Namespace. The answer holds the Installation
 capabilities the form uses, including the supported TokenService provider
-presets. For a managed model credential, the Console saves a draft with the
-selected Source. Enrollment requires `credential_source:create`. Saving or
-deploying with an existing Source requires `credential_source:operate`.
+presets and `agentProvisioning` when available. Enrollment requires
+`credential_source:create`. Saving or deploying with an existing Source
+requires `credential_source:operate`.
 
-The response omits only `agentProvisioning` because guided provisioning
-requires Installation `administer`. When the Installation enables browser
+Guided creation of a supported Dedicated Agent requires a ready Namespace,
+Agent and Configuration `create`, and access to the selected Sources. Only an
+Installation administrator can set `gatewayManagedMode` to `false`. OCC checks
+that permission again for status, retry and worker execution. Only the requester
+can read or retry the job.
+
+The worker grants the Agent access to the planned Sources and audits new
+grants as `agent_deploy` with the requester as actor. A disabled requester
+or a missing permission stops the work with `PROVISIONING_REJECTED`. After
+creation the requester needs Agent `read`, `operate` and `deploy` and
+Configuration `read` and `update`. Check the Owner Role and other grants
+before retrying. Access to resources already created depends on current permissions.
+
+When the Installation enables browser
 access, the response includes `nativeAdmin: true`. Deployment writes any
 missing grants described above. See [Agent browser access](../agent-native-admin.md).
 
@@ -283,12 +298,15 @@ missing grants described above. See [Agent browser access](../agent-native-admin
 
 These parts of the Default users design are not implemented:
 
-- Identity provider group mappings, automatic removal of Group memberships at
-  sign-in, and an API to add or remove Group members.
+- Identity provider group mappings that an administrator changes at runtime,
+  mappings for Google sign-in, and an API to add or remove Group members.
+  OIDC provider configuration has
+  [group mappings](../authentication/team-enrollment.md#map-claim-values-to-groups)
+  that add and remove memberships at sign-in.
 - Namespace-wide and Group bindings through the Namespace policy API.
 - Shared team Namespaces.
 - Removal of deploy-time grants when an Agent stops using a source.
-- CLI support for Default users and guided provisioning from a member's console.
+- CLI support for Default users.
 
 ## Related
 

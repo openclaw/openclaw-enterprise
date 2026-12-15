@@ -45,6 +45,8 @@ import {
 import {
   isSupportedPermission,
   parseRepositoryNetworkPolicyCeiling,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   PERMISSION_ACTIONS,
   RepositoryNetworkPolicyAdmissionError,
   RESOURCE_KINDS,
@@ -54,6 +56,7 @@ import {
 import type {
   RepositoryNetworkPolicyCeiling,
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { readFile } from "node:fs/promises";
@@ -124,6 +127,8 @@ import {
   KubernetesSecretDriver,
   type KubernetesSecretDriverOptions,
 } from "../drivers/secret/kubernetes/index.ts";
+import { VaultSecretDriver } from "../drivers/secret/vault.ts";
+import type { VaultSecretDriverConfiguration } from "../drivers/secret/vault-configuration.ts";
 import { type LoggingConfiguration, operationalLoggingConfiguration } from "../logging.ts";
 import {
   closed,
@@ -173,6 +178,7 @@ export interface SelectedDriverConfiguration<T = ConfigurationRecord> {
 export interface InstallationStartupConfiguration {
   readonly repository?: SelectedDriverConfiguration;
   readonly sandboxNetworkPolicyCeiling?: readonly SandboxNetworkGrant[];
+  readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
   /** RFC-0026 configured Roles, Groups, and Group bindings; see the configuration reference. */
   readonly iam?: InstallationIAMConfiguration;
@@ -192,8 +198,8 @@ export interface InstallationStartupConfiguration {
     readonly credential_proxy?: SelectedDriverConfiguration;
     readonly token_service?: SelectedDriverConfiguration;
     readonly plugin?: readonly SelectedDriverConfiguration[];
-    /** Resolved bundled Channel Drivers; an omitted list selects every bundled Driver. */
     readonly platform?: readonly PlatformRegistration[];
+    /** Resolved bundled Channel Drivers; an omitted list selects every bundled Driver. */
     readonly channel: readonly SelectedDriverConfiguration[];
     readonly service_account?: { readonly id: string };
   };
@@ -322,11 +328,13 @@ export function installationControllerOptions(
         return false;
       }
       return pair.kind === "openshell"
-        ? supportsOpenShellCredentialDeployment({ ...pair, policy })
+        ? supportsOpenShellCredentialDeployment({ ...pair, policy, explain })
         : supportsStrandsBoxPair({ ...pair, policy, explain, deploymentGrants });
     },
     driverConfigurations: installationDriverConfigurations(installation),
-    sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
+    ...(installation?.sandboxNetworkPolicyCeiling === undefined
+      ? {}
+      : { sandboxNetworkPolicyCeiling: installation.sandboxNetworkPolicyCeiling }),
     repositoryNetworkPolicyCeiling: installation?.repositoryNetworkPolicyCeiling ?? [],
     ...(installation?.iam === undefined ? {} : { iamConfiguration: installation.iam }),
     ...(installation?.runtime === undefined
@@ -905,6 +913,7 @@ const STRANDS_STOCK_MODEL_ID = "strands-box-sandbox-stock-model-credential-previ
 
 export async function loadInstallationConfiguration(options: {
   readonly mode: "development" | "production";
+  readonly processRole?: "api" | "worker";
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly packageRoot?: string;
   readonly startupConfiguration?: StartupConfigurationSnapshot;
@@ -951,7 +960,7 @@ function loadRepositoryNetworkPolicyCeiling(
 function resolveStockKubernetesNamespace(input: {
   readonly compute: Readonly<Record<string, unknown>>;
   readonly configured: Readonly<Record<string, unknown>>;
-  readonly secret: Readonly<Record<string, unknown>> | undefined;
+  readonly secret: SelectedDriverConfiguration | undefined;
   readonly kubernetesCompute: boolean;
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
@@ -972,7 +981,8 @@ function resolveStockKubernetesNamespace(input: {
   const sameAuth =
     isDeepStrictEqual(compute.authentication, configured.authentication) &&
     secret !== undefined &&
-    isDeepStrictEqual(compute.authentication, secret.authentication);
+    (secret.definition !== KubernetesSecretDriver ||
+      isDeepStrictEqual(compute.authentication, secret.configuration.authentication));
   if (
     !stockNamespace ||
     input.hasExternalConfiguration ||
@@ -983,12 +993,13 @@ function resolveStockKubernetesNamespace(input: {
     environment.OCC_PREPROVISIONED_NAMESPACE !== undefined
   ) {
     throw new Error(
-      "Stock tenant admission requires the bundled Kubernetes Drivers with the same cluster settings and the matching stock Box launcher namespace.",
+      "Stock tenant admission requires bundled Kubernetes Compute and Configuration Drivers with the same cluster settings, a Secret Driver, and the matching stock Box launcher namespace.",
     );
   }
   if (
+    secret?.definition === KubernetesSecretDriver &&
     (environment.OCC_INSTALLATION_SECRET_NAMESPACE ?? "oce-installation-secrets") ===
-    stockNamespace.namespaceName
+      stockNamespace.namespaceName
   ) {
     throw new Error("Installation Secrets require a namespace outside the stock Box tenant.");
   }
@@ -1017,6 +1028,17 @@ async function composeInstallationConfiguration(
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
   }
+  const sandboxNetworkPolicyDefaults = parseSandboxNetworkPolicyDefaults(
+    configuration?.sandboxNetworkPolicyDefaults,
+  );
+  if (
+    configuration !== undefined &&
+    Object.hasOwn(configuration, "sandboxNetworkPolicyCeilingOverwriteOnStartup")
+  ) {
+    throw new Error(
+      "sandboxNetworkPolicyCeilingOverwriteOnStartup is retired; startup rules only seed an absent ceiling.",
+    );
+  }
   if (
     configuration === undefined ||
     (options.mode === "development" &&
@@ -1026,6 +1048,7 @@ async function composeInstallationConfiguration(
       configuration.presets === undefined &&
       configuration.repositoryNetworkPolicyCeiling === undefined)
   ) {
+    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
     if (environment.OCC_CHART_GATEWAY_ROUTING !== undefined) {
       throw new ChartListenerMismatchError(
         "OCC_CHART_GATEWAY_ROUTING requires an Installation with a Compute Driver selection.",
@@ -1284,6 +1307,9 @@ async function composeInstallationConfiguration(
     sandboxSelection !== undefined && sandboxPackage === undefined && boxPackage === undefined
       ? await loadBundledOpenShellSandboxDriver()
       : undefined;
+  if ((!bundledSandboxPackage && !boxPackage) || options.createSandboxDriver) {
+    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
+  }
 
   let sandbox =
     sandboxSelection === undefined
@@ -1408,21 +1434,28 @@ async function composeInstallationConfiguration(
     tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
   let secret: SelectedDriverConfiguration | undefined;
   if (drivers.secret !== undefined) {
-    if (environment.OCC_CHART_SECRET_STORE === "false") {
-      throw new Error(
-        "drivers.secret requires installation.provisionSecretStore in the Helm chart.",
-      );
-    }
     const selection = object(drivers.secret, "drivers.secret");
     closed(selection, ["id", "configuration"], "drivers.secret");
-    secret = selected(selection, "secret", "occ/kubernetes-secret", KubernetesSecretDriver);
+    const bundledSecret =
+      selection.id === "vault-kv-v2"
+        ? { implementation: VaultSecretDriver.implementation, module: VaultSecretDriver }
+        : { implementation: "occ/kubernetes-secret", module: KubernetesSecretDriver };
+    secret = selected(selection, "secret", bundledSecret.implementation, bundledSecret.module);
+    if (
+      secret.definition === KubernetesSecretDriver &&
+      environment.OCC_CHART_SECRET_STORE === "false"
+    ) {
+      throw new Error(
+        "The Kubernetes Secret Driver requires installation.provisionSecretStore in the Helm chart.",
+      );
+    }
   } else if (!selectsOpenShellTokenService) {
     throw new Error("drivers.secret is required unless OpenShell TokenService is selected.");
   }
   const stockNamespace = resolveStockKubernetesNamespace({
     compute: compute.configuration,
     configured: configured.configuration,
-    secret: secret?.configuration,
+    secret,
     kubernetesCompute,
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
@@ -1550,13 +1583,22 @@ async function composeInstallationConfiguration(
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
         createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
-  const secretDriver =
-    secret &&
-    new KubernetesSecretDriver(secret.configuration as unknown as KubernetesSecretDriverOptions, {
-      id: secret.id,
-      implementation: secret.implementation,
-      installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
-    });
+  let secretDriver: SecretDriver | undefined;
+  if (secret?.definition === VaultSecretDriver) {
+    secretDriver = new VaultSecretDriver(
+      secret.configuration as unknown as VaultSecretDriverConfiguration,
+      { id: secret.id },
+    );
+  } else if (secret) {
+    secretDriver = new KubernetesSecretDriver(
+      secret.configuration as unknown as KubernetesSecretDriverOptions,
+      {
+        id: secret.id,
+        installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
+        role: options.processRole,
+      },
+    );
+  }
   let sandboxRegistration: InstalledDriver | undefined;
   let credentialDeliveryRegistration: InstalledDriver | undefined;
   let nativeCredentialDelivery: InstallationRuntimeDrivers["nativeCredentialDelivery"];
@@ -1591,6 +1633,7 @@ async function composeInstallationConfiguration(
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
+          ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
         },
       );
       if (credentialProxy) {
@@ -1632,6 +1675,7 @@ async function composeInstallationConfiguration(
       id: sandbox.id,
       implementation: sandbox.implementation,
       backend: openShell,
+      ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
     });
     if (credentialProxy && tokenServiceSelection) {
       const proxy = new OpenShellCredentialProxyDriver({
@@ -1734,6 +1778,7 @@ async function composeInstallationConfiguration(
   const installation = Object.freeze({
     occ: Object.freeze({ cluster }),
     ...(sandboxNetworkPolicyCeiling === undefined ? {} : { sandboxNetworkPolicyCeiling }),
+    ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
     ...(repositoryNetworkPolicyCeiling === undefined ? {} : { repositoryNetworkPolicyCeiling }),
     ...(iamSettings === undefined ? {} : { iam: iamSettings }),
     presets: Object.freeze({ includeDefaults }),
@@ -1820,6 +1865,8 @@ async function composeInstallationConfiguration(
       lifecycleDrivers: [configurationDriver],
       platformPolicy: configuration.platformPolicy,
       channelDrivers,
+      // Admission sizes the same Gateway document without the worker's enrollment credentials.
+      gatewayRuntimeAuditEnabled: privateGatewayRuntimeAudit,
       ...(options.gatewayRuntimeAudit === undefined
         ? {}
         : { gatewayRuntimeAudit: options.gatewayRuntimeAudit }),

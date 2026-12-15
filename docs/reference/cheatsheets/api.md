@@ -33,7 +33,8 @@
 - [`getAuthAccount`](../api.md#get-apiauthaccountsuserid): Inspect current human account state.
 - [`createAuthAccount`](../api.md#post-apiauthaccounts): Create a local auth account as an Installation administrator.
 - [`attachGoogleIdentity`](../api.md#post-apiauthaccountsuseridprovidersgoogle): Attach an exact Google identity to an existing account.
-- [`attachOidcIdentity`](../api.md#post-apiauthaccountsuseridprovidersoidc): Attach an exact OIDC identity to an existing account.
+- [`attachNamedOidcIdentity`](../api.md#post-apiauthaccountsuseridprovidersoidcproviderkey): Attach an OIDC identity by provider key, issuer and client ID.
+- [`attachOidcIdentity`](../api.md#post-apiauthaccountsuseridprovidersoidc): Attach an OIDC identity in single-provider flat mode.
 - [`detachAuthMethod`](../api.md#post-apiauthaccountsuseridmethodsmethodiddetach): Detach an external sign-in identity from an account.
 - [`disableAuthAccount`](../api.md#post-apiauthaccountsuseriddisable): Disable a human account.
 - [`enableAuthAccount`](../api.md#post-apiauthaccountsuseridenable): Re-enable a disabled human account.
@@ -53,12 +54,15 @@
 
 ### Authentication
 
+- [`listAgentAccountDisplayNames`](../api.md#get-namespacesnamespaceidagentsagentidaccessdisplaynames): Read human account display names for direct bindings to one Agent.
 - [`completeGoogleSignIn`](../api.md#get-apiauthprovidersgooglecallback): Complete an enrolled Google sign-in.
+- [`completeNamedOidcSignIn`](../api.md#get-apiauthprovidersoidcproviderkeycallback): Complete an enrolled named OIDC sign-in.
 - [`completeOidcSignIn`](../api.md#get-apiauthprovidersoidccallback): Complete an enrolled OIDC sign-in.
 - [`getAuthProviders`](../api.md#get-apiauthproviders): List configured browser sign-in methods.
 - [`getAuthRecovery`](../api.md#get-apiauthrecovery): Inspect the recovery account designation.
 - [`getScimConfiguration`](../api.md#get-apiauthscim): Inspect SCIM configuration and prerequisites.
 - [`confirmGoogleSignIn`](../api.md#post-apiauthprovidersgoogleresult): Confirm which session a Google sign-in created.
+- [`confirmNamedOidcSignIn`](../api.md#post-apiauthprovidersoidcproviderkeyresult): Confirm which session a named OIDC sign-in created.
 - [`confirmOidcSignIn`](../api.md#post-apiauthprovidersoidcresult): Confirm which session an OIDC sign-in created.
 - [`disableScim`](../api.md#post-apiauthscimdisable): Disable SCIM and resume the configured OIDC sign-in enrollment rules.
 - [`disableScimGroups`](../api.md#post-apiauthscimgroupsdisable): Pause group synchronization and retain memberships.
@@ -69,38 +73,55 @@
 - [`revokeScimToken`](../api.md#post-apiauthscimtokenrevoke): Revoke the SCIM bearer token.
 - [`rotateScimToken`](../api.md#post-apiauthscimtokenrotate): Rotate the SCIM bearer token.
 - [`startGoogleSignIn`](../api.md#post-apiauthprovidersgooglestart): Start Google sign-in for an enrolled account.
+- [`startNamedOidcSignIn`](../api.md#post-apiauthprovidersoidcproviderkeystart): Start named OIDC sign-in for an enrolled account.
 - [`startOidcSignIn`](../api.md#post-apiauthprovidersoidcstart): Start OIDC sign-in for an enrolled account.
 
 ### Installation
 
+- [`listInstallationPluginReleases`](../api.md#get-pluginreleases): List bundled plugins and Installation releases.
 - [`listModelProviders`](../api.md#get-modelproviders): List Installation model providers.
 - [`listUsableModelProviders`](../api.md#get-namespacesnamespaceidmodelproviders): List the model providers available when creating an Agent.
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
 - [`getInstallation`](../api.md#get-installation): Get the singleton Installation.
 - [`getInstallationAuditCapturePolicy`](../api.md#get-installationauditcapturepolicy): Get the Installation audit capture policy.
-- [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer health.
+- [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer and cleanup health.
 - [`getInstallationAuditRetentionPolicy`](../api.md#get-installationauditretentionpolicy): Get configured audit retention without changing evidence.
 - [`getInstallationAuditStorageStatus`](../api.md#get-installationauditstoragestatus): Get current audit storage usage and effective writer thresholds.
 - [`getInstallationDeploymentInventory`](../api.md#get-installationdeploymentinventory): Get the complete authorized Agent deployment inventory.
+- [`getInstallationPluginReleaseDetails`](../api.md#get-pluginreleasesdetails): Read a published plugin’s artwork, skill instructions and MCP endpoints.
+- [`getInstallationSandboxNetworkPolicyCeiling`](../api.md#get-installationsandboxnetworkpolicyceiling): Get the Installation network policy ceiling.
 - [`getModelProvider`](../api.md#get-modelprovidersmodelproviderid): Read a model provider.
 - [`getObservability`](../api.md#get-observability): Get the configured external observability destination.
 - [`bootstrapInstallation`](../api.md#post-installationbootstrap): Bootstrap the singleton Installation.
 - [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
 - [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
+- [`updateInstallationAuditRetentionPolicy`](../api.md#put-installationauditretentionpolicy): Set version-checked audit metadata retention.
+- [`updateInstallationSandboxNetworkPolicyCeiling`](../api.md#put-installationsandboxnetworkpolicyceiling): Update the Installation network policy ceiling.
 - [`updateModelProvider`](../api.md#put-modelprovidersmodelproviderid): Replace model provider settings if the saved fingerprint matches.
+- [`discoverInstallationPluginReleaseTools`](../api.md#post-pluginreleasestools): List public MCP tools at a published plugin endpoint without sending credentials.
+- [`listInstallationPluginMarketplace`](../api.md#post-pluginreleasesmarketplace): List plugins in an uploaded archive or public GitHub repository.
+- [`previewInstallationPluginRelease`](../api.md#post-pluginreleasespreview): Preview an upload, public GitHub plugin or remote MCP URL.
+- [`publishInstallationPluginRelease`](../api.md#post-pluginreleases): Publish a reviewed plugin release for every Namespace.
+- [`validateInstallationSandboxNetworkPolicyCeiling`](../api.md#post-installationsandboxnetworkpolicyceilingvalidate): Validate proposed Installation network policy ceiling rules.
+- [`unpublishInstallationPluginRelease`](../api.md#delete-pluginreleasesdigest): Unpublish an Installation plugin release.
 
 ### Namespaces
 
 - [`listNamespaces`](../api.md#get-namespaces): List authorized Namespaces.
+- [`listPluginReleases`](../api.md#get-namespacesnamespaceidpluginreleases): List plugin releases published in this Namespace.
 - [`getNamespace`](../api.md#get-namespacesnamespaceid): Get an exact Installation-owned Namespace.
 - [`getNamespaceAgentCapabilities`](../api.md#get-namespacesnamespaceidagentcapabilities): Report the Installation capabilities that Agent creation in this Namespace needs, for a caller who may create Agents there.
 - [`getNamespaceAuditCapturePolicy`](../api.md#get-namespacesnamespaceidauditcapturepolicy): Get the effective Namespace audit capture policy.
 - [`getNamespaceCallerPermissions`](../api.md#get-namespacesnamespaceidpermissions): Report advisory primary IAM permissions on a readable Namespace, not authorization for a later operation.
+- [`getPluginReleaseDetails`](../api.md#get-namespacesnamespaceidpluginreleasesdetails): Read a published plugin’s artwork, skill instructions and MCP endpoints.
 - [`createNamespace`](../api.md#post-namespaces): Create an Installation-owned Namespace.
 - [`updateNamespaceAuditCapturePolicy`](../api.md#put-namespacesnamespaceidauditcapturepolicy): Narrow capture in a permitted Namespace.
-- [`previewPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleasespreview): Inspect the components of a plugin package or marketplace entry.
+- [`discoverPluginReleaseTools`](../api.md#post-namespacesnamespaceidpluginreleasestools): List public MCP tools at a published plugin endpoint without sending credentials.
+- [`listPluginMarketplace`](../api.md#post-namespacesnamespaceidpluginreleasesmarketplace): List plugins in an uploaded archive or public GitHub repository.
+- [`previewPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleasespreview): Preview an upload, public GitHub plugin or remote MCP URL.
 - [`publishPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleases): Publish a reviewed plugin release in this Namespace.
 - [`deleteNamespace`](../api.md#delete-namespacesnamespaceid): Begin or retry deletion of an empty Installation-owned Namespace.
+- [`unpublishPluginRelease`](../api.md#delete-namespacesnamespaceidpluginreleasesdigest): Unpublish a Namespace plugin release.
 
 ### Agents
 
@@ -127,14 +148,12 @@
 - [`getAgentSandboxPolicy`](../api.md#get-namespacesnamespaceidagentsagentidsandboxpolicyfacet): Read one Agent sandbox policy and delegation ceiling.
 - [`getAgentSandboxRecommendations`](../api.md#get-namespacesnamespaceidagentsagentidrevisionsrevisionidsandboxpolicyfacetrecommendations): Read policy suggestions for the requested Agent revision.
 - [`getDeletedAgent`](../api.md#get-namespacesnamespaceiddeletedagentsagentid): Read one authorized deleted Agent tombstone.
-- [`getPlatformCredential`](../api.md#get-namespacesnamespaceidagentsagentidplatformdriversdriveridcredential): Read the current Platform assignment version (Installation administer required).
 - [`getSavedAgentPluginPolicyCapabilities`](../api.md#get-namespacesnamespaceidagentsagentidpluginscapabilities): Read selected Plugin Driver policy capabilities for an active Agent with caller Agent read/update permission.
 - [`recoverAgentFirstDeployment`](../api.md#get-namespacesnamespaceidagentsagentiddeployfirstkeyexpectedconfigurationidexpectedgeneration): Read an exact first-deployment receipt; null does not prove failure; requires Configuration read.
 - [`resolveAgentNativeAdminReturn`](../api.md#get-nativeadminreturnagentkey): Resolve an authorized Agent from a copied native chat link.
 - [`createAgent`](../api.md#post-namespacesnamespaceidagents): Create a Namespace-owned Agent.
 - [`createAgentAutomation`](../api.md#post-namespacesnamespaceidagentsagentidautomations): Create a native cron automation for an Agent.
 - [`provisionAgent`](../api.md#post-namespacesnamespaceidagentsprovision): Create a new Agent and queue first-time provisioning.
-- [`putPlatformCredential`](../api.md#put-namespacesnamespaceidagentsagentidplatformdriversdriveridcredential): Import or rotate a private Platform file (Installation administer required).
 - [`TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing`](../api.md#patch-namespacesnamespaceidagentsagentidsandboxpolicyfacetediting): Temporarily enable or disable future policy edits for one Agent.
 - [`updateAgent`](../api.md#patch-namespacesnamespaceidagentsagentid): Replace an exact Namespace-owned Agent's editable draft.
 - [`updateAgentAutomation`](../api.md#patch-namespacesnamespaceidagentsagentidautomationsautomationid): Update a native cron automation.
@@ -168,7 +187,6 @@
 - [`cancelSavedAgentDeviceAuthorization`](../api.md#delete-namespacesnamespaceidagentsagentiddeviceauthorizationssessionid): Experimental: Discard a local device login without upstream revocation.
 - [`deleteAgent`](../api.md#delete-namespacesnamespaceidagentsagentid): Begin or retry deletion of the requested Agent and its Agent revisions.
 - [`deleteAgentAutomation`](../api.md#delete-namespacesnamespaceidagentsagentidautomationsautomationid): Delete a native cron automation.
-- [`deletePlatformCredential`](../api.md#delete-namespacesnamespaceidagentsagentidplatformdriversdriveridcredential): Withdraw an exact Platform assignment (Installation administer required).
 
 ### Agent deployments
 
@@ -201,14 +219,14 @@
 
 ### IAM access bindings
 
-- [`listIAMAccessBindings`](../api.md#get-namespacesnamespaceidiamaccessbindings): List exact Namespace IAM AccessBindings.
+- [`listIAMAccessBindings`](../api.md#get-namespacesnamespaceidiamaccessbindings): List Namespace IAM AccessBindings, optionally filtered by resource kind and ID.
 - [`getIAMAccessBinding`](../api.md#get-namespacesnamespaceidiamaccessbindingsbindingid): Get an exact Namespace IAM AccessBinding.
 - [`createIAMAccessBinding`](../api.md#post-namespacesnamespaceidiamaccessbindings): Create an immutable exact-resource Namespace IAM AccessBinding.
 - [`deleteIAMAccessBinding`](../api.md#delete-namespacesnamespaceidiamaccessbindingsbindingid): Delete one exact Namespace IAM AccessBinding.
 
 ### IAM roles
 
-- [`listIAMRoles`](../api.md#get-namespacesnamespaceidiamroles): List exact Namespace IAM Roles.
+- [`listIAMRoles`](../api.md#get-namespacesnamespaceidiamroles): List Namespace IAM Roles, optionally filtered by ID.
 - [`getIAMRole`](../api.md#get-namespacesnamespaceidiamrolesroleid): Get an exact Namespace IAM Role.
 - [`createIAMRole`](../api.md#post-namespacesnamespaceidiamroles): Create an immutable Namespace IAM Role.
 - [`deleteIAMRole`](../api.md#delete-namespacesnamespaceidiamrolesroleid): Delete an unreferenced exact Namespace IAM Role.

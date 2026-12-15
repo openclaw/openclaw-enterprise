@@ -409,13 +409,13 @@ test("the Share Agent form shows disabled while the sharing policy loads", async
     "Steady sharing",
     "Steady Sharing",
   );
-  const roles = await holdRequests(
+  const bindings = await holdRequests(
     t,
     page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/roles`,
+    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
   );
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
-  await roles.requested;
+  await bindings.requested;
   const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
   const principal = sharing.getByLabel("Existing person’s Principal ID");
   await principal.waitFor();
@@ -425,7 +425,7 @@ test("the Share Agent form shows disabled while the sharing policy loads", async
   const grants = sharing.getByRole("heading", { name: "Direct Agent grants" });
   const before = await grants.boundingBox();
 
-  roles.release();
+  bindings.release();
   await sharing.getByText("Current policy loaded.", { exact: false }).waitFor();
   await waitForEnabled(principal);
   // The read's placeholder held the line its result takes, so nothing below moved.
@@ -2963,7 +2963,6 @@ test("Every failed deployment code has its own message and next step", async () 
       "REPOSITORY_BINDING_UNAVAILABLE",
       "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
       "REPOSITORY_GIT_SENDER_UNQUALIFIED",
-      "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE",
       "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED",
       "REPOSITORY_PREPARED_ADMISSION_UNAVAILABLE",
       "REPOSITORY_RUNTIME_UNSUPPORTED",
@@ -4410,9 +4409,8 @@ test("Workspace preserves focus on Deployment when the first version activates",
   const writes = apiRequests(page, fixture.origin);
   await page.evaluate(() => globalThis.document.fonts.ready);
   await strip.evaluate((node) => node.scrollIntoView({ block: "center", inline: "nearest" }));
-  await strip.getByRole("tab", { name: "Workspace files" }).focus();
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
+  // Reach Deployment with the keyboard without selecting it or depending on its distance from Workspace files.
+  await strip.getByRole("tab", { name: "Policy denials", exact: true }).press("ArrowRight");
   await nextFrames(page);
 
   const expectDeploymentFocus = async () => {
@@ -5430,15 +5428,17 @@ test("The page's disclosure names listed bindings only beside the sharing panel"
   const agent = await fixture.createAgent(namespace.id, "Disclosure Agent", nativeValues("v1"));
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
-  await page.route(`**/namespaces/${namespace.id}/iam/access-bindings`, (route) =>
-    route.fulfill({
-      status: 403,
-      contentType: "application/json",
-      body: JSON.stringify({
-        error: { code: "FORBIDDEN", message: "Forbidden." },
-        meta: { requestId: "req_test_disclosure_sharing" },
+  await page.route(
+    `**/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
+    (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: { code: "FORBIDDEN", message: "Forbidden." },
+          meta: { requestId: "req_test_disclosure_sharing" },
+        }),
       }),
-    }),
   );
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
   // The refused read hides the tab and opens Configuration in its place.
@@ -5459,7 +5459,7 @@ test("The page's disclosure names listed bindings only beside the sharing panel"
       .filter((request) => request.path.includes("/iam/"))
       .map((request) => request.path)
       .sort(),
-    [`/namespaces/${namespace.id}/iam/access-bindings`, `/namespaces/${namespace.id}/iam/roles`],
+    [`/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`],
   );
 });
 
@@ -5486,6 +5486,7 @@ test("Share Agent is on the Access tab, not the overview", async (t) => {
     "Plugins",
     "Channels",
     "Workspace files",
+    "Automations",
     "Policy denials",
     "Deployment",
     "Logs",
@@ -5503,11 +5504,13 @@ test("Share Agent is on the Access tab, not the overview", async (t) => {
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
   await page.getByRole("heading", { name: "Agent-wide access" }).waitFor();
   assert.equal(await panel.getByRole("button", { name: "Share Agent", exact: true }).count(), 1);
+  await panel.getByText("No direct Agent grants.").waitFor();
+  assert.equal(await panel.getByRole("button", { name: /Retry|Refresh sharing/ }).count(), 0);
   assert.deepEqual(
     policyReads()
       .map((request) => request.path)
       .sort(),
-    [`/namespaces/${namespace.id}/iam/access-bindings`, `/namespaces/${namespace.id}/iam/roles`],
+    [`/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`],
   );
 
   // A draft's strip has the tab too, last; a link to it opens there after sign-in.

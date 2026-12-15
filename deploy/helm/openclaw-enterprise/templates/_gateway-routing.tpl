@@ -162,7 +162,15 @@
 {{- if not (has $key (list "domains" "tlsSecretName" "listenerPort" "externalPort" "ingressPeers")) -}}{{- fail (printf "unknown gatewayRouting.public.%s" $key) -}}{{- end -}}
 {{- end -}}
 {{- range $key, $_ := $routing.private -}}
-{{- if not (has $key (list "hostname" "apiKeySecretName" "caSecretName" "caSecretKey" "tlsSecretName" "remoteNodeCidrs" "issuerRef" "listenerPort" "endpointPort")) -}}{{- fail (printf "unknown gatewayRouting.private.%s" $key) -}}{{- end -}}
+{{- if not (has $key (list "hostname" "apiKeySecretName" "caSecretName" "caSecretKey" "tlsMode" "tlsSecretName" "remoteNodeCidrs" "issuerRef" "listenerPort" "endpointPort")) -}}{{- fail (printf "unknown gatewayRouting.private.%s" $key) -}}{{- end -}}
+{{- end -}}
+{{- $private := default dict $routing.private -}}
+{{- if and (hasKey $private "tlsMode") (not (kindIs "invalid" $private.tlsMode)) -}}
+{{- include "openclaw.requireString" (dict "label" "gatewayRouting.private.tlsMode" "value" $private.tlsMode) -}}
+{{- end -}}
+{{- $tlsMode := default "cert-manager" $private.tlsMode -}}
+{{- if not (has $tlsMode (list "cert-manager" "existingSecret")) -}}
+{{- fail "gatewayRouting.private.tlsMode must be cert-manager or existingSecret" -}}
 {{- end -}}
 {{- if and (hasKey $public "domains") (not (kindIs "slice" $public.domains)) -}}{{- fail "gatewayRouting.public.domains must be a list" -}}{{- end -}}
 {{- if and $public.domains (not $routing.enabled) -}}{{- fail "gatewayRouting.public.domains requires gatewayRouting.enabled" -}}{{- end -}}
@@ -197,7 +205,10 @@
 {{- range $key := list "caSecretName" "caSecretKey" -}}
 {{- include "openclaw.requireString" (dict "label" (printf "gatewayRouting.private.%s" $key) "value" (index $routing.private $key)) -}}
 {{- end -}}
-{{- if $routing.private.issuerRef.name -}}
+{{- if eq $tlsMode "existingSecret" -}}
+{{- if not $routing.private.tlsSecretName -}}{{- fail "gatewayRouting.private.tlsSecretName is required when gatewayRouting.private.tlsMode is existingSecret" -}}{{- end -}}
+{{- if $routing.private.issuerRef.name -}}{{- fail "gatewayRouting.private.issuerRef.name must be empty when gatewayRouting.private.tlsMode is existingSecret" -}}{{- end -}}
+{{- else if $routing.private.issuerRef.name -}}
 {{- include "openclaw.validateResourceName" (dict "label" "gatewayRouting.private.issuerRef.name" "value" $routing.private.issuerRef.name) -}}
 {{- if or (not $routing.private.issuerRef.kind) (not $routing.private.issuerRef.group) -}}{{- fail "gatewayRouting.private.issuerRef kind and group must be set with an external issuer" -}}{{- end -}}
 {{- else -}}

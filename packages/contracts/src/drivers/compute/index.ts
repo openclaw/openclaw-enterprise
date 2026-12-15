@@ -22,7 +22,7 @@ import type {
   InspectedPluginPackage,
   HarnessExecutionMode,
   Namespace,
-  ModelProvider,
+  ModelProviderSettings,
   OpenClawConfigurationDocument,
   ResolvedHarnessAuth,
   RevisionHarnessDescriptor,
@@ -62,8 +62,7 @@ interface StartupCredential {
 
 export interface ComputeRevisionContext {
   readonly authorizePlatform?: () => Promise<void>;
-  readonly platformFile?: (id: string) => Promise<string>;
-  readonly platform?: readonly import("../platform/index.ts").RuntimeContribution[];
+  readonly platform?: readonly import("../platform/index.ts").GatewayContribution[];
   /** One authorized static model value for the Dedicated Harness reader only. */
   readonly harnessStartupCredential?: StartupCredential;
   readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
@@ -256,6 +255,9 @@ export interface CredentialAttachmentStatus {
   readonly reason?: string;
 }
 
+/** OCC supplies the endpoint and only the catalog entries this Agent selected. */
+export type ResolvedModelProvider = Pick<ModelProviderSettings, "baseUrl" | "protocol" | "models">;
+
 export interface ComputeDriver extends Driver {
   /** Validate against the completed revision under admission locks. No external I/O. */
   validatePlatform?(revision: AgentRevision): void;
@@ -294,12 +296,14 @@ export interface ComputeDriver extends Driver {
   ): Promise<CredentialDeploymentReadiness | undefined>;
   /** Admission capability check, not release authority. Missing support fails closed. */
   validateExecutionAdmission?(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
+    revision: Pick<AgentRevision, "executionAdmission" | "credentialDeployment"> &
       Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>,
     /** Only the release of a revision already in durable custody can use its historical contract. */
     source?: SelectedDriverRegistration | "stored",
   ): void;
   readonly supportsWorkspaceSetup?: true;
+  /** Delivers pinned plugin packages to the Gateway or dedicated Harness at deployment. */
+  readonly supportsPluginFiles?: true;
   /** Enforces Gateway administration restrictions for managed Agent revisions. */
   readonly supportsGatewayManagedMode?: true;
   /** Admit a Gateway-channel-only upstream selection and return private immutable routing intent. */
@@ -381,9 +385,9 @@ export interface ComputeDriver extends Driver {
   normalizeHarnessOverrides?(
     overrides: Readonly<Record<string, unknown>>,
   ): Readonly<Record<string, unknown>>;
-  /** Translate a saved provider and its selected catalog rows into immutable deployment values. */
-  resolveModelProvider?(
-    provider: Readonly<ModelProvider>,
+  /** Check Harness compatibility and render the resolved provider into native configuration. */
+  renderModelProvider?(
+    provider: ResolvedModelProvider,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
   ): {

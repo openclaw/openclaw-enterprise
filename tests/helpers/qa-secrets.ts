@@ -418,7 +418,7 @@ export async function grantQaSource(
   principalId: string,
   sourceId: string,
   name: string,
-): Promise<void> {
+): Promise<string> {
   const base: `/namespaces/${string}` = `/namespaces/${namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
@@ -437,5 +437,12 @@ export async function grantQaSource(
     resourceKind: "credential_source",
     resourceId: sourceId,
   };
-  await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
+  const binding = await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
+  const bindingId =
+    typeof binding === "object" && binding !== null && "id" in binding ? binding.id : undefined;
+  assert.ok(
+    typeof bindingId === "string" && bindingId.length > 0,
+    "QA IAM access binding response must include a binding ID",
+  );
+  return bindingId;
 }

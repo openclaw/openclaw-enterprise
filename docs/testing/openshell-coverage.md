@@ -14,6 +14,15 @@ describe the former Gateway OAuth refresh, generic credential injection, and
 in-place network policy tests.
 See [current Source verification](../reference/credential-sources.md#implementation-status).
 
+## Installation ceiling qualification gap
+
+The retired `sandbox-policy` QA scenario contained the saved Installation ceiling
+checks. That scenario used retired revision contracts and cannot qualify current
+behavior. PostgreSQL and HTTP tests cover saved ceiling administration and
+admission. A supported real Agent workflow still needs to prove ceiling changes
+and allowed and denied traffic with OpenShell and model execution. The retained
+OpenShell scenarios do not provide that proof.
+
 ## Gateway tool policy
 
 Select `openshell-gateway-tool-policy-real.test.ts` with either
@@ -63,6 +72,31 @@ credential redaction. Queue rows print separately to avoid line clipping.
 A refused Codex PAT revision collects a bounded diagnostic before preserving the
 original failure. See [native permission diagnostics](openshell-permission-diagnostics.md)
 for requirement/grant comparisons, fallback-source observations and proof limits.
+
+## Private inference
+
+Run [Dedicated Codex and OpenClaw](../../scripts/ci/test-suites/openshell-private-model.json)
+in parallel against controlled HTTPS Responses servers. Each test has its
+own database and namespaces in the same disposable cluster. Use the
+[OpenShell test prerequisites](openshell.md#openshell) with a local controller
+build. Each test creates a synthetic key and needs no provider account.
+
+```sh
+(
+  set -e
+  run=$(mktemp -d)
+  trap 'node scripts/ci/cleanup.ts --state "$run/state.json"' EXIT
+  node scripts/ci/prepare.ts --lane openshell-private-model --state "$run/state.json"
+  node scripts/ci/run-tests.ts run openshell-private-model \
+    --state "$run/state.json" --results "$run/results.json"
+)
+```
+
+The server checks the injected key and a tool result over the Service’s
+private IPv4 address and DNS name on port 8443. Between those turns, a closed
+port blocks Codex startup and a certificate name mismatch blocks OpenClaw
+startup. Both must recover with the valid Service name. These tests do not
+check model quality or enforce TLS for arbitrary Sandbox clients.
 
 ## Outages
 

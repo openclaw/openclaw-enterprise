@@ -5,14 +5,38 @@ last_verified: "2026-11-18"
 
 # Prepare OCE for OpenShift
 
-Use this page for OpenShift-specific networking before the shared
-[Kubernetes control plane installation](production-installation.md).
+Use this page to select Pod identity and configure OpenShift networking before
+the shared [Kubernetes control plane installation](production-installation.md).
 Start with [cluster, storage, and network preparation](kubernetes.md).
 
 ## Requirements
 
 - The shared [Kubernetes requirements](production-installation.md#requirements).
 - The `oc` CLI, an explicitly selected cluster context, and access to inspect DNS Pods and Kubernetes API endpoints.
+
+## Let OpenShift assign Pod identity
+
+Set `controlPlane.podIdentity: admission` in the
+[installation profile input](installation-profiles.md). If you prepare the files
+separately, set `controlPlane.podIdentity: admission` in the Helm values and
+[`drivers.compute.configuration.podIdentity: admission`](../../reference/drivers/kubernetes-compute/configuration.md#pod-identity)
+in the Installation YAML.
+
+Use an OpenShift project whose ServiceAccounts can use the stock `restricted-v2`
+Security Context Constraint (SCC). OCE does not create an SCC or grant SCC use.
+Keep the Helm Pod-log collector disabled and do not set `runtime.codexSeccompProfile`
+for Kubernetes Compute. Start with new Agent state: changing the admitted UID
+does not change the owner of existing state.
+
+After installation, inspect each initialization, API, and worker Pod. Verify
+that `metadata.annotations["openshift.io/scc"]` is `restricted-v2` and the admitted
+UID is in the project's allocated range. Repeat the check for the Gateway and,
+if present, the Harness when you deploy an Agent. Admission alone does not
+verify volume access or model execution. Dedicated Codex also needs private
+routing and a working Codex sandbox. The tested OpenShift node's `RuntimeDefault`
+allowed startup but blocked the sandbox from creating a namespace for a turn.
+See [qualification](../../testing/openshift-restricted-v2.md). This mode does
+not qualify workloads owned by the OpenShell or Strands Box Sandbox Drivers.
 
 ## Configure DNS and API access
 

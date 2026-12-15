@@ -54,6 +54,7 @@ Some lanes are also selected by [CI](required-checks.md) or
 | [Private Git access and credential withdrawal](../repository-credentials.md#verify-prepared-native-git) | An installed Agent can use private Git; withdrawing its credentials interrupts an authenticated fetch while chat remains available. Uses synthetic model and Git credentials.          | [Installed Skipper private Git and live withdrawal](../../../scripts/ci/test-suites/skipper-prepared-git-installed.json)                       |
 | [Log forwarding and recovery](../local.md#metrics-and-observability-tests)                              | The collector forwards logs and recovers after exporter failures.                                                                                                                      | [Logging Collector](../../../scripts/ci/test-suites/logging-collector.json)                                                                    |
 | [Logs from live model calls](../local.md#kubernetes-observability-acceptance)                           | Embedded and dedicated runtimes emit OpenTelemetry logs during real model calls.                                                                                                       | [k3d OTEL](../../../scripts/ci/test-suites/k3d-otel.json)                                                                                      |
+| [Multi-provider Keycloak Helm upgrades](../kubernetes.md#keycloak-oidc-tests)                           | Helm upgrades transition from single to two-realm Keycloak OIDC and remove a provider on k3d without model API credentials.                                                            | [Keycloak Multi-OIDC Helm on k3d](../../../scripts/ci/test-suites/keycloak-oidc-k3d.json)                                                      |
 | [Worker startup deadline](../../../tests/integration/dev-up-timeout.test.ts)                            | Local Setup waits the full 300-second deadline before failing a worker that is running but not ready.                                                                                  | [Helper Timeout](../../../scripts/ci/test-suites/helper-timeout.json)                                                                          |
 | [Agent workflows across installations](qa-advisory.md#scenarios)                                        | Selected installation, preset, and scenario combinations.                                                                                                                              | [Shipped Installation QA Matrix](../../../scripts/ci/test-suites/qa-matrix.json)                                                               |
 
@@ -182,12 +183,14 @@ proof does not exercise this failure upload.
 
 Checkout image-build failures identify each failed role (controller or runtime), exit code, known error code or signal, killed flag, elapsed time and configured budget. Process fields come only from Docker command failures; journal and pre-dispatch failures leave them `unknown`. Accessor-backed fields also stay `unknown`. A signal or elapsed time alone does not prove a timeout. The [build helper](../../../tests/helpers/dev-up-model-provider.ts) preserves original errors for local inspection but excludes their command arguments and output from CI summaries.
 
-The `openshell` dispatch runs two OpenShell lanes on separate VMs. Before either
-starts, the protected environment resolves their controller base image and the
-shared cache warmer exports both image caches from the selected commit. A failed
-export or cleanup blocks the lanes. Their source builds still run; another export,
-eviction, or import failure can cause a cache miss. Each lane runs its assigned
-files serially, and the aggregate requires both results. QA Advisory uses
+The `openshell` dispatch runs policy, installers, and the two
+[private inference tests](../openshell-coverage.md#private-inference) on separate VMs.
+Older releases without the private tests keep their two original lanes.
+The protected environment selects the controller base image. Before the jobs
+start, the shared cache warmer exports both image caches from the selected commit.
+A failed export or cleanup blocks the jobs. Each job still builds from source.
+Another export, eviction, or import failure can cause a cache miss. The aggregate
+requires a result from each selected lane. QA Advisory uses
 [parallel per-file runners](qa-advisory.md#openshell-file-coverage).
 Use the [shared cleanup procedure](run-lanes.md#results-and-cleanup) for local runs.
 

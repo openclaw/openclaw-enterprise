@@ -326,7 +326,7 @@ function transferRepositoryCleanupSql(
         SELECT 1 FROM cleanup_sources AS source WHERE source.namespace_id = namespace.id
       )
       ORDER BY namespace.id
-      FOR UPDATE OF namespace
+      FOR NO KEY UPDATE OF namespace
     ), cleanup_agents AS MATERIALIZED (
       SELECT agent.namespace_id, agent.id, agent.status, agent.desired_runtime_state, agent.active_revision_id
       FROM occ.agents AS agent
@@ -501,7 +501,7 @@ function continuingMaintenanceSql(
       FROM occ.namespaces AS namespace
       WHERE namespace.id IN (SELECT namespace_id FROM continuing_sources)
       ORDER BY namespace.id
-      FOR UPDATE OF namespace
+      FOR NO KEY UPDATE OF namespace
     ), continuing_agents AS MATERIALIZED (
       SELECT agent.namespace_id, agent.id, agent.active_revision_id, agent.desired_runtime_state,agent.platform_state
       FROM occ.agents AS agent
@@ -1062,7 +1062,7 @@ export class PostgresWorkQueue {
        ), namespace_owner AS MATERIALIZED (
          SELECT namespace.id, namespace.status
          FROM occ.namespaces AS namespace JOIN source ON source.namespace_id = namespace.id
-         FOR UPDATE OF namespace
+         FOR NO KEY UPDATE OF namespace
        ), agent_owner AS MATERIALIZED (
          SELECT agent.* FROM occ.agents AS agent
          JOIN namespace_owner AS namespace ON namespace.id = agent.namespace_id
@@ -1896,10 +1896,10 @@ export class PostgresWorkQueue {
     const exhaustedClaim = `(work.attempt_count >= $2::integer AND NOT ${durableCleanupSql("work")} AND NOT ${recovering} AND NOT ${refusedStop} AND NOT ${predecessorStop})`;
     const driver = this.stagedRetirementDriver;
     if (driver !== undefined) {
-      // Acquire Namespace and Agent FOR UPDATE locks in a first statement inside an explicit
-      // READ COMMITTED transaction, then classify withdrawals and commit failures/retirement in
-      // a subsequent statement so any withdrawal that committed while waiting on the lock is
-      // visible in the fresh statement snapshot.
+      // Acquire Namespace FOR NO KEY UPDATE and Agent FOR UPDATE locks in a first statement inside
+      // an explicit READ COMMITTED transaction, then classify withdrawals and commit
+      // failures/retirement in a subsequent statement so any withdrawal that committed while
+      // waiting on the lock is visible in the fresh statement snapshot.
       const withdrawnActivation =
         "work.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)";
       const { staleRows, exhaustedResultRows } = await this.withReadCommittedTransaction(
@@ -1941,7 +1941,7 @@ export class PostgresWorkQueue {
                FROM occ.namespaces AS namespace
                WHERE namespace.id IN (SELECT namespace_id FROM lock_sources)
                ORDER BY namespace.id
-               FOR UPDATE OF namespace
+               FOR NO KEY UPDATE OF namespace
              ), locked_agents AS MATERIALIZED (
                SELECT agent.namespace_id, agent.id
                FROM occ.agents AS agent

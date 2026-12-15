@@ -8,41 +8,44 @@ author: kevinlin-openai
 
 - **ID** RFC-20261202-platform-driver
 - **Created** 2026-12-02
-- **Delivery** [Implementation plan](../plans/20261202-platform-driver.md) and [current reference](../../docs/reference/drivers/platform.md). Kerberos qualification remains separate.
+- **Delivery** [Implementation PR](https://github.com/openclaw/openclaw-enterprise/pull/8536), [plan](../plans/20261202-platform-driver.md) and [reference](../../docs/reference/drivers/platform.md). Kerberos qualification remains separate.
 - **Related** [Namespace lifecycle](0035-namespace-driver-lifecycle.md), [Driver selection](../../docs/reference/drivers/selection.md), [Agent deployment](../../docs/reference/agents.md)
 
 <a id="problem-and-decision"></a>
 
 ## Summary
 
-Platform Drivers add sidecars, mounts and projected ServiceAccount tokens
-to OpenClaw Enterprise (OCE) Agent Pods. Agents select them by ID.
-
-A Kubernetes integration test gates the Driver release. Qualify the
-Kerberos reference configuration separately.
+Platform Drivers let Installation operators add sidecars, init containers,
+volumes and approved labels to the Kubernetes Pod of an Agent's OpenClaw
+Gateway. Agents select registrations by ID. Kubernetes Compute applies them
+when it deploys the Gateway.
 
 ## Motivation
 
-Customers need to run daemons and share files without rebuilding images.
-The [workload start hook](../../docs/flows/compute-driver-lifecycle-hooks.md)
-only adds environment variables.
+A customer needs a daemon to renew Kerberos tickets and publish a cache.
+OCE owns the [Agent Gateway](../../docs/design/workloads.md), even when a
+Sandbox provider such as OpenShell owns the Harness Pod. Running the daemon
+beside the Gateway avoids changing the provider's workload or rebuilding
+the Gateway image. A separate extension is needed to deliver files to tools
+in a dedicated Harness.
 
 <a id="scope"></a>
 
 ## Goals
 
-- Support sidecars, one-time initialization and data-only mounts independently.
-- Compose multiple registrations on a dedicated Kubernetes Harness. Qualify
-  Codex first. Apply changes to existing Agents through normal redeployment.
-- Provision each Agent and its credentials in one run. Isolate each revision.
+- Compose multiple registrations on a dedicated Agent's OCE-managed Kubernetes
+  Gateway. Support native and OpenShell-managed Harnesses.
+- Allow a daemon, one-time setup, data mounts or Pod labels independently.
+- Apply edits through normal Agent redeployment. Isolate each revision's
+  configuration, credentials and network grants.
 
 ## Non-goals
 
-Exclude arbitrary Pod patches, external Deployments, live Pod mutation,
-in-container package installation, tenant-supplied code, cross-Namespace
-references, embedded execution and provider-managed Harnesses such as OpenShell.
-Defer uninstall, external Secret store integration in OCE, directory account
-creation and Key Distribution Center (KDC) provisioning.
+Exclude embedded execution, which shares the Gateway runtime with the Harness.
+Do not patch Harness workloads, install Gateway extensions, transfer files
+between Pods or configure a service mesh. Exclude arbitrary Pod patches,
+live mutations, external Deployments, tenant code and cross-Namespace references.
+Customers own the broker, directory accounts and Key Distribution Center (KDC).
 
 <a id="design"></a>
 
@@ -55,49 +58,60 @@ Add `platform` to the [registry](../../packages/contracts/src/drivers/index.ts).
 per unique ID. Prepare in Installation order. Report missing IDs and block dependent work.
 
 ```ts
+interface GatewayContribution {
+  readonly registrationId: string;
+  readonly manifest: PlatformManifest;
+}
+
 interface PlatformDriver extends Driver {
   readonly capability: "platform";
   enableRouting(): readonly NetworkDestinationRule[];
   ensureNamespace(context: PlatformNamespaceContext): Promise<void>;
-  prepareRevision(context: PlatformRevisionContext): Promise<RuntimeContribution>;
+  prepareRevision(context: PlatformRevisionContext): Promise<GatewayContribution>;
   cleanupRevision(context: PlatformRevisionContext): Promise<void>;
   deleteNamespace(context: PlatformNamespaceContext): Promise<void>;
 }
 ```
 
-Hooks receive Installation, Namespace, registration, settings, Secret operations
-and cancellation. Revision hooks add Agent and revision IDs and frozen inputs.
-Support retries across Worker restarts.
+Hooks receive Installation, Namespace, registration, settings and cancellation.
+Revision hooks add Agent and revision IDs and frozen inputs. Support retries
+across Worker restarts.
 
 1. **Setup.** Use the [Namespace coordinator](../../packages/occ/src/namespace-lifecycle.ts).
-   Run each registration once after existing participants in Installation
-   order. New Namespaces wait. Queue existing Namespaces under Installation
-   authority. Retry independently without blocking unrelated Agents.
-2. **Prepare.** Only `prepareRevision` builds contributions after admission.
-   Compute checks combined Restrictions before launch.
+   Run registrations after existing participants. New Namespaces wait. Queue
+   existing Namespaces under Installation authority. Retry independently.
+2. **Prepare.** Each Driver returns a typed `GatewayContribution` containing
+   its registration ID and validated manifest. Check the combined Gateway
+   configuration, policy and pinned inputs before stopping a serving predecessor.
+   Compute owns Kubernetes writes. It uses the same frozen contributions
+   whenever it renders the Gateway during preparation, activation or repair.
 3. **Clean up.** On stop, replacement, withdrawal or terminal failure, Compute
-   stops consumers and removes runtime copies. OpenClaw Control Plane (OCC)
-   cleans up by saved scope in reverse order, including interrupted preparations.
-   Retry failures. Absence is success.
+   stops consumers and removes revision copies and grants. OpenClaw Control
+   Plane (OCC) calls cleanup in reverse order, including interrupted preparations.
+   Retry failures. Absence is success. Preserve successors.
 4. **Delete.** After revisions drain, call `deleteNamespace` in reverse order
    before Compute releases infrastructure. Preserve operator assets.
+
+The Gateway Deployment and ServiceAccount belong to the Agent across revisions.
+Resolve the Gateway namespace and cluster independently of Harness placement.
+Stage copies there and select the Gateway role, Agent and revision for grants.
+Never apply candidate settings to a predecessor that still serves.
 
 ### Declare network destinations
 
 Use the [Channel Driver signature](../../packages/contracts/src/drivers/channel/index.ts).
-Each registration binds its own manifest. `enableRouting()` deterministically
-returns its `destinations` or `[]` without reading credentials or changing
-infrastructure. At admission, OCC calls only selected registrations.
-[Normalize](../../packages/contracts/src/network-destination.ts), deduplicate
-and freeze their TCP rules. Reject exceptions and invalid rules.
+Each registration's `enableRouting()` returns its `destinations` or `[]`
+without side effects. At admission, OCC calls selected registrations,
+[normalizes](../../packages/contracts/src/network-destination.ts), deduplicates
+and freezes their TCP rules.
 
-Compute checks Installation restrictions and enforces the frozen union through
-[existing network controls](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md)
-before Pod startup. Reject unsupported or denied routes before replacement.
-An empty list adds no access. Scope grants to the revision’s Harness Pod.
-Preserve Gateway policy and baseline DNS. NetworkPolicy covers the whole Pod.
-Require Sandbox enforcement for narrower access. Remove revision grants
-after consumers stop.
+Compute checks Installation restrictions and [Gateway network controls](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md).
+Reject denied routes, channel-policy conflicts and unenforceable destinations
+before replacement. Native NetworkPolicy accepts IP addresses and CIDRs.
+A grant applies to **all containers in the Gateway Pod**. Sidecars also
+inherit Gateway egress and share its loopback interface. Treat sidecars as
+trusted code. Do not expose unauthenticated local control endpoints. An empty
+list adds no access. Preserve DNS, existing routes and Harness policy.
 
 ### Register a Platform Driver
 
@@ -118,86 +132,67 @@ platformDrivers: [kerberos]
 
 Each path names one operator-owned, read-only manifest. Reject unknown fields,
 duplicate keys, inline credentials and unapproved images. Never execute
-templates or send raw YAML to Kubernetes. Data-only configurations need
-just `version`, `volumes` and `harness.volumeMounts`.
+templates or send raw YAML to Kubernetes.
 
-| Field            | What Compute accepts                                                                                                                                                                                                  |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sidecars`       | Digest-pinned images, command, arguments, environment, mounts, resource limits and probes. Run each daemon as a [restartable init container](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/). |
-| `initContainers` | One-time setup with the same isolation. Complete setup before dependent sidecars start.                                                                                                                               |
-| `volumes`        | Size-limited memory volumes, approved immutable Namespace ConfigMaps, private file inputs and projected ServiceAccount tokens.                                                                                        |
-| `harness`        | Read-only data mounts and non-secret environment values.                                                                                                                                                              |
+| Field            | What Compute accepts                                                                                                                                                                                                         |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sidecars`       | Digest-pinned images, command, arguments, environment, mounts, resource limits and native probes. Run each daemon as a [restartable init container](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/). |
+| `initContainers` | One-time setup without probes. Finish before dependent sidecars start.                                                                                                                                                       |
+| `volumes`        | Size-limited memory volumes, approved immutable ConfigMaps in the Gateway namespace and projected ServiceAccount tokens.                                                                                                     |
+| `gateway`        | Read-only data mounts and non-secret environment values for the Gateway container.                                                                                                                                           |
+| `podLabels`      | Approved key and value pairs on the Gateway Pod template only.                                                                                                                                                               |
 
-Set `restartPolicy: Always` on sidecars. Optional [probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
-gate initial startup, affect Pod readiness and Service traffic, or restart
-an unhealthy sidecar. Readiness failures leave the Harness running.
-Reject probes on one-time init containers.
+Keep token automount disabled. Isolate sidecars from Gateway state, credentials,
+plugins and node bindings. Reject undeclared volumes, overlapping paths,
+duplicate variables, host access, privilege escalation and identity changes.
+Scope resource names to the registration and revision.
 
-Compute owns the Pod template and security settings. Scope names per
-registration and revision. Reject reserved or overlapping paths, duplicate
-variables, undeclared volumes, host access, privilege escalation and identity
-changes. Redeploy to apply edits.
+Set `restartPolicy: Always` on sidecars. A startup probe can delay Gateway
+startup. A readiness failure removes the Pod from ready Service endpoints
+while the Gateway keeps running. A liveness failure restarts the sidecar.
+Never wait for Harness enrollment or file delivery in a Gateway startup probe.
+
+### Select Pod labels
+
+The Installation operator sets `platformPolicy.podLabels` to a map of keys
+to allowed values, for example `{ "mesh.example.org/enroll": ["enabled"] }`.
+By default no labels are allowed. A manifest selects one value per key.
+
+```yaml
+version: 1
+podLabels:
+  mesh.example.org/enroll: enabled
+```
+
+Reject conflicting values and reserved Kubernetes or OCE keys, including
+ownership, selectors and network policy labels, even if listed. Never change
+Deployment selectors, Namespace labels or Harness metadata. Review any
+admission or network policy a label triggers before approving it.
+Cluster operators own admission webhooks and mesh infrastructure.
 
 ### Project a ServiceAccount token
 
-Compute retains the Pod’s ServiceAccount with automount disabled.
-One sidecar can receive a [projected token](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/).
-
-```yaml
-volumes:
-  - name: broker-identity
-    projected:
-      sources:
-        - serviceAccountToken:
-            audience: credential-broker
-            expirationSeconds: 3600
-            path: token
-sidecars:
-  - name: renew
-    volumeMounts:
-      - { name: broker-identity, mountPath: /run/identity, readOnly: true }
-```
-
-Validate audience and lifetime against Installation policy. Require a relative
-path within the volume. Reject API server or OCE audiences, mixed sources,
-other consumers and `subPath`. Isolate the read-only directory from [OCE’s
-projection](../../apps/controller/src/drivers/compute/kubernetes/index.ts) or fail.
-The kubelet rotates tokens. Reopen the file before authentication. Freeze
-settings only. Never persist or log tokens. Rotation cannot renew execution
-authority.
+A sidecar may mount a [projected token](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/)
+for the Gateway's existing ServiceAccount. Validate audience and lifetime
+against Installation policy. Operators must list every Kubernetes API audience
+in `platformPolicy.apiServerAudiences` and approve a disjoint set of broker
+audiences in `platformPolicy.tokenAudiences`. Reject API server and OCE audiences, mixed
+sources, extra consumers, absolute or escaping file paths and `subPath`.
+Only the designated sidecar mounts the read-only token directory. The kubelet
+rotates tokens. Reopen the file before authentication. Never persist or log
+token bytes. Rotation does not authorize a revision.
 
 ### Kerberos reference configuration
 
-The reference workflow uses a replaceable daemon and customer-provisioned
-directory accounts. Choose one keytab source per registration.
+The customer broker verifies the token's issuer, audience, expiry and bound
+Pod identity. It maps the Gateway ServiceAccount to a principal for one Agent
+and environment. To distinguish revisions, verify the Pod UID against trusted
+workload metadata. The ServiceAccount alone is stable across redeployments.
 
-**Customer broker.** Add the broker’s HTTPS destination and token projection.
-The broker verifies the token and maps the Pod’s ServiceAccount to a unique
-principal per Agent and environment. The daemon refreshes the keytab in
-private memory without redeployment. On denial, remove the cache immediately.
-On temporary failure, retry and discard expired tickets.
-
-Omit `credential`, the input volume and its mount, `KRB5_KTNAME` and the
-assignment step below. Use a broker-aware image. OCE never receives the keytab.
-
-**OCE import.** An administrator supplies the principal and keytab securely.
-`ensureNamespace` checks storage without a keytab or KDC admin rights.
-Trusted automation provisions the Agent in one run.
-
-1. **Create.** [Save a stopped draft](../../docs/reference/agents.md) with
-   `executionMode: dedicated` and `platformDrivers: ["kerberos"]`.
-2. **Assign.** [Import](#apis) the keytab and principal with the returned Agent ID.
-   The `kerberos-keytab` validator checks every key against the principal.
-   OCC stores a private Secret and returns the assignment version.
-3. **Deploy.** [Deploy once](../../docs/reference/agents/deployment.md#guarded-first-deployment)
-   with that ID and assignment version. Missing inputs block deployment.
-
-Retry by ID. Stop on uncertain creation. Names can be reused.
-
-#### Imported keytab example
-
-This example keeps the keytab and ticket-granting ticket (TGT) private.
-The Gateway runs in a separate Pod.
+The customer daemon obtains and refreshes a keytab directly from the broker.
+It keeps the keytab and ticket-granting ticket (TGT) in private memory.
+OCE never imports a keytab or creates a Credential Source. Only the approved
+service-ticket cache reaches the Gateway. The proposed flow ends there.
 
 ```mermaid
 ---
@@ -219,50 +214,50 @@ config:
       bottom: 14
 ---
 flowchart TB
-  Driver["<b>Platform Driver</b><br/>prepareRevision"]
-  Compute["<b>Kubernetes Compute</b><br/>Checks the contribution"]
-  Source["<b>Secret Driver</b><br/>Exact keytab version"]
-  KDC["<b>Existing KDC</b>"]
-  subgraph Pod["Dedicated Harness Pod"]
-    Companion["<b>Customer daemon</b><br/>Private keytab and TGT"]
-    Cache["<b>Ticket cache</b><br/>Ephemeral file"]
-    Harness["<b>Harness tools</b><br/>Read the cache"]
-    Companion -.->|publishes service ticket| Cache
-    Cache -.->|read only| Harness
+  subgraph Customer["Customer infrastructure"]
+    Broker["<b>Credential broker</b><br/>Verifies Pod identity"]
+    KDC["<b>Kerberos KDC</b><br/>Issues tickets"]
   end
-  Service["<b>Protected service</b>"]
-  Driver -.->|declares files and process| Compute
-  Source -.->|supplies verified bytes| Compute
-  Compute -.->|projects keytab| Companion
-  KDC -.->|issues tickets| Companion
-  Harness -.->|authenticates| Service
+  subgraph Pod["Agent Gateway Pod"]
+    Token["<b>Projected token</b><br/>Broker audience"]
+    Daemon["<b>Customer sidecar</b><br/>Private keytab and TGT"]
+    Cache["<b>Memory volume</b><br/>Service ticket cache"]
+    Gateway["<b>OpenClaw Gateway</b><br/>Read-only mount"]
+    Token -.->|sidecar only| Daemon
+    Daemon -.->|atomic replacement| Cache
+    Cache -.->|read only| Gateway
+  end
+  Broker -.->|after token verification| Daemon
+  KDC -.->|issues tickets| Daemon
   classDef integration fill:#EBF3F0,stroke:#7F9D93,color:#2B4038
   classDef trusted fill:#F1EEF5,stroke:#A091AD,color:#3A3243
   classDef file fill:#EDF2F7,stroke:#879AB0,color:#25364A
-  class Driver,Compute,Companion,Harness integration
-  class Source,KDC,Service trusted
-  class Cache file
+  class Daemon,Gateway integration
+  class Broker,KDC trusted
+  class Cache,Token file
   style Pod fill:#FAFBFC,stroke:#D8DEE6
+  style Customer fill:#FAFBFC,stroke:#D8DEE6
 ```
 
-This proposed `kerberos.yaml` uses an operator-approved ConfigMap containing
-`krb5.conf`. Replace the image digest placeholder before registration.
+This example uses a broker at `10.20.0.10` and a KDC at `10.20.0.11`.
+Use the customer's HTTPS identity, TCP KDC configuration, approved ConfigMap
+and image digest.
 
 ```yaml
 version: 1
 destinations:
-  - destination: { kind: dns, name: kdc.example.test, match: exact }
-    ports: [88]
-  - destination: { kind: dns, name: reports.example.test, match: exact }
+  - destination: { kind: ip, address: 10.20.0.10 }
     ports: [443]
-credential:
-  name: keytab
-  format: kerberos-keytab
-  target: renew
-  subjectEnv: OCE_PRINCIPAL
+  - destination: { kind: ip, address: 10.20.0.11 }
+    ports: [88]
 volumes:
-  - name: input
-    secretRef: { input: keytab, file: client.keytab }
+  - name: broker-identity
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: credential-broker
+            expirationSeconds: 3600
+            path: token
   - name: config
     configMap: { name: reports-krb5-v1 }
   - name: private
@@ -275,6 +270,8 @@ sidecars:
     command: [/usr/local/bin/ticket-daemon]
     args:
       - maintain
+      - --broker=https://broker.example.test
+      - --identity=/run/identity/token
       - --service=HTTP/reports.example.test@EXAMPLE.TEST
       - --cache=/run/tickets/cache
     startupProbe:
@@ -282,47 +279,31 @@ sidecars:
         command: [/usr/local/bin/ticket-daemon, check-cache, --cache=/run/tickets/cache]
       periodSeconds: 5
       failureThreshold: 12
-    readinessProbe:
-      exec:
-        command: [/usr/local/bin/ticket-daemon, check-cache, --cache=/run/tickets/cache]
-      periodSeconds: 5
     livenessProbe:
       exec:
         command: [/usr/local/bin/ticket-daemon, check-health]
       periodSeconds: 10
     env:
       - { name: KRB5_CONFIG, value: /etc/krb/krb5.conf }
-      - { name: KRB5_KTNAME, value: "FILE:/run/input/client.keytab" }
+      - { name: KRB5_KTNAME, value: "FILE:/run/private/client.keytab" }
       - { name: KRB5CCNAME, value: "FILE:/run/private/tgt" }
     volumeMounts:
-      - { name: input, mountPath: /run/input, readOnly: true }
+      - { name: broker-identity, mountPath: /run/identity, readOnly: true }
       - { name: config, mountPath: /etc/krb, readOnly: true }
       - { name: private, mountPath: /run/private }
       - { name: tickets, mountPath: /run/tickets }
-harness:
+gateway:
   volumeMounts:
-    - { name: config, mountPath: /etc/krb, readOnly: true }
     - { name: tickets, mountPath: /run/tickets, readOnly: true }
   env:
-    - { name: KRB5_CONFIG, value: /etc/krb/krb5.conf }
     - { name: KRB5CCNAME, value: "FILE:/run/tickets/cache" }
 ```
 
-`prepareRevision` returns a typed `RuntimeContribution` with the pinned
-file reference, ownership, mode and limits. Only `renew` gets
-the keytab (`0440`) and approved subject in `OCE_PRINCIPAL`. Before projection,
-verify Sandbox isolation. Configure the KDC client for TCP. UDP requires
-a separate policy decision.
-
-The daemon renews or reacquires its TGT, verifies client and service, then
-atomically publishes only the approved ticket. Directory mounts expose
-replacements. Sharing a TGT for dynamic access grants broader authority
-and requires explicit operator approval.
-
-The image’s `check-cache` verifies ticket usability. `check-health` checks
-daemon progress independently of KDC availability. The daemon removes
-expired tickets. Applications retry or fail authenticated calls. OCE never
-inspects the cache.
+The daemon checks the client and service before atomically replacing the
+cache. It renews credentials without redeployment. On confirmed denial it
+removes the cache immediately. On temporary failure it retries and discards
+expired tickets. Its health check measures progress independently of broker
+and KDC availability. A directory mount exposes each replacement.
 
 ## Interface changes
 
@@ -332,159 +313,128 @@ inspects the cache.
 `platformDrivers?: string[]`. Reject duplicates, unknown IDs and objects.
 Default new and legacy Agents to `[]`. [PATCH](../../docs/reference/agents.md#editable-configuration)
 accepts this field alone. Omission preserves selection. A list replaces it.
-Deploy `[]` to detach without deleting assignments. Reads return draft IDs
-on Agents and frozen IDs on revisions.
-
-For imported files only, add
-`/namespaces/{namespaceId}/agents/{agentId}/platform-drivers/{driverId}/credential`.
-PUT imports a subject and base64 file over a protected connection.
-A format validator checks the import outside the Driver. PUT and metadata-only GET return
-the assignment version. Require absence on creation and the exact Agent
-and version for rotation or DELETE (withdrawal). Resolve uncertain writes
-with GET. Stop on ambiguity.
-
-Pass expected IDs and assignment versions to `deploy-first`. Compare
-atomically at admission. Include both in [receipt hashing](../../packages/occ/src/agent-deployment-requests.ts)
-and recovery. Preserve legacy digests when omitted.
-
-Check readiness, compatibility and inputs before [replacement](../../docs/reference/agents/planned-replacement.md)
-stops the predecessor. Preparation failure can still interrupt service.
+Deploy `[]` to detach. Reads return draft IDs on Agents and frozen IDs on
+revisions. No credential API is required.
 
 ### IAM
 
-Keep [Agent authorization](../../docs/reference/authorization.md). The run
-needs Agent creation and deployment rights, Configuration `read` for admission
-and recovery, and AgentRevision `read` for status. Draft edits need Agent `update`.
-
-Platform Drivers have administrative Secret access. Neither users nor Agent
-principals need or gain Secret `operate`. Ordinary bindings retain their checks.
-Imports, rotation, withdrawal and metadata require Installation `administer`
-and exact Namespace and Agent `read`. Regular deployers cannot specify
-principals, Secrets or paths.
-
-Tools can copy shared credentials. This requires a [credential boundary exception](../../docs/design/safeguards.md#secret-access).
-Audit actor, registration, scope, decision and cleanup. Exclude credentials
-and raw errors from reads, revisions, logs and audit.
+Keep [Agent authorization](../../docs/reference/authorization.md) and existing
+[development-mode requirements](../../docs/reference/agents/deployment.md#development-mode).
+Unsandboxed Kubernetes Agents still require `development: true`, even for
+data-only mounts. A Gateway-only registration adds no such requirement to
+an otherwise eligible sandboxed Agent. Operators control registrations, approved
+labels, images, destinations and audiences. Agent editors select only IDs.
+Selection grants no Secret access. Audit actor, registration, scope, decision
+and cleanup. Exclude credentials and raw errors from reads, logs and audit.
 
 ### Database entities
 
 Store selection on the [Agent](../../packages/contracts/src/index.ts).
-Keep one current assignment per Installation, Namespace, Agent and registration.
-Reserve before writing. Recover by reservation ID. Publish only after success.
-Rotating an import withdraws the prior version. Redeploy to resume. After
-consumers stop, retry cleanup of retired or abandoned imports.
-[Agent deletion](../../apps/controller/src/worker.ts) clears unused assignments
-before releasing identities.
-
 At [admission](../../packages/occ/src/agent-deployment-admission.ts), freeze ordered IDs,
-implementation versions, canonical manifest and digest, immutable ConfigMap
-UIDs and digests, settings and any assignment and Secret versions in the
-private revision snapshot. Exclude Secret bytes. Atomically queue deployment
-and authority checks. Track readiness, withdrawal and cleanup separately.
+implementation versions, canonical manifests and digests, ConfigMap UIDs
+and digests, settings and routes in the private revision snapshot. Persist
+no credentials. Queue deployment and authority checks atomically. Track
+readiness, withdrawal and cleanup separately.
 
 ### Driver contracts
 
-- **Platform.** Reproduce contributions from frozen inputs or fail. File
-  edits apply only to new revisions. Reject changed ConfigMap identities.
-- **Secret.** Reuse [private Secret storage](../../packages/contracts/src/drivers/secret/index.ts).
-  Scope each private address to the owning Namespace, Agent, registration
-  and import. Store canonical base64. Pin the store, address and file digest.
-  Before projection, verify ownership and digest on the same read. Only
-  the verified bytes go into the revision copy. The Pod gets no Secret API grant.
-- **Compute and Sandbox.** Pass contributions through
-  [Compute revision context](../../packages/contracts/src/drivers/compute/index.ts).
-  `ComputeDriver.prepareRevision` still returns `ComputeReadiness`. Add a
-  bundled Kubernetes [Sandbox](../../docs/reference/drivers/sandbox.md) that
-  enforces containment on the selected Compute-owned Pods. Scope this to
-  those Pods because selecting a Sandbox globally excludes embedded Agents.
+- **Platform.** Reproduce contributions from frozen inputs. Manifest edits
+  apply to new revisions. Reuse verified immutable copies during repair.
+  If a new copy is necessary, verify the pinned source identity and digest.
+- **Compute.** Pass contributions through [Compute revision context](../../packages/contracts/src/drivers/compute/index.ts).
+  `ComputeDriver.prepareRevision` still returns `ComputeReadiness`. Compose
+  contributions in the shared Gateway Deployment renderer. Recheck conflicts
+  against the final template. Fail closed if containment cannot be enforced.
+- **Sandbox and Secret.** No interface changes. The selected Sandbox Driver
+  retains control of the Harness. No Platform credential store is required.
 
 ## Withdrawal and recovery
 
-Check authority and pinned inputs at deployment, before stopping predecessors,
-projecting private data, activating or repairing. Defer deployment if checks
-are unavailable. Approved Pods keep serving and can restart during outages.
+Check authority and pinned inputs before stopping predecessors, projecting
+data, activating or repairing. Defer deployment if checks are unavailable.
+Approved Pods keep serving and can restart during Worker outages.
 
 The [Worker](../../apps/controller/src/worker.ts) checks running revisions
 every 60 seconds. Queue known changes immediately. Reconcile on recovery.
-Confirmed execution denial, assignment rotation or withdrawal permanently
-withdraws the affected revision. Persist release-only cleanup even if the
-deployer loses access. Preserve successors and later stops.
-
-Outages can delay revocation. Credential expiry is independent.
-Copies can remain usable until expiry.
+Confirmed execution denial permanently withdraws the affected revision.
+Persist cleanup authority even if the deployer loses access. Preserve
+successors and later stops. Outages can delay revocation. Credential expiry
+is independent.
 
 ## Simplifications
 
-Defer an implementation selector until needed. Reuse Channel routing rules.
-Keep credential formats, broker protocols and ticket policy outside the Driver.
+A workload start hook can add environment variables but cannot compose
+Gateway volumes or sidecars. Reuse the existing Compute lifecycle and Channel
+routing signature. Keep credential formats, broker protocols and renewal
+inside the customer integration.
 
 ## Acceptance Criteria
 
-Run unit tests on each PR for manifest validation, conflicts, unsupported
-targets and deterministic routing. In integration CI, deploy the production
-Platform Driver on Kubernetes through the regular Agent workflow. Only the
-sidecar, broker and protected HTTP service are test fixtures.
+Test manifest validation, conflicts, unsupported targets and deterministic
+routing. Deploy the production Platform Driver through the regular Agent
+workflow on Kubernetes. Use a dummy daemon, broker and synthetic data.
 
-- **AC-1. Composition.** Register `test-credentials` and a ConfigMap-only
-  Driver by ID and manifest path. Verify setup in new and existing Namespaces,
-  ordered composition, data-only mounts and isolation of unselected Agents.
-  Inspect the Pod. Retry after edits using frozen inputs.
-- **AC-2. Identity.** The mock broker validates the real projected token
-  through Kubernetes TokenReview, checks audience and workload identity,
-  and issues a short-lived credential. Reject sibling identities. Only the
-  sidecar can read the token. Verify no token appears in logs or snapshots.
-- **AC-3. Consumption.** The dummy sidecar writes the credential to shared
-  memory. Through dedicated Codex chat, use the configured environment path
-  to authenticate. Match a fresh response to the service’s Agent record.
-  Deny Harness writes and Gateway or sibling reads.
-- **AC-4. Continuity.** Delay issuance to gate startup. Rotate token and
-  credential without replacing the Pod. Verify renewed access and rejection
-  of expired credentials. Interrupt renewal through expiry. Verify readiness
-  loss and recovery without Harness restart. Stall the daemon and verify
-  only it restarts.
+- **AC-1. Composition.** Register multiple Drivers in new and existing
+  Namespaces. Verify one-time initialization, multiple sidecars, data-only
+  mounts, ordered composition, frozen retries and unselected Agent isolation.
+  Reject conflicts before stopping a serving predecessor.
+- **AC-2. Identity.** Validate the real projected token through Kubernetes
+  TokenReview. Check the audience, Gateway identity and Pod binding. Deny
+  sibling identities. Verify only the designated sidecar can read the token.
+- **AC-3. Consumption.** Publish a fresh broker response in shared memory.
+  Read it from the Gateway container. Deny Gateway writes and Harness or
+  sibling reads. Confirm no credentials appear in snapshots, logs or audit.
+- **AC-4. Rotation and probes.** Delay issuance to gate startup. Observe
+  token and output rotation without Pod replacement. Exercise denial,
+  expiry, readiness loss and recovery. A liveness failure restarts only the
+  daemon.
 - **AC-5. Continuity and cleanup.** Stop the Worker for over 150 seconds.
   Verify continued service and container restart. Revoke access during the
-  outage. Recover and drain only the affected revision. Test withdrawal during
-  preparation, interrupted cleanup, reverse order, redacted audit and successor
-  survival. Deploy `[]` to remove sidecars, mounts and routes.
-- **AC-6. Imports.** Separately import a synthetic private file. Reject
-  unauthorized imports and mismatched assignments. Verify guarded retries,
-  sidecar-only access without user or Agent Secret `operate`, rotation,
-  redeployment and cleanup on Agent deletion.
-- **AC-7. Routing.** Reach the broker and service. Verify deduplication,
-  denial of forbidden or unenforceable routes, and unchanged access for
-  the Gateway and unselected Agents.
+  outage. Recover and drain only the affected revision. Test interrupted
+  cleanup, reverse order, redacted audit and successor survival. Deploy
+  `[]` to remove all contributions.
+- **AC-6. Labels.** Verify approved labels on the Gateway Pod only. Reject
+  unapproved keys or values, reserved keys and conflicting registrations.
+- **AC-7. Routing.** Reach the broker. Deny forbidden or unenforceable
+  routes. Preserve channel restrictions and unchanged access for the
+  Harness and unselected Agents.
+- **AC-8. Portability.** Use the same registration with native and
+  OpenShell-managed Harnesses. Verify the Gateway contribution, an
+  operational Agent and unchanged Harness workload in each topology.
 
 ## Delivery and verification
 
-After RFC submission, deliver the production Driver and its Kubernetes
-integration scenario together in one PR. Extend the existing Agent workflow
-and register it in the [QA matrix](../../docs/testing/ci.md#qa-matrix).
-Require AC-1 through AC-7 without a KDC or directory credentials. Record
-the tested revision and CI evidence. See [implementation evidence](https://github.com/openclaw/openclaw-enterprise/pull/8536).
-Stop affected Agents to halt rollout. Retain registrations for cleanup.
+Deliver the Driver and its Kubernetes scenario in [PR #8536](https://github.com/openclaw/openclaw-enterprise/pull/8536).
+Register it in the [QA matrix](../../docs/testing/ci.md#qa-matrix).
+Require AC-1 through AC-8 without a KDC, directory credentials or a mesh.
+Record the tested revision and evidence for each topology. Earlier
+Harness-based results do not qualify this design. Stop affected Agents
+to halt rollout. Retain registrations for cleanup.
 
 ## Separate Kerberos qualification
 
-Use a disposable MIT KDC or customer development environment. Verify keytab
-validation, ticket renewal, rotation and SPNEGO against real services.
-Confirm service-ticket isolation in the default configuration. For approved
-TGT sharing, exercise `gokrb5` and `curl --negotiate` across two hostnames
-and verify attribution after renewal. Record Active Directory and customer
-broker results separately. These checks gate only Kerberos qualification.
+Use a customer broker and disposable MIT KDC or development realm. Verify
+principal mapping, ticket renewal, rotation, expiry and service-ticket
+isolation. Test SPNEGO from the intended client only when it has an approved
+delivery path. Record customer broker and Active Directory results separately.
 
 ## Future work
 
-- Give administrators an uninstall hook to drain dependencies, release
-  Driver-owned assets and remove a registration safely. See the
-  [earlier uninstall proposal](https://github.com/openclaw/openclaw-enterprise/pull/7819).
-- Consider KDC provisioning separately. Define realm ownership and deletion first.
+- Deliver approved files to a dedicated Harness through a separate Gateway
+  extension PR. Address receiver authorization, atomic updates, expiry and
+  removal of copied credentials. Review exposure of usable tickets to tools.
+- If OCE later needs to store credentials, use the existing
+  [Secret Driver](../../packages/contracts/src/drivers/secret/index.ts).
+- Give administrators an uninstall hook to drain dependencies and release
+  Driver-owned assets. See the [earlier proposal](https://github.com/openclaw/openclaw-enterprise/pull/7819).
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 11:39 PST — Target Agent Gateways, restrict Pod labels and use broker-issued credentials in the Kerberos example. Remove private imports. (96c21c162)
 
 - 2026-12-09 — Replace the execution lease with deployment checks and reconciliation of confirmed revocations.
 

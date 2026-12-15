@@ -117,6 +117,7 @@ export async function startupConfiguration(
       "runtime",
       "platformPolicy",
       "sandboxNetworkPolicyCeiling",
+      "sandboxNetworkPolicyDefaults",
       "repositoryNetworkPolicyCeiling",
       "iam",
     ],

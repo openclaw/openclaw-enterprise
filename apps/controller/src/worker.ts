@@ -16,11 +16,9 @@ import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
-  readPlatformFile,
-  verifyPlatformStore,
   namespaceCleanupPlan,
+  RetiredRevisionError,
   participantCleanupSkippedDetail,
-  supportsScopedRepositoryHistory,
 } from "@openclaw-enterprise/occ";
 import {
   pluginRuntimeHarnessRequirement,
@@ -51,11 +49,14 @@ import {
   failAbandonedSandboxPolicies,
   type SandboxPolicyCompletion,
 } from "./worker/sandbox-policy.ts";
+import { MissingInstallationNetworkPolicyCeilingError } from "./startup-failure.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
 import { isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type { AuditOtlpCollector } from "./worker/audit-otlp-collector.ts";
+import { runAuditOtlp } from "./worker/audit-otlp.ts";
 import {
   installSelectedSandboxDrivers,
   requireCredentialProxySelection,
@@ -249,6 +250,7 @@ export interface ControllerWorkerOptions {
   readonly metrics?: OccMetrics;
   readonly pool: PostgresPool & PostgresQueryClient;
   readonly auditPool?: PostgresPool;
+  readonly auditOtlp?: AuditOtlpCollector;
   readonly mode?: "development" | "production";
   readonly controlPlaneAuditEnabled?: boolean;
   readonly drivers?: InstallationRuntimeDrivers;
@@ -328,8 +330,6 @@ function requireClaimRenewal(renewed: ClaimedWork | undefined): void {
     throw new WorkClaimLostError();
   }
 }
-
-const INCOMPATIBLE_REPOSITORY_HISTORY = "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE";
 
 // A candidate revision's own deployment work: the only work that observes its OAuth bootstrap.
 // An active revision's source is already consumed.
@@ -1473,7 +1473,6 @@ export class ControllerWorker {
   private readonly state: PostgresPlatformState;
   private readonly driverConfigurations: readonly DriverConfigurationRegistration[];
   private readonly configurations = new DriverConfigurationRegistry();
-  private readonly policyCeiling: readonly import("@openclaw-enterprise/contracts").SandboxNetworkGrant[];
   private readonly queue: PostgresWorkQueue;
   private readonly compute: ComputeDriver;
   private readonly platformDrivers: readonly import("@openclaw-enterprise/contracts").PlatformBinding[];
@@ -1527,6 +1526,8 @@ export class ControllerWorker {
   private readonly repositoryGitMaterial: ControllerWorkerOptions["repositoryGitMaterial"];
   private readonly observeNativeRepositoryWithdrawal: ControllerWorkerOptions["observeNativeRepositoryWithdrawal"];
   private readonly abort = new AbortController();
+  private readonly auditOtlp: AuditOtlpCollector | undefined;
+  private auditOtlpLoop: Promise<void> | undefined;
   private installation: Readonly<Installation> | undefined;
   private loop: Promise<void> | undefined;
   private stopping = false;
@@ -1590,7 +1591,6 @@ export class ControllerWorker {
     for (const definition of this.driverConfigurations) {
       this.configurations.register(definition);
     }
-    this.policyCeiling = drivers?.installation.sandboxNetworkPolicyCeiling ?? [];
     this.configuredServiceAccountDriverId = drivers?.installation.drivers.service_account?.id;
     this.nativeWorkerSupport = drivers?.installation.runtime?.nativeWorkerSupport;
     if (this.mode === "production" && drivers === undefined) {
@@ -1701,6 +1701,14 @@ export class ControllerWorker {
       ((event) => {
         process.stdout.write(`${JSON.stringify(event)}\n`);
       });
+    if (
+      options.auditOtlp &&
+      !NativeIAMDriver.usesStateForAuthorization(this.iam, this.iam.authorize, this.state)
+    ) {
+      this.emit({ event: "audit.otlp_health", code: "AUDIT_OTLP_AUTHORITY_UNSUPPORTED" });
+    } else {
+      this.auditOtlp = options.auditOtlp;
+    }
     this.onHealthy = options.onHealthy;
     this.healthClock = options.healthClock ?? (() => performance.now());
     this.onProgress = options.onProgress;
@@ -1785,6 +1793,14 @@ export class ControllerWorker {
     if (installation === undefined) {
       throw new Error("The platform Installation must be bootstrapped before starting the worker.");
     }
+    const ceiling = await this.state.read((view) =>
+      view.installations.getSandboxNetworkPolicyCeiling(),
+    );
+    if (ceiling === undefined) {
+      throw new MissingInstallationNetworkPolicyCeilingError(
+        "The Installation network policy ceiling must be initialized by API startup before starting the worker.",
+      );
+    }
     await this.state.read(({ revisions }) =>
       requireCredentialProxySelection(revisions, this.credentialDeliveryRegistration?.ref),
     );
@@ -1795,6 +1811,7 @@ export class ControllerWorker {
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
     const {
       iamConfiguration,
+      agentModelGrant,
       modelCredentialPreset,
       supportsCredentialDeployment,
       dedicatedModelDelivery,
@@ -1806,10 +1823,10 @@ export class ControllerWorker {
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
       ...(iamConfiguration === undefined ? {} : { iamConfiguration }),
+      ...(agentModelGrant === undefined ? {} : { agentModelGrant }),
       ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
       ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
       state: this.state,
-      sandboxNetworkPolicyCeiling: this.policyCeiling,
       driverConfigurations: this.driverConfigurations,
       backends: this.backends,
       recordOperations: true,
@@ -1895,6 +1912,23 @@ export class ControllerWorker {
     }
     this.loop = this.run();
     this.authenticationStateCleanup = this.expireAuthenticationStates(provisioning);
+    const collector = this.auditOtlp;
+    if (collector !== undefined) {
+      this.auditOtlpLoop = runAuditOtlp({
+        outbox: this.state.auditOtlpOutbox(installation.id, collector.destinationId),
+        collector,
+        authorize: async ({ principalId, agentId, namespaceId }) => {
+          const decision = await this.iamDecision(this.iam, {
+            principalId,
+            action: "read_audit",
+            resource: { kind: "agent", id: agentId, namespaceId },
+          });
+          return decision.allowed;
+        },
+        emit: this.emit,
+        signal: this.abort.signal,
+      });
+    }
   }
 
   /**
@@ -1907,7 +1941,12 @@ export class ControllerWorker {
       this.stopping = true;
       this.abort.abort();
     }
-    await Promise.all([this.loop, this.platformMaintenance, this.authenticationStateCleanup]);
+    await Promise.all([
+      this.loop,
+      this.platformMaintenance,
+      this.authenticationStateCleanup,
+      this.auditOtlpLoop,
+    ]);
     // A claim's heartbeat starts health checks that the loop does not await.
     await this.pendingHealth;
   }
@@ -1933,21 +1972,18 @@ export class ControllerWorker {
       await delay(60_000, undefined, { signal: this.abort.signal }).catch(() => undefined);
     }
   }
-  private platformCursor = { namespace: "", agent: "" };
+  private platformCursor = "";
   private async sweepPlatform() {
     // Look ahead once so an exactly full final page also wraps immediately.
     const size = 16;
-    const { namespaces, agents } = await this.state.read((v) =>
+    const { namespaces } = await this.state.read((v) =>
       v.agents.platformPending(
         this.platformDrivers.map((d) => d.id),
         this.platformCursor,
         size + 1,
       ),
     );
-    this.platformCursor = {
-      namespace: namespaces.length > size ? namespaces[size - 1]!.id : "",
-      agent: agents.length > size ? agents[size - 1]!.id : "",
-    };
+    this.platformCursor = namespaces.length > size ? namespaces[size - 1]!.id : "";
     for (const { id } of namespaces.slice(0, size)) {
       const namespace = await this.state.read((v) => v.namespaces.findNamespace(id));
       if (namespace?.status !== "ready") {
@@ -1977,12 +2013,6 @@ export class ControllerWorker {
           });
         }
       }
-    }
-    for (const { id, namespaceId } of agents.slice(0, size)) {
-      if (this.stopping) {
-        return;
-      }
-      await this.collectPlatformImports(namespaceId, id).catch(() => undefined);
     }
   }
 
@@ -2071,6 +2101,8 @@ export class ControllerWorker {
               kind = "agent_stop";
             } else if (isCredentialWithdrawalWork(claim)) {
               kind = "agent_credential_withdrawal";
+            } else if (isRepositoryCleanupWork(claim)) {
+              kind = "agent_repository_cleanup";
             } else if (claim.revisionId !== undefined) {
               kind = "agent_revision";
             } else if (claim.namespaceTarget === "deleted") {
@@ -2476,7 +2508,9 @@ export class ControllerWorker {
       signal,
       async (unit, queue, agent) => {
         const { namespaceId, agentId, id: revisionId } = revision;
-        const newest = (await unit.revisions.listRevisionMetadata(namespaceId, agentId)).at(-1);
+        const newest = (
+          await unit.revisions.listRevisionMetadata(namespaceId, agentId, { runtimeOnly: true })
+        ).at(-1);
         if (
           newest?.id !== revisionId ||
           claim.revisionId !== revisionId ||
@@ -2818,7 +2852,6 @@ export class ControllerWorker {
         registration: frozen.registration,
         settings: frozen.manifest,
         frozen,
-        secrets: this.secretDriver,
         signal: this.abort.signal,
       },
     };
@@ -2900,26 +2933,6 @@ export class ControllerWorker {
     }
     for (const frozen of revision.platform ?? []) {
       this.platformContext(namespace, revision, frozen);
-      if (frozen.file) {
-        const current = saved.imports.find(
-          (i) => i.driverId === frozen.id && i.status === "current",
-        );
-        if (!isDeepStrictEqual(current?.file, frozen.file)) {
-          await this.withdrawPlatform(claim, revision);
-          throw new DependencyUnavailableError("Platform assignment withdrawn.");
-        }
-        if (!this.secretDriver) {
-          throw new DependencyUnavailableError("Platform store unavailable.");
-        }
-        await readPlatformFile(
-          this.secretDriver,
-          this.installation!.id,
-          namespaceId,
-          agentId,
-          frozen.id,
-          frozen.file,
-        );
-      }
     }
     requireClaimRenewal(await this.queue.heartbeat(claim));
   }
@@ -2927,8 +2940,8 @@ export class ControllerWorker {
   private async preparePlatformContext(
     claim: ClaimedWork,
     revision: AgentRevision,
-  ): Promise<Pick<ComputeRevisionContext, "authorizePlatform" | "platform" | "platformFile">> {
-    const { namespaceId, agentId } = revision;
+  ): Promise<Pick<ComputeRevisionContext, "authorizePlatform" | "platform">> {
+    const { namespaceId } = revision;
     const authorizePlatform = () => this.authorizePlatform(claim, revision);
     await authorizePlatform();
     const namespace = await this.state.read((view) => view.namespaces.findNamespace(namespaceId));
@@ -2940,21 +2953,6 @@ export class ControllerWorker {
     return {
       platform,
       authorizePlatform,
-      platformFile: async (id) => {
-        await authorizePlatform();
-        const file = revision.platform!.find((d) => d.id === id)?.file;
-        if (!file || !this.secretDriver) {
-          throw new DependencyUnavailableError("Platform file unavailable.");
-        }
-        return readPlatformFile(
-          this.secretDriver,
-          this.installation!.id,
-          namespaceId,
-          agentId,
-          id,
-          file,
-        );
-      },
     };
   }
 
@@ -2985,77 +2983,6 @@ export class ControllerWorker {
         cleaned: [...saved.cleaned, revision.id],
       });
     });
-    await this.collectPlatformImports(namespaceId, agentId);
-  }
-
-  private async collectPlatformImports(namespaceId: string, agentId: string, deleting = false) {
-    await this.state.transact(
-      async (unit) => {
-        const agent = await unit.agents.findAgentForBrowsing(namespaceId, agentId);
-        if (!agent || (deleting && agent.status !== "deleting")) {
-          return;
-        }
-        const saved = await unit.agents.platformState(namespaceId, agentId);
-        const candidates = saved.imports.filter(
-          (i) =>
-            deleting ||
-            i.status === "retired" ||
-            (i.status === "pending" && i.reservedAt + 300000 < Date.now()),
-        );
-        if (!candidates.length) {
-          return;
-        }
-        const revisions = await unit.revisions.listRevisions(namespaceId, agentId);
-        const removed = new Set<string>();
-        for (const { driverId, file, status } of candidates) {
-          if (!(await unit.agents.tryHoldPlatformEffect(file.version))) {
-            if (deleting) {
-              throw new DependencyUnavailableError("Platform import is busy.");
-            }
-            continue;
-          }
-          // A publisher could have won the reservation since the scan.
-          const latest = await unit.agents.platformState(namespaceId, agentId);
-          if (!latest.imports.some((i) => i.file.version === file.version && i.status === status)) {
-            continue;
-          }
-          if (
-            revisions.some(
-              (r) =>
-                !saved.cleaned.includes(r.id) &&
-                r.platform?.some((d) => d.file?.version === file.version),
-            )
-          ) {
-            if (deleting) {
-              throw new DependencyUnavailableError("Platform consumers have not drained.");
-            }
-            continue;
-          }
-          if (!this.secretDriver) {
-            throw new DependencyUnavailableError("Platform store unavailable.");
-          }
-          await verifyPlatformStore(
-            this.secretDriver,
-            this.installation!.id,
-            namespaceId,
-            agentId,
-            driverId,
-            file,
-          );
-          await this.secretDriver.delete(file.ref);
-          removed.add(file.version);
-        }
-        if (!removed.size || !(await unit.agents.lockAgent(namespaceId, agentId))) {
-          return;
-        }
-        const current = await unit.agents.platformState(namespaceId, agentId);
-        await unit.agents.savePlatformState(namespaceId, agentId, {
-          ...current,
-          imports: current.imports.filter((i) => !removed.has(i.file.version)),
-        });
-      },
-      { readCommitted: true },
-    );
   }
 
   private async releasePlatform(claim: ClaimedWork) {
@@ -3129,9 +3056,11 @@ export class ControllerWorker {
     let earlier: readonly Readonly<AgentRevisionMetadata>[] = [];
     if (this.compute.requiresStoppedPredecessors?.(revision) === true) {
       earlier = await this.state.read(async (view) =>
-        (await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)).filter(
-          (candidate) => candidate.revision < revision.revision,
-        ),
+        (
+          await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId, {
+            runtimeOnly: true,
+          })
+        ).filter((candidate) => candidate.revision < revision.revision),
       );
       await this.stopPredecessors(claim, earlier, revision);
     }
@@ -3662,9 +3591,6 @@ export class ControllerWorker {
       if (expiry === undefined || expiry === "retiring") {
         return { withdrawal: "pending" };
       }
-      if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-        return { withdrawal: "retire-runtime" };
-      }
       if (revision.executionAdmission.mode === "standalone") {
         if (!isNativeStagedRepositoryRevision(revision)) {
           return { withdrawal: "retire-runtime" };
@@ -4006,7 +3932,6 @@ export class ControllerWorker {
           compute: this.compute,
           iam: this.iam,
           installationId: this.installation!.id,
-          ceiling: this.policyCeiling,
           configurations: this.configurations,
           signal: this.abort.signal,
           maxAttempts: this.maxAttempts,
@@ -4838,15 +4763,6 @@ export class ControllerWorker {
         await settleWithdrawals(unit, claim);
       }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
     }
-    if (revision.egressPlan !== undefined) {
-      // Preserve the existing enrollment-retirement transaction for revisions without
-      // Gateway exports, and retain the receipt used by policy cleanup.
-      await this.state.transact(async (state) => {
-        await state.namespaces.lockNamespace(revision.namespaceId);
-        await state.agents.lockAgent(revision.namespaceId, revision.agentId);
-        await state.credentialSources.retireEgressInstallation(revision.namespaceId, revision.id);
-      });
-    }
   }
 
   /** When work whose stop yielded to other Work runs again: 1 s, growing with its age to 5 s. */
@@ -4992,7 +4908,6 @@ export class ControllerWorker {
         await this.withClaimHeartbeat(claim, () => this.compute.retireRevision(revision));
         await this.retireRevisionCredentials(claim, revision);
       }
-      await this.collectPlatformImports(agent.namespaceId, agent.id, true);
       if (this.compute.deleteAgentRuntimeCredentials !== undefined) {
         await this.withClaimHeartbeat(claim, () =>
           this.compute.deleteAgentRuntimeCredentials!({ namespace, agent }),
@@ -6011,21 +5926,6 @@ export class ControllerWorker {
     );
   }
 
-  private async canReleaseScopedRevision(revision: Readonly<AgentRevision>): Promise<boolean> {
-    if (revision.sandboxPolicy?.repositoryNetworkPolicy === undefined || revision.revision === 1) {
-      return true;
-    }
-    const rows = await this.state.read((view) =>
-      view.revisions.listRevisionsForBrowsing(revision.namespaceId, revision.agentId),
-    );
-    // History is immutable. A later unreadable revision has no bearing on this prefix.
-    const prefix = rows.slice(0, revision.revision);
-    return (
-      prefix[revision.revision - 1]?.id === revision.id &&
-      supportsScopedRepositoryHistory(prefix, isNativeStagedRepositoryRevision(revision))
-    );
-  }
-
   private async processRevision(claim: ClaimedWork): Promise<void> {
     // Maintenance, cleanup and stop work are not deployments.
     if (claim.idempotencyKey === `agent_revision:${claim.revisionId}:reconcile`) {
@@ -6050,11 +5950,19 @@ export class ControllerWorker {
       const resources = await this.state.read(async (view) => {
         const namespace = await view.namespaces.findNamespace(claim.namespaceId);
         const agent = await view.agents.findAgent(claim.namespaceId, claim.agentId!);
-        const revision = await view.revisions.findRevision(
-          claim.namespaceId,
-          claim.agentId!,
-          claim.revisionId!,
-        );
+        let revision: Readonly<AgentRevision> | undefined;
+        try {
+          revision = await view.revisions.findRevision(
+            claim.namespaceId,
+            claim.agentId!,
+            claim.revisionId!,
+          );
+        } catch (error) {
+          if (error instanceof RetiredRevisionError) {
+            return "retired" as const;
+          }
+          throw error;
+        }
         const previous =
           agent?.activeRevisionId === undefined
             ? undefined
@@ -6065,6 +5973,14 @@ export class ControllerWorker {
               );
         return { namespace, agent, revision, previous };
       });
+      if (resources === "retired") {
+        // Retired snapshots have no runnable configuration or runtime to clean up.
+        await this.finalize(claim, undefined, {
+          outcome: "permanent",
+          code: "EXECUTION_ADMISSION_UNAVAILABLE",
+        });
+        return;
+      }
       const { namespace, agent, revision, previous } = resources;
       claimAgent = agent;
       if (namespace === undefined || agent === undefined || revision === undefined) {
@@ -6079,18 +5995,13 @@ export class ControllerWorker {
       // Only explicit admission decisions before runtime handoff may certify an untouched candidate.
       const refuseAdmission = async (result: RevisionDispatchResult) => {
         // A shared candidate refused on its first claim also leaves no runtime to stop.
-        // Keep the exclusive predecessor sweep and incompatible-history refusal unchanged.
         if (
           result.outcome === "permanent" &&
           this.untouchedCandidate === claim &&
           (isScopedDeployment(claim, revision) ||
-            (result.code !== INCOMPATIBLE_REPOSITORY_HISTORY &&
-              this.compute.requiresStoppedPredecessors?.(revision) !== true))
+            this.compute.requiresStoppedPredecessors?.(revision) !== true)
         ) {
           await this.finalizeRevision(claim, { ...result, candidateNotStarted: true });
-        } else if (result.code === INCOMPATIBLE_REPOSITORY_HISTORY) {
-          // This Worker cannot safely settle any effects of a prior incompatible claim.
-          await this.finalize(claim, undefined, result);
         } else {
           await this.finalizeRevision(claim, result);
         }
@@ -6176,19 +6087,6 @@ export class ControllerWorker {
         (maintenance ||
           (isCandidateDeployment(claim) &&
             (repositoryWithdrawal === "removal" || repositoryWithdrawal === "retiring")));
-      const historySupported =
-        withdrawnExecutionWork ||
-        agent.desiredRuntimeState === "stopped" ||
-        (await this.canReleaseScopedRevision(revision));
-      if (!historySupported && agent.activeRevisionId !== revision.id) {
-        // A recovered candidate can predate the API history check. Fail its work
-        // before finalization can stop a predecessor. Stop and withdrawal keep their own paths.
-        await refuseAdmission({
-          outcome: "permanent",
-          code: INCOMPATIBLE_REPOSITORY_HISTORY,
-        });
-        return;
-      }
       // A removal can commit after the original deployment published its active pointer.
       // Like maintenance, unfinished activation withdraws instead of readmitting Git; cleanup
       // cannot complete setup, publish activation success or retire its predecessors.
@@ -6303,9 +6201,7 @@ export class ControllerWorker {
           revision.repositoryCredentials.authorization !== "credential_source",
       });
       let refusal: string | undefined;
-      if (!historySupported) {
-        refusal = INCOMPATIBLE_REPOSITORY_HISTORY;
-      } else if (exposure) {
+      if (exposure) {
         refusal = "DEVELOPMENT_MODE_REQUIRED";
       } else if (
         placement &&
@@ -7338,17 +7234,22 @@ export class ControllerWorker {
   }
 
   private revisionPluginDriverAvailable(revision: Readonly<AgentRevision>): boolean {
-    const pin = revision.plugins?.driver;
-    if (pin === undefined) {
+    const state = revision.plugins;
+    if (state === undefined) {
       return true;
     }
-    return this.pluginDrivers.some(
+    const driver = this.pluginDrivers.find(
       (driver) =>
-        driver.id === pin.id &&
-        driver.implementation === pin.implementation &&
-        driver.harnessId === revision.harness.id &&
-        pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined,
+        driver.id === state.driver.id && driver.implementation === state.driver.implementation,
     );
+    if (!driver) {
+      return false;
+    }
+    if (driver.harnessId === revision.harness.id) {
+      return pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined;
+    }
+    const catalog = driver.catalogForHarness?.(revision.harness);
+    return !!catalog && Object.keys(state.plugins).every(catalog.accepts);
   }
 
   private withGatewayStartupCredentials(
@@ -7727,7 +7628,9 @@ export class ControllerWorker {
         revision.id,
       ),
       newest: (
-        await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
+        await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId, {
+          runtimeOnly: true,
+        })
       ).at(-1),
     }));
     if (
@@ -7870,7 +7773,9 @@ export class ControllerWorker {
           // authority or the candidate. Recheck on both sides of the key read.
           const namespace = await view.namespaces.findNamespace(revision.namespaceId);
           const newest = (
-            await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
+            await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId, {
+              runtimeOnly: true,
+            })
           ).at(-1);
           if (namespace?.status !== "ready" || newest?.id !== revision.id) {
             throw new RepositoryCredentialAuthorityError("REPOSITORY_BINDING_UNAVAILABLE");
@@ -9709,7 +9614,10 @@ export class ControllerWorker {
     return this.state.read(async (view) => {
       const {
         revisions: [newest],
-      } = await view.revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 1 });
+      } = await view.revisions.pageRevisionSummaries(namespaceId, agentId, {
+        limit: 1,
+        runtimeOnly: true,
+      });
       if (newest === undefined) {
         return { kind: requireRetired ? "blocked" : "none" };
       }
@@ -9719,9 +9627,9 @@ export class ControllerWorker {
       const later =
         newest.revision === revision.revision + 1
           ? [newest]
-          : (await view.revisions.listRevisionMetadata(namespaceId, agentId)).filter(
-              (entry) => entry.revision > revision.revision,
-            );
+          : (
+              await view.revisions.listRevisionMetadata(namespaceId, agentId, { runtimeOnly: true })
+            ).filter((entry) => entry.revision > revision.revision);
       const deployments = await view.operations.findWorkByKeys(
         later.map(({ id }) => `agent_revision:${id}:reconcile`),
       );

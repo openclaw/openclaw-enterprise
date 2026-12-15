@@ -1,8 +1,5 @@
 import { Type } from "typebox";
-import {
-  maxRepositoryNetworkGrants,
-  repositoryNetworkGrantPattern,
-} from "../repository-network-policy.ts";
+import { repositoryNetworkGrantPattern } from "../repository-network-policy.ts";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
@@ -109,9 +106,6 @@ export const FirstDeploymentIntent = Type.Object(
     key: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" }),
     expectedConfigurationId: ConfigurationId,
     expectedPlatformDrivers: Type.Optional(PlatformIds),
-    expectedPlatformAssignments: Type.Optional(
-      Type.Record(PlatformId, Type.String({ format: "uuid" })),
-    ),
     expectedGeneration: ConfigurationGeneration,
     harnessOverrides: AgentDeploymentBody.properties.harnessOverrides,
   },
@@ -507,12 +501,29 @@ export const DiscoverAgentModelsBody = Type.Object(
   { additionalProperties: false },
 );
 
-export const PluginCatalogHarnessId = Type.Union([Type.Literal("openclaw"), Type.Literal("codex")]);
+export const PLUGIN_CATALOG_HARNESSES = ["openclaw", "codex"] as const;
+export const PluginCatalogHarnessId = Type.Union(
+  PLUGIN_CATALOG_HARNESSES.map((id) => Type.Literal(id)),
+);
 
 const PluginCatalogPageFields = {
   harnessId: PluginCatalogHarnessId,
   cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
   q: Type.Optional(Type.String({ maxLength: 1024 })),
+};
+const NamespacePluginCatalogFields = {
+  catalog: Type.Literal("namespace", {
+    description:
+      "List imported plugins available in this Namespace without using a hosted account.",
+  }),
+  q: PluginCatalogPageFields.q,
+};
+const CombinedPluginCatalogFields = {
+  catalog: Type.Literal("combined", {
+    description:
+      "List compatible bundled plugins and readable Namespace imports without a hosted account.",
+  }),
+  q: PluginCatalogPageFields.q,
 };
 const PluginCatalogDetailsFields = {
   harnessId: PluginCatalogHarnessId,
@@ -526,16 +537,31 @@ export const DiscoverAgentPluginsBody = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(PluginCatalogPageFields, { additionalProperties: false }),
+  Type.Object(
+    { harnessId: PluginCatalogHarnessId, ...CombinedPluginCatalogFields },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { harnessId: PluginCatalogHarnessId, ...NamespacePluginCatalogFields },
+    { additionalProperties: false },
+  ),
 ]);
+
+const mcpDiscoveryConnection = Type.Object(
+  {
+    slot: Type.String({ minLength: 1, maxLength: 128 }),
+    sourceId: Type.Union([CredentialSourceId, Type.Null()], {
+      description: "Use null to list tools without credentials for a public MCP slot.",
+    }),
+  },
+  { additionalProperties: false },
+);
 
 export const DiscoverAgentPluginDetailsBody = Type.Union([
   Type.Object(
     {
       ...PluginCatalogDetailsFields,
-      managedConnection: Type.Object(
-        { slot: Type.String({ minLength: 1, maxLength: 64 }), sourceId: CredentialSourceId },
-        { additionalProperties: false },
-      ),
+      managedConnection: mcpDiscoveryConnection,
     },
     { additionalProperties: false },
   ),
@@ -546,14 +572,18 @@ export const DiscoverAgentPluginDetailsBody = Type.Union([
   Type.Object(PluginCatalogDetailsFields, { additionalProperties: false }),
 ]);
 
-export const DiscoverSavedAgentPluginsBody = Type.Object(
-  {
-    credentialSource: Type.Optional(CredentialSourceReference),
-    cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
-    q: Type.Optional(Type.String({ maxLength: 1024 })),
-  },
-  { additionalProperties: false },
-);
+export const DiscoverSavedAgentPluginsBody = Type.Union([
+  Type.Object(
+    {
+      credentialSource: Type.Optional(CredentialSourceReference),
+      cursor: PluginCatalogPageFields.cursor,
+      q: PluginCatalogPageFields.q,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(CombinedPluginCatalogFields, { additionalProperties: false }),
+  Type.Object(NamespacePluginCatalogFields, { additionalProperties: false }),
+]);
 
 export const DiscoverSavedAgentPluginDetailsBody = Type.Union([
   Type.Object(
@@ -566,13 +596,7 @@ export const DiscoverSavedAgentPluginDetailsBody = Type.Union([
   Type.Object(
     {
       pluginId: Type.String({ minLength: 1, maxLength: 256 }),
-      managedConnection: Type.Object(
-        {
-          slot: Type.String({ minLength: 1, maxLength: 64 }),
-          sourceId: CredentialSourceId,
-        },
-        { additionalProperties: false },
-      ),
+      managedConnection: mcpDiscoveryConnection,
     },
     { additionalProperties: false },
   ),
@@ -812,13 +836,6 @@ export const CreateAgentBody = Type.Object(
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
-    repositoryNetworkPolicy: Type.Optional(
-      Type.Array(RepositoryNetworkGrantSchema, {
-        description:
-          "Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access.",
-        maxItems: maxRepositoryNetworkGrants,
-      }),
-    ),
   },
   { additionalProperties: false },
 );
@@ -1092,6 +1109,7 @@ export const ERROR_CODES = Object.freeze([
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
   "DEPENDENCY_UNAVAILABLE",
+  "AUDIT_CAPACITY_EXCEEDED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
   "CREDENTIAL_TOKEN_UNSETTLED",
   "SANDBOX_POLICY_PROTECTED_EXECUTION",
@@ -1173,6 +1191,7 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),
           Type.Literal("DEPENDENCY_UNAVAILABLE"),
+          Type.Literal("AUDIT_CAPACITY_EXCEEDED"),
           Type.Literal("CREDENTIAL_WITHDRAWAL_IN_PROGRESS", {
             description:
               "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
@@ -1183,7 +1202,7 @@ export const ErrorResponse = Type.Object(
           }),
           Type.Literal("SANDBOX_POLICY_PROTECTED_EXECUTION", {
             description:
-              "Protected execution keeps only its Credential Proxy egress policy: Agent network policy additions are refused at save and deploy while the running or next revision is protected, and live application to a protected revision is refused.",
+              "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
           }),
           Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
             description:
@@ -1282,6 +1301,10 @@ export type IAMAccessBindingId = Type.Static<typeof IAMAccessBindingId>;
 export type IAMServicePrincipalId = Type.Static<typeof IAMServicePrincipalId>;
 export type ConfigurationGeneration = Type.Static<typeof ConfigurationGeneration>;
 export type AgentId = Type.Static<typeof AgentId>;
+export type McpDiscoveryConnection = Readonly<Type.Static<typeof mcpDiscoveryConnection>>;
+export type DiscoverAgentPluginsBody = Type.Static<typeof DiscoverAgentPluginsBody>;
+export type DiscoverAgentPluginDetailsBody = Type.Static<typeof DiscoverAgentPluginDetailsBody>;
+export type DiscoverSavedAgentPluginsBody = Type.Static<typeof DiscoverSavedAgentPluginsBody>;
 export type DiscoverSavedAgentPluginDetailsBody = Type.Static<
   typeof DiscoverSavedAgentPluginDetailsBody
 >;

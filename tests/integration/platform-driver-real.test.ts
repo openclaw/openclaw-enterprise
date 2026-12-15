@@ -1,14 +1,15 @@
-// The model lane prepares an independent PostgreSQL database, routing, runtime
-// images and Codex seccomp. Run the same exclusive scenario as the QA selector.
-if (process.env.OCC_TEST_HARNESS_K3D_REAL === "1") {
-  Object.assign(process.env, {
-    OCC_TEST_QA_MATRIX: "1",
-    OCC_TEST_QA_INSTALLATION: "kubernetes",
-    OCC_TEST_QA_PRESET: "Codex",
-    OCC_TEST_QA_SCENARIOS: "platform-driver",
-  });
-  await import("./qa-matrix-real.test.mjs");
-} else {
-  const { test } = await import("node:test");
-  test.skip("Platform Driver requires the Kubernetes model lane");
-}
+import test from "node:test";
+import { verifyPlatformDriver } from "../helpers/platform-driver-real.mjs";
+
+test(
+  "The Agent Gateway uses approved Platform contributions with a native Harness",
+  {
+    skip:
+      process.env.OCC_TEST_GATEWAY_ROUTING_REAL !== "1" &&
+      "Requires the prepared gateway-routing lane.",
+    timeout: 1800000,
+  },
+  async (t) => {
+    await verifyPlatformDriver(t);
+  },
+);

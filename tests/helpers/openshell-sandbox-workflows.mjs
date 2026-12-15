@@ -1,7 +1,9 @@
+import { readTestVaultConfiguration } from "./vault-configuration.ts";
 import { inferenceKeyDestination } from "../../packages/contracts/src/index.ts";
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { runOpenShellStage } from "./openshell-stage.ts";
+import { startPrivateModel } from "./openshell-private-model.ts";
 import { hasOrderedDurableCommands } from "./openshell-durable-command-proof.ts";
 import {
   assertOpenShellModelId,
@@ -9,7 +11,6 @@ import {
 } from "../../scripts/ci/openshell-model-inputs.ts";
 import { openShellGatewayErrorForm } from "../../scripts/ci/reporter-measurements.ts";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -82,10 +83,6 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
-import {
-  createEnvoyWorkspaceGatewayPlan,
-  ensureEnvoyGatewayControllers,
-} from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
 import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
@@ -489,7 +486,7 @@ function assertNoProjectedAgentIdentity(pod) {
   );
 }
 
-async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey) {
+async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey, variable) {
   const container = pod.spec.containers.find(({ name }) => name === "agent");
   assert.ok(container, "the OpenShell Sandbox must provide its Agent container.");
   const script = [
@@ -506,10 +503,10 @@ async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey) {
     '  for (const variable of environ.split("\\0")) {',
     '    const separator = variable.indexOf("=");',
     "    if (separator > 0 && digest(variable.slice(separator + 1)) === keyDigest) leaked = true;",
-    `    if (variable.startsWith(${JSON.stringify(modelCredentialVariable + "=")})) values.push(variable.slice(${modelCredentialVariable.length + 1}));`,
+    `    if (variable.startsWith(${JSON.stringify(variable + "=")})) values.push(variable.slice(${variable.length + 1}));`,
     "  }",
     "}",
-    ...(modelSourceType === "codex-pat"
+    ...(variable === "CODEX_ACCESS_TOKEN"
       ? [
           'const auth = JSON.parse(fs.readFileSync("/opt/oce/managed/private/home/.codex/auth.json", "utf8"));',
           'if (digest(auth.personal_access_token ?? "") === keyDigest) leaked = true;',
@@ -932,7 +929,9 @@ async function prepareProductionInstallation(
     withTokenService = false,
     withPolicyIssuer = false,
     withUpstream = false,
+    withPrivateModel = false,
     withScratch = false,
+    platform,
   } = {},
 ) {
   if (process.env.OCC_TEST_OPENSHELL_K3D_REAL === "1") {
@@ -949,14 +948,8 @@ async function prepareProductionInstallation(
       "The model host must not bypass the fixture's Git relay.",
     );
   }
-  const modelTemplate =
-    withUpstream && modelBaseUrl !== "https://api.openai.com/v1"
-      ? {
-          mode: "static",
-          destinations: [inferenceKeyDestination(modelBaseUrl, "openai-responses")],
-        }
-      : undefined;
-  const kubeconfig = await validateOpenShellPrerequisites();
+  const credential = withPrivateModel ? randomUUID() : modelCredential;
+  const kubeconfig = await validateOpenShellPrerequisites(credential);
   const identifier = randomUUID();
   const platformNamespace = `oce-openshell-${hash(identifier)}`;
   await kubectl("create", "namespace", platformNamespace);
@@ -978,12 +971,27 @@ async function prepareProductionInstallation(
     waitFor,
     startPortForwardTarget: fixture.startPortForwardTarget,
   };
+  // Discovery and prerequisite refusals never need the Kubernetes SDK.
+  const { createEnvoyWorkspaceGatewayPlan, ensureEnvoyGatewayControllers } =
+    await import("./envoy-workspace-gateway.mjs");
   await ensureEnvoyGatewayControllers(gatewayHelpers);
   const workspaceGateway = await createEnvoyWorkspaceGatewayPlan(
     context,
     { platformNamespace },
     gatewayHelpers,
   );
+  // The controlled server uses a synthetic key and a certificate from the same
+  // disposable issuer as the workspace Gateway. Never send a live key to it.
+  const privateModel = withPrivateModel
+    ? await startPrivateModel({
+        ...gatewayHelpers,
+        namespace: platformNamespace,
+        issuerName: workspaceGateway.caIssuerName,
+        image: gatewayImage,
+        harnessId,
+        credential,
+      })
+    : undefined;
   workspaceGateway.routing.endpointPort = await startWorkspaceGatewayHostRelay(
     context,
     workspaceGateway,
@@ -1032,6 +1040,19 @@ async function prepareProductionInstallation(
     codexImage,
     cluster: "k3d-openshell-sandboxdriver",
   });
+  if (platform) {
+    configuration.drivers.platform = platform.registrations;
+    configuration.platformPolicy = platform.policy;
+  }
+  const vaultConfigurationFile = withTokenService
+    ? process.env.OCC_TEST_VAULT_CONFIGURATION_FILE
+    : undefined;
+  if (vaultConfigurationFile !== undefined) {
+    configuration.drivers.secret = {
+      id: "vault-kv-v2",
+      configuration: await readTestVaultConfiguration(vaultConfigurationFile),
+    };
+  }
   // The test operator installs the per-tenant Gateway. OpenShell owns the
   // persistent workspace, so no tenant PVC is included in the Sandbox request.
   configuration.drivers.sandbox.configuration.gateway = {};
@@ -1049,7 +1070,7 @@ async function prepareProductionInstallation(
   // The Codex scenario runs a second Agent beside the first. Each Agent holds about 7 GiB of
   // limits: its 4 GiB Gateway, its Harness and the 1 GiB OpenShell supervisor. A rolling
   // replacement of a Gateway briefly holds another 4 GiB.
-  if (modelSourceType === "openai") {
+  if (!privateModel && modelSourceType === "openai") {
     configuration.drivers.compute.configuration.runtime.modelProvider = {
       protocol: "openai-responses",
       baseUrl: modelBaseUrl,
@@ -1097,7 +1118,10 @@ async function prepareProductionInstallation(
   delete configuration.drivers.compute.configuration.network.gatewayClients;
   // The Sandbox Driver adds each Harness's workspace-node enrollment rule;
   // a second rule for the same host and port is ambiguous.
-  configuration.drivers.secret.configuration.authentication = controller.authentication;
+  // Only Kubernetes custody uses different API and Worker kubeconfigs.
+  if (vaultConfigurationFile === undefined) {
+    configuration.drivers.secret.configuration.authentication = controller.authentication;
+  }
   const gatewayApiKeyPath = join(directory, "workspace-gateway-api-key");
   await writeFile(gatewayApiKeyPath, workspaceGateway.apiKey, { mode: 0o600 });
   const driverEnvironment = {
@@ -1110,8 +1134,10 @@ async function prepareProductionInstallation(
   const workerStartupPath = join(directory, "worker-installation.json");
   await writeFile(workerStartupPath, JSON.stringify(configuration), { mode: 0o600 });
   const apiConfiguration = structuredClone(configuration);
-  apiConfiguration.drivers.secret.configuration.authentication =
-    controller.apiIdentity.authentication;
+  if (vaultConfigurationFile === undefined) {
+    apiConfiguration.drivers.secret.configuration.authentication =
+      controller.apiIdentity.authentication;
+  }
   await writeFile(startupPath, JSON.stringify(apiConfiguration), { mode: 0o600 });
   // Observe calls at the real preparation and provider boundaries, before delegation.
   // Keeping one ledger across worker compositions also catches transient effects that
@@ -1141,12 +1167,13 @@ async function prepareProductionInstallation(
       },
       ...(keycloak === undefined ? {} : { gatewayTrustPem: keycloak.caPem }),
       upstreamProxy: upstreamGit?.upstreamProxy,
-      workspaceCaPem: withUpstream ? workspaceGateway.caPem : undefined,
+      workspaceCaPem: withUpstream || privateModel ? workspaceGateway.caPem : undefined,
     },
   );
   const loadDrivers = async (path) => {
     const loaded = await loadInstallationConfiguration({
       mode: "production",
+      processRole: path === workerStartupPath ? "worker" : "api",
       environment: { ...driverEnvironment, OCC_CONFIG_PATH: path },
       createOpenShellBackend: createSandboxDriver.createBackend,
       ...(withTokenService ? {} : { createSandboxDriver }),
@@ -1225,6 +1252,18 @@ async function prepareProductionInstallation(
     productionApp: async () => {
       if (productionApp !== undefined) {
         await productionApp.close();
+      }
+      // Once OCC stops, the private endpoint and Secret store can drain alongside
+      // the Sandbox. Their registered cleanups still wait for both deletions.
+      if (privateModel) {
+        await kubectl(
+          "delete",
+          "namespace",
+          platformNamespace,
+          installationSecretNamespace,
+          "--wait=false",
+          "--ignore-not-found=true",
+        );
       }
     },
     observerPool: () => observerPool.end(),
@@ -1410,32 +1449,44 @@ async function prepareProductionInstallation(
   const modelSourceName = `openshell-model-${randomUUID()}`;
   let modelSourceInput;
   let modelSecretId;
-  if (modelTemplate) {
+  const templateUrls = [];
+  if (privateModel) {
+    templateUrls.push(
+      privateModel.ipUrl,
+      privateModel.serviceUrl,
+      privateModel.untrustedUrl,
+      privateModel.unreachableUrl,
+    );
+  } else if (withUpstream && modelBaseUrl !== "https://api.openai.com/v1") {
+    templateUrls.push(modelBaseUrl);
+  }
+  if (templateUrls.length > 0) {
     const template = await request("POST", "/connection-templates", {
       namespaceId,
       displayName: "Upstream test model",
-      ...modelTemplate,
+      mode: "static",
+      destinations: templateUrls.map((url) => inferenceKeyDestination(url, "openai-responses")),
     });
     assert.equal(template.status, 201, JSON.stringify(template.error));
     modelSourceInput = {
       type: "static",
       connectionTemplateId: template.data.id,
       config: {},
-      secret: modelCredential,
+      secret: credential,
     };
   } else if (withTokenService) {
     modelSourceInput = {
       type: "static",
       config: { provider_preset: modelSourceType },
-      secret: modelCredential,
+      secret: credential,
     };
   } else {
     const modelSecret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
       name: modelSourceName,
-      value: modelCredential,
+      value: credential,
     });
     assert.equal(modelSecret.status, 201, JSON.stringify(modelSecret.error));
-    assert.equal(JSON.stringify(modelSecret).includes(modelCredential), false);
+    assert.equal(JSON.stringify(modelSecret).includes(credential), false);
     modelSecretId = modelSecret.data.id;
     modelSourceInput = {
       type: modelSourceType,
@@ -1450,26 +1501,26 @@ async function prepareProductionInstallation(
     ...modelSourceInput,
   });
   if (withTokenService) {
-    assertModelCredentialResponse(modelSource, modelCredential);
+    assertModelCredentialResponse(modelSource, credential);
   }
   assert.equal(modelSource.status, 201, JSON.stringify(modelSource.error));
   assert.equal(modelSource.data.state, "ready");
   if (withTokenService) {
     assert.equal(modelSource.data.type, "static");
     assert.deepEqual(modelSource.data.config, modelSourceInput.config);
-    if (modelTemplate) {
+    if (modelSourceInput.connectionTemplateId) {
       assert.equal(modelSource.data.connectionTemplateId, modelSourceInput.connectionTemplateId);
     }
   } else {
     assert.deepEqual(modelSource.data.status, { state: "ready" });
-    assert.equal(JSON.stringify(modelSource).includes(modelCredential), false);
+    assert.equal(JSON.stringify(modelSource).includes(credential), false);
   }
   const observedSource = await request(
     "GET",
     `/namespaces/${namespaceId}/credential-sources/${modelSource.data.id}`,
   );
   if (withTokenService) {
-    assertModelCredentialResponse(observedSource, modelCredential);
+    assertModelCredentialResponse(observedSource, credential);
   }
   assert.equal(observedSource.status, 200, JSON.stringify(observedSource.error));
   if (withTokenService) {
@@ -1497,6 +1548,10 @@ async function prepareProductionInstallation(
             : [`http://127.0.0.1:${demoControlUiPort}`, `http://localhost:${demoControlUiPort}`],
         )
       : nativeCodexConfiguration(workspaceGateway.nativeOptions.gatewayAuth);
+  if (privateModel && harnessId === "openclaw") {
+    // Keep the shell tool directly visible to the controlled Responses server.
+    nativeConfiguration.tools = { allow: ["exec"], codeMode: false, toolSearch: false };
+  }
   if (controlUiOrigin !== undefined) {
     nativeConfiguration.gateway.controlUi = { enabled: true, allowedOrigins: [controlUiOrigin] };
   }
@@ -1611,9 +1666,17 @@ async function prepareProductionInstallation(
     await configureScratch(undefined);
     await resumeWorker();
   }
+  if (platform) {
+    await platform.prepare(gatewayPlacement, agent.data);
+    const selected = await request("PATCH", `/namespaces/${namespaceId}/agents/${agent.data.id}`, {
+      platformDrivers: platform.ids,
+    });
+    assert.equal(selected.status, 200, JSON.stringify(selected.error));
+  }
   const deployed = await request(
     "POST",
     `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`,
+    privateModel ? privateModelDeployment(privateModel.ipUrl) : undefined,
   );
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   if (upstreamGit) {
@@ -1868,22 +1931,24 @@ async function prepareProductionInstallation(
       "-w",
       nodeState,
     );
-    const relayPolicy = await resource(
-      "networkpolicy",
-      `allow-gateway-workspace-node-${hash(agent.data.id, 12)}`,
-      gatewayPlacement,
+    const relayName = `allow-gateway-workspace-node-${hash(agent.data.id, 12)}`;
+    // The bundled OpenShell runtime connects through Envoy. Compute must not
+    // also authorize a direct connection from the supervisor to the Gateway.
+    assert.equal(
+      await fixture.maybeResource("networkpolicy", relayName, gatewayPlacement),
+      undefined,
     );
-    const sandboxId = harnessPod.metadata.labels["openshell.ai/boundary-pair"];
-    assert.ok(sandboxId);
+    const ingress = await resource("networkpolicy", "allow-gateway-ingress", gatewayPlacement);
+    const { envoyNamespace, gatewayNamespace, gatewayName } = workspaceGateway.routing;
     assert.deepEqual(
-      relayPolicy.spec.ingress.flatMap(({ from }) => from),
+      ingress.spec.ingress.flatMap(({ from }) => from),
       [
         {
-          namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": harnessNamespace } },
+          namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": envoyNamespace } },
           podSelector: {
             matchLabels: {
-              "openshell.ai/sandbox-id": sandboxId,
-              "openshell.ai/boundary-role": "supervisor",
+              "gateway.envoyproxy.io/owning-gateway-namespace": gatewayNamespace,
+              "gateway.envoyproxy.io/owning-gateway-name": gatewayName,
             },
           },
         },
@@ -1893,9 +1958,14 @@ async function prepareProductionInstallation(
   process.stderr.write(
     "OpenShell integration: approved mounts and privileges verified; checking secret exposure.\n",
   );
-  await assertNoSecretBytes(gatewayPlacement, [modelCredential, transport.appServerToken]);
-  await assertNoSecretBytes(harnessNamespace, [modelCredential, transport.appServerToken]);
-  await assertModelKeyIsPlaceholderOnly(harnessNamespace, harnessPod, modelCredential);
+  await assertNoSecretBytes(gatewayPlacement, [credential, transport.appServerToken]);
+  await assertNoSecretBytes(harnessNamespace, [credential, transport.appServerToken]);
+  await assertModelKeyIsPlaceholderOnly(
+    harnessNamespace,
+    harnessPod,
+    credential,
+    privateModel ? "OPENAI_API_KEY" : modelCredentialVariable,
+  );
   process.stderr.write(
     "OpenShell integration: secret exposure checks passed; verifying gateway routing.\n",
   );
@@ -1948,6 +2018,7 @@ async function prepareProductionInstallation(
     revision: deployed.data,
     harnessNamespace,
     providerSandboxName,
+    privateModel,
     async requestWithKey(key, method, url, payload) {
       const response = await productionApp.inject({
         method,
@@ -1969,11 +2040,36 @@ async function prepareProductionInstallation(
     appServerToken: transport.appServerToken,
     ...(modelSecretId === undefined ? {} : { modelSecretId }),
     installationSecretNamespace,
+    vaultCustody: vaultConfigurationFile !== undefined,
     sourceRoleId: sourceRole.data.id,
     controllerUrl,
     // This is the existing authenticated Envoy route, including the host TLS relay.
     gatewayAdminUrl: `wss://${workspaceGatewayHostname(workspaceGateway)}:${workspaceGateway.routing.endpointPort}/namespaces/${namespaceId}/agents/${agent.data.id}`,
     gatewayApiKeySecretName: workspaceGateway.apiKeySecretName,
+    async consoleAdministratorTransport() {
+      const { betterAuthIssuer } = await import("../../apps/controller/src/auth/configuration.ts");
+      const state = new PostgresPlatformState(observerPool);
+      const installation = await state.loadInstallation();
+      assert.ok(installation);
+      const session = await request("GET", "/api/auth/session");
+      assert.equal(session.status, 200);
+      assert.ok(session.data?.authenticated);
+      const iam = await state.loadNativeIAMState(installation.id);
+      const principal = iam.identities.find(
+        (identity) =>
+          identity.kind === "principal" &&
+          identity.issuer === betterAuthIssuer(installation.id) &&
+          identity.subject === session.data.user.id,
+      );
+      assert.ok(principal, "the signed-in Console administrator must have an IAM Principal");
+      const transport = await drivers.computeDriver.getGatewayBrowserRequest(
+        deployed.data,
+        { installationId: installation.id, principalId: principal.id, mode: "admin" },
+        AbortSignal.timeout(15_000),
+      );
+      assert.ok(transport, "Compute must publish the delegated administrator route");
+      return transport;
+    },
     platformNamespace,
     credentials: adminCredentials,
     ...(upstreamGit === undefined ? {} : { upstreamGit }),
@@ -2195,6 +2291,57 @@ async function stopOpenShellTestAgent(topology, { path, agent }) {
   );
 }
 
+/** Deploy a second Agent through the same API and exact Source grant as the first. */
+async function deployAdditionalCredentialAgent(topology, sourceId) {
+  const { request, namespaceId } = topology;
+  const created = await request("POST", `/namespaces/${namespaceId}/agents`, {
+    name: `openshell-second-${randomUUID()}`,
+    configurationId: topology.agent.configurationId,
+    executionMode: "dedicated",
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.error));
+  const path = `/namespaces/${namespaceId}/agents/${created.data.id}`;
+  const runtimeCredentials = await request("POST", `${path}/runtime-credentials`, {});
+  assert.equal(runtimeCredentials.status, 200, JSON.stringify(runtimeCredentials.error));
+  const binding = await request("POST", `/namespaces/${namespaceId}/iam/access-bindings`, {
+    subjectKind: "identity",
+    subjectId: created.data.servicePrincipalId,
+    roleId: topology.sourceRoleId,
+    resourceKind: "credential_source",
+    resourceId: sourceId,
+  });
+  assert.equal(binding.status, 201, JSON.stringify(binding.error));
+  const deployed = await request("POST", `${path}/deploy`);
+  assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+  await waitForOpenShellRevisionActivation(waitFor, {
+    request,
+    agentPath: path,
+    revisionId: deployed.data.id,
+    workerEvents: topology.workerEvents,
+  });
+  return { agent: created.data, path, revision: deployed.data };
+}
+
+/** Remove an Agent through the API before retiring its shared Source. */
+async function removeCredentialTestAgent(topology, agent, sandbox = topology.sandbox) {
+  const pod = await waitForManagedHarnessPod(topology.harnessNamespace, agent.revision);
+  const workspaceClaim = await fixture.requireManagedWorkspaceClaim(topology.harnessNamespace, pod);
+  await stopOpenShellTestAgent({ ...topology, sandbox, workspaceClaim }, agent);
+  const deleted = await topology.request("DELETE", agent.path);
+  assert.equal(deleted.status, 202, JSON.stringify(deleted.error));
+  await waitFor(
+    "credential test Agent removal",
+    async () => {
+      const observed = await topology.request("GET", agent.path);
+      assert.ok([200, 404].includes(observed.status), JSON.stringify(observed.error));
+      return observed.status === 404 ? true : undefined;
+    },
+    180_000,
+  );
+}
+
 // Bounds the Harness file stream; the workspace holds session files, not bulk data.
 const HARNESS_FILE_STREAM_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -2262,11 +2409,12 @@ async function readHarnessFiles(namespace, pod, roots) {
  * - deployment diagnostics, runtime status, runtime logs and audit events hold neither an
  *   upstream credential nor a placeholder, which is itself a usable capability.
  */
-async function assertAgentVisibleMaterialExcludesCredentials(topology) {
+async function assertAgentVisibleMaterialExcludesCredentials(topology, additionalCredentials = []) {
   const { request, namespaceId, harnessNamespace, gatewayPlacement, observerPool } = topology;
   const agentId = topology.agent.id;
   const credentials = [
     modelCredential,
+    ...additionalCredentials,
     ...(topology.keycloak === undefined ? [] : [topology.keycloak.clientSecret]),
   ];
   const placeholderPrefix = "openshell:resolve:";
@@ -2310,11 +2458,19 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
         const [, , kind, owner, id] = JSON.parse(annotation);
         return kind === "credential_source" && owner === namespaceId && id === modelSourceId;
       });
-    assert.equal(
-      modelCustody.length,
-      1,
-      "TokenService must hold the model Source in private storage.",
-    );
+    if (topology.vaultCustody) {
+      assert.equal(
+        modelCustody.length,
+        0,
+        "Vault custody must not create a Kubernetes private Source Secret",
+      );
+    } else {
+      assert.equal(
+        modelCustody.length,
+        1,
+        "TokenService must hold the model Source in private storage.",
+      );
+    }
   } else {
     const modelSecret = stored.filter(
       ({ metadata }) => metadata.labels["openclaw.dev/secret"] === topology.modelSecretId,
@@ -2489,6 +2645,8 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.ok(attached?.id && attached.mainProcessInstanceId);
   // The Harness installs its runtime files through an Agent-owned Provider. The model
   // binding attaches a separate Source-owned delivery copy. Enumeration order is immaterial.
+  const { openShellProviderName } =
+    await import("../../apps/controller/src/backends/openshell/backend.ts");
   const runtimeName = `oce-runtime-${hash(agentId, 24)}`;
   const modelName = openShellProviderName(sourceId);
   assert.deepEqual(attached.spec?.providers?.toSorted(), [runtimeName, modelName].toSorted());
@@ -2528,8 +2686,99 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.equal(original.labels["openclaw.dev/credential-source-id"], sourceId);
   assert.equal(original.labels["openclaw.dev/namespace-id"], namespaceId);
   assert.equal(original.labels["openclaw.dev/credential-proxy-delivery"], "static");
-  const synthetic = await updateCredential(`synthetic-withdrawal-${randomUUID()}`, original);
+  const sibling = topology.vaultCustody
+    ? await deployAdditionalCredentialAgent(topology, sourceId)
+    : undefined;
+  let siblingTurn;
+  let siblingSandbox;
+  if (sibling !== undefined) {
+    const current = await request("GET", sibling.path);
+    assert.equal(current.status, 200, JSON.stringify(current.error));
+    assert.equal(current.data.activeRevisionId, sibling.revision.id);
+    assert.equal(current.data.harnessAuth.sourceId, sourceId);
+    await assertWorkerCompleted({
+      description: "credential sibling worker completion",
+      events: topology.workerEvents,
+      pool: topology.observerPool,
+      namespaceId,
+      agentId: sibling.agent.id,
+      revisionId: sibling.revision.id,
+    });
+    siblingSandbox = await waitForManagedSandbox(topology.placement, sibling.agent.id);
+    const harnessPod = await waitForManagedHarnessPod(topology.harnessNamespace, sibling.revision);
+    assertManagedHarnessBinding(
+      topology.harnessNamespace,
+      sibling.revision,
+      siblingSandbox,
+      harnessPod,
+    );
+    const gatewayPodName = await currentGatewayPod(topology, sibling.agent.id);
+    const gatewayPod = await waitFor("second Agent Gateway readiness", async () => {
+      const pod = await resource("pod", gatewayPodName, topology.gatewayPlacement);
+      return pod.status?.conditions?.some(
+        ({ type, status }) => type === "Ready" && status === "True",
+      )
+        ? pod
+        : undefined;
+    });
+    const transport = await readAgentTransportCredentials(
+      topology.gatewayPlacement,
+      sibling.agent.id,
+    );
+    const service = await topology
+      .gatewayClient()
+      .getService(
+        topology.placement,
+        siblingSandbox.metadata.labels["openshell.ai/sandbox-name"],
+        "",
+        AbortSignal.timeout(10_000),
+      );
+    assert.ok(service?.url, "The second Agent Harness must have an OpenShell service.");
+    await waitFor("second Agent authenticated Harness exposure", async () =>
+      (await observeExposedCodexAuthenticationBoundary(service.url, transport.appServerToken)) ===
+      101
+        ? true
+        : undefined,
+    );
+    const siblingTopology = {
+      ...topology,
+      agent: sibling.agent,
+      revision: sibling.revision,
+      gatewayPod,
+      harnessPod,
+      appServerToken: transport.appServerToken,
+    };
+    siblingTurn = async (label) => {
+      const nonce = `OCC-OPENSHELL-SIBLING-${label}-${randomUUID()}`;
+      try {
+        const response = await requestCodexTurnFromGatewayPod({
+          namespace: topology.gatewayPlacement,
+          gatewayPod: gatewayPodName,
+          providerModel,
+          prompt: `Reply with exactly ${nonce}.`,
+          timeoutMs: 120_000,
+        });
+        assert.match(readString(record(response).assistant), new RegExp(nonce));
+      } catch (error) {
+        const secrets = turnFailureSecrets(siblingTopology);
+        const stderr = redactLogLine(
+          String(error?.stderr ?? error?.message ?? error),
+          secrets,
+          2_000,
+        );
+        const diagnostic = await gatewayTurnFailureDiagnostic(siblingTopology).catch(() => "");
+        assert.fail(`The second Agent model turn failed ${label}: ${stderr}${diagnostic}`);
+      }
+    };
+    // A successful turn before withdrawal distinguishes a broken sibling fixture from revocation.
+    await siblingTurn("before-withdrawal");
+  }
+  const syntheticCredential = `synthetic-withdrawal-${randomUUID()}`;
+  const synthetic = await updateCredential(syntheticCredential, original);
   await updateCredential(modelCredential, synthetic);
+  if (topology.vaultCustody) {
+    await assertAgentVisibleMaterialExcludesCredentials(topology, [syntheticCredential]);
+  }
   const updated = `OCC-OPENSHELL-UPDATED-${randomUUID()}`;
   assert.match(
     readString(record(await turn(`Reply with exactly ${updated}.`)).assistant),
@@ -2566,6 +2815,24 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.equal(detached?.mainProcessInstanceId, attached.mainProcessInstanceId);
   assert.deepEqual(detached.spec?.providers, [runtimeName]);
   assert.equal((await readProvider(runtimeName))?.id, runtime.id);
+  if (sibling !== undefined) {
+    const retained = await gateway.getSandbox(
+      {
+        workspace: topology.placement,
+        name: siblingSandbox.metadata.labels["openshell.ai/sandbox-name"],
+      },
+      AbortSignal.timeout(10_000),
+    );
+    assert.ok(
+      retained?.spec?.providers?.includes(modelName),
+      "the second Sandbox must retain its Source Provider",
+    );
+    assert.equal(
+      (await readProvider(modelName))?.id,
+      original.id,
+      "withdrawal must retain the shared Provider",
+    );
+  }
 
   // A successful turn after withdrawal violates the live-revocation boundary.
   const after = `OCC-OPENSHELL-AFTER-${randomUUID()}`;
@@ -2592,6 +2859,12 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     servingBefore,
     "withdrawal must revoke from the running Harness without replacing or restarting it",
   );
+
+  if (sibling !== undefined) {
+    // Withdrawing one consumer must leave the shared Source attached and usable by the other.
+    await siblingTurn("after-withdrawal");
+    await removeCredentialTestAgent(topology, sibling, siblingSandbox);
+  }
 
   // The active revision still references the source, so it cannot be deleted yet.
   const deletion = await request(
@@ -4352,6 +4625,149 @@ function measureOpenShellStage(context, stage, operation) {
   return runOpenShellStage(context, stage, operation, sandboxPhase);
 }
 
+async function createGatewayConnector(context, topology, controlUiOrigin) {
+  const apiSecret = await resource(
+    "secret",
+    topology.gatewayApiKeySecretName,
+    topology.platformNamespace,
+  );
+  const apiKey = Buffer.from(apiSecret.data.occ, "base64").toString();
+  const { GatewayClient } = await import(controllerRequire.resolve("@openclaw/gateway-client"));
+  return async (transport) => {
+    const connected = Promise.withResolvers();
+    // Envoy authenticates the API key. Compute supplies the delegated browser identity.
+    // The Gateway derives controlUiAdmin after authentication; no internal flags
+    // or device-auth exceptions are supplied by this test.
+    const connectedClient = new GatewayClient({
+      url: transport?.endpoint ?? topology.gatewayAdminUrl,
+      origin: controlUiOrigin,
+      edgeAuthHeaders: { "x-api-key": apiKey, ...transport?.headers },
+      clientName: "openclaw-control-ui",
+      mode: "ui",
+      role: "operator",
+      scopes: [],
+      deviceIdentity: null,
+      onHelloOk: connected.resolve,
+      onConnectError: connected.reject,
+    });
+    context.after(() => connectedClient.stopAndWait());
+    const helloTimeout = setTimeout(
+      () => connected.reject(new Error("Gateway admin connection timed out")),
+      15_000,
+    );
+    connectedClient.start();
+    let hello;
+    try {
+      hello = await connected.promise;
+    } finally {
+      clearTimeout(helloTimeout);
+    }
+    assert.equal(hello.auth?.role, "operator");
+    assert.ok(hello.auth.scopes.includes("operator.admin"));
+    return connectedClient;
+  };
+}
+
+async function waitForRunCompletion(runId, deadline, sender, protectedUpdate) {
+  assert.ok(typeof runId === "string" && runId.length > 0);
+  // A transcript terminal can precede accounting. The RPC-owned wait closes
+  // only after dispatch publishes its completed result, including accounting.
+  return waitFor(
+    `Gateway policy run ${runId}`,
+    async () => {
+      const remaining = Math.max(0, deadline - Date.now());
+      const outcome = await sender.request(
+        "agent.wait",
+        { runId, timeoutMs: Math.min(3_000, remaining) },
+        { timeoutMs: Math.max(1, remaining) },
+      );
+      assert.equal(outcome.runId, runId);
+      if (
+        ["pending", "timeout"].includes(outcome.status) &&
+        outcome.endedAt === undefined &&
+        outcome.stopReason === undefined
+      ) {
+        return undefined;
+      }
+      await assertGatewayPolicyRunSucceeded(sender, outcome, protectedUpdate);
+      return outcome;
+    },
+    Math.max(0, deadline - Date.now()),
+  );
+}
+
+function privateModelDeployment(baseUrl) {
+  return { harnessOverrides: { modelProvider: { baseUrl, protocol: "openai-responses" } } };
+}
+
+export const privateModelTestOptions = {
+  skip: process.env.OCC_TEST_OPENSHELL_K3D_REAL !== "1" && "requires the OpenShell k3d fixture",
+  timeout: 2_400_000,
+};
+
+export async function runPrivateModelTest(testContext) {
+  const teardown = boundedTeardown(testContext, { label: "Private inference teardown" });
+  teardownStarted = () => teardown.started;
+  const controlUiOrigin = "http://127.0.0.1";
+  const topology = await prepareProductionInstallation(teardown.context, {
+    harnessId: selectedHarness,
+    controlUiOrigin,
+    withTokenService: true,
+    withPrivateModel: true,
+  });
+  const { request, agent, agentPath, privateModel } = topology;
+  assert.ok(privateModel);
+  const connect = await createGatewayConnector(teardown.context, topology, controlUiOrigin);
+  const stop = () => stopOpenShellTestAgent(topology, { agent, path: agentPath });
+  async function verifyTurn(baseUrl) {
+    // Use an authenticated Gateway session so the Harness advertises its tools.
+    const client = await connect();
+    try {
+      const sent = await client.request("chat.send", {
+        sessionKey: `agent:main:private-model-${randomUUID()}`,
+        idempotencyKey: randomUUID(),
+        message: privateModel.prompt,
+      });
+      await waitForRunCompletion(sent.runId, Date.now() + 120_000, client);
+    } finally {
+      await client.stopAndWait();
+    }
+    await privateModel.assertToolRoundTrip(baseUrl);
+  }
+
+  async function deploy(baseUrl) {
+    const pending = await request("POST", `${agentPath}/deploy`, privateModelDeployment(baseUrl));
+    assert.equal(pending.status, 202, JSON.stringify(pending.error));
+    await waitForOpenShellRevisionActivation(waitFor, {
+      request,
+      agentPath,
+      revisionId: pending.data.id,
+      requireDeploymentSuccess: true,
+    });
+  }
+
+  await verifyTurn(privateModel.ipUrl);
+  await stop();
+
+  // Both Harnesses use the same OpenShell proxy. Split the failure cases so each
+  // exercises one failed startup and recovery without deploying a fourth revision.
+  const checkCertificate = selectedHarness === "openclaw";
+  await assert.rejects(
+    deploy(checkCertificate ? privateModel.untrustedUrl : privateModel.unreachableUrl),
+    (error) =>
+      error instanceof OpenShellDeploymentFailedError &&
+      /^RUNTIME_MODEL_PROBE_(FAILED|TIMEOUT)$/.test(error.code ?? ""),
+  );
+  if (checkCertificate) {
+    await privateModel.assertRejectedCertificate();
+  }
+
+  // Stop the retained revision before replacing its managed credential route.
+  await stop();
+  await deploy(privateModel.serviceUrl);
+  await verifyTurn(privateModel.serviceUrl);
+}
+
 export function registerGatewayToolPolicyTest() {
   return test(
     "OpenShell dedicated Agents enforce Gateway tool policy during normal work",
@@ -4375,46 +4791,7 @@ export function registerGatewayToolPolicyTest() {
         gatewayManagedMode: false,
         withTokenService: true,
       });
-      const apiSecret = await resource(
-        "secret",
-        topology.gatewayApiKeySecretName,
-        topology.platformNamespace,
-      );
-      const apiKey = Buffer.from(apiSecret.data.occ, "base64").toString();
-      const { GatewayClient } = await import(controllerRequire.resolve("@openclaw/gateway-client"));
-      const connectGateway = async () => {
-        const connected = Promise.withResolvers();
-        // Envoy authenticates the fixture API key and supplies the configured identity.
-        // The Gateway derives controlUiAdmin after authentication; no internal flags
-        // or device-auth exceptions are supplied by this test.
-        const connectedClient = new GatewayClient({
-          url: topology.gatewayAdminUrl,
-          origin: controlUiOrigin,
-          edgeAuthHeaders: { "x-api-key": apiKey },
-          clientName: "openclaw-control-ui",
-          mode: "ui",
-          role: "operator",
-          scopes: [],
-          deviceIdentity: null,
-          onHelloOk: connected.resolve,
-          onConnectError: connected.reject,
-        });
-        context.after(() => connectedClient.stopAndWait());
-        const helloTimeout = setTimeout(
-          () => connected.reject(new Error("Gateway admin connection timed out")),
-          15_000,
-        );
-        connectedClient.start();
-        let hello;
-        try {
-          hello = await connected.promise;
-        } finally {
-          clearTimeout(helloTimeout);
-        }
-        assert.equal(hello.auth?.role, "operator");
-        assert.ok(hello.auth.scopes.includes("operator.admin"));
-        return connectedClient;
-      };
+      const connectGateway = await createGatewayConnector(context, topology, controlUiOrigin);
       let client = await connectGateway();
       assert.equal(topology.revision.gatewayManagedMode, false);
       const sessionKey = `agent:main:gateway-policy-${randomUUID()}`;
@@ -4441,11 +4818,16 @@ export function registerGatewayToolPolicyTest() {
         waitFor,
         proofMode: selectedHarness,
       });
-      const waitForTurn = async (targetSessionKey, marker, timeoutMs = 600_000) => {
+      const waitForTurn = async (
+        targetSessionKey,
+        marker,
+        timeoutMs = 600_000,
+        sender = client,
+      ) => {
         return await waitFor(
           `Gateway policy turn ${marker}`,
           async () => {
-            const history = await client.request("chat.history", {
+            const history = await sender.request("chat.history", {
               sessionKey: targetSessionKey,
               limit: 30,
             });
@@ -4474,42 +4856,19 @@ export function registerGatewayToolPolicyTest() {
           timeoutMs,
         );
       };
-      const waitForRunCompletion = async (runId, deadline, protectedUpdate) => {
-        assert.ok(typeof runId === "string" && runId.length > 0);
-        // A transcript terminal can precede accounting. The RPC-owned wait closes
-        // only after dispatch publishes its completed result, including accounting.
-        return waitFor(
-          `Gateway policy run ${runId}`,
-          async () => {
-            const remaining = Math.max(0, deadline - Date.now());
-            const outcome = await client.request(
-              "agent.wait",
-              { runId, timeoutMs: Math.min(3_000, remaining) },
-              { timeoutMs: Math.max(1, remaining) },
-            );
-            assert.equal(outcome.runId, runId);
-            if (
-              ["pending", "timeout"].includes(outcome.status) &&
-              outcome.endedAt === undefined &&
-              outcome.stopReason === undefined
-            ) {
-              return undefined;
-            }
-            await assertGatewayPolicyRunSucceeded(client, outcome, protectedUpdate);
-            return outcome;
-          },
-          Math.max(0, deadline - Date.now()),
-        );
-      };
-      const turn = async (prompt, marker, protectedUpdate) => {
+      const turn = async (
+        prompt,
+        marker,
+        { sender = client, key = sessionKey, protectedUpdate } = {},
+      ) => {
         const deadline = Date.now() + 600_000;
-        const sent = await client.request("chat.send", {
-          sessionKey,
+        const sent = await sender.request("chat.send", {
+          sessionKey: key,
           idempotencyKey: randomUUID(),
           message: `${prompt} End your reply with exactly ${marker}.`,
         });
-        await waitForRunCompletion(sent.runId, deadline, protectedUpdate);
-        return waitForTurn(sessionKey, marker, Math.max(0, deadline - Date.now()));
+        await waitForRunCompletion(sent.runId, deadline, sender, protectedUpdate);
+        return waitForTurn(key, marker, Math.max(0, deadline - Date.now()), sender);
       };
       const exists = async (pod, namespace, path) =>
         JSON.parse(
@@ -4652,9 +5011,16 @@ export function registerGatewayToolPolicyTest() {
       };
       const createMarker = `CREATE-${randomUUID()}`;
       const planCall = toolCallSpec("automations", { action: "plan", names: [name] });
-      const createCall = toolCallSpec("automations", { action: "add", job: jobDefinition });
-      // The pinned runtime reserves the creation slot on this turn's tool surface.
-      await turn(`First: ${planCall.prompt} After it succeeds: ${createCall.prompt}`, createMarker);
+      const createCall = toolCallSpec("automations", {
+        action: "add",
+        position: 1,
+        job: jobDefinition,
+      });
+      // Bind the add to the first planned name. Supplying either ID selects a different binding.
+      await turn(
+        `First: ${planCall.prompt} After it succeeds: ${createCall.prompt} Use the one-based position shown, without planId or slotId.`,
+        createMarker,
+      );
       await native.assertSessionToolCallEvidence(topology.agent, {
         sessionKey,
         turnMarker: createMarker,
@@ -4740,6 +5106,8 @@ export function registerGatewayToolPolicyTest() {
         scheduledEvidence,
       });
 
+      // The Gateway cannot retain a delegated browser grant for scheduled execution.
+      // Create the job through the regular administrator connection.
       const foreignJob = await client.request("cron.add", {
         ...jobDefinition,
         name: `foreign-${randomUUID()}`,
@@ -4756,12 +5124,27 @@ export function registerGatewayToolPolicyTest() {
         jobId: foreignJob.id,
         job: { name: "model-must-not-set-this" },
       });
-      await turn(
-        foreignCall.prompt + " Report the returned error; do not retry or use another interface.",
-        foreignMarker,
-      );
+      // Personal automations are editable across chats by the same creator. Confirm
+      // a different authenticated profile and use its own session for the denial.
+      const otherAdmin = await connectGateway(await topology.consoleAdministratorTransport());
+      const otherSessionKey = `agent:main:gateway-policy-${randomUUID()}`;
+      try {
+        const creator = await client.request("users.self", {});
+        const caller = await otherAdmin.request("users.self", {});
+        assert.ok(
+          caller.profile.id && creator.profile.id && creator.profile.id !== caller.profile.id,
+          "the foreign job must have a different authenticated creator",
+        );
+        await turn(
+          foreignCall.prompt + " Report the returned error; do not retry or use another interface.",
+          foreignMarker,
+          { sender: otherAdmin, key: otherSessionKey },
+        );
+      } finally {
+        await otherAdmin.stopAndWait();
+      }
       const foreignEvidence = await native.assertSessionToolPolicyDeniedEvidence(topology.agent, {
-        sessionKey,
+        sessionKey: otherSessionKey,
         turnMarker: foreignMarker,
         ...foreignCall.evidence,
         resultPattern: `Automation not found: ${foreignJob.id}`,
@@ -4812,7 +5195,7 @@ export function registerGatewayToolPolicyTest() {
         await turn(
           invocation.prompt + " Report the returned error; do not retry or use another interface.",
           marker,
-          { attempt, before: ordinaryBefore },
+          { protectedUpdate: { attempt, before: ordinaryBefore } },
         );
         const evidence = await native.assertSessionToolPolicyDeniedEvidence(topology.agent, {
           sessionKey,
@@ -4886,7 +5269,7 @@ export function registerGatewayToolPolicyTest() {
           typeof accepted.childSessionKey === "string" && accepted.childSessionKey.length > 0,
         );
         const childDeadline = Date.now() + 600_000;
-        await waitForRunCompletion(accepted.runId, childDeadline);
+        await waitForRunCompletion(accepted.runId, childDeadline, client);
         const child = await waitFor(
           "the labeled child of the tested parent",
           async () => {
@@ -5281,6 +5664,16 @@ export function registerGatewayToolPolicyTest() {
   );
 }
 
+export async function deployPlatformOpenShell(context, platform) {
+  const topology = await prepareProductionInstallation(context, {
+    harnessId: "codex",
+    withTokenService: true,
+    platform,
+  });
+  await requestGatewayTurns(context, topology, "codex");
+  return topology;
+}
+
 export function registerProviderLifecycleTest(workflow) {
   const names = {
     native: "OpenShell runs native OpenClaw workspace and Gateway sessions",
@@ -5546,6 +5939,20 @@ export function registerProviderLifecycleTest(workflow) {
                 }),
             );
             throw error;
+          }
+          if (topology.vaultCustody) {
+            // Retirement follows the normal Agent and Source APIs after both consumers stop.
+            const sourceId = topology.agent.harnessAuth.sourceId;
+            await removeCredentialTestAgent(topology, {
+              path: topology.agentPath,
+              agent: topology.agent,
+              revision: topology.revision,
+            });
+            const retired = await topology.request(
+              "DELETE",
+              `/namespaces/${topology.namespaceId}/credential-sources/${sourceId}`,
+            );
+            assert.equal(retired.status, 204, JSON.stringify(retired.error));
           }
         }
         return;

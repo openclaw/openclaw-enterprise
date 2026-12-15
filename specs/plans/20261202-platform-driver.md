@@ -12,29 +12,28 @@ rfc: ../rfcs/20261202-platform-driver.md
 
 ## Outcome and scope
 
-An operator registers manifests. A dedicated Codex Agent selects them through
-ordinary deployment. The [reference](../../docs/reference/drivers/platform.md)
+An operator registers manifests. A dedicated Agent selects them for its Gateway
+through ordinary deployment. The [reference](../../docs/reference/drivers/platform.md)
 owns the supported inputs, security boundaries and execution limits.
 
 ## Implementation
 
 1. Bind one Driver per file and track Namespace readiness.
-2. Store private import reservations separately from Agent reads. Compare
-   versions and selections under the Agent lock. Freeze inputs before replacement.
-3. Prepare the Harness Pod, recheck authority and route only the
-   selected revision. Stop consumers before deleting copies or retired imports.
+2. Freeze selected manifests, ConfigMap identities and routes before
+   replacement. Reject conflicts with Gateway inputs and protected labels.
+3. Prepare the Gateway Pod, check authority and route only the selected
+   revision. Stop consumers before deleting copies and grants.
+
 4. Exercise the real API, Worker, PostgreSQL, Kubernetes and Codex in the
    [QA matrix](../../docs/testing/ci.md#qa-matrix).
 
 ## Verification
 
 [Implementation PR #8536](https://github.com/openclaw/openclaw-enterprise/pull/8536)
-records commit-specific Kubernetes verification of AC-1 through AC-7.
-The revised AC-5 replaces timed shutdown with continued service during
-outages and reconciliation of confirmed revocations. Plain Kubernetes Codex
-requires development mode for its readable model credential.
-Kerberos and customer brokers require separate qualification. Native Kubernetes
-cannot enforce the example DNS destinations.
+records Kubernetes evidence for AC-1 through AC-8. Run the native case
+with development mode for its readable model credential. Run the OpenShell
+case with a protected Harness. Verify Gateway-only consumption and isolation.
+Kerberos, file delivery to the Harness and mesh qualification remain separate.
 
 ## Manual Notes
 

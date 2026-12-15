@@ -1,6 +1,7 @@
 import type {
   AgentDeploymentStatusWire,
   NamespaceStatus,
+  PluginCatalogKind,
   RepositoryOption,
   RuntimeImage,
   CredentialSourceResponse,
@@ -59,6 +60,7 @@ import {
   credentialSourceScenarios,
   previewCodexPatSource,
 } from "./scenario-groups/credential-sources.mts";
+import { modelProviderScenarios } from "./scenario-groups/model-providers.mts";
 import { settingsScenarios } from "./scenario-groups/settings.mts";
 import { signInScenarios } from "./scenario-groups/sign-in.mts";
 
@@ -74,6 +76,7 @@ type AuthoredRule = Omit<FixtureRule, "data"> &
     | {
         suffix: "/plugins/capabilities";
         data: NonNullable<PluginFieldsOptions["capabilities"]> & {
+          catalog: PluginCatalogKind;
           discoveryCredential: "none" | "required";
         };
       }
@@ -110,6 +113,7 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     observabilityUrl?: string;
     observabilityDenied?: boolean;
     readOnlyPermissionSummary?: boolean;
+    automations?: "empty" | "populated";
     hideAgentRevisions?: boolean;
     agentCreateRestricted?: boolean;
     emptyNamespaces?: boolean;
@@ -299,6 +303,71 @@ const deploymentRefocusSteps = [
 ];
 
 const authoredScenarios = {
+  agentAutomations: {
+    group: "Pages/Agent detail",
+    name: "Automations",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "Manage scheduled prompts for the running Agent.",
+    steps: [
+      "Choose New automation. Enter a name and prompt, and turn Enabled off before creating it.",
+      "Check that the editor says where to find run results. For a cron job, leave Time zone blank to use the Gateway’s time zone.",
+      "Check that the new job is Paused. Open Run history, then close it and edit the job.",
+      "Delete the sample job and verify its row disappears.",
+      "Start a new automation. Set Repeat every to -1, then switch to Cron expression. Enter a valid expression and create the job. The inactive interval does not block the save.",
+      "Create an automation with a repeating interval of 1.001 seconds. The list shows Every 1001 ms.",
+    ],
+  } satisfies LocalScenario,
+  agentAutomationsEmpty: {
+    group: "Pages/Agent detail",
+    name: "Automations empty",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "A running Agent has no scheduled prompts yet.",
+  } satisfies LocalScenario,
+  agentAutomationsLoading: {
+    group: "Pages/Agent detail",
+    name: "Automations loading",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Gateway job list is still loading.",
+    rules: [{ suffix: "/automations", hold: true }],
+  } satisfies LocalScenario,
+  agentAutomationsUnavailable: {
+    group: "Pages/Agent detail",
+    name: "Automations Gateway unavailable",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Agent's private Gateway route is temporarily unavailable.",
+    rules: [{ suffix: "/automations", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true }],
+  } satisfies LocalScenario,
+  agentAutomationsDenied: {
+    group: "Pages/Agent detail",
+    name: "Automations access denied",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "A member can see the Agent but cannot operate its automations.",
+    rules: [{ suffix: "/automations", status: 403, code: "FORBIDDEN" }],
+  } satisfies LocalScenario,
+  agentAutomationCreateOutcomeUnknown: {
+    group: "Pages/Agent detail",
+    name: "Automation create outcome unknown",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "The Gateway may have accepted an automation, but the list has no matching job.",
+    steps: [
+      "Choose New automation, enter a name and prompt, then create the automation.",
+      "Check that Create is disabled and the warning says not to retry while the outcome is unclear.",
+      "Close the dialog and refresh. An empty list does not confirm that the job did not run.",
+    ],
+    rules: [{ method: "POST", suffix: "/automations", status: 503, code: "UNKNOWN_OUTCOME" }],
+  } satisfies LocalScenario,
   runtimeImages: {
     group: "Pages/Navigation",
     name: "Debug runtime images",
@@ -1084,6 +1153,7 @@ const authoredScenarios = {
   ...namespacesScenarios,
   ...connectionTemplateScenarios,
   ...credentialSourceScenarios,
+  ...modelProviderScenarios,
   ...settingsScenarios,
   notFound: {
     group: "Pages/Navigation",
@@ -1120,7 +1190,8 @@ const authoredScenarios = {
         once: true,
         data: {
           ...slackMcpTools.pluginCapabilities,
-          discoveryCredential: slackMcpTools.pluginDiscoveryCredential,
+          discoveryCredential: "none",
+          catalog: "combined",
           credentialSlots: slackMcpTools.pluginCapabilities.credentialSlots.map((slot) => ({
             ...slot,
             sources: [],
@@ -1507,10 +1578,12 @@ const authoredScenarios = {
     name: "Compact drawer scroll position",
     path: "/console/agents?namespace=ns_00000000-0000-4000-8000-000000000001",
     mobile: true,
+    debugEnabled: true,
     description:
       "The compact drawer keeps the document in place while its own contents scroll. API responses are simulated.",
     steps: [
       "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Agents page behind it stays in place.",
+      "Find Model providers in the drawer. Scroll inside Debug to see the Agent names. Check that the page behind the drawer stays in place.",
       "Choose Namespaces, then use Back. The Agents heading and search return in view.",
       "Open navigation and press Escape. Scroll Agents normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
     ],
@@ -1679,6 +1752,7 @@ const authoredScenarios = {
       "The Agent was created with Enable browser chat unchecked. The panel says browser chat is off and links an editor to the draft Configuration and the browser chat settings (finding 3168). API responses are simulated.",
     steps: [
       "Read the panel: it names browser chat, not a version or Compute problem, and does not tell you to ask someone else.",
+      "Check that the panel says to stop the Agent and wait for shutdown before deploying if the current version uses staged managed credentials or the draft adds a staged managed model credential.",
       "Confirm Open draft opens the draft Configuration and Browser chat settings opens the setup guide in a new tab.",
     ],
     gap: "The fixture does not save or deploy the browser chat settings.",
@@ -1692,7 +1766,7 @@ const authoredScenarios = {
     nativeAdminReason: "not-enabled",
     agentPermissionSummary: {
       update: false,
-      deploy: false,
+      deploy: true,
       operate: true,
       delete: false,
       administer: false,
@@ -1705,7 +1779,7 @@ const authoredScenarios = {
       readLogs: false,
     },
     description:
-      "An operator who cannot edit the Configuration is told that browser chat is off and to ask someone who can edit the Configuration. No settings link is shown. API responses are simulated.",
+      "A caller can deploy the draft but cannot edit the Configuration. The panel directs them to an editor and explains when to stop the Agent and wait for shutdown before deployment. No settings link is shown. API responses are simulated.",
   } satisfies LocalScenario,
   nativeDenied: {
     group: "Components/Native admin",
@@ -2392,7 +2466,7 @@ const authoredScenarios = {
     description:
       "Create a Dedicated Agent from the default Preset form after editing IDENTITY.md and clearing USER.md, then inspect the seeded workspace after simulated provisioning.",
     steps: [
-      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, enter a dummy API key or service account token, and choose a listed model or enter a model ID manually.",
+      "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, add a simulated Credential Source, and choose a listed model or enter a model ID manually.",
       "On the Workspace files tab, review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
       "Wait for automatic provisioning and deployment activation; the Console then opens Workspace files for the returned revision.",
       "Open Workspace files and inspect IDENTITY.md or USER.md to confirm the fixture carried the creation-time file contents into the deployed workspace.",
@@ -2417,7 +2491,7 @@ const authoredScenarios = {
         value: "cs_00000000-0000-4000-8000-000000000041",
       },
       ...addSlackBotSource,
-      click("Create credential"),
+      click("Create Source"),
       click("Apply channel settings"),
     ],
     description:

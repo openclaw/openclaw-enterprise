@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import tokenServiceAgentLane from "../../scripts/ci/test-suites/openshell-token-service-agent.json" with { type: "json" };
 
 const scenarioPresets = {
-  "platform-driver": ["Codex"],
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
@@ -23,13 +22,105 @@ const scenarioPresets = {
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
   "gateway-startup-credentials": ["Codex"],
+  "vault-gateway-startup-credentials": ["Codex"],
 };
+
+// Include explicit targets without adding them to the default selection.
+export const qaSelectors = [
+  ...Object.keys(scenarioPresets),
+  "platform-driver",
+  "platform-driver-openshell",
+  "openshift-restricted-v2",
+  "scim-staging",
+];
 
 // One selection contract serves local execution and hosted credential setup.
 // Dependencies (installation, preset, Agent and cleanup) are always included.
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
   const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  if (input === "platform-driver" || input === "platform-driver-openshell") {
+    assert.equal(installation, "kubernetes");
+    assert.equal(env.OCC_TEST_QA_PRESET, "Codex");
+    const managed = input === "platform-driver-openshell";
+    return {
+      platformDriver: true,
+      managed,
+      installations: [installation],
+      presets: ["Codex"],
+      scenarios: [input],
+      cells: [
+        {
+          cell: managed ? "kubernetes/Codex/OpenShell" : "kubernetes/Codex",
+          installation,
+          preset: "Codex",
+          scenarios: [input],
+          unselected: [],
+          notApplicable: [],
+        },
+      ],
+      exclusions: [],
+      scope: "partial:selected",
+      requiredEnv: [
+        "OCC_TEST_DATABASE_URL",
+        "OCC_TEST_KUBERNETES_KUBECONFIG",
+        "OCC_TEST_KUBERNETES_CONTEXT",
+        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+        "OCC_TEST_GATEWAY_CA_CERT_PATH",
+        "OCC_TEST_GATEWAY_CA_KEY_PATH",
+        "OPENAI_API_KEY",
+        "OCC_TEST_OPENAI_MODEL",
+        ...(managed
+          ? [
+              "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+              "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
+              "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+              "OCC_TEST_OPENSHELL_HELM",
+              "OCC_TEST_OPENSHELL_HELM_CHART",
+              "OCC_TEST_OPENSHELL_MODEL_BASE_URL",
+            ]
+          : [
+              "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS",
+              "OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE",
+            ]),
+      ],
+    };
+  }
+  if (input === "openshift-restricted-v2") {
+    assert.equal(installation, "openshift", "select the disposable OpenShift target explicitly");
+    const preset = env.OCC_TEST_QA_PRESET;
+    assert.ok(preset === "OpenClaw" || preset === "Codex", "select the installed preset");
+    return {
+      openshiftAdmission: true,
+      installations: [installation],
+      presets: [preset],
+      scenarios: [input],
+      cells: [
+        {
+          cell: `openshift/${preset}`,
+          installation,
+          preset,
+          scenarios: [input],
+          unselected: [],
+          notApplicable: [],
+        },
+      ],
+      scope: "partial:selected",
+      exclusions: ["Other Security Context Constraints and Sandbox-owned workloads"],
+      requiredEnv: [
+        "OCC_TEST_QA_OPENSHIFT_DISPOSABLE",
+        "OCC_TEST_QA_OPENSHIFT_ORIGIN",
+        "OCC_TEST_QA_OPENSHIFT_INSTALLATION",
+        "OCC_TEST_QA_OPENSHIFT_NAMESPACE",
+        "OCC_TEST_QA_OPENSHIFT_SERVICE_KEY_FILE",
+        "OCC_TEST_KUBERNETES_KUBECONFIG",
+        "OCC_TEST_KUBERNETES_CONTEXT",
+        "OCC_TEST_QA_OPENAI_KEY_FILE",
+        preset === "OpenClaw" ? "OCC_TEST_QA_OPENAI_MODEL" : "OCC_TEST_QA_CODEX_MODEL",
+      ],
+    };
+  }
   // This target already exists. Never include it in "all" or provision Agent fixtures on it.
   if (input === "scim-staging") {
     assert.equal(installation, "staging", "scim-staging requires an explicit staging target");
@@ -71,7 +162,7 @@ export function selectQaMatrix(env = process.env) {
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
-        "platform-driver",
+        "vault-gateway-startup-credentials",
         "native-restart",
         "channel-egress-upgrade",
         "namespace-lifecycle",
@@ -93,17 +184,18 @@ export function selectQaMatrix(env = process.env) {
     "invalid QA scenario selection",
   );
   assert.equal(new Set(scenarios).size, scenarios.length, "duplicate QA scenario selection");
+  assert.ok(
+    !(
+      scenarios.includes("gateway-startup-credentials") &&
+      scenarios.includes("vault-gateway-startup-credentials")
+    ),
+    "Standard and Vault Gateway credentials require separate installations",
+  );
   const channelUpgrade = scenarios.includes("channel-egress-upgrade");
   if (channelUpgrade) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "channel-egress-upgrade requires Kubernetes");
     assert.equal(preset, "Codex", "channel-egress-upgrade requires Codex");
-  }
-  const platformDriver = scenarios.includes("platform-driver");
-  if (platformDriver) {
-    assert.equal(scenarios.length, 1);
-    assert.equal(installation, "kubernetes");
-    assert.equal(preset, "Codex");
   }
   const nativeRestart = scenarios.includes("native-restart");
   if (nativeRestart) {
@@ -142,7 +234,8 @@ export function selectQaMatrix(env = process.env) {
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
     (scenario !== "agent-audit" || installation === "compose") &&
-    (scenario !== "gateway-startup-credentials" || installation === "kubernetes");
+    (!["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(scenario) ||
+      installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(
       input === "all" ||
@@ -160,7 +253,6 @@ export function selectQaMatrix(env = process.env) {
       scenarios: scenarios.filter(
         (scenario) =>
           ![
-            "platform-driver",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -177,7 +269,6 @@ export function selectQaMatrix(env = process.env) {
       unselected: allScenarios.filter(
         (scenario) =>
           ![
-            "platform-driver",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -196,7 +287,6 @@ export function selectQaMatrix(env = process.env) {
       notApplicable: allScenarios.filter(
         (scenario) =>
           ![
-            "platform-driver",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -256,21 +346,6 @@ export function selectQaMatrix(env = process.env) {
       "SLACK_BOT_TOKEN",
       "OCC_TEST_SLACK_SENDER_BOT_TOKEN",
       "OCC_TEST_SLACK_CHANNEL_ID",
-    );
-  }
-  if (platformDriver) {
-    requiredEnv.push(
-      "OCC_TEST_GATEWAY_CA_CERT_PATH",
-      "OCC_TEST_GATEWAY_CA_KEY_PATH",
-      "OCC_TEST_DATABASE_URL",
-      "OCC_TEST_KUBERNETES_KUBECONFIG",
-      "OCC_TEST_KUBERNETES_CONTEXT",
-      "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-      "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-      "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS",
-      "OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE",
-      "OPENAI_API_KEY",
-      "OCC_TEST_OPENAI_MODEL",
     );
   }
   if (nativeRestart) {
@@ -472,7 +547,6 @@ export function selectQaMatrix(env = process.env) {
     scratchVolume,
     linearRead,
     harnessOverrides,
-    platformDriver,
     nativeRestart,
     channelUpgrade,
     presets,
@@ -499,6 +573,17 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.openshiftAdmission) {
+    assert.equal(
+      env.OCC_TEST_QA_OPENSHIFT_DISPOSABLE,
+      "1",
+      "confirm a disposable OpenShift Installation",
+    );
+    assert.ok(
+      env.OCC_TEST_QA_MODEL_API_KEY === undefined,
+      "Unset OCC_TEST_QA_MODEL_API_KEY for OpenShift QA; use OCC_TEST_QA_OPENAI_KEY_FILE.",
+    );
   }
   if (selection.scimStaging) {
     assert.ok(env.OCC_TEST_QA_SCIM_DISPOSABLE === "1", "confirm a disposable SCIM Installation");

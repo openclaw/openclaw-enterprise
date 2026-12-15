@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-09 00:41"
-last_updated_session: "authoring-run/ed028a0c-5707-4482-846b-991791f540c3"
+updated: "2026-12-10 10:45"
+last_updated_session: "authoring-run/51acafe2-9b55-4507-887c-98bc9363716a"
 ---
 
 # CI resource preparation
@@ -58,7 +58,16 @@ neither the error nor the retries; a stalled one costs up to one attempt
 timeout. `ensureK3dCluster` pulls the K3s node image this way before
 `k3d cluster create`.
 
-The PR advisory OpenShell job uses Ubuntu 24.04 for Landlock and selects packaged Google Chrome through `OCC_TEST_BROWSER_EXECUTABLE`. The OpenShell manifest lists this optional input so test children receive it. Before image builds, `scripts/ci/setup-tools.sh:install_browser_dependencies` checks a headless sandboxed renderer and logs its version; errors fail setup. The browser inherits only `PATH`, with private `HOME` and `TMPDIR`. Ubuntu’s existing AppArmor profile permits its user namespaces. Without an override, Playwright uses its default headless shell.
+OpenShell jobs skip browser setup and `certutil` only if every selected file
+declares `needsBrowser: false` in the suite manifest. New files keep both by
+default. The dev-up owner sign-in test needs both.
+
+OpenShell jobs use Ubuntu 24.04 for Landlock. When browser setup runs,
+`OCC_TEST_BROWSER_EXECUTABLE` selects packaged Chrome with Ubuntu’s AppArmor
+profile. Before image builds, `scripts/ci/setup-tools.sh` checks its sandboxed
+renderer and logs the version. Failure stops setup. Chrome inherits only
+`PATH` and uses a private temporary home. Without an override, Playwright
+installs its headless shell.
 
 `scripts/ci/prepare-inputs.ts` rejects malformed manifest preparation objects
 and policy flags at load time. `runPreparationCli` dispatches lane and file
@@ -90,7 +99,8 @@ tag and successful cleanup at the same SHA. Queued writes can run out of order.
 `imageCacheObservation` counts distinct steps and imports. Imports alone cannot
 prove hits. Loads may reuse probes.
 
-Images, First Agent Smoke, Docker Model Runtime, Gateway Routing and Production TUI
+Images, First Agent Smoke, Docker Model Runtime, Gateway Routing, [selected
+Advisory jobs](../../testing/ci.md#measure-qa-advisory-time) and Production TUI
 fetch artifacts by repository/run/artifact ID with `actions: read`. Docker Model
 Runtime requires an ID on producer success. Otherwise it builds locally. Local
 import, Gateway Routing and default Production TUI reserve three minutes before
@@ -112,8 +122,9 @@ trust layer from the verified platform manifest digest.
 `scripts/ci/prepare-command.ts:execFile` drains both output streams. Cluster
 creation uses the cleanup supervisor to hold the process group for signal forwarding.
 
-The CLI journals image ownership in private `RUNNER_TEMP` state before tagging
-or import. Database tests use the limited application role and freshly migrated
+The CLI records image ownership in private `RUNNER_TEMP` state before tagging
+or import. `scripts/ci/cleanup.ts:advisoryJournal` checks the run, attempt, job
+and matrix index before execution and cleanup. Database tests use the limited application role and freshly migrated
 databases. Agent revision tests copy migrated templates (`prepareFile({ template })`).
 Failure and Kubernetes database names satisfy admission guards.
 
@@ -207,7 +218,11 @@ database cleanup. Failures report the last 30 lines of storage-controller logs, 
 conditions, and node pressure/taints outside the sanitized test reporter; they do
 not include tenant workloads or complete Pod specifications.
 
-The runtime image recipe pins compatible OpenClaw, Codex-plugin and Slack-plugin releases together with the Codex app-server version required by the plugin. Image startup smoke verifies fresh-home plugin loading, actual app-server initialization, and nested Codex home ownership for generated images and credential files before credentialed tests. Routing additionally requires the Gateway identity-scope contract; embedded continuity requires outgoing media to remain visible through history and artifact APIs across Pod replacement. Image builds alone prove none of these outcomes.
+The runtime pins compatible OpenClaw, Codex and Slack plugins and the required Codex app-server.
+Before credentialed tests, startup checks plugin loading in a fresh home, app-server
+initialization and nested Codex ownership of generated images and credentials.
+Routing requires Gateway identity scope. Embedded continuity requires history
+and artifact APIs to return outgoing media after Pod replacement.
 
 `scripts/ci/image-build-cache.ts:reuseEngineImage` uses BuildKit's scalar
 SHA-256 config digest to inspect the engine. A failed reuse probe falls back to
@@ -278,7 +293,11 @@ See [lane verification](../../testing/ci/run-lanes.md).
 
 ## Changelog
 
+- 2026-12-10 10:45: Identify Advisory image consumers and journal owners. (authoring-run/51acafe2-9b55-4507-887c-98bc9363716a - 820656fa18a7298bec00a72a115567d50ee2995e)
+
 - 2026-12-09 00:41: Document when hosted Podman jobs repeat a runtime build. (authoring-run/ed028a0c-5707-4482-846b-991791f540c3 - b16c3a51c1e6f5e292d109018d57b2a2040bc03d)
+
+- 2026-12-08 19:52: Explain when OpenShell jobs need browser setup. (authoring-run/89831644-7182-46c5-8682-7f0d14de955d - ece8df53ddfe56f41ec4264e5a021ca4e36be9b5)
 
 - 2026-12-08 15:51: Reconcile CI PostgreSQL and Keycloak inputs. (authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1 - 00cd0208a70f)
 

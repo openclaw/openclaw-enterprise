@@ -32,6 +32,7 @@ import {
   expireWorkLease,
 } from "../helpers/postgres-worker-revision-queue.ts";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 
 type WorkIdentity = { id: string; idempotencyKey: string };
 type AdmittedRevision = AgentRevision & WorkIdentity;
@@ -303,12 +304,18 @@ revisionTest(
       ],
     );
 
-    await fixture.waitForAudit();
-    const activation = await fixture.observerPool.query<{ resource_id: string }, [string]>(
-      `SELECT resource_id
-       FROM occ.audit_events
-       WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'`,
-      [fixture.namespace.id],
+    const activation = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revision activation audit",
+      async () => {
+        const result = await fixture.observerPool.query<{ resource_id: string }, [string]>(
+          `SELECT resource_id
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'`,
+          [fixture.namespace.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
     );
     assert.deepEqual(activation.rows, [{ resource_id: candidate.id }]);
   },
@@ -499,7 +506,7 @@ test(
     // Release the held Compute call before fixture teardown if a test assertion fails.
     context.after(release);
     const fixture = await setup(context);
-    const { candidate } = await fixture.admitInitialRevision("compute-preparation-shutdown");
+    const { owner, candidate } = await fixture.admitInitialRevision("compute-preparation-shutdown");
     await fixture.start(
       {
         ...fixture.compute,
@@ -560,12 +567,34 @@ test(
         { event: "worker.stopped", severity: "INFO" },
       ],
     );
-    // The work keeps its claim until the lease expires; then another worker resumes it.
-    const work = await fixture.observerPool.query<WorkStateRow, [string]>(
-      "SELECT state, attempt_count FROM occ.controller_work WHERE idempotency_key = $1",
+    const { rows } = await fixture.observerPool.query<
+      WorkStateRow & { claim_token: string | null }
+    >(
+      "SELECT state, attempt_count, claim_token FROM occ.controller_work WHERE idempotency_key = $1",
       [candidate.idempotencyKey],
     );
-    assert.deepEqual(work.rows, [{ state: "claimed", attempt_count: 1 }]);
+    assert.equal(rows.length, 1);
+    const [interrupted] = rows;
+    assert.ok(interrupted);
+    assert.equal(interrupted.state, "claimed");
+    assert.equal(interrupted.attempt_count, 1);
+    assert.ok(interrupted.claim_token);
+
+    // Let the replacement finish unrelated work before checking that it left the live claim alone.
+    const other = await fixture.admitInitialRevision("successor-progress");
+    await fixture.start(fixture.compute);
+    await fixture.work(other.candidate, "succeeded");
+    assert.notEqual((await fixture.currentAgent(owner))?.activeRevisionId, candidate.id);
+    const expired = await expireWorkLease(fixture.observerPool, {
+      key: candidate.idempotencyKey,
+      claimToken: interrupted.claim_token,
+    });
+    assert.equal(expired.rowCount, 1);
+
+    const recovered = await fixture.work(candidate, "succeeded");
+    assert.equal(recovered.attempt_count, 2);
+    assert.equal(recovered.claim_token, null);
+    assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, candidate.id);
   },
 );
 
@@ -748,11 +777,17 @@ test(
         .length,
       2,
     );
-    await fixture.waitForAudit();
-    const activation = await fixture.observerPool.query<{ action: string }, [string]>(
-      `SELECT action FROM occ.audit_events
-       WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.activate'`,
-      [second.id],
+    const activation = await waitForAuditRows(
+      fixture.waitForAudit,
+      "second revision activation audit",
+      async () => {
+        const result = await fixture.observerPool.query<{ action: string }, [string]>(
+          `SELECT action FROM occ.audit_events
+           WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.activate'`,
+          [second.id],
+        );
+        return (result.rowCount ?? 0) > 0 ? result : undefined;
+      },
     );
     assert.equal(activation.rowCount, 1);
   },

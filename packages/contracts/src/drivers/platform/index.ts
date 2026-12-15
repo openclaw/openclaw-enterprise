@@ -1,7 +1,6 @@
 import type { Namespace } from "../../index.ts";
 import type { NetworkDestinationRule } from "../../network-destination.ts";
 import type { Driver } from "../index.ts";
-import type { PrivateSecretRef, SecretDriver } from "../secret/index.ts";
 
 export interface PlatformRegistration {
   readonly id: string;
@@ -18,17 +17,7 @@ export interface PlatformNamespaceContext {
   readonly namespace: Readonly<Namespace>;
   readonly registration: PlatformRegistration;
   readonly settings: PlatformManifest;
-  readonly secrets: SecretDriver | undefined;
   readonly signal: AbortSignal;
-}
-
-export interface PlatformFile {
-  readonly format: string;
-  readonly ref: PrivateSecretRef;
-  readonly store: string;
-  readonly version: string;
-  readonly digest: string;
-  readonly subject: string;
 }
 
 export interface PlatformSnapshot {
@@ -42,7 +31,6 @@ export interface PlatformSnapshot {
     readonly uid: string;
     readonly digest: string;
   }[];
-  readonly file?: PlatformFile;
 }
 
 export interface PlatformRevisionContext extends PlatformNamespaceContext {
@@ -88,9 +76,6 @@ interface MemoryVolume {
 interface ConfigVolume {
   readonly configMap: { readonly name: string };
 }
-interface FileVolume {
-  readonly secretRef: { readonly input: string; readonly file: string };
-}
 interface TokenVolume {
   readonly projected: {
     readonly sources: readonly [
@@ -105,35 +90,29 @@ interface TokenVolume {
   };
 }
 export type PlatformVolume = { readonly name: string } & (
-  MemoryVolume | ConfigVolume | FileVolume | TokenVolume
+  MemoryVolume | ConfigVolume | TokenVolume
 );
 
 export interface PlatformManifest {
   readonly version: 1;
   readonly destinations?: readonly NetworkDestinationRule[];
-  readonly credential?: {
-    readonly name: string;
-    readonly format: string;
-    readonly target: string;
-    readonly subjectEnv: string;
-  };
   readonly volumes?: readonly PlatformVolume[];
   readonly initContainers?: readonly PlatformContainer[];
   readonly sidecars?: readonly PlatformContainer[];
-  readonly harness?: PlatformConsumer;
+  readonly gateway?: PlatformConsumer;
+  readonly podLabels?: Readonly<Record<string, string>>;
 }
 
-export interface RuntimeContribution {
+export interface GatewayContribution {
   readonly registrationId: string;
   readonly manifest: PlatformManifest;
-  readonly file?: PlatformFile & { readonly mode: 0o440 };
 }
 
 export interface PlatformDriver extends Driver {
   readonly capability: "platform";
   enableRouting(): readonly NetworkDestinationRule[];
   ensureNamespace(context: PlatformNamespaceContext): Promise<void>;
-  prepareRevision(context: PlatformRevisionContext): Promise<RuntimeContribution>;
+  prepareRevision(context: PlatformRevisionContext): Promise<GatewayContribution>;
   cleanupRevision(context: PlatformRevisionContext): Promise<void>;
   deleteNamespace(context: PlatformNamespaceContext): Promise<void>;
 }

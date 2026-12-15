@@ -68,6 +68,7 @@
     "tests/conformance/runtime-logs-content.test.ts",
     "tests/conformance/log-redaction-redos-budget.test.ts",
     "tests/conformance/github-acl-property-fuzz.test.ts",
+    "tests/conformance/github-marketplace.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
     "tests/conformance/node-enrollment-client.test.ts",
     "tests/integration/startup-ipv6-loopback.test.ts",
@@ -124,7 +125,6 @@
     "tests/conformance/iam.test.ts",
     "tests/conformance/platform-state-memory.test.ts",
     "tests/conformance/sandbox-policy-persistence.test.ts",
-    "tests/conformance/platform-driver.test.ts",
     "tests/conformance/contracts.test.ts",
     "tests/conformance/presets.test.ts",
     "tests/integration/production-healthcheck.test.ts",
@@ -134,6 +134,7 @@
     "tests/integration/console-build-metadata.test.ts",
     "tests/conformance/console-design-tokens.test.ts",
     "tests/conformance/audit.test.ts",
+    "tests/conformance/audit-otlp.test.ts",
     "tests/conformance/compute-lifecycle-hooks.test.ts",
     "tests/conformance/model-discovery.test.ts",
     "tests/conformance/utils.test.ts",
@@ -153,7 +154,6 @@
     "tests/conformance/url-authority.test.ts",
     "tests/integration/token-retirement.test.ts",
     "tests/integration/egress-custody-observer.test.ts",
-    "tests/integration/harness-egress-probe-diagnostics.test.ts",
     "tests/integration/openshell-permission-diagnostic.test.ts",
     "tests/conformance/openshell-git-denial.test.ts",
     "tests/integration/agent-grant-rehearsal.test.ts",
@@ -162,12 +162,21 @@
     "tests/integration/refusal-answers.test.ts",
     "tests/integration/namespace-deletion-console-api.test.ts",
     "tests/integration/github-selected-repositories.test.ts",
-    "tests/integration/sandbox-policy-capacity.test.mjs"
+    "tests/integration/sandbox-policy-capacity.test.mjs",
+    "tests/conformance/platform-driver.test.ts"
   ],
   "files": [
-    { "path": "tests/conformance/platform-driver.test.ts" },
     {
       "path": "tests/conformance/audit.test.ts"
+    },
+    {
+      "path": "tests/conformance/audit-otlp.test.ts",
+      "expectedTests": [
+        "loadAuditOtlpCollector validates endpoints, pins, partial config, token files, and CA bundles",
+        "audit-otlp-collector classifies HTTP responses, Retry-After overflows, and TLS error codes accurately",
+        "audit-otlp-collector hot-reloads rotated bearer tokens, fails closed on unreadable tokens, and defers pre-write aborts",
+        "audit.otlp_health log sanitizer allows only vetted telemetry fields and strips unexpected values"
+      ]
     },
     {
       "path": "tests/conformance/compute-lifecycle-hooks.test.ts"
@@ -225,7 +234,13 @@
     },
     {
       "path": "tests/conformance/configuration-model-policy.test.ts",
+      "ownership": {
+        "cases": {
+          "OCC resolves only the selected provider models for Compute": "agent/switch-model"
+        }
+      },
       "expectedTests": [
+        "OCC resolves only the selected provider models for Compute",
         "model policy refusals offer only what the next deployment accepts",
         "Agent roster refusals name the setting and the fix",
         "model policy refusals name the Configuration setting"
@@ -263,7 +278,13 @@
       ]
     },
     {
-      "path": "tests/conformance/kubernetes-compute.test.mjs"
+      "path": "tests/conformance/kubernetes-compute.test.mjs",
+      "ownership": {
+        "cases": {
+          "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy",
+          "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/conformance/kubernetes-runtime-logs.test.ts"
@@ -350,6 +371,9 @@
       "path": "tests/conformance/github-acl-property-fuzz.test.ts"
     },
     {
+      "path": "tests/conformance/github-marketplace.test.ts"
+    },
+    {
       "path": "tests/conformance/runtime-logs-container-wire.test.ts"
     },
     {
@@ -368,7 +392,13 @@
       "path": "tests/conformance/openshell-gateway-wire.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-staged-credential-proxy.test.ts"
+      "path": "tests/conformance/openshell-staged-credential-proxy.test.ts",
+      "ownership": {
+        "cases": {
+          "native Proxy isolates model and Graph Plugin delivery and rotates only the selected Source": "drivers/sandbox/openshell/rotate-credential",
+          "native Proxy isolates a retained model route on its executable from Graph Plugin delivery and rotates only the selected Source": "drivers/sandbox/openshell/rotate-credential"
+        }
+      }
     },
     {
       "path": "tests/conformance/openshell-git-callback-observer.test.ts",
@@ -439,6 +469,9 @@
         "stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json",
         "stock-credsd leases a rotating token for 30 seconds so Box asks again and gets a renewal",
         "httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings",
+        "stock workspace checks pin the shared Source on saved and replacement revisions",
+        "stock workspace redeployment requires a settled Stop on the same managed Agent",
+        "stock workspace checks distinguish Restricted and commissioned tenants on every read",
         "stock tenant admission requires one explicit managed identity, version and operator registration",
         "stock admission checker requires the API's exact denial and rejects ambiguous evidence",
         "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload",
@@ -576,6 +609,11 @@
     },
     {
       "path": "tests/integration/profile-preflight-chart-parity.test.ts",
+      "ownership": {
+        "cases": {
+          "admission identity reaches Helm and Kubernetes Compute without requesting a Localhost profile": "installation/initialize"
+        }
+      },
       "expectedTests": [
         "trusted proxy CIDRs get the same verdict from the preflight and the chart",
         "trusted proxy client address headers get the same verdict from the preflight and the chart"
@@ -585,7 +623,12 @@
       "path": "tests/integration/bootstrap-credentials.test.ts"
     },
     {
-      "path": "tests/integration/configuration-controller.test.mjs"
+      "path": "tests/integration/configuration-controller.test.mjs",
+      "ownership": {
+        "cases": {
+          "a saved Configuration that overflows the Gateway snapshot cannot replace a dedicated Agent": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/configuration-body-limits.test.ts"
@@ -596,7 +639,8 @@
     {
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
-        "closed Installation limits Compute and Configuration to its operator-bound Namespace"
+        "closed Installation limits Compute and Configuration to its operator-bound Namespace",
+        "Vault Secret Driver startup selects private custody and redacts authentication"
       ]
     },
     {
@@ -628,7 +672,12 @@
       "path": "tests/integration/git-hooks.test.ts"
     },
     {
-      "path": "tests/integration/occ-api.test.mjs"
+      "path": "tests/integration/occ-api.test.mjs",
+      "ownership": {
+        "cases": {
+          "bundled plugins check Agent mode, MCP tool selection and Compute support before deployment": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/occ-api-first-deployment-guarded.test.ts",
@@ -672,8 +721,10 @@
     {
       "path": "tests/integration/managed-mcp-tool-discovery.test.ts",
       "expectedTests": [
-        "MCP discovery reads tool names using one pinned authenticated session",
-        "MCP discovery refuses unsafe bearer values, private DNS answers, and redirects"
+        "MCP discovery pins a single session and preserves access mode across pages",
+        "MCP discovery refuses unsafe or missing bearer values before DNS",
+        "MCP discovery refuses mixed public and private DNS answers before dispatch",
+        "MCP discovery never follows a redirect or an OAuth challenge"
       ]
     },
     {
@@ -963,12 +1014,6 @@
       ]
     },
     {
-      "path": "tests/integration/harness-egress-probe-diagnostics.test.ts",
-      "expectedTests": [
-        "held enrollment distinguishes probe failures without exposing proxy output or retrying"
-      ]
-    },
-    {
       "path": "tests/conformance/openshell-git-denial.test.ts",
       "expectedTests": [
         "Git denial receipt requires fresh evidence and retains the final millisecond bucket",
@@ -1033,6 +1078,12 @@
     },
     {
       "path": "tests/integration/channel-egress-upgrade.test.ts"
+    },
+    {
+      "path": "tests/conformance/platform-driver.test.ts",
+      "ownership": {
+        "scenario": "drivers/platform/customize-gateway"
+      }
     }
   ]
 }

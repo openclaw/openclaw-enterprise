@@ -9,6 +9,7 @@
     "tests/browser/console-namespace-recheck.test.ts",
     "tests/browser/console-namespace-create.test.ts",
     "tests/browser/console-create-agent-member.test.ts",
+    "tests/browser/console-strands-model.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-json-error-feedback.test.ts",
     "tests/browser/console-agent-detail-2.test.ts",
@@ -31,7 +32,6 @@
     "tests/browser/docs-compute-matrix.test.ts",
     "tests/browser/console-namespace-not-ready.test.ts",
     "tests/browser/console-credential-clients.test.ts",
-    "tests/browser/console-namespace-delete.test.ts",
     "tests/browser/console-lifecycle-refusals.test.ts"
   ],
   "files": [
@@ -68,7 +68,14 @@
     },
     {
       "path": "tests/browser/console-agent-plugin-approvers.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Credentials imports custom MCP servers and checks their issuer during discovery": "credentials/manage-source",
+          "Google Workspace signs in once and saves independent Gmail and Drive tools": "drivers/plugin/use-tool",
+          "A dedicated OpenClaw Agent can enable and disable Microsoft Graph without a connection": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-plugin-refusals.test.ts",
@@ -92,6 +99,19 @@
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
+      "ownership": {
+        "cases": {
+          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start"
+        }
+      },
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+    },
+    {
+      "path": "tests/browser/console-strands-model.test.ts",
+      "expectedTests": [
+        "Managed Box submits the admin's Codex model to guided provisioning",
+        "Managed Box saves a Namespace member's draft at 390px without deploying"
+      ],
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
@@ -112,8 +132,7 @@
     {
       "path": "tests/integration/github-installation-access-policy.test.ts",
       "expectedTests": [
-        "only explicit Namespace and Agent selections allow GitHub installation scope",
-        "installation access evidence requires a profile-bound signed recipient"
+        "only explicit Namespace and Agent selections allow GitHub installation scope"
       ]
     },
     {
@@ -157,10 +176,11 @@
     },
     {
       "path": "tests/browser/console-credential-clients.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
-    },
-    {
-      "path": "tests/browser/console-namespace-delete.test.ts",
+      "ownership": {
+        "cases": {
+          "an administrator publishes a model provider with a matching static template for Agent creators to browse": "agent/switch-model"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

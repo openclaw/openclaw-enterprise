@@ -1,5 +1,6 @@
+import { boundedTeardown } from "./bounded-teardown.ts";
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +25,8 @@ async function until(name, check, seconds = 180) {
   assert.fail("Timed out waiting for " + name);
 }
 
-export async function verifyPlatformDriver(t) {
+export async function verifyPlatformDriver(testContext, deployPlatformOpenShell) {
+  const { context: t } = boundedTeardown(testContext, { label: "Platform Gateway teardown" });
   const selection = explicitK3dSelection();
   await validateExplicitK3dLoopbackContext(selection);
   const { kubectl: k, applyManifest: apply } = createKubernetesClient({ selection });
@@ -134,7 +136,7 @@ export async function verifyPlatformDriver(t) {
         livenessProbe: probe("test ! -e /run/tickets/stall", 3),
       },
     ],
-    harness: {
+    gateway: {
       env: [{ name: "SERVICE_FILE", value: "/run/tickets/credential" }],
       volumeMounts: [mount("shared", "/run/tickets")],
     },
@@ -142,37 +144,26 @@ export async function verifyPlatformDriver(t) {
   const data = {
     version: 1,
     volumes: [config],
-    harness: { volumeMounts: [mount("config", "/etc/test-data")] },
+    gateway: { volumeMounts: [mount("config", "/etc/test-data")] },
   };
-  const imported = {
-    version: 1,
-    credential: { name: "file", format: "opaque", target: "reader", subjectEnv: "FILE_SUBJECT" },
-    volumes: [{ name: "private", secretRef: { input: "file", file: "data" } }, shared],
-    sidecars: [
-      {
-        startupProbe: probe('test "$FILE_SUBJECT" != blocked', 120),
-        name: "reader",
-        image,
-        command: [
-          "sh",
-          "-c",
-          'test -s /run/private/data && echo "$FILE_SUBJECT" >/run/tickets/subject && exec sleep infinity',
-        ],
-        volumeMounts: [mount("private", "/run/private"), mount("shared", "/run/tickets", false)],
-      },
-    ],
-    harness: { volumeMounts: [mount("shared", "/run/tickets")] },
-  };
+  const label = "mesh.example.org/enroll";
+  const ids = ["test-credentials", "data", "observer", "enrollment"];
+  const observer = { name: "observe", image, command: ["node", "-e", "setInterval(()=>{},60000)"] };
   const manifests = {
     "test-credentials": credentials,
     data,
-    imported,
-    "conflicting-env": { version: 1, harness: { env: [{ name: "RUST_LOG", value: "debug" }] } },
+    observer: { version: 1, sidecars: [observer] },
+    enrollment: { version: 1, podLabels: { [label]: "enabled" } },
+    alternate: { version: 1, podLabels: { [label]: "disabled" } },
+    badvalue: { version: 1, podLabels: { [label]: "unknown" } },
+    badkey: { version: 1, podLabels: { "mesh.example.org/other": "enabled" } },
+    reserved: { version: 1, podLabels: { "openclaw.dev/agent": "other" } },
+    blocked: { version: 1, sidecars: [{ ...observer, startupProbe: probe("exit 1", 120) }] },
+    "conflicting-env": { version: 1, gateway: { env: [{ name: "LOG_FORMAT", value: "debug" }] } },
     "conflicting-mount": {
       ...data,
-      harness: { volumeMounts: [mount("config", "/run/workspace-setup/child")] },
+      gateway: { volumeMounts: [mount("config", "/run/workspace-setup/child")] },
     },
-    keytab: { ...imported, credential: { ...imported.credential, format: "kerberos-keytab" } },
     forbidden: { ...data, destinations: [{ ...destinations[0], ports: [8081] }] },
     dns: {
       ...data,
@@ -187,45 +178,35 @@ export async function verifyPlatformDriver(t) {
     await writeFile(manifestPath, JSON.stringify(m), { mode: 0o600 });
     registrations.push({ id, manifestPath });
   }
-  const f = await createPluginDriverRealFixture(t, {
-    scenario: "openclaw",
-    pluginDriverId: "occ-plugin",
-    platform: {
-      registrations,
-      policy: {
-        images: [image],
-        configMaps: ["platform-test"],
-        destinations,
-        apiServerAudiences: ["https://kubernetes.default.svc.cluster.local", "k3s"],
-        tokenAudiences: ["test-platform-broker"],
+  const platform = {
+    registrations,
+    ids,
+    policy: {
+      images: [image],
+      configMaps: ["platform-test"],
+      destinations,
+      podLabels: { [label]: ["enabled", "disabled"], "openclaw.dev/agent": ["other"] },
+      apiServerAudiences: ["https://kubernetes.default.svc.cluster.local", "k3s"],
+      tokenAudiences: ["test-platform-broker"],
+    },
+  };
+  let tenant;
+  let agent;
+  const prepare = async (namespace, owner) => {
+    tenant = namespace;
+    agent = owner;
+    await applyManifest({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      immutable: true,
+      metadata: { name: "platform-test", namespace: tenant },
+      data: {
+        ca: await broker("cat", "/tmp/broker/ca"),
+        "renew.mjs": await source("renew"),
+        marker: "approved",
       },
-    },
-  });
-  const tenant = f.tenantNamespace;
-  await applyManifest({
-    apiVersion: "v1",
-    kind: "ConfigMap",
-    immutable: true,
-    metadata: { name: "platform-test", namespace: tenant },
-    data: {
-      ca: await broker("cat", "/tmp/broker/ca"),
-      "renew.mjs": await source("renew"),
-      marker: "approved",
-    },
-  });
-  const create = async (name) => {
-    const a = await f.createAgent({ harnessId: "codex", executionMode: "dedicated", name });
-    await f.bindOpenAIModelSecret(a.id);
-    return a;
+    });
   };
-  const agent = await create("selected");
-  const path = (a) => "/namespaces/" + f.namespaceId + "/agents/" + a.id;
-  const api = async (method, url, body, expected = 200) => {
-    const result = await f.request(method, url, body);
-    assert.equal(result.status, expected, JSON.stringify(result.error));
-    return result.data;
-  };
-  const select = (a, ids) => api("PATCH", path(a), { platformDrivers: ids });
   const setMode = (mode, a = agent) =>
     broker(
       "node",
@@ -234,10 +215,97 @@ export async function verifyPlatformDriver(t) {
       JSON.stringify({
         mode,
         agent: a.id,
-        username: "system:serviceaccount:" + tenant + ":agent-" + kubernetesHash(a.id),
+        username: "system:serviceaccount:" + tenant + ":gateway-" + kubernetesHash(a.id),
       }),
     );
-  const pods = async (a, role = "agent") =>
+  const shell = (pod, container, command) =>
+    k(
+      "exec",
+      "-n",
+      pod.metadata.namespace,
+      pod.metadata.name,
+      "-c",
+      container,
+      "--",
+      "sh",
+      "-ec",
+      command,
+    );
+  const consume = `node -e 'fetch("http://${ip}:8080/",{headers:{Authorization:"Bearer "+require("fs").readFileSync(process.env.SERVICE_FILE,"utf8")}}).then(r=>r.text()).then(console.log)'`;
+  const verifyGateway = async (pod, harness) => {
+    assert.equal(pod.metadata.labels[label], "enabled");
+    assert.equal(pod.spec.serviceAccountName, "gateway-" + kubernetesHash(agent.id));
+    assert.equal(pod.spec.automountServiceAccountToken, false);
+    const companions = pod.spec.initContainers.filter((c) => c.restartPolicy === "Always");
+    assert.equal(companions.length, 2);
+    assert.ok(companions[0].startupProbe);
+    assert.equal(companions[1].startupProbe, undefined);
+    assert.equal(
+      pod.spec.volumes.filter((v) =>
+        v.projected?.sources?.some(
+          (s) => s.serviceAccountToken?.audience === "test-platform-broker",
+        ),
+      ).length,
+      1,
+    );
+    await shell(
+      pod,
+      companions[1].name,
+      "test ! -e /run/identity/token && test ! -e /run/tickets/credential",
+    );
+    await shell(
+      pod,
+      "gateway",
+      'test ! -e /run/identity/token && test -s "$SERVICE_FILE" && ! touch /run/tickets/write && test -s /etc/test-data/marker',
+    );
+    const receipt = (await shell(pod, "gateway", consume)).trim();
+    const last = (await status()).last;
+    assert.deepEqual(last, { agent: agent.id, uid: pod.metadata.uid, receipt });
+    assert.equal(harness.metadata.labels[label], undefined);
+    assert.ok(!harness.spec.volumes.some((v) => v.name.startsWith("platform-")));
+    assert.ok(!(harness.spec.initContainers ?? []).some((c) => c.name.startsWith("platform-")));
+    assert.ok(!harness.spec.containers.some((c) => c.env?.some((e) => e.name === "SERVICE_FILE")));
+    await shell(
+      harness,
+      "agent",
+      "test ! -e /run/identity/token && test ! -e /run/tickets/credential && test ! -e /etc/test-data/marker",
+    );
+    t.diagnostic(
+      "Gateway verified broker receipt for its Pod UID. Harness had no Platform inputs.",
+    );
+  };
+  if (deployPlatformOpenShell) {
+    const topology = await deployPlatformOpenShell(t, {
+      ...platform,
+      prepare: async (namespace, owner) => {
+        await prepare(namespace, owner);
+        await setMode("allow");
+      },
+    });
+    assert.equal(topology.revision.development, false);
+    assert.deepEqual(topology.revision.platformDrivers, ids);
+    await verifyGateway(topology.gatewayPod, topology.harnessPod);
+    return;
+  }
+  const f = await createPluginDriverRealFixture(t, {
+    scenario: "openclaw",
+    pluginDriverId: "occ-plugin",
+    platform,
+  });
+  const create = async (name) => {
+    const a = await f.createAgent({ harnessId: "codex", executionMode: "dedicated", name });
+    await f.bindOpenAIModelSecret(a.id);
+    return a;
+  };
+  await prepare(f.tenantNamespace, await create("selected"));
+  const path = (a) => "/namespaces/" + f.namespaceId + "/agents/" + a.id;
+  const api = async (method, url, body, expected = 200) => {
+    const result = await f.request(method, url, body);
+    assert.equal(result.status, expected, JSON.stringify(result.error));
+    return result.data;
+  };
+  const select = (a, ids) => api("PATCH", path(a), { platformDrivers: ids });
+  const pods = async (a, role = "gateway") =>
     JSON.parse(
       await k(
         "get",
@@ -252,16 +320,6 @@ export async function verifyPlatformDriver(t) {
     ).items;
   const exec = (pod, container, ...args) =>
     k("exec", "-n", tenant, pod.metadata.name, "-c", container, "--", ...args);
-  const configPath = "/namespaces/" + f.namespaceId + "/configurations/" + agent.configurationId;
-  const { values } = await api("GET", configPath);
-  values.plugins.entries.codex.config.appServer.networkProxy = {
-    enabled: true,
-    mode: "limited",
-    baseProfile: "read-only",
-    allowLocalBinding: false,
-    domains: { [ip]: "allow" },
-  };
-  await api("PATCH", configPath, { values });
   for (const ids of [["data", "data"], ["absent"], [{ id: "data" }]]) {
     await api("PATCH", path(agent), { platformDrivers: ids }, 400);
   }
@@ -272,7 +330,7 @@ export async function verifyPlatformDriver(t) {
     await readyIds(),
     registrations.map((d) => d.id),
   );
-  await select(agent, ["data", "test-credentials"]);
+  await select(agent, [...ids].reverse());
   await setMode("pause");
   const deploying = f.deployAndWait(agent);
   const gated = await Promise.race([
@@ -287,68 +345,40 @@ export async function verifyPlatformDriver(t) {
         ) && p
       );
     }),
-    deploying.then(() => assert.fail("Harness started before issuance")),
+    deploying.then(() => assert.fail("Gateway started before issuance")),
   ]);
-  assert.ok(!gated.status.containerStatuses?.find((c) => c.name === "agent")?.state.running);
+  assert.ok(!gated.status.containerStatuses?.find((c) => c.name === "gateway")?.state.running);
   await setMode("allow");
   const deployed = await deploying;
   const pod = (await pods(agent))[0];
-  assert.deepEqual(deployed.revision.platformDrivers, ["test-credentials", "data"]);
+  assert.deepEqual(deployed.revision.platformDrivers, ids);
   const daemon = pod.spec.initContainers.find((c) => c.restartPolicy === "Always");
-  assert.ok(daemon);
-  assert.equal(pod.spec.automountServiceAccountToken, false);
-  const shell = (p, c, command) => exec(p, c, "sh", "-ec", command);
-  await shell(
-    pod,
-    "agent",
-    'test ! -e /run/identity/token && test -s "$SERVICE_FILE" && ! touch /run/tickets/write && test -s /etc/test-data/marker',
-  );
-  const url = "http://" + ip + ":8080/";
-  const consume =
-    "node -e 'fetch(\"" +
-    url +
-    '",{headers:{Authorization:"Bearer "+require("fs").readFileSync(process.env.SERVICE_FILE,"utf8")}}).then(r=>r.text()).then(console.log)\'';
-  assert.equal((await shell(pod, "agent", consume)).trim(), (await status()).last.receipt);
-  t.diagnostic("Broker accepted the projected identity and Harness reached the protected service.");
+  const harness = (await pods(agent, "agent"))[0];
+  await verifyGateway(pod, harness);
   const verifyChat = async () => {
-    const before = (await status()).last;
-    const chatCommand = `test -n "$SERVICE_FILE" || { echo PATH_UNSET; exit 1; }; test -s "$SERVICE_FILE" || { echo FILE_MISSING; exit 1; }; { printf "Authorization: Bearer "; cat "$SERVICE_FILE"; } | curl -fsS --max-time 5 -H @- ${url}`;
-    const turn = await f.normalGatewayTurn({
+    // An operational Agent must still answer a real model turn. No transfer
+    // extension participates and Codex never reads the Gateway file.
+    const nonce = "gateway-" + randomUUID();
+    await f.normalGatewayTurn({
       agent,
       gatewayPassword: deployed.gatewayPassword,
-      prompt:
-        "Use the native Codex shell tool to run the exact read-only request below. It uses the credential configured for this protected test service. Use the configured limited proxy and no escalation. Return only the new service receipt or the exact failure marker and never display the file contents. " +
-        chatCommand,
-      expectedPatterns: [],
+      prompt: "Reply exactly " + nonce,
+      expectedPatterns: [nonce],
     });
-    const last = (await status()).last;
-    const chatSucceeded =
-      last.receipt !== before.receipt &&
-      turn.includes(last.receipt) &&
-      last.agent === agent.id &&
-      last.uid === pod.metadata.uid;
-    if (chatSucceeded) {
-      t.diagnostic("Codex returned a fresh receipt from the protected service.");
-    }
-    if (!chatSucceeded) {
-      // Classify failure without retaining a model response or any credential.
-      const hints = turn.match(
-        /PATH_UNSET|FILE_MISSING|denied|restricted|network|sandbox|approval|missing|not found|undefined|401|403|model|authentication|provider|quota|failed|unavailable|refused|error|permission|timeout|environment|rate limit|credential|invalid|timed out|unknown/gi,
-      );
-      t.diagnostic("Chat did not return a fresh receipt: " + JSON.stringify(hints));
-    }
-    assert.ok(chatSucceeded, "Codex must return a new service receipt for this Agent and Pod.");
+    const reply = (await shell(await running(), "gateway", consume)).trim();
+    assert.equal(reply, (await status()).last.receipt);
   };
-  await verifyChat();
   const ready = (p) => p?.status.conditions?.some((c) => c.type === "Ready" && c.status === "True");
   const running = async () => (await pods(agent))[0];
   const daemonState = (p) => p.status.initContainerStatuses.find((c) => c.name === daemon.name);
-  const agentState = (p) => p.status.containerStatuses.find((c) => c.name === "agent");
+  const agentState = (p) => p.status.containerStatuses.find((c) => c.name === "gateway");
   const policy = async () =>
     JSON.parse(await k("get", "netpol", "-n", tenant, "-o", "json")).items.filter((p) =>
       p.metadata.name.startsWith("platform-"),
     );
+  await verifyChat();
   const [grant] = await policy();
+  assert.equal(grant.spec.podSelector.matchLabels["openclaw.dev/workload-role"], "gateway");
   assert.deepEqual(
     grant.spec.egress[0].ports.map((p) => p.port),
     [8080, 8443],
@@ -356,13 +386,13 @@ export async function verifyPlatformDriver(t) {
   assert.equal(grant.spec.egress.length, 1);
   assert.equal(grant.spec.podSelector.matchLabels["openclaw.dev/revision"], deployed.revision.id);
 
-  // Keep the stale value inside the Harness and submit it only to the protected
+  // Keep the stale value inside the Gateway and submit it only to the protected
   // fixture. The service must reject it after expiry even as new values work.
-  await shell(pod, "agent", 'cp "$SERVICE_FILE" /tmp/expired');
+  await shell(pod, "gateway", 'cp "$SERVICE_FILE" /tmp/expired');
   await setMode("pause");
   await until("readiness loss through expiry", async () => !ready(await running()));
-  await shell(pod, "agent", 'test ! -e "$SERVICE_FILE"');
-  await shell(pod, "agent", "SERVICE_FILE=/tmp/expired " + consume + "; rm /tmp/expired");
+  await shell(pod, "gateway", 'test ! -e "$SERVICE_FILE"');
+  await shell(pod, "gateway", "SERVICE_FILE=/tmp/expired " + consume + "; rm /tmp/expired");
   assert.ok((await status()).expired > 0);
   await setMode("allow");
   await until("readiness recovery", async () => ready(await running()));
@@ -391,23 +421,37 @@ export async function verifyPlatformDriver(t) {
       );
     }
   };
-  await isolated((await pods(agent, "gateway"))[0], "gateway");
-  await isolated((await pods(sibling))[0], "agent");
+  await isolated(harness, "agent");
+  await isolated((await pods(sibling))[0], "gateway");
   // The valid token for the first Pod must never authenticate as its sibling.
   await setMode("allow", sibling);
   await until(
     "identity denial",
     async () => (await status()).rejected > 0 && !ready(await running()),
   );
-  await shell(pod, "agent", 'test ! -e "$SERVICE_FILE"');
+  await shell(pod, "gateway", 'test ! -e "$SERVICE_FILE"');
   await setMode("allow");
   await until("identity restored", async () => ready(await running()));
-  for (const id of ["forbidden", "dns", "conflicting-env", "conflicting-mount"]) {
-    await select(agent, [id]);
+  for (const id of [
+    "forbidden",
+    "dns",
+    "conflicting-env",
+    "conflicting-mount",
+    "badvalue",
+    "badkey",
+    "reserved",
+    "alternate",
+  ]) {
+    await select(agent, id === "alternate" ? ["enrollment", id] : [id]);
     const rejected = await f.request("POST", path(agent) + "/deploy", { development: true });
     assert.equal(rejected.status, 400);
     assert.equal((await f.getAgent(agent.id)).activeRevisionId, deployed.revision.id);
   }
+  assert.equal((await running()).metadata.uid, pod.metadata.uid);
+  const deployment = await f.resource("deployment", pod.spec.serviceAccountName, tenant);
+  assert.ok(!Object.hasOwn(deployment.spec.selector.matchLabels, label));
+  assert.ok(!Object.hasOwn(deployment.metadata.labels, label));
+  assert.ok(!Object.hasOwn((await f.resource("namespace", tenant)).metadata.labels, label));
   await select(agent, ["data"]);
   await api("POST", path(agent) + "/deploy", {}, 409);
   await select(agent, []);
@@ -419,7 +463,7 @@ export async function verifyPlatformDriver(t) {
   await select(agent, []);
   await until("kubelet token rotation", async () => (await status()).identities.length >= 2, 650);
   assert.equal((await running()).metadata.uid, pod.metadata.uid);
-  assert.equal((await shell(pod, "agent", consume)).trim(), (await status()).last.receipt);
+  assert.equal((await shell(pod, "gateway", consume)).trim(), (await status()).last.receipt);
   const logs = await k("logs", "-n", tenant, pod.metadata.name, "--all-containers=true");
   const stored = await f.pool.query("SELECT platform FROM occ.agent_revisions WHERE id=$1", [
     deployed.revision.id,
@@ -433,7 +477,7 @@ export async function verifyPlatformDriver(t) {
   let recoveryStarted;
   const duringOutage = async () => {
     const started = performance.now();
-    // The private Agent just lost deploy authority. Neither workload can
+    // A second Agent just lost deploy authority. Neither workload can
     // depend on Worker heartbeats. Verify the unaffected Agent through Codex.
     await delay(160000);
     const healthy = await running();
@@ -458,14 +502,13 @@ export async function verifyPlatformDriver(t) {
     registrations.push(late);
     recoveryStarted = new Date();
   };
-  await verifyImports({
+  await verifyWithdrawal({
     create,
     f,
     api,
     path,
     select,
     pods,
-    shell,
     until,
     registrations,
     duringOutage,
@@ -485,11 +528,11 @@ export async function verifyPlatformDriver(t) {
   );
   assert.equal((await running()).metadata.uid, pod.metadata.uid);
   assert.equal(
-    (await shell(await running(), "agent", consume)).trim(),
+    (await shell(await running(), "gateway", consume)).trim(),
     (await status()).last.receipt,
   );
   const detached = await f.deployAndWait(agent);
-  await isolated((await pods(agent))[0], "agent");
+  await isolated((await pods(agent))[0], "gateway");
   assert.deepEqual(detached.revision.platformDrivers, []);
   assert.equal((await policy()).length, 0);
   const audit = await f.pool.query(
@@ -499,32 +542,33 @@ export async function verifyPlatformDriver(t) {
   assert.deepEqual(
     audit.rows.map((e) => [e.details.cleanupSequence, e.details.driverId]),
     [
-      [1, "data"],
-      [2, "test-credentials"],
+      [1, "enrollment"],
+      [2, "observer"],
+      [3, "data"],
+      [4, "test-credentials"],
     ],
   );
   assert.ok(audit.rows.every((e) => e.actor_id));
+  await api("DELETE", path(agent), undefined, 202);
+  await until("detached Agent cleanup", async () => !(await pods(agent)).length);
   t.diagnostic(
     "Only the revoked workload drained. Frozen inputs survived and detach removed access.",
   );
 }
 
-async function verifyImports({
+async function verifyWithdrawal({
   create,
   f,
   api,
   path,
   select,
   pods,
-  shell,
   until,
   registrations,
   duringOutage,
 }) {
-  const a = await create("private");
-  await select(a, ["imported"]);
-  const credential = path(a) + "/platform-drivers/imported/credential";
-  const body = { subject: "first", file: Buffer.from(randomUUID()).toString("base64") };
+  const a = await create("revoked");
+  await select(a, ["observer"]);
   const principal = await api(
     "POST",
     "/namespaces/" + f.namespaceId + "/iam/service-principals",
@@ -534,14 +578,14 @@ async function verifyImports({
   const key = await api(
     "POST",
     "/api/auth/service-keys",
-    { servicePrincipalId: principal.id, namespaceId: f.namespaceId, name: "no-import" },
+    { servicePrincipalId: principal.id, namespaceId: f.namespaceId, name: "deployer" },
     201,
   );
-  assert.equal((await f.requestAs(key.key)("PUT", credential, body)).status, 403);
+
   const sourceId = (await f.getAgent(a.id)).harnessAuth.sourceId;
   const iam = "/namespaces/" + f.namespaceId + "/iam";
   // Grant the deployer only ordinary Agent, Configuration and model Source
-  // rights. It must still be refused an import after it gains both reads.
+  // rights. Revocation must still allow the Worker to release the revision.
   let deployBinding;
   for (const [resourceKind, resourceId, actions] of [
     ["agent", a.id, ["deploy", "read"]],
@@ -571,101 +615,18 @@ async function verifyImports({
       deployBinding = binding.id;
     }
   }
-  const scoped = async (method, url, body, status = 200) => {
-    const result = await f.requestAs(key.key)(method, url, body);
-    assert.equal(result.status, status, JSON.stringify(result.error));
-    return result.data;
-  };
-  await scoped("PUT", credential, body, 403);
-  // Forwarding alone cannot establish trusted HTTPS termination.
-  for (const [peer, proto, expected] of [
-    ["192.0.2.2", "https", 403],
-    ["192.0.2.2", undefined, 400],
-    ["192.0.2.1", "http", 400],
-    ["192.0.2.1", "https,http", 400],
-  ]) {
-    assert.equal((await f.request("PUT", credential, body, { peer, proto })).status, expected);
-  }
-  const trusted = await f.request("PUT", credential, body, { peer: "192.0.2.1", proto: "https" });
-  assert.equal(trusted.status, 200, JSON.stringify(trusted.error));
-  const { version } = trusted.data;
-  assert.deepEqual(await api("GET", credential), { version });
-  await api("PUT", credential, body, 409);
-  await f.provisionTransport(a.id);
-  const intent = {
-    key: randomUUID(),
-    development: true,
-    expectedConfigurationId: a.configurationId,
-    expectedGeneration: 1,
-    expectedPlatformDrivers: ["imported"],
-    expectedPlatformAssignments: { imported: version },
-  };
-  await scoped(
-    "POST",
-    path(a) + "/deploy-first",
-    { ...intent, expectedPlatformAssignments: { imported: randomUUID() } },
-    409,
-  );
-  const receipt = await scoped("POST", path(a) + "/deploy-first", intent, 202);
-  assert.deepEqual(await scoped("POST", path(a) + "/deploy-first", intent, 202), receipt);
-  const params = new URLSearchParams({
-    development: "true",
-    expectedPlatformDrivers: JSON.stringify(intent.expectedPlatformDrivers),
-    expectedPlatformAssignments: JSON.stringify(intent.expectedPlatformAssignments),
-  });
-  assert.deepEqual(
-    await scoped(
-      "GET",
-      path(a) + "/deploy-first/" + intent.key + "/" + a.configurationId + "/1?" + params,
-    ),
-    receipt,
-  );
-  await until("private input projected", async () =>
-    (await pods(a))[0]?.status.initContainerStatuses?.some(
-      (c) => c.name.startsWith("platform-") && c.started,
-    ),
-  );
-  // Rotation during preparation invalidates this revision before activation.
-  const replacement = Buffer.from(randomUUID());
-  const rotated = await api("PUT", credential, {
-    ...body,
-    subject: "rotated",
-    expectedVersion: version,
-    file: replacement.toString("base64"),
-  });
-  await until("withdrawn candidate drained", async () => !(await pods(a)).length);
   await f.deployAndWait(a, f.requestAs(key.key));
   const pod = (await pods(a))[0];
-  await shell(
-    pod,
-    "agent",
-    "test ! -e /run/private/data && test rotated = $(cat /run/tickets/subject)",
-  );
-  await shell(
-    pod,
-    pod.spec.initContainers.find((c) => c.restartPolicy === "Always").name,
-    "test -s /run/private/data && test 440 = $(stat -Lc %a /run/private/data)",
-  );
-  const actual = (
-    await shell(
-      pod,
-      pod.spec.initContainers.find((c) => c.restartPolicy === "Always").name,
-      "sha256sum /run/private/data",
-    )
-  ).split(" ")[0];
-  assert.ok(actual === createHash("sha256").update(replacement).digest("hex"));
   await f.stopWorker();
-  await api("DELETE", credential, { expectedVersion: version }, 409);
   assert.ok(deployBinding);
   await api("DELETE", iam + "/access-bindings/" + deployBinding, undefined, 204);
   await duringOutage();
   const retained = (await pods(a))[0];
   assert.equal(retained.metadata.uid, pod.metadata.uid);
   assert.ok(retained.status.conditions.some((c) => c.type === "Ready" && c.status === "True"));
-  // Loss of deploy authority withdraws a serving revision while its assignment
-  // is current. A missing hook owner blocks only release completion.
+  // A missing hook owner blocks only release completion.
   // Restore it on a fresh Worker and let the durable cleanup retry.
-  await f.restartWorker(registrations.filter((d) => d.id !== "imported"));
+  await f.restartWorker(registrations.filter((d) => d.id !== "observer"));
   await until(
     "interrupted release",
     async () =>
@@ -677,21 +638,13 @@ async function verifyImports({
       ).rows.length,
   );
   assert.equal((await pods(a)).length, 0);
-  assert.deepEqual(await api("GET", credential), rotated);
-  await api("DELETE", credential, { expectedVersion: rotated.version });
   await select(a, []);
   await f.stopWorker();
   await f.restartWorker();
   const successor = await f.deployAndWait(a);
   assert.equal((await f.getAgent(a.id)).activeRevisionId, successor.revision.id);
-  const audit = await f.pool.query("SELECT details FROM occ.audit_events WHERE namespace_id=$1", [
-    f.namespaceId,
-  ]);
-  assert.ok(!JSON.stringify(audit.rows).includes(body.file));
-  await verifyImportRecovery(f, api, path(a) + "/platform-drivers/keytab/credential");
-  // A permanently unready candidate must drain even with a current assignment.
-  await api("PUT", credential, { ...body, subject: "blocked" });
-  await select(a, ["imported"]);
+  // A failing restartable init must never leave a live deployment behind.
+  await select(a, ["blocked"]);
   await f.stopWorker();
   await f.restartWorker(registrations, 45000);
   const failed = await api("POST", path(a) + "/deploy", { development: true }, 202);
@@ -725,71 +678,13 @@ async function verifyImports({
   await verifyStaleCandidate(f, a, api, path, pods);
   await api("DELETE", path(a), undefined, 202);
   await until(
-    "private Agent deletion",
+    "revoked Agent deletion",
     async () =>
       (await f.pool.query("SELECT id FROM occ.agents WHERE id=$1", [a.id])).rows.length === 0,
   );
-  const addresses = await f.kubectl(
-    "get",
-    "secrets",
-    "-n",
-    f.platformNamespace,
-    "-o",
-    'go-template={{range .items}}{{index .metadata.annotations "openclaw.dev/private-secret-id"}}{{"\\n"}}{{end}}',
-  );
-  assert.ok(!addresses.includes(":" + a.id + ":"));
 }
 
-// Build a synthetic v2 keytab with one principal and Heimdal flags.
-async function verifyImportRecovery(f, api, path) {
-  const entry = Buffer.concat([
-    Buffer.from([0, 1, 0, 1, 82, 0, 1, 85]),
-    Buffer.alloc(9),
-    Buffer.from([0, 17, 0, 16]),
-    Buffer.alloc(16, 42),
-    Buffer.from([0, 0, 0, 1, 0, 0, 0, 1]),
-  ]);
-  const record = Buffer.concat([Buffer.from([5, 2, 0, 0, 0, entry.length]), entry]);
-  const body = { subject: "U@R", file: record.toString("base64") };
-  for (const invalid of [
-    { ...body, subject: "other@R" },
-    {
-      ...body,
-      file: Buffer.concat([record, Buffer.from([255, 255, 255, 255, 1])]).toString("base64"),
-    },
-    { ...body, file: record.subarray(0, -1).toString("base64") },
-  ]) {
-    assert.equal((await f.request("PUT", path, invalid)).status, 400);
-  }
-  const current = await api("PUT", path, body);
-  // Force a Kubernetes failure after reservation. GET must return the committed
-  // version while a new write is blocked by unresolved publication.
-  await f.kubectl(
-    "create",
-    "quota",
-    "hold-import",
-    "-n",
-    f.platformNamespace,
-    "--hard=count/secrets=0",
-  );
-  try {
-    await until(
-      "Secret quota",
-      async () =>
-        JSON.parse(
-          await f.kubectl("get", "quota", "hold-import", "-n", f.platformNamespace, "-o", "json"),
-        ).status?.hard,
-    );
-    await api("PUT", path, { ...body, expectedVersion: current.version }, 503);
-    assert.deepEqual(await api("GET", path), current);
-    await api("PUT", path, { ...body, expectedVersion: current.version }, 409);
-  } finally {
-    await f.kubectl("delete", "quota", "hold-import", "-n", f.platformNamespace);
-  }
-}
-
-// Recover the last claim after a real unready Pod and private copy exist.
-// Only the queue clock is advanced, after the Worker has stopped.
+// Recover the last claim after Compute has placed the unready Gateway.
 async function verifyStaleCandidate(f, a, api, path, pods) {
   const { PostgresWorkQueue } = await import("../../packages/occ/src/index.ts");
   const { expireWorkLease, deferWork } = await import("./postgres-worker-revision-queue.ts");

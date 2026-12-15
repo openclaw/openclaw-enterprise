@@ -8,8 +8,8 @@ import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import vm from "node:vm";
 
-import { NATIVE_WORKER_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import { importedMcpInstall } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { nativeWorkerEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { managedMcpSettings } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPENCLAW_STATE_DATABASE_SCHEMA_VERSION as STATE_CURRENT } from "../../apps/controller/src/drivers/compute/runtime-startup.ts";
 import {
   finishDoctor,
@@ -67,6 +67,7 @@ type ScheduleWorkerTimer = <Args extends unknown[]>(
 ) => WorkerTimer;
 
 interface WorkerOptions {
+  inlineMcp?: boolean;
   env?: NodeJS.ProcessEnv;
   identity?: (callback: IdentityCallback) => void;
   timer?: ScheduleWorkerTimer;
@@ -91,6 +92,7 @@ async function runNativeWorker(
   doctor: WorkerDoctor = () => assert.fail("Doctor must not run"),
   {
     env = COMPUTE_STATUS_ENV,
+    inlineMcp = false,
     identity = (callback) => callback(null, JSON.stringify({ deviceId: "a".repeat(64) })),
     timer = setTimeout,
   }: WorkerOptions = {},
@@ -194,7 +196,7 @@ async function runNativeWorker(
     },
   };
   vm.runInNewContext(
-    NATIVE_WORKER_ENTRYPOINT.replace("\ninitializeRuntimeAssets();\n", "\n"),
+    nativeWorkerEntrypoint(inlineMcp).replace("\ninitializeRuntimeAssets();\n", "\n"),
     context,
   );
   const synchronous = spawned.map(({ name }) => name);
@@ -205,26 +207,28 @@ async function runNativeWorker(
   return { spawned, synchronous, identities, errors, holds, ready, servers };
 }
 
-test("Native worker enables an imported MCP server only with its own credential placeholder", async (t) => {
+test("Native worker requires a matching placeholder or explicit public access for imported MCP", async (t) => {
   const directory = await workspaceNodeDirectory(t, STATE_CURRENT);
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const install = importedMcpInstall({ digest: "a".repeat(64) }, server);
+  const install = managedMcpSettings("occ-plugin:inventory@unversioned", server);
   const environment = install.credentialEnvironment;
   const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_" + environment;
   const descriptor = {
     kind: "imported-mcp",
-    releaseSha256: install.releaseSha256,
+    id: install.id,
+    releaseSha256: "a".repeat(64),
     server: install.server,
     manifestName: server.name,
     url: server.url,
-    environment,
     toolNames: ["inventory_read"],
   };
-  const activate = async (value?: string, endpoint = server.url) => {
+  const managed = { ...descriptor, environment };
+  const activate = async (entry: Record<string, unknown>, value?: string) => {
     const result = await runNativeWorker(directory, undefined, {
+      inlineMcp: true,
       env: {
         ...COMPUTE_STATUS_ENV,
-        OPENCLAW_MANAGED_PLUGIN_JSON: JSON.stringify([{ ...descriptor, url: endpoint }]),
+        OPENCLAW_MANAGED_PLUGIN_JSON: JSON.stringify([entry]),
         ...(value !== undefined && { [environment]: value }),
       },
     });
@@ -234,7 +238,7 @@ test("Native worker enables an imported MCP server only with its own credential 
     return { server: config.nodeHost.mcp.servers.oce_mcp_inventory, env: child.env[environment] };
   };
   const base = { transport: "streamable-http", url: server.url };
-  assert.deepEqual(await activate(marker), {
+  assert.deepEqual(await activate(managed, marker), {
     env: marker,
     server: {
       ...base,
@@ -246,14 +250,37 @@ test("Native worker enables an imported MCP server only with its own credential 
   // Restart on the same state directory. Revocation or a misbound credential must
   // remove the prior headers and tool filter before the node reconnects.
   for (const invalid of [undefined, "raw-secret", marker.replace(environment, "WRONG_TOKEN")]) {
-    assert.deepEqual(await activate(invalid), {
+    assert.deepEqual(await activate(managed, invalid), {
       env: undefined,
       server: { ...base, enabled: false },
     });
   }
   await assert.rejects(
-    activate(marker, "https://elsewhere.example.test:8443/api/mcp"),
+    activate({ ...managed, url: "https://elsewhere.example.test:8443/api/mcp" }, marker),
     /Invalid revision-owned MCP connection/,
+  );
+  // A retained credential from the managed revision must disappear on public access.
+  const anonymous = { ...descriptor, public: true };
+  const restart = (entry: Record<string, unknown>) => activate(entry, marker);
+  await activate(managed, marker);
+  assert.deepEqual(await restart(anonymous), {
+    env: undefined,
+    server: { ...base, enabled: true, toolFilter: { include: ["inventory_read"] } },
+  });
+  assert.deepEqual(await activate(managed), {
+    env: undefined,
+    server: { ...base, enabled: false },
+  });
+  for (const invalid of [
+    descriptor,
+    { ...managed, public: true },
+    { ...anonymous, toolNames: [] },
+  ]) {
+    await assert.rejects(restart(invalid), /Invalid revision-owned MCP connection/);
+  }
+  await assert.rejects(
+    restart({ ...anonymous, approvalToolNames: ["inventory_delete"] }),
+    /MCP human approval is limited to selected upstream tools/,
   );
 });
 

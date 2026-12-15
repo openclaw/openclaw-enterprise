@@ -8,6 +8,14 @@ Dated changes from both branches are preserved here. See the [parent flow](../ag
 
 ## Changelog
 
+- 2026-11-26 04:30: Trace public metadata routes derived from Repository grants. (authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
+
+- 2026-11-23 22:32: Preserve capacity beside saved repository API limits. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - c7519e99cacc4b50700808b15f5c4fa8a2619e09)
+
+- 2026-11-23 22:01: Preserve capacity admission alongside Namespace-derived REST permissions. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - 713ecb6effe69c9e254676e22aec6b00d1514794)
+
+- 2026-11-23 18:37: Preserve capacity and pre-body authorization across policy extraction and repository constraints. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - b3c6ef3d045f8812063ac0721b1d33afbd70a8c4)
+
 - 2026-11-23 20:32: Trace Console API limits. (authoring-run/33927adf-1105-42ee-be57-c37d2132a624 - 7402e100f1)
 
 - 2026-11-23 20:29: Trace Agent API limits. (authoring-run/834fd8d9-74c1-4639-91e3-d87ff63bc9ef - 9c5e29d947)
@@ -131,3 +139,9 @@ Dated changes from both branches are preserved here. See the [parent flow](../ag
 - 2026-11-11 11:21: Record shared preview/save rate limits before body reads and policy authorization. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - 5445a0281)
 
 - 2026-11-11 10:55: Trace 16,384-entry policy admission and authorization before large body reads. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - 9afd6412e)
+
+- 2026-11-17 21:11: Remove startup overwrite and replica lease ownership; trace dynamic seed-once initialization. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 645ec11b283cd7c3133304943706049f08e70e52)
+
+- 2026-11-16 11:31: Trace atomic startup ownership, lease-loss probes and scoped Read Committed admission. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 4e08594acaf0bf68f53b1e6c6c88be94a4014589)
+
+- 2026-11-11 12:25: Trace persistent Installation ceiling initialization, saves, and admission. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 6bf16386658e8b1f81a7f90a04ccd0697c23805c)

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   clientAddressConfiguration,
   humanLoginConfiguration,
+  oidcLoginConfigurations,
   resolveClientAddress,
 } from "../../apps/controller/src/auth/index.ts";
 import {
@@ -21,15 +25,18 @@ import {
 } from "../helpers/production-sign-in.mjs";
 import {
   type AcceptedSignInCase,
+  type ExpectedOidc,
   acceptsEach,
   googleParsed,
   recoveryUserId,
+  refusal,
   render,
   renders,
   resolveSecrets,
   secrets,
   settle,
   startsUp,
+  startupCode,
   tooling,
 } from "./sign-in-chart-parity-fixture.ts";
 import { presets } from "./sign-in-chart-proxy-egress-cases.ts";
@@ -174,9 +181,9 @@ export function registerProviderCases() {
       assert.equal(rendered.OCC_AUTH_OIDC_DISPLAY_NAME, displayName);
       const environment = resolveSecrets(rendered);
       const parsed = humanLoginConfiguration(environment);
-      assert.ok(parsed.google && parsed.oidc);
+      assert.ok(parsed.google);
       assert.deepEqual(parsed.google.allowedDomains, ["example.com"]);
-      assert.equal(parsed.oidc.displayName, "Continue");
+      assert.equal(parsed.oidcProviders?.[0]?.config.displayName, "Continue");
       await startsUp(environment);
     },
   );
@@ -194,9 +201,8 @@ export function registerProviderCases() {
       const rendered = signInSettings(deploymentEnv(objects, "api"));
       assert.equal(rendered.OCC_AUTH_OIDC_DISPLAY_NAME, displayName);
       const environment = resolveSecrets(rendered);
-      const { oidc } = humanLoginConfiguration(environment);
-      assert.ok(oidc);
-      assert.equal(oidc.displayName, "single sign-on");
+      const { oidcProviders } = humanLoginConfiguration(environment);
+      assert.equal(oidcProviders?.[0]?.config.displayName, "single sign-on");
       await startsUp(environment);
     },
   );
@@ -233,8 +239,8 @@ export function registerProviderCases() {
   test(
     "the API accepts exactly the OIDC sign-in settings the chart renders, alone and with Google",
     tooling,
-    async () => {
-      const oidc: NonNullable<AcceptedSignInCase["parsed"]["oidc"]> = {
+    async (t) => {
+      const oidc: ExpectedOidc = {
         ...fixtureOidcIssuer,
         clientId: secrets["occ-oidc-login/client-id"],
         clientSecret: secrets["occ-oidc-login/client-secret"],
@@ -274,14 +280,14 @@ export function registerProviderCases() {
       const paddedBare = { ...bare, issuer: `${bare.issuer}\uFEFF\u2029` };
       const oidcOnly = (
         label: string,
-        parsed: NonNullable<AcceptedSignInCase["parsed"]["oidc"]>,
+        parsed: ExpectedOidc,
         issuer: Parameters<typeof oidcUpgradeSettings>[1] = fixtureOidcIssuer,
         extra?: Parameters<typeof oidcUpgradeSettings>[2],
       ): AcceptedSignInCase => ({
         label,
         values: oidcUpgradeValues(recoveryUserId, issuer, extra),
         settings: oidcUpgradeSettings(recoveryUserId, issuer, extra),
-        parsed: { oidc: parsed },
+        parsed: { oidcProviders: [{ route: "oidc", config: parsed }] },
       });
       // The mounted file path must match the value the selected container reads.
       const placement = render({
@@ -370,12 +376,315 @@ export function registerProviderCases() {
             },
             parsed: {
               google: googleParsed,
-              oidc,
+              oidcProviders: [{ route: "oidc", config: oidc }],
               passwordSignIn: "recovery-only",
             },
           },
         ]),
       ]);
+
+      const multiSecrets = {
+        ...secrets,
+        "occ-oidc-corp/corp-client-id": "chart-parity-corp-client-id",
+        "occ-oidc-corp/corp-client-secret": "chart-parity-corp-client-secret",
+        "occ-oidc-partner/client-id": "chart-parity-partner-client-id",
+        "occ-oidc-partner/client-secret": "chart-parity-partner-client-secret",
+      };
+      const corpIssuer = {
+        issuer: "https://corp.idp.example.test/",
+        authorizationUrl: "https://corp.idp.example.test/authorize",
+        tokenUrl: "https://corp.idp.example.test/oauth/token",
+        jwksUrl: "https://corp.idp.example.test/.well-known/jwks.json",
+      };
+      const partnerIssuer = {
+        issuer: "https://partner.idp.example.test",
+        authorizationUrl: "https://partner.idp.example.test/authorize",
+        tokenUrl: "https://partner.idp.example.test/token",
+        jwksUrl: "https://partner.idp.example.test/jwks",
+      };
+      const multiProviderValues = (
+        overrides: Record<string, string | boolean | number> = {},
+      ): Record<string, string | boolean | number> => ({
+        "auth.recoveryUserId": recoveryUserId,
+        "agentNativeAdmin.enabled": "false",
+        "auth.oidc.enabled": "true",
+        "auth.oidc.providers.corp.issuer": corpIssuer.issuer,
+        "auth.oidc.providers.corp.authorizationUrl": corpIssuer.authorizationUrl,
+        "auth.oidc.providers.corp.tokenUrl": corpIssuer.tokenUrl,
+        "auth.oidc.providers.corp.jwksUrl": corpIssuer.jwksUrl,
+        "auth.oidc.providers.corp.secretName": "occ-oidc-corp",
+        "auth.oidc.providers.corp.clientIdKey": "corp-client-id",
+        "auth.oidc.providers.corp.clientSecretKey": "corp-client-secret",
+        "auth.oidc.providers.corp.tokenAuth": "client_secret_basic",
+        "auth.oidc.providers.corp.displayName": "Corp SSO",
+        "auth.oidc.providers.corp.legacyCallback": "true",
+        "auth.oidc.providers.partner.issuer": partnerIssuer.issuer,
+        "auth.oidc.providers.partner.authorizationUrl": partnerIssuer.authorizationUrl,
+        "auth.oidc.providers.partner.tokenUrl": partnerIssuer.tokenUrl,
+        "auth.oidc.providers.partner.jwksUrl": partnerIssuer.jwksUrl,
+        "auth.oidc.providers.partner.secretName": "occ-oidc-partner",
+        ...overrides,
+      });
+
+      await t.test(
+        "multi-provider OIDC renders exact env vars, dedicated secretKeyRefs, and parses cleanly",
+        async () => {
+          const objects = await render(multiProviderValues());
+          const rendered = signInSettings(deploymentEnv(objects, "api"));
+          assert.deepEqual(rendered, {
+            OCC_AUTH_SECRET: { secretKeyRef: { name: "occ-auth", key: "secret" } },
+            OCC_AUTH_BASE_URL: defaultInstallSettings.OCC_AUTH_BASE_URL,
+            OCC_AUTH_OIDC_PROVIDERS: "corp,partner",
+            OCC_AUTH_OIDC_CORP_ISSUER: corpIssuer.issuer,
+            OCC_AUTH_OIDC_CORP_AUTHORIZATION_URL: corpIssuer.authorizationUrl,
+            OCC_AUTH_OIDC_CORP_TOKEN_URL: corpIssuer.tokenUrl,
+            OCC_AUTH_OIDC_CORP_JWKS_URL: corpIssuer.jwksUrl,
+            OCC_AUTH_OIDC_CORP_CLIENT_ID: {
+              secretKeyRef: { name: "occ-oidc-corp", key: "corp-client-id" },
+            },
+            OCC_AUTH_OIDC_CORP_CLIENT_SECRET: {
+              secretKeyRef: { name: "occ-oidc-corp", key: "corp-client-secret" },
+            },
+            OCC_AUTH_OIDC_CORP_TOKEN_AUTH: "client_secret_basic",
+            OCC_AUTH_OIDC_CORP_DISPLAY_NAME: "Corp SSO",
+            OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK: "true",
+            OCC_AUTH_OIDC_PARTNER_ISSUER: partnerIssuer.issuer,
+            OCC_AUTH_OIDC_PARTNER_AUTHORIZATION_URL: partnerIssuer.authorizationUrl,
+            OCC_AUTH_OIDC_PARTNER_TOKEN_URL: partnerIssuer.tokenUrl,
+            OCC_AUTH_OIDC_PARTNER_JWKS_URL: partnerIssuer.jwksUrl,
+            OCC_AUTH_OIDC_PARTNER_CLIENT_ID: {
+              secretKeyRef: { name: "occ-oidc-partner", key: "client-id" },
+            },
+            OCC_AUTH_OIDC_PARTNER_CLIENT_SECRET: {
+              secretKeyRef: { name: "occ-oidc-partner", key: "client-secret" },
+            },
+            OCC_AUTH_RECOVERY_USER_ID: recoveryUserId,
+            OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+            OCC_AGENT_NATIVE_ADMIN_DOMAIN: defaultInstallSettings.OCC_AGENT_NATIVE_ADMIN_DOMAIN,
+            OCC_GATEWAY_API_KEY_PATH: defaultInstallSettings.OCC_GATEWAY_API_KEY_PATH,
+          });
+          assert.ok(
+            !deploymentEnv(objects, "worker").some(({ name }) => name.startsWith("OCC_AUTH_OIDC_")),
+          );
+          const environment = resolveSecrets(rendered, multiSecrets);
+          assert.deepEqual(oidcLoginConfigurations(environment), [
+            {
+              key: "corp",
+              route: "oidc",
+              config: {
+                ...corpIssuer,
+                clientId: multiSecrets["occ-oidc-corp/corp-client-id"],
+                clientSecret: multiSecrets["occ-oidc-corp/corp-client-secret"],
+                tokenAuth: "client_secret_basic",
+                displayName: "Corp SSO",
+              },
+            },
+            {
+              key: "partner",
+              route: "oidc/partner",
+              config: {
+                ...partnerIssuer,
+                clientId: multiSecrets["occ-oidc-partner/client-id"],
+                clientSecret: multiSecrets["occ-oidc-partner/client-secret"],
+                tokenAuth: "client_secret_post",
+                displayName: "partner",
+              },
+            },
+          ]);
+          const human = humanLoginConfiguration(environment);
+          assert.equal(human.oidcProviders?.length, 2);
+          await startsUp(environment, "multi-provider OIDC");
+          assert.match(
+            await refusal(
+              multiProviderValues({
+                "auth.passwordSignIn": "recovery-only",
+                "auth.scim.enabled": "true",
+                "auth.scim.source": "directory",
+              }),
+            ),
+            /auth.scim requires flat OIDC/,
+          );
+          assert.match(
+            await refusal(multiProviderValues({ "auth.oidc.scopes": "openid" })),
+            /auth.oidc.scopes cannot be combined/,
+          );
+
+          // Named-only OIDC accepts host-only-exchange when Google is disabled, and refuses it with Google.
+          const hostOnlyValues = multiProviderValues({
+            "auth.oidc.providers.corp.legacyCallback": "false",
+            "agentNativeAdmin.enabled": "true",
+            "agentNativeAdmin.sessionMode": "host-only-exchange",
+            "agentNativeAdmin.domain": "agents.oce.example.internal",
+            "gatewayRouting.enabled": "true",
+          });
+          const hostOnlyObjects = await render(hostOnlyValues);
+          const hostOnlySettings = signInSettings(deploymentEnv(hostOnlyObjects, "api"));
+          assert.equal(hostOnlySettings.OCC_AGENT_NATIVE_ADMIN_SESSION_MODE, "host-only-exchange");
+          assert.equal(hostOnlySettings.OCC_AUTH_OIDC_PROVIDERS, "corp,partner");
+          assert.equal(hostOnlySettings.OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK, undefined);
+          const hostOnly = resolveSecrets(hostOnlySettings, multiSecrets);
+          await startsUp(hostOnly, "named-only OIDC host-only");
+          assert.match(
+            await refusal({
+              ...hostOnlyValues,
+              "auth.google.enabled": "true",
+              "agentNativeAdmin.enabled": "false",
+            }),
+            /host-only-exchange requires guarded OIDC sign-in without Google/,
+          );
+          assert.equal(
+            await startupCode({
+              ...hostOnly,
+              OCC_AUTH_GOOGLE_CLIENT_ID: secrets["occ-google-login/client-id"],
+              OCC_AUTH_GOOGLE_CLIENT_SECRET: secrets["occ-google-login/client-secret"],
+            }),
+            "EXTERNAL_SIGN_IN_NATIVE_ADMIN_UNSUPPORTED",
+          );
+
+          // Each provider keeps its own admission policy. With Google disabled, a named
+          // provider may use that button label.
+          const enrolled = await render(
+            multiProviderValues({
+              "auth.oidc.providers.corp.enrollment.admission.groupsClaim": "groups",
+              "auth.oidc.providers.corp.enrollment.admission.anyOf[0]": "staff",
+              "auth.oidc.providers.partner.enrollment.admission.groupsClaim": "teams",
+              "auth.oidc.providers.partner.enrollment.admission.anyOf[0]": "partners",
+              "auth.oidc.providers.partner.displayName": "Google",
+            }),
+          );
+          const settings = signInSettings(deploymentEnv(enrolled, "api"));
+          const { oidcProviders } = humanLoginConfiguration(resolveSecrets(settings, multiSecrets));
+          assert.equal(oidcProviders?.[1]?.config.displayName, "Google");
+          assert.deepEqual(
+            oidcProviders?.map(({ key, config }) => [key, config.enrollment?.admission]),
+            [
+              ["corp", { groupsClaim: "groups", anyOf: ["staff"] }],
+              ["partner", { groupsClaim: "teams", anyOf: ["partners"] }],
+            ],
+          );
+        },
+      );
+
+      await t.test("Helm escapes literal OIDC settings for Pod environment expansion", async () => {
+        const literal = "$(OCC_AUTH_OIDC_CORP_CLIENT_SECRET)/$$";
+        const escaped = "$$(OCC_AUTH_OIDC_CORP_CLIENT_SECRET)/$$$$";
+        const flat = await render(
+          oidcUpgradeValues(recoveryUserId, fixtureOidcIssuer, {
+            displayName: "$(OCC_AUTH_OIDC_CLIENT_ID) $$",
+          }),
+        );
+        assert.equal(
+          signInSettings(deploymentEnv(flat, "api")).OCC_AUTH_OIDC_DISPLAY_NAME,
+          "$$(OCC_AUTH_OIDC_CLIENT_ID) $$$$",
+        );
+
+        const base = "https://partner.idp.example.test/";
+        const objects = await render(
+          multiProviderValues({
+            "auth.oidc.providers.partner.issuer": base + literal,
+            "auth.oidc.providers.partner.authorizationUrl": base + literal,
+            "auth.oidc.providers.partner.tokenUrl": base + literal,
+            "auth.oidc.providers.partner.jwksUrl": base + literal,
+            "auth.oidc.providers.partner.displayName": literal,
+            "auth.oidc.providers.partner.enrollment.admission.groupsClaim": "groups",
+            "auth.oidc.providers.partner.enrollment.admission.anyOf[0]": literal,
+          }),
+        );
+        const env = signInSettings(deploymentEnv(objects, "api"));
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_ISSUER, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_AUTHORIZATION_URL, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_TOKEN_URL, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_JWKS_URL, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME, escaped);
+        const enrollment = env.OCC_AUTH_OIDC_PARTNER_ENROLLMENT;
+        assert.ok(typeof enrollment === "string");
+        assert.deepEqual(JSON.parse(enrollment), {
+          admission: { anyOf: [escaped], groupsClaim: "groups" },
+        });
+      });
+
+      await t.test(
+        "the API checks the exact issuer rendered by Helm against its Unicode version",
+        async () => {
+          const issuerEnvironment = async (issuer: string) => {
+            const objects = await render(
+              multiProviderValues({ "auth.oidc.providers.partner.issuer": issuer }),
+            );
+            const env = resolveSecrets(signInSettings(deploymentEnv(objects, "api")), multiSecrets);
+            assert.equal(env.OCC_AUTH_OIDC_PARTNER_ISSUER, issuer);
+            return env;
+          };
+          // U+2EBF0 is printable in Unicode 15.1, even when Helm's Go version predates it.
+          const printable = "https://sso.example.com/tenant/\u{2EBF0}";
+          assert.equal(
+            oidcLoginConfigurations(await issuerEnvironment(printable))[1]?.config.issuer,
+            printable,
+          );
+          // Helm leaves unassigned code points to Node, which rejects them before sign-in.
+          const unassigned = await issuerEnvironment("https://sso.example.com/re\u0378alm");
+          assert.throws(
+            () => oidcLoginConfigurations(unassigned),
+            /OCC_AUTH_OIDC_PARTNER_ISSUER must be an https URL/,
+          );
+          assert.equal(await startupCode(unassigned), "OIDC_PROVIDER_SETTINGS_INVALID");
+        },
+      );
+
+      await t.test(
+        "quoted YAML 1.1 boolean-like provider keys preserve their spelling through Helm",
+        async (context) => {
+          const directory = await temporaryDirectory(context, "occ-oidc-yaml-key-");
+          const valuesPath = join(directory, "values.yaml");
+          const provider = { ...partnerIssuer, secretName: "occ-oidc-partner" };
+          await writeFile(
+            valuesPath,
+            [
+              "auth:",
+              "  oidc:",
+              "    enabled: true",
+              "    providers:",
+              `      "on": ${JSON.stringify(provider)}`,
+              "",
+            ].join("\n"),
+          );
+          const objects = await render(
+            { "auth.recoveryUserId": recoveryUserId, "agentNativeAdmin.enabled": "false" },
+            [valuesPath],
+          );
+          const rendered = signInSettings(deploymentEnv(objects, "api"));
+          assert.equal(rendered.OCC_AUTH_OIDC_PROVIDERS, "on");
+          assert.deepEqual(rendered.OCC_AUTH_OIDC_ON_CLIENT_ID, {
+            secretKeyRef: { name: "occ-oidc-partner", key: "client-id" },
+          });
+          assert.deepEqual(rendered.OCC_AUTH_OIDC_ON_CLIENT_SECRET, {
+            secretKeyRef: { name: "occ-oidc-partner", key: "client-secret" },
+          });
+          const environment = resolveSecrets(rendered, multiSecrets);
+          assert.deepEqual(oidcLoginConfigurations(environment), [
+            {
+              key: "on",
+              route: "oidc/on",
+              config: {
+                ...partnerIssuer,
+                clientId: multiSecrets["occ-oidc-partner/client-id"],
+                clientSecret: multiSecrets["occ-oidc-partner/client-secret"],
+                tokenAuth: "client_secret_post",
+                displayName: "on",
+              },
+            },
+          ]);
+          await startsUp(environment, "quoted boolean-like OIDC provider key");
+        },
+      );
+
+      // Installation profiles omit disabled providers. Only direct Helm values can
+      // leave a misplaced callback flag on a disabled OIDC configuration.
+      await t.test("disabled OIDC rejects a top-level legacyCallback", async () => {
+        assert.match(
+          await refusal({ "auth.oidc.enabled": "false", "auth.oidc.legacyCallback": "true" }),
+          /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
+        );
+      });
     },
   );
 }

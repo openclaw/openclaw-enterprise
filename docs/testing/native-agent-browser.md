@@ -7,6 +7,10 @@ returning login reuses the account. The real Keycloak tests own the admission an
 email-policy matrix. PostgreSQL enrollment tests cover policy changes, returning
 identities, initial grants, concurrency, and transaction rollback.
 
+The fresh-install journey also creates a paused automation through the OCC
+Console as a teammate with Agent `operate`. It checks that an administrator
+can see the same job and ID in the native Control UI, then deletes the job.
+
 ## Run the combined OIDC journey
 
 For runtime changes, finish focused checks and this browser proof before the

@@ -101,7 +101,10 @@ const dispatcher = new Agent({
 setGlobalDispatcher(dispatcher);
 try {
   const { createLoginFixture } = await import("../helpers/human-login-transport.ts");
-  const fixture = createLoginFixture({ provider: "oidc", providers: { oidc } });
+  const fixture = createLoginFixture({
+    provider: "oidc",
+    providers: { oidcProviders: [{ route: "oidc", config: oidc }] },
+  });
   await fixture.callback();
   // The State fixture stops at account lookup. Recording the exact subject proves
   // that the production callback verified the provider's signed identity.

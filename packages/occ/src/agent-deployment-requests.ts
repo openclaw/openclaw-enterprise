@@ -91,9 +91,6 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
       ...(intent.expectedPlatformDrivers !== undefined && {
         expectedPlatformDrivers: immutableCopy(intent.expectedPlatformDrivers),
       }),
-      ...(intent.expectedPlatformAssignments !== undefined && {
-        expectedPlatformAssignments: immutableCopy(intent.expectedPlatformAssignments),
-      }),
       key: intent.key,
       expectedConfigurationId: intent.expectedConfigurationId,
       expectedGeneration: intent.expectedGeneration,
@@ -126,15 +123,9 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
           canonicalProvisioningJson(target.harnessOverrides),
-          ...(capturedIntent.expectedPlatformDrivers !== undefined ||
-          capturedIntent.expectedPlatformAssignments !== undefined
-            ? [
-                canonicalProvisioningJson([
-                  capturedIntent.expectedPlatformDrivers ?? null,
-                  capturedIntent.expectedPlatformAssignments ?? null,
-                ]),
-              ]
-            : []),
+          ...(capturedIntent.expectedPlatformDrivers === undefined
+            ? []
+            : [canonicalProvisioningJson(capturedIntent.expectedPlatformDrivers)]),
           ...(target.development ? [true] : []),
         ]),
       )

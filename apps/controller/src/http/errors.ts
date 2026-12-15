@@ -1,6 +1,7 @@
 import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import type { FastifyError, FastifyReply } from "fastify";
 import {
+  ConfigurationValidationError as DriverConfigurationValidationError,
   ConnectionTemplateValidationError,
   PresetValidationError,
 } from "@openclaw-enterprise/contracts";
@@ -36,6 +37,7 @@ import {
   ModelCredentialValueError,
   ModelDiscoveryError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   PluginDiscoveryError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
@@ -820,7 +822,10 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       pointerDetail(`/${error.group}`, error.field),
     );
   }
-  if (error instanceof ConnectionTemplateValidationError) {
+  if (
+    error instanceof ConnectionTemplateValidationError ||
+    error instanceof ModelProviderValidationError
+  ) {
     return failure(400, "INVALID_REQUEST", error.message, [
       { path: `/${error.field}`, code: "INVALID_VALUE" },
     ]);
@@ -893,6 +898,14 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof ConfigurationSizeError) {
     // The message names the Driver's limit and what to change, never the content.
     return failure(400, "INVALID_REQUEST", capped(error.message));
+  }
+  if (error instanceof DriverConfigurationValidationError) {
+    return failure(
+      400,
+      "INVALID_REQUEST",
+      "The supplied configuration is invalid.",
+      error.error.details,
+    );
   }
   if (error instanceof ConfigurationValidationError) {
     return failure(400, "INVALID_REQUEST", "The supplied configuration is invalid.");

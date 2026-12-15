@@ -147,20 +147,6 @@ Default kubeconfig, context and unrelated resources stay intact.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
 See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
 
-### Platform Driver
-
-Prepare the Kubernetes model lane, including Gateway routing, the Codex
-seccomp profile, and a fresh migrated database. Use its environment and an
-authorized model. Run the exclusive scenario.
-
-```sh
-OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_INSTALLATION=kubernetes \
-OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
-node --test tests/integration/qa-matrix-real.test.mjs
-```
-
-Verify rotation, outage recovery and fresh Codex service receipts.
-
 ### Run the real-runtime suite directly
 
 Import approved local gateway and Codex images into the fixture cluster and
@@ -213,11 +199,17 @@ placement does not prove production node-pool isolation. Use the separate
 [Slack](slack.md) and [observability](local.md#kubernetes-observability-acceptance)
 suites for those outcomes.
 
+[Qualify OpenShift restricted-v2](openshift-restricted-v2.md) separately.
+
 ## Keycloak OIDC tests
 
 The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
-use a disposable Keycloak server, generated credentials, PostgreSQL and the
-in-process production API.
+use disposable Keycloak realms, generated credentials, PostgreSQL and the
+in-process production API. They cover single and named providers alongside
+[chart checks](../flows/installation-profile-rendering.md#debugging-and-verification).
+The `keycloak-oidc-k3d` [Full Integration](ci/full-integration.md#scenarios)
+lane tests [Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
+with `k3d`, `kubectl` and `helm`.
 
 ### Verified Keycloak flows
 
@@ -235,8 +227,9 @@ A skipped or missing case fails the lane.
 
 ### Run the Keycloak lane
 
-You need Node.js 24, Docker or Podman, OpenSSL, and
-[Chromium](local.md#console-browser-checks). Docker requires a free, bindable
+Use Linux with Node.js 24, Docker or Podman, OpenSSL, `certutil` and
+[sandboxed Chromium](local.md#console-browser-checks). The test imports the
+fixture CA into a temporary browser profile. Docker requires a free, bindable
 `127.0.0.1:443`. Set `OCC_DOCKER_BIN=podman` for Podman and keep
 `127.0.0.1:18443` free. The browser and host-side test requests use that socket
 while preserving the HTTPS issuer and certificate checks. Run one Keycloak
