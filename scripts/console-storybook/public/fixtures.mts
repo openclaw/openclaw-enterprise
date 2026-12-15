@@ -111,6 +111,8 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
     additionalNamespaceNames?: readonly string[];
     emptyBackends?: boolean;
     harnessGrantMissing?: boolean;
+    revokeDeployOnRefresh?: boolean;
+    deployGrantsSources?: boolean;
     oidcEnabled?: boolean;
     oidcProviders?: readonly NamedOidcProvider[];
     googleEnabled?: boolean;
@@ -493,6 +495,16 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     seedAgent: () => lifecycle.seedAgent(),
   });
   const ceiling = createCeilingFixture(scenario, createdAt);
+  let deployRevoked = false;
+  if (scenario.revokeDeployOnRefresh) {
+    window.addEventListener(
+      "blur",
+      () => {
+        deployRevoked = true;
+      },
+      { once: true },
+    );
+  }
   const answer = async (url: URL, method: string, body: unknown): Promise<Response> => {
     const path = url.pathname;
     const ceilingResponse = ceiling(path, method, body);
@@ -1345,7 +1357,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ).capabilities;
           const summary = scenario.agentPermissionSummary ?? {
             update: allowed,
-            deploy: allowed,
+            deploy: allowed && !deployRevoked,
             operate: allowed,
             delete: allowed,
             administer: allowed,
@@ -1354,6 +1366,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             configurationSecretsOperate: allowed,
             configurationSecretsOperateDeniedBindings: [],
             agentSourcesOperate: allowed,
+            deployGrantsSources: scenario.deployGrantsSources ?? true,
             sandboxPolicyRead: allowed,
             readLogs: allowed,
           };

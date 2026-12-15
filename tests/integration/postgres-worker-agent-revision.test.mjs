@@ -57,9 +57,13 @@ import {
   assertFailedReplacementStaysActive,
   assertGatewayLabelRefusal,
   assertGatewayPolicyRefusal,
+  assertGatewaySettingsRefusal,
+  assertMutableConfigurationRetry,
   assertSecretWriteRefusal,
   assertSnapshotConflictRefusal,
   assertUnsupportedSandboxRefusal,
+  gatewaySettingsMaintenanceCases,
+  gatewaySettingsRefusal,
   maintenanceRefusalCases,
 } from "./postgres-worker-agent-revision-refusal-cases.ts";
 
@@ -1298,6 +1302,31 @@ revisionTest(
   assertSnapshotConflictRefusal,
 );
 
+test(
+  "invalid stored Gateway settings fail deployment on the first attempt",
+  requiresPostgres,
+  async (context) => {
+    const repository = repositoryBoundary();
+    const fixture = await setup(context, { repoDriver: repository.driver });
+    await assertGatewaySettingsRefusal(fixture, repository.snapshot, false);
+  },
+);
+
+test(
+  "a yielded stop preserves the Gateway setting refusal without preparing the candidate again",
+  requiresPostgres,
+  async (context) => {
+    const repository = repositoryBoundary();
+    const fixture = await setup(context, { repoDriver: repository.driver });
+    await assertGatewaySettingsRefusal(fixture, repository.snapshot, true);
+  },
+);
+
+revisionTest(
+  "a mutable proxy credential error still retries after its configuration diagnostic",
+  assertMutableConfigurationRetry,
+);
+
 revisionTest(
   "an activation pass that a failed private Secret write ends logs the API status and reason",
   async (fixture) => {
@@ -1545,6 +1574,13 @@ for (const refusal of [
     },
     cause: "RevisionSnapshotConflict",
   },
+  {
+    // Issue 8792: activation projects the same Gateway tool/skill settings, so a stored
+    // malformed revision fails at once there too instead of waiting for convergence.
+    label: "that refuses invalid stored Gateway settings",
+    slug: "activation-gateway-settings",
+    ...gatewaySettingsRefusal,
+  },
 ]) {
   for (const pendingPasses of [0, 1]) {
     revisionTest(
@@ -1628,6 +1664,15 @@ for (const refusal of [
 for (const { label, run } of maintenanceRefusalCases) {
   revisionTest(
     `a Kubernetes 403 on a private Secret write during maintenance ${label} keeps the maintenance chain`,
+    run,
+  );
+}
+
+// Issue 8792: periodic maintenance on an already-running revision keeps its maintenance chain
+// even when a controller upgrade introduces a stricter Gateway setting projection refusal.
+for (const { label, run } of gatewaySettingsMaintenanceCases) {
+  revisionTest(
+    `invalid stored Gateway settings during maintenance ${label} keep the maintenance chain`,
     run,
   );
 }

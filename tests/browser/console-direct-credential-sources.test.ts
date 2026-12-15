@@ -31,6 +31,8 @@ import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-cli
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
+  MEMBER_WRITE,
+  revokeMemberGrant,
   apiRequests,
   detailUrl,
   login,
@@ -60,7 +62,12 @@ type OnSend = (
 async function createDirectSourceFixture(
   t: TestContext,
   label: string,
-  options: { withDeploymentDrivers?: boolean; recordOperations?: boolean; onSend?: OnSend } = {},
+  options: {
+    stateOwnedIAM?: boolean;
+    withDeploymentDrivers?: boolean;
+    recordOperations?: boolean;
+    onSend?: OnSend;
+  } = {},
 ) {
   const secretDriver = createTestSecretDriver({ id: `direct-source-${randomUUID()}` });
   let state: PlatformStateStore | undefined;
@@ -196,6 +203,7 @@ async function createDirectSourceFixture(
     : undefined;
 
   const { fixture, namespace } = await createReadyConsoleNamespace(t, label, {
+    stateOwnedIAM: options.stateOwnedIAM ?? false,
     ...(options.onSend ? { onSend: options.onSend } : {}),
     secretDriver,
     defaultPresets: [defaultCodexPreset],
@@ -2065,4 +2073,53 @@ test("a direct API credential save with an unknown outcome holds the page until 
     return input !== null && !input.disabled && input.value === "REPORTS_TOKEN";
   });
   assert.equal(await reloaded.inputValue(), "REPORTS_TOKEN");
+});
+
+test("a member Direct API save receipt follows Deploy permission", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Direct receipt", { stateOwnedIAM: true });
+  const source = await enrollTemplateSource(
+    "Reports API key",
+    await createStaticTemplate("Reports API", "reports.example.test"),
+  );
+  const model = await enrollOpenAiModelSource("Model key");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Direct receipt",
+    nativeValues("direct-receipt", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: model.id },
+      credentialSources: [{ sourceId: model.id }],
+    },
+  );
+  const member = await fixture.createNamespaceMember("receipt-editor", namespace.id, MEMBER_WRITE);
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
+    member.credentials,
+  );
+  const card = page.locator("section.direct-credentials-card");
+  await card.getByRole("button", { name: "Add API credential" }).click();
+  await card.getByLabel("Credential Source", { exact: true }).selectOption(source.id);
+  const environment = card.getByLabel("Environment variable", { exact: true });
+  await environment.fill("REPORTS_TOKEN");
+  await card.getByRole("button", { name: "Save direct API credentials" }).click();
+  const receipt = card.getByRole("status").filter({ hasText: "Direct API credentials saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeMemberGrant(fixture, "receipt-editor", ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.equal(await environment.inputValue(), "REPORTS_TOKEN");
+  await environment.fill("UPDATED_TOKEN");
+  assert.equal(await receipt.count(), 0);
 });

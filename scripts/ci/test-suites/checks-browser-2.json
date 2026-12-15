@@ -388,7 +388,8 @@
           "session expiry during a direct grant returns to sign-in without granting the next Source": "drivers/iam/grant-access",
           "a refused direct grant stays distinct from an unanswered grant on the current page": "drivers/iam/grant-access",
           "generated: tests/browser/console-direct-credential-sources.test.ts :: `an interrupted grant body preserves a received ${status} while an unreadable success stays unconfirmed`": "drivers/iam/grant-access",
-          "a direct API credential save with an unknown outcome holds the page until Reload": "credentials/manage-source"
+          "a direct API credential save with an unknown outcome holds the page until Reload": "credentials/manage-source",
+          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
       }
     },
@@ -531,7 +532,10 @@
           "generated: tests/browser/console-agent-saves.test.ts :: `a ${c.name} save raced after its reread is refused and offers Reload draft`": "agent/edit-draft",
           "Edit current Configuration opens the draft's Configuration editor in view and focused": "agent/edit-draft",
           "Edit current Configuration in a short window brings the editor to the top": "agent/edit-draft",
-          "Edit current Configuration opens the editor of a kept draft it returns to": "agent/edit-draft"
+          "Edit current Configuration opens the editor of a kept draft it returns to": "agent/edit-draft",
+          "a saved Slack Source receipt follows refreshed Deploy permission": "drivers/iam/grant-access",
+          "a member without Deploy gets a recovery step after saving a Slack Source": "drivers/iam/grant-access",
+          "an Edit Slack save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
       }
     },
