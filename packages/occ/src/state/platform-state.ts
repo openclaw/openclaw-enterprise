@@ -34,6 +34,7 @@ import type {
   CredentialSourceReadRepository,
   CredentialSourceRepository,
 } from "../ports/credential-sources.ts";
+import type { ModelProviderRepository } from "../ports/model-providers.ts";
 import type { InstallationRepository } from "../ports/installations.ts";
 import {
   publicNamespaceShape,
@@ -98,6 +99,7 @@ import {
 import type {
   ConnectionTemplate,
   ConnectionTemplateVersion,
+  ModelProvider,
   AccessBinding,
   Agent,
   WorkspaceSetup,
@@ -122,7 +124,6 @@ import type {
   ServiceAccount,
   ServicePrincipal,
   Role,
-  IAMPolicyRepository,
 } from "@openclaw-enterprise/contracts";
 import {
   normalizeInitialWorkspaceFiles,
@@ -832,7 +833,12 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
     typeof revision.harness !== "object" ||
     revision.harness === null ||
     Array.isArray(revision.harness) ||
-    Object.keys(revision.harness).length !== 5 ||
+    Object.keys(revision.harness).length !==
+      (revision.harness.modelProviderId === undefined ? 5 : 6) ||
+    (revision.harness.modelProviderId !== undefined &&
+      !/^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        revision.harness.modelProviderId,
+      )) ||
     !Object.hasOwn(revision.harness, "id") ||
     !Object.hasOwn(revision.harness, "version") ||
     !Object.hasOwn(revision.harness, "mode") ||
@@ -934,6 +940,7 @@ interface PlatformSnapshot {
   tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
   readonly namespaces: Map<string, Readonly<PersistedNamespace>>;
   readonly configurations: Map<string, Readonly<ConfigurationOwnership>>;
+  readonly modelProviders: Map<string, Readonly<ModelProvider>>;
   readonly connectionTemplates: Map<string, Readonly<ConnectionTemplate>>;
   githubVersion: string;
   readonly githubLimits: Map<string, Required<Omit<GitHubRepositoryLimit, "namespaces">>>;
@@ -1094,6 +1101,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     tokenServiceInstance: snapshot.tokenServiceInstance,
     namespaces: copyStoredMap(snapshot.namespaces),
     configurations: copyStoredMap(snapshot.configurations),
+    modelProviders: new Map(snapshot.modelProviders),
     connectionTemplates: new Map(snapshot.connectionTemplates),
     githubVersion: snapshot.githubVersion,
     githubLimits: new Map(snapshot.githubLimits),
@@ -2151,18 +2159,46 @@ function repositories(
       return snapshot.clientRegistrations.delete(registrationId);
     },
   };
+  const storeProvider = (provider: ModelProvider) => {
+    const template = snapshot.connectionTemplates.get(provider.connectionTemplateId);
+    if (template?.current.mode !== "static" || template.namespaceId !== undefined) {
+      throw new ScopeViolationError("The model provider needs an Installation static template.");
+    }
+    snapshot.modelProviders.set(provider.id, immutableCopy(provider));
+  };
+  const modelProviders: ModelProviderRepository = {
+    findModelProvider: async (id) => snapshot.modelProviders.get(id),
+    listModelProviders: async () =>
+      Object.freeze([...snapshot.modelProviders.values()].sort((a, b) => a.id.localeCompare(b.id))),
+    createModelProvider: async (provider) => {
+      assertInitialized(snapshot);
+      if (snapshot.modelProviders.has(provider.id)) {
+        throw new ResourceConflictError("The model provider already exists.");
+      }
+      storeProvider(provider);
+    },
+    lockModelProvider: async (id) => snapshot.modelProviders.get(id),
+    updateModelProvider: async (provider) => {
+      if (snapshot.modelProviders.has(provider.id)) {
+        storeProvider(provider);
+      }
+    },
+  };
   const connectionTemplates: ConnectionTemplateRepository = {
     findConnectionTemplate,
     countNamespaceConnectionTemplates: async (namespaceId) =>
       Array.from(snapshot.connectionTemplates.values()).filter(
         (template) => template.namespaceId === namespaceId,
       ).length,
-    listConnectionTemplates: async () =>
-      Object.freeze(
+    listConnectionTemplates: async (ids) => {
+      const selected = ids && new Set(ids);
+      return Object.freeze(
         Array.from(snapshot.connectionTemplates.values())
+          .filter((template) => !selected || selected.has(template.id))
           .sort((a, b) => a.id.localeCompare(b.id))
           .map((template) => immutableCopy(template)),
-      ),
+      );
+    },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
       return found === undefined || found.mode === "static" ? undefined : immutableCopy(found);
@@ -2213,6 +2249,9 @@ function repositories(
         return false;
       }
       if (
+        [...snapshot.modelProviders.values()].some(
+          (provider) => provider.connectionTemplateId === templateId,
+        ) ||
         [...snapshot.credentialSources.values()].some(
           (source) =>
             source.ownerCapability === "token_service" &&
@@ -3619,6 +3658,12 @@ function repositories(
         agent.credentialSources,
       );
       assertHarnessCredentialSourceListed(agent.harnessAuth, agent.credentialSources);
+      if (
+        agent.modelProviderId !== undefined &&
+        !snapshot.modelProviders.has(agent.modelProviderId)
+      ) {
+        throw new ScopeViolationError("The model provider does not exist.");
+      }
       const key = agentKey(agent.namespaceId, agent.id);
       if (snapshot.agents.has(key)) {
         throw new ResourceConflictError("The server generated an existing Agent identity.");
@@ -3734,6 +3779,7 @@ function repositories(
       gatewayManagedMode,
       nextPluginDriver,
       nextNetworkProxy,
+      nextModelProviderId,
     ) => {
       const current = await agents.findAgent(namespaceId, agentId);
       if (!current) {
@@ -3796,12 +3842,19 @@ function repositories(
         pluginApprovers: _currentPluginApprovers,
         credentialSources: _currentCredentialSources,
         networkProxy: _currentNetworkProxy,
+        modelProviderId: currentModelProviderId,
         ...withoutPlugins
       } = current;
+      const modelProviderId =
+        nextModelProviderId === undefined ? currentModelProviderId : nextModelProviderId;
+      if (modelProviderId != null && !snapshot.modelProviders.has(modelProviderId)) {
+        throw new ScopeViolationError("The model provider does not exist.");
+      }
       const proxy = nextNetworkProxy === undefined ? current.networkProxy : nextNetworkProxy;
       const networkProxy = proxy == null ? undefined : normalizeAgentNetworkProxy(proxy);
       const updated = immutableCopy({
         ...withoutPlugins,
+        ...(modelProviderId == null ? {} : { modelProviderId }),
         configurationId,
         backendId: nextBackendId,
         executionMode: executionMode ?? current.executionMode,
@@ -4050,6 +4103,7 @@ function repositories(
         owner.servicePrincipalId !== revision.servicePrincipalId ||
         owner.backendId !== revision.backendId ||
         revision.gatewayManagedMode !== owner.gatewayManagedMode ||
+        revision.harness.modelProviderId !== owner.modelProviderId ||
         !isDeepStrictEqual(revision.networkProxy, owner.networkProxy) ||
         !harnessAuthMatches(owner.harnessAuth, revision.harnessAuth) ||
         !credentialSourcesMatch(owner, revision, selected, revisionSelections)
@@ -4227,11 +4281,11 @@ function repositories(
     );
   };
 
-  const iamPolicy: IAMPolicyRepository = {
-    listRoles: async (namespaceId) =>
+  const iamPolicy: PlatformUnitOfWork["iamPolicy"] = {
+    listRoles: async (namespaceId, ids) =>
       Object.freeze(
         Array.from(snapshot.roles.values())
-          .filter((role) => role.namespaceId === namespaceId)
+          .filter((role) => role.namespaceId === namespaceId && (!ids || ids.has(role.id)))
           .map((role) => immutableCopy(role)),
       ),
     getRole: async (namespaceId, roleId) => {
@@ -4281,10 +4335,16 @@ function repositories(
       snapshot.roles.delete(key);
       return true;
     },
-    listAccessBindings: async (namespaceId) =>
+    listAccessBindings: async (namespaceId, target) =>
       Object.freeze(
         Array.from(snapshot.bindings.values())
-          .filter((binding) => binding.namespaceId === namespaceId)
+          .filter(
+            (binding) =>
+              binding.namespaceId === namespaceId &&
+              (!target ||
+                (binding.resourceKind === target.resourceKind &&
+                  binding.resourceId === target.resourceId)),
+          )
           .map((binding) => immutableCopy(binding)),
       ),
     getAccessBinding: async (namespaceId, bindingId) => {
@@ -4525,6 +4585,7 @@ function repositories(
     installations,
     namespaces,
     configurations,
+    modelProviders,
     connectionTemplates,
     credentialClients,
     oauthCredentials,
@@ -4879,6 +4940,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     tokenServiceInstance: undefined,
     namespaces: new Map(),
     configurations: new Map(),
+    modelProviders: new Map(),
     connectionTemplates: new Map(),
     githubVersion: crypto.randomUUID(),
     githubLimits: new Map(),

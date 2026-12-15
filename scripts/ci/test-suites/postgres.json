@@ -16,6 +16,7 @@
   "files": [
     {
       "path": "tests/integration/ci-prepare-postgres-real.test.ts",
+      "ownership": { "scenario": "tooling/select-tests" },
       "env": {
         "OCC_TEST_CI_POSTGRES_REAL": "1"
       },
@@ -25,6 +26,67 @@
     },
     {
       "path": "tests/integration/postgres-migration-compatibility.test.mjs",
+      "ownership": {
+        "cases": {
+          "Native restart migration removes recovery metadata and preserves immutable admitted revisions": "installation/upgrade",
+          "Separate database deployment verifies the exact candidate history without applying pending SQL": "installation/upgrade",
+          "Separate migration Jobs guard the expected Installation before applying or verifying SQL": "installation/upgrade",
+          "Current canonical logical restore preserves data and refuses catalog tampering": "installation/upgrade",
+          "An authenticated user can browse revisions retained across the Harness settings migration": "installation/upgrade",
+          "First installation requires empty migration history under the migration lock": "installation/upgrade",
+          "Canonical migration commands preserve main data and serialize fresh/repeat runners": "installation/upgrade",
+          "Configuration migration rejects legacy revision and provisioning bindings and preserves Source bindings": "installation/upgrade",
+          "Harness migration refuses retained or queued Secret inputs and keeps editable Preset settings": "installation/upgrade",
+          "Upstream proxy Source migration refuses a legacy authenticated selection without changing it": "installation/upgrade",
+          "Canonical repository policy migration preserves stock TokenService metadata and revision egress": "installation/upgrade",
+          "Canonical migration refuses unexplained histories before mutation": "installation/upgrade",
+          "Credential Proxy preview receipts require the exact history before the shared migration": "installation/upgrade",
+          "Canonical repository-prefix upgrade retains exact attempt cleanup context": "installation/upgrade",
+          "Credential cutover preserves an existing backend-owned TokenService Source": "installation/upgrade",
+          "OAuth endpoint authority refuses confidential Client custody before dropping its address": "installation/upgrade",
+          "OAuth callback migration expires pending consent and retires existing Template grants": "installation/upgrade",
+          "Namespace GitHub App Clients enforce Source ownership after upgrading 0095": "installation/upgrade",
+          "Migration 0105 narrows broad GitHub App Sources and active native prepared Git families": "installation/upgrade",
+          "A Channel Secret must be retired after clearing legacy bindings and Source links": "installation/upgrade",
+          "TokenService Source migration refuses a retained pending OAuth Source without mutation": "installation/upgrade",
+          "Codex device cutover discards completed, cancelled and expired logins after live logins settle": "installation/upgrade",
+          "External ChatGPT migration rejects retired OAuth state and admits only source metadata": "installation/upgrade",
+          "Drizzle generates repository schema migrations without redundant regeneration": "installation/upgrade",
+          "Migration rejects legacy active_runtime state without changing persisted rows": "installation/upgrade",
+          "Migration rejects legacy harness_revision state without changing persisted rows": "installation/upgrade",
+          "Migration rejects legacy harness_account state without changing persisted rows": "installation/upgrade",
+          "Drizzle second migration preserves the applied journal and PostgreSQL schema": "installation/upgrade",
+          "ServiceAccount Source migration preserves issued PATs and retires manual associations": "installation/upgrade",
+          "Legacy deleted Agents cannot claim complete retained-audit deletion after upgrade": "installation/upgrade",
+          "Protected audit storage enforces opt-in, exact scope, capacity, and bounded expiry": "observability/trace-audit",
+          "Audit retention upgrade keeps conflicting review reasons hidden through expiry and replay": "installation/upgrade",
+          "Audit retention preserves populated history and restores ordinary writes after compaction": "installation/upgrade",
+          "Protected audit writer commits metadata and sealed content, preserving metadata when content capacity is full": "observability/trace-audit",
+          "Policy capacity upgrade preserves a populated 32-addition row and admits 16,384": "installation/upgrade",
+          "Migration backfills legacy terminal controller work from durable audit evidence": "installation/upgrade",
+          "Canonical migration preserves pending SandboxPolicy custody across the published 0076 and 0077 predecessors": "installation/upgrade",
+          "OAuth endpoint authority preflight refuses retained consent and template-backed Sources independently": "installation/upgrade",
+          "Credential cutover preflight catches 0095 blockers across pre-cutover histories before writer shutdown": "installation/upgrade",
+          "Canonical migration completes a Provider lineage after later canonical migrations": "installation/upgrade",
+          "Restored published prefixes upgrade to a reviewed completed catalog": "installation/upgrade",
+          "The runtime audit migration locks IAM restrictions only after its audit index builds": "installation/upgrade",
+          "Canonical migration rollback preserves receipts and retries through the other command": "installation/upgrade",
+          "Canonical forward migration closes the real application temporary-domain exploit": "installation/upgrade",
+          "Preset migration upgrades only unchanged built-in administrators and preserves custom policy": "installation/upgrade",
+          "Credential source grant migration upgrades only unchanged built-in administrators": "installation/upgrade",
+          "Released controller remains usable across candidate database writes": "installation/upgrade",
+          "Released controller remains usable after configured IAM activation": "installation/upgrade",
+          "Completed migration avoids DDL while preserving read-only refusal and lock release": "installation/upgrade",
+          "The operator migration check rejects a misplaced separator without applying": "installation/upgrade",
+          "Cancelling the production migration process releases its database session": "installation/upgrade",
+          "Cancelling the production migration during blocked DDL preserves history": "installation/upgrade",
+          "Separate installation apply refuses ROW SHARE row locks while allowing plain SELECT readers": "installation/upgrade",
+          "Provider migration preserves fingerprints and rejects retired managed PAT bindings": "installation/upgrade",
+          "Canonical migration refuses ambiguous Provider and Backend data before mutation": "installation/upgrade",
+          "Canonical migration refuses empty default ACLs on installed histories": "installation/upgrade",
+          "Canonical initial schemas admit only finite owner ACL states": "installation/upgrade"
+        }
+      },
       "optionalEnv": [
         "OCC_TEST_RELEASED_CONTROLLER_IMAGE",
         "OCC_TEST_RELEASED_CONTROLLER_REVISION",
@@ -71,6 +133,7 @@
     },
     {
       "path": "tests/integration/postgres-migration-version.test.ts",
+      "ownership": { "scenario": "installation/upgrade" },
       "expectedTests": [
         "Migration refuses PostgreSQL 16 before first installation or upgrade without exposing credentials"
       ]

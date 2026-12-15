@@ -954,9 +954,17 @@ const migrationScripts = readFile(join(repositoryRoot, "package.json"), "utf8").
  * @param {import("./postgres-migration-transaction-command-cases.ts").MigrationCommandFlag | "--check-for-installation" | "--apply-for-installation" | "--require-current-for-installation"} [flag]
  * @param {RegExp} [expectedMessage]
  * @param {string} [installationId]
+ * @param {RegExp} [forbiddenReceiptValues]
  * @returns {Promise<import("./postgres-migration-transaction-command-cases.ts").MigrationCommandResult>}
  */
-async function runHistoryCommand(db, mode = "development", flag, expectedMessage, installationId) {
+async function runHistoryCommand(
+  db,
+  mode = "development",
+  flag,
+  expectedMessage,
+  installationId,
+  forbiddenReceiptValues,
+) {
   const script = (await migrationScripts)[
     mode === "production" ? "db:migrate:production" : "db:migrate"
   ];
@@ -1015,6 +1023,7 @@ async function runHistoryCommand(db, mode = "development", flag, expectedMessage
     const stderr = error instanceof Error && "stderr" in error ? error.stderr : undefined;
     const output = `${stdout ?? ""}\n${stderr ?? ""}`;
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_UNSUPPORTED"')) {
+      assert.ok(!forbiddenReceiptValues?.test(output), "Receipt values leaked in command output.");
       if (expectedMessage !== undefined) {
         assert.match(output, expectedMessage);
       }
@@ -1772,6 +1781,7 @@ async function canonicalData(db) {
   const migrationOwnedColumns = {
     account: ["authentication_version", "identity_only"],
     agents: [
+      "model_provider_id",
       "repository_bindings",
       "repository_access",
       "harness_auth_credential_source_id",
@@ -1953,6 +1963,10 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3929,6 +3943,10 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4075,6 +4093,13 @@ test(
             repository: "acme/site",
             namespaces: [{ namespaceId: namespace, access: "read" }],
           };
+          const readAccess = async (id) =>
+            (
+              await db.app.query(
+                "SELECT repository_access FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+                [namespace, id],
+              )
+            ).rows[0].repository_access;
           const legacyAssignment = {
             defaultProfile: "github-repository",
             githubAppClientId: clientId,
@@ -4117,7 +4142,8 @@ test(
               [JSON.stringify(legacyAssignment), namespace, agent],
             );
             await state.read(async (view) => {
-              const saved = (await view.agents.findAgent(namespace, agent))?.repositoryAccess;
+              // The predecessor schema predates columns read by the current Agent repository.
+              const saved = await readAccess(agent);
               assert.deepEqual(saved, legacyAssignment);
               const client = await view.credentialClients.find(saved.githubAppClientId);
               assert.deepEqual(client?.installations, [approval]);
@@ -4159,13 +4185,6 @@ test(
             throw error;
           }
 
-          const readAccess = async (id) =>
-            (
-              await db.app.query(
-                "SELECT repository_access FROM occ.agents WHERE namespace_id = $1 AND id = $2",
-                [namespace, id],
-              )
-            ).rows[0].repository_access;
           // Install the row trigger only after the validator is replaced, inside the migration
           // transaction. The predecessor catalog must remain admissible before migration.
           const before = await migrationCatalog(db.migrator);
@@ -6904,6 +6923,10 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7094,6 +7117,10 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7968,13 +7995,22 @@ test(
       [142, "preAuditOtlpOutbox"],
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
+      [145, "preAdminSelectedMcpRecipients"],
+      [146, "preScimMembershipRemoval"],
+      [147, "preOidcGroupMappingIat"],
+      [148, "preModelProviders"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
           // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
+          // Compare all original columns across the addition of the generated static template ID.
           const templates = async () =>
-            (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
+            (
+              await db.app.query(
+                "SELECT to_jsonb(t) - 'installation_static_template_id' AS value FROM occ.connection_templates t",
+              )
+            ).rows;
           const existing = await templates();
           assert.equal(existing.length, 1);
           const before = await historyReceipts(db.migrator);
@@ -8042,6 +8078,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [148, "ALTER TABLE"],
+                [147, "GRANT"],
+                [146, "CREATE FUNCTION"],
                 [144, "ALTER TABLE"],
                 [143, "CREATE FUNCTION"],
                 [142, "CREATE TRIGGER"],
@@ -8152,8 +8191,11 @@ test(
           // Let the link table go. Abort at the final public table after IAM cleanup.
           failAt =
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
-        } else if (history === "preAgentRevisionDevelopment") {
-          // Fail after the only ALTER so rollback must remove the new column.
+        } else if (
+          history === "preAgentRevisionDevelopment" ||
+          history === "preAdminSelectedMcpRecipients"
+        ) {
+          // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
         } else if (
           history === "preStrandsBoxGitHubRepositoryReads" ||
@@ -8176,10 +8218,23 @@ test(
             WHERE cmd.classid = 'pg_proc'::regclass
               AND cmd.objid = 'occ.guard_control_plane_audit_append()'::regprocedure
           ) THEN RETURN; END IF;`;
+        } else if (history === "preScimMembershipRemoval") {
+          // Abort after replacement so rollback must restore the previous membership trigger function.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.apply_scim_group_membership_delta()'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preRetireProtectedRevisionSettings") {
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preModelProviders") {
+          // Interrupt the revision constraint replacement after the catalog and Agent link exist.
+          failAt =
+            "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
         } else if (history === "preNamespaceNoKeyUpdateLocks") {
           // Abort after the final function replacement so all five function updates roll back together.
           rollbackEvent = "ddl_command_end";
@@ -8468,7 +8523,7 @@ test(
       manifest.entries.slice(59).map(({ sha256, when }) => [sha256, when]),
     );
 
-    // A valid first and last receipt cannot vouch for the interior 0061 receipt.
+    // Valid first and last receipts cannot vouch for the intervening history.
     // Start each fault from accepted history so rejection cannot pass merely because
     // a retired preview hash was already unsupported.
     const middle = completed.receipts.at(-3);
@@ -8488,6 +8543,22 @@ test(
         assert.deepEqual(receipts[0], completed.receipts[0]);
         assert.deepEqual(receipts.at(-1), completed.receipts.at(-1));
         await assertHistoryRefused(db, receiptRefusal);
+        if (label === "changed interior hash") {
+          // Ledger IDs have gaps. The Provider lineage first diverges at position 15.
+          const position = completed.receipts.length - 2;
+          const details = new RegExp(
+            `Canonical history first differs at receipt ${position}\\. Provider history first differs at receipt 15\\.`,
+          );
+          const values = new RegExp(
+            `\\b(?:${middle.id}|${middle.created_at}|${middle.hash}|${preview[1]})\\b`,
+          );
+          const snapshot = await historySnapshot(db);
+          assert.deepEqual(
+            await runHistoryCommand(db, "production", "--check", details, undefined, values),
+            { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" },
+          );
+          assert.deepEqual(await historySnapshot(db), snapshot);
+        }
         assert.deepEqual(await canonicalData(db), upgradedData);
         await db.migrator.query(
           `INSERT INTO drizzle.__drizzle_migrations(id,hash,created_at) VALUES($1,$2,$3)

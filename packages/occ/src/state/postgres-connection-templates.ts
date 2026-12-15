@@ -11,7 +11,9 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
 
-const versionColumns = `v.template_id, v.version, v.issuer, v.mode, v.observed_metadata, v.callback_path, v.revocation_url,
+// Template versions are immutable. Omit the retired grant group from historical discovery metadata.
+const versionColumns = `v.template_id, v.version, v.issuer, v.mode,
+  v.observed_metadata - 'sharedGrantGroup' AS observed_metadata, v.callback_path, v.revocation_url,
   v.authorization_url, v.token_url, v.scopes, v.authorization_parameters, v.destinations, v.created_at AS version_created_at`;
 
 function invalid(): never {
@@ -182,7 +184,12 @@ export function postgresConnectionTemplates(
       );
       return integer(row as Row, "count");
     },
-    listConnectionTemplates: async () => Object.freeze(await selectTemplates("", [])),
+    listConnectionTemplates: async (ids) =>
+      Object.freeze(
+        ids
+          ? await selectTemplates("WHERE t.id = ANY($1::text[])", [ids])
+          : await selectTemplates("", []),
+      ),
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const [row] = (
         await client.query(
@@ -241,13 +248,14 @@ export function postgresConnectionTemplates(
         ]);
         return deleted.rowCount === 1;
       } catch (error) {
-        // A canonical Source or an unexpired consent attempt can still reference the Template.
+        // Credential Sources, model providers and pending consent can reference the Template.
         if (
           error instanceof Error &&
           "code" in error &&
           (error.code === "23001" || error.code === "23503") &&
           "constraint" in error &&
           (error.constraint === "authentication_states_template_version" ||
+            error.constraint === "model_providers_connection_template_id_fkey" ||
             error.constraint === "credential_sources_connection_template_id_fkey" ||
             error.constraint === "credential_sources_oauth_template_version")
         ) {

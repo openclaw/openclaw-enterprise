@@ -3,7 +3,7 @@ import {
   stagedManagedMcpPolicy,
   verifyStagedHarnessActivation,
   verifyPluginDirectReader,
-  verifyManagedGoogleWithdrawal,
+  verifyManagedGraphWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
@@ -68,7 +68,10 @@ test(
 );
 
 test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
-  await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
+  await t.test(
+    "managed Graph withdrawal of literal and subtree grants",
+    verifyManagedGraphWithdrawal,
+  );
   await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
   await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
 });

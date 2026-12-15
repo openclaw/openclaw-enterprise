@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,29 @@ function runShell(command: string, env: NodeJS.ProcessEnv) {
     encoding: "utf8",
   });
 }
+
+test("dashboard evidence rejects missing views even when diagnostics exist", async (t) => {
+  const root = await fixture(t);
+  const directory = join(root, "observability-demo");
+  await mkdir(directory);
+  const check = (await readLaneAction()).find((step) => step.id === "verify-demo-dashboard");
+  assert.ok(typeof check?.run === "string");
+  const command = check.run;
+  const verify = () => runShell(command, { RUNNER_TEMP: root });
+  // The upload glob can match a failure capture without the filtered view.
+  const image = Buffer.from("89504e470d0a1a0a", "hex");
+  for (const view of ["all-events", "details", "failure"]) {
+    await writeFile(join(directory, `logs-${view}.png`), image);
+  }
+  const missing = verify();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /logs-worker-filter.png/);
+  const filter = join(directory, "logs-worker-filter.png");
+  await writeFile(filter, "not a PNG");
+  assert.equal(verify().status, 1);
+  await writeFile(filter, image);
+  assert.equal(verify().status, 0);
+});
 
 test("pnpm setup rejects affected declared and resolved managers", async (t) => {
   const root = await fixture(t);

@@ -28,12 +28,22 @@
         "real OCC creates concurrent Namespace Agents and durably associates revisions with their owner",
         "independent PostgreSQL API and worker provision isolated Namespaces, activate admitted revisions, and tombstone deletion",
         "PostgreSQL API and worker preserve immutable deployments, stable identities, and tenant isolation"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "real OCC subprocesses retain Installation, Namespace, Agent, IAM, audit, and work after restart": "storage/commit-transaction",
+          "real OCC creates concurrent Namespace Agents and durably associates revisions with their owner": "agent/deploy",
+          "independent PostgreSQL API and worker provision isolated Namespaces, activate admitted revisions, and tombstone deletion": "installation/remove-namespace",
+          "PostgreSQL API and worker preserve immutable deployments, stable identities, and tenant isolation": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/kubernetes-compute-provisioning-real.test.mjs",
       "ownership": {
         "cases": {
+          "real Kubernetes Drivers safely use and preserve an externally managed tenant namespace": "installation/create-namespace",
+          "provisioning API retains the first deployment outcome with real Kubernetes fixture storage": "agent/first-start",
           "real Kubernetes Compute suppresses unchanged writes, repairs drift and deletion, and rejects delayed Gateway writes and foreign ownership": "agent/deploy"
         }
       },
@@ -47,7 +57,10 @@
       "path": "tests/integration/production-install-retained-job-k3d.test.ts",
       "expectedTests": [
         "Helm install preserves the initialization Job when release history is absent"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
       "path": "tests/integration/production-preflight-cleanup-k3d.test.ts",
@@ -56,7 +69,10 @@
       },
       "expectedTests": [
         "interrupted preflight recovery respects real Kubernetes identity and consumer lifetime"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     }
   ]
 }

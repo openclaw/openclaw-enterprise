@@ -1,3 +1,4 @@
+import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
 import type { GitHubRepositoryUpdate } from "./github-administration.ts";
 import type { CredentialSourceManagementMetadata } from "./credential-source-metadata.ts";
@@ -99,6 +100,7 @@ import type {
   OAuthConnectionClient,
   OAuthClient,
   ConnectionTemplate,
+  ModelProviderSettings,
   CredentialSourceReference,
   CredentialSourceMetadata,
   CredentialWithdrawalStatus,
@@ -265,7 +267,7 @@ export class OpenClawController {
   async getNamespaceAgentCapabilities(
     principalId: string,
     namespaceId: string,
-  ): Promise<Readonly<Omit<InstallationCapabilities, "agentProvisioning">>> {
+  ): Promise<Readonly<InstallationCapabilities>> {
     return this.composition.installationCapabilityQueries.getNamespaceAgentCapabilities(
       principalId,
       namespaceId,
@@ -286,8 +288,12 @@ export class OpenClawController {
     return this.composition.namespaces.getNamespace(principalId, namespaceId);
   }
 
-  async listIAMRoles(principalId: string, namespaceId: string): Promise<readonly Readonly<Role>[]> {
-    return this.composition.iamPolicy.listIAMRoles(principalId, namespaceId);
+  async listIAMRoles(
+    principalId: string,
+    namespaceId: string,
+    ids?: readonly string[],
+  ): Promise<readonly Readonly<Role>[]> {
+    return this.composition.iamPolicy.listIAMRoles(principalId, namespaceId, ids);
   }
 
   async createIAMRole(principalId: string, input: CreateIAMRoleInput): Promise<Readonly<Role>> {
@@ -314,8 +320,9 @@ export class OpenClawController {
   async listIAMAccessBindings(
     principalId: string,
     namespaceId: string,
+    target?: BindingTarget,
   ): Promise<readonly Readonly<AccessBinding>[]> {
-    return this.composition.iamPolicy.listIAMAccessBindings(principalId, namespaceId);
+    return this.composition.iamPolicy.listIAMAccessBindings(principalId, namespaceId, target);
   }
 
   /**
@@ -324,6 +331,15 @@ export class OpenClawController {
    */
   get defaultUserGroupIds(): readonly string[] {
     return this.composition.iamPolicy.defaultUserGroupIds();
+  }
+
+  /**
+   * Whether an Agent deploy writes the Agent's operate grant on each source the deployer may
+   * operate (RFC-0040). The Agent permission summary reports it so the console promises a
+   * deploy-time grant only where the deploy writes one.
+   */
+  deployGrantsAgentSources(): boolean {
+    return this.composition.iamPolicy.deployGrantsAgentSources();
   }
 
   async createIAMAccessBinding(
@@ -950,6 +966,30 @@ export class OpenClawController {
       signal,
     );
     return driver.getRefreshStatus(operation, signal);
+  }
+
+  async listModelProviders(principalId: string, namespaceId?: string) {
+    return this.composition.modelProviders.listModelProviders(principalId, namespaceId);
+  }
+
+  async getModelProvider(principalId: string, id: string) {
+    return this.composition.modelProviders.getModelProvider(principalId, id);
+  }
+
+  async saveModelProvider(
+    principalId: string,
+    previous: { id: string; expectedSettingsFingerprint: string } | undefined,
+    input: ModelProviderSettings,
+    audit: (id: string) => AuditEvent,
+    holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.modelProviders.saveModelProvider(
+      principalId,
+      previous,
+      input,
+      audit,
+      holdSession,
+    );
   }
 
   async listConnectionTemplates(
@@ -1858,6 +1898,14 @@ export class OpenClawController {
       expectedVersion,
       additions,
     );
+  }
+
+  /** Check only the policy grant after the caller has read the Agent. */
+  canReadAgentSandboxPolicy(
+    principalId: string,
+    agent: Pick<Agent, "id" | "namespaceId">,
+  ): Promise<boolean> {
+    return this.composition.sandboxPolicyOperations.canReadAgentSandboxPolicy(principalId, agent);
   }
 
   async getAgentSandboxPolicy(

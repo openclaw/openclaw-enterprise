@@ -11,6 +11,8 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
   namespacePluginPicker,
   slackPlugin,
   importedSkillCapabilities,
@@ -378,7 +380,76 @@ function ordinarySaveRefused(permission: "CredentialSource operate" | "Configura
 
 const mixedPicker = namespacePluginPicker("create", "mixed");
 
+const researchProvider = "mpr_00000000-0000-4000-8000-000000000024";
+const teamProvider = "mpr_00000000-0000-4000-8000-000000000025";
+const researchCredential = {
+  ...previewTemplateSource,
+  name: "Research inference key",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
+};
+const providerForm = {
+  group: "Pages/Create Agent",
+  path: create,
+  dedicatedModelDelivery: "proxy",
+  nativeWorkerSupport: "custom-image",
+  openclawExecutionModes: ["dedicated"],
+  oauthCatalog: "model-providers",
+  initialCredentialSources: [researchCredential, ...previewModelSources],
+  actions: [...form, { selector: "#agent-name", value: "Research assistant" }],
+  gap: "Simulated provider and credential metadata. The preview cannot verify key access or deployment.",
+} as const;
+
 export const createAgentFormScenarios = {
+  createSavedProvider: {
+    ...providerForm,
+    name: "Saved provider with a Namespace key",
+    description:
+      "Choose between two saved providers on HTTPS port 8443. Each uses a different API format and Connection Template.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      { selector: "#agent-model-credential", value: researchCredential.id },
+    ],
+    steps: [
+      "For Research inference, switch from Codex to OpenClaw. Choose another offered model. In Configuration, check the selected model and return to Basics.",
+      "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
+    ],
+  },
+  createSavedProviderMissingKey: {
+    ...providerForm,
+    name: "Saved provider without a matching key",
+    description:
+      "Team gateway uses Chat Completions. The Namespace has no credential for its template.",
+    actions: [...providerForm.actions, { selector: "#model-provider", value: teamProvider }],
+    steps: [
+      "Choose Add new credential… under Model credential. Check that the provider’s template is fixed.",
+      "Cancel. Confirm that the Research key cannot be selected for Team gateway.",
+    ],
+  },
+  createSavedProvidersLoading: {
+    ...providerForm,
+    name: "Saved providers loading",
+    description: "The built-in providers remain available while the catalog loads.",
+    rules: [{ suffix: "/model-providers", hold: true }],
+  },
+  createSavedProvidersUnavailable: {
+    ...providerForm,
+    name: "Saved providers unavailable",
+    description: "A failed catalog read leaves the built-in options usable.",
+    rules: [{ suffix: "/model-providers", status: 503, code: "DEPENDENCY_UNAVAILABLE" }],
+  },
+  createSavedProviderEnrollmentDenied: {
+    ...providerForm,
+    name: "Saved provider credential enrollment denied",
+    description:
+      "The credential owner refuses to save a new key. Close the dialog to choose a saved credential.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      ...createModelCredential("simulated-inference-key"),
+    ],
+    rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
+  },
   createNetworkProxy: {
     group: "Pages/Create Agent",
     name: "Gateway channel proxy",
@@ -532,10 +603,10 @@ export const createAgentFormScenarios = {
     actions: [...provisionableForm, { selector: "#native-admin", click: true }],
     rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
     description:
-      "A Namespace creator without Installation access enables browser chat through ordinary Agent creation. This is simulated UI proof.",
+      "A Namespace creator without Installation access enables browser chat during guided provisioning. This is simulated UI proof.",
     steps: [
       "Confirm Enable browser chat is available after the Namespace capability response.",
-      "Create the Agent. The request log shows ordinary POST agents with nativeAdmin true and expectedConfigurationGeneration 1, not guided provisioning.",
+      "Create the Agent. The request log shows POST agents/provision with nativeAdmin true.",
     ],
   },
   createNativeAdminSelected: {
@@ -965,10 +1036,8 @@ export const createAgentFormScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [
-            { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
-            slackPlugin.entry,
-          ],
+          plugins: [googleWorkspaceEntry, slackPlugin.entry],
+          credentialSlots: [...googleWorkspaceSlots, slackPlugin.slot],
           nextCursor: null,
         },
       },
@@ -1967,7 +2036,62 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...provisionableForm, ...selectAssignedSite],
     description:
-      "Switch the selected repository between Read-only Git and Read/write Git. Its description follows the selection.",
+      "One Git access choice applies to every selected repository. Add acme/docs, then switch both repositories between Read-only Git and Read/write Git.",
+    steps: [
+      "Add acme/docs. Check that there is one Git access selector and no selectors on the repository rows.",
+      "Choose Read-only Git. Both descriptions should say clone and fetch without pushing. Remove Website and Undo; the shared choice stays Read-only Git.",
+      "Choose Read/write Git. Both descriptions should include pushing and PR access. Save the draft and inspect the per-repository access fields in the Agent POST.",
+    ],
+  },
+  createAssignedGitHubReadOnly: {
+    group: "Pages/Create Agent",
+    name: "Assigned GitHub repositories with different PR permissions",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    oauthCatalog: "discovery-agent",
+    repositoryOptions: ["site", "docs"].map((name, index) => ({
+      repositoryRef: String(7101 + index),
+      displayName: `acme/${name}`,
+      allowedProfiles: ["github-repository"],
+      githubSelection: {
+        repository: `acme/${name}`,
+        access: "write",
+        issueCreation: true,
+        ...(name === "site" && { apiLimits: { pull_requests: "write" } }),
+        review: (name === "site" ? "a" : "b").repeat(64),
+      },
+    })),
+    actions: [
+      ...provisionableForm,
+      ...selectAssignedSite,
+      { selector: 'input[data-repository-ref="7102"]', click: true },
+    ],
+    description:
+      "Only Read-only Git is available because the selected repositories have different pull request creation permissions. Removing acme/docs enables Write without selecting it.",
+  },
+  createAssignedGitHubRefresh: {
+    group: "Pages/Create Agent",
+    name: "Shared Git access after Refresh",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    oauthCatalog: "discovery-agent",
+    repositoryOptions: ["site", "docs", "tools"].map((name, index) => ({
+      repositoryRef: String(7101 + index),
+      displayName: `acme/${name}`,
+      allowedProfiles: ["github-repository"],
+      githubSelection: {
+        repository: `acme/${name}`,
+        access: "write",
+        issueCreation: true,
+        apiLimits: { pull_requests: "write" },
+        review: "abc"[index]!.repeat(64),
+      },
+    })),
+    actions: [...provisionableForm, ...selectAssignedSite],
+    description:
+      "An explicit Write choice survives Refresh even when a removed repository remembers Read. Rechecking that repository still restores its narrower Read choice.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
@@ -2265,7 +2389,7 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...useRepositoryPreset,
       ...selectAssignedSite,
-      { selector: 'select[aria-label="GitHub access for acme/site"]', value: "read" },
+      { selector: "#repository-git-access", value: "read" },
       click("Save Agent draft"),
       click("Reload repository choices"),
       { selector: 'button[aria-label="Remove acme/site"]', click: true },
@@ -2719,7 +2843,23 @@ export const createAgentProvisioningScenarios = {
     ],
     gap: "The member creation browser test uses a member account and the real Installation permission check.",
   },
+  createMemberProvisioning: {
+    group: "Pages/Create Agent",
+    name: "Member provisions a Dedicated Agent",
+    path: create,
+    observabilityDenied: true,
+    provisionedDeploymentStatus: "running",
+    actions: provisionableForm,
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    description:
+      "The Namespace reports guided provisioning to a member who cannot read the Installation.",
+    steps: [
+      "Select Create Agent. The Console submits POST agents/provision and opens the new Agent.",
+    ],
+    gap: "The preview simulates the worker. PostgreSQL integration covers admission and handoff.",
+  },
   createMemberGrantRefused: {
+    unsupportedProvisioning: true,
     group: "Pages/Create Agent",
     name: "Member Agent created, opens its draft",
     path: create,

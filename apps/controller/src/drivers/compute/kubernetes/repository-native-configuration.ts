@@ -3,6 +3,7 @@ import type {
   OpenClawConfigurationValue,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
+import { GatewayProjectionError } from "../configuration-failure.ts";
 
 export const REPOSITORY_CLIENT_BIN = "/opt/oce/repository-credentials/bin";
 
@@ -25,7 +26,7 @@ function object(
     return {};
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`Repository credentials require ${path} to be an object.`);
+    throw new GatewayProjectionError(`Repository credentials require ${path} to be an object.`);
   }
   return value as OpenClawConfigurationDocument;
 }
@@ -41,7 +42,7 @@ function projectExec(
     paths !== undefined &&
     (!Array.isArray(paths) || paths.some((entry) => typeof entry !== "string"))
   ) {
-    throw new Error(
+    throw new GatewayProjectionError(
       `Repository credentials require ${path}.pathPrepend to be an array of strings.`,
     );
   }
@@ -121,7 +122,7 @@ function includeSkill(
   const load = object(skills.load, "skills.load");
   const extraDirs = load.extraDirs ?? [];
   if (!Array.isArray(extraDirs) || extraDirs.some((dir) => typeof dir !== "string")) {
-    throw new Error(
+    throw new GatewayProjectionError(
       "Repository credentials require skills.load.extraDirs to be an array of strings.",
     );
   }

@@ -215,6 +215,7 @@ async function modelSourceFixture(
     gatewaySources = false,
     gatewayClient,
     selectedRuntimeCompute = false,
+    agentProvisioning = true,
     ...options
   }: ConsoleOptions & {
     compute?: ComputeOptions;
@@ -222,6 +223,7 @@ async function modelSourceFixture(
     gatewaySources?: boolean;
     gatewayClient?: Parameters<typeof loadSelectedOpenShellAgentInstallation>[1]["gatewayClient"];
     selectedRuntimeCompute?: boolean;
+    agentProvisioning?: boolean;
   } = {},
 ) {
   let runtime: Awaited<ReturnType<typeof loadSelectedOpenShellAgentInstallation>> | undefined;
@@ -255,6 +257,9 @@ async function modelSourceFixture(
   const computeDriver = selectedRuntimeCompute
     ? present(runtime).computeDriver
     : drivers.computeDriver;
+  if (!agentProvisioning) {
+    Object.assign(computeDriver, { agentProvisioning: undefined });
+  }
   if (selectedRuntimeCompute) {
     // Kubernetes transport is controlled, while the Installation's actual managed Harness profile remains selected.
     computeDriver.ensureNamespace = drivers.computeDriver.ensureNamespace;
@@ -830,6 +835,7 @@ test("Create Agent submits a managed model Source to guided provisioning", async
 // and persistence, not a Worker rollout, Source material delivery, or Gateway execution.
 test("dedicated Codex Configuration binds and replaces a Gateway Credential Source", async (t) => {
   const { fixture } = await modelSourceFixture(t, {
+    agentProvisioning: false,
     compute: { gatewayRuntime: true },
     gatewaySources: true,
   });
@@ -1876,7 +1882,7 @@ test("a lost successful Source create reply blocks another create until Refresh 
 });
 
 test("Create Agent retries restricted Namespace capabilities before enrolling a model Source", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Retry model capabilities");
   const member = await fixture.createNamespaceMember("capability-retry-editor", namespace.id, [
     ...AGENT_READ,
@@ -1929,7 +1935,7 @@ test("Create Agent retries restricted Namespace capabilities before enrolling a 
 });
 
 test("Create Agent restores a known Source after discovery read is revoked", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Restored known Source");
   const sourceId = await enrollModelSource(fixture, namespace.id, "Known model Source");
   const label = "restored-source-editor";
@@ -1968,7 +1974,7 @@ test("Create Agent restores a known Source after discovery read is revoked", asy
 });
 
 test("Create Agent reuses API key and Codex PAT Sources without enrollment; replacement persists the exact Reference", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Existing model Source");
   const original = await enrollModelSource(fixture, namespace.id, "Research model");
   const patSource = await enrollModelSource(fixture, namespace.id, "Codex PAT", "codex-pat");
@@ -2529,7 +2535,7 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
 });
 
 test("Source operate denial refuses Create before any credential or draft write", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Source operate denial");
   const sourceId = await enrollModelSource(fixture, namespace.id, "Model source");
   const label = "source-operate-denied";

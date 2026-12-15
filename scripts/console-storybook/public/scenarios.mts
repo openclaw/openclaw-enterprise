@@ -60,6 +60,7 @@ import {
   credentialSourceScenarios,
   previewCodexPatSource,
 } from "./scenario-groups/credential-sources.mts";
+import { modelProviderScenarios } from "./scenario-groups/model-providers.mts";
 import { settingsScenarios } from "./scenario-groups/settings.mts";
 import { signInScenarios } from "./scenario-groups/sign-in.mts";
 
@@ -1168,6 +1169,7 @@ const authoredScenarios = {
   ...namespacesScenarios,
   ...connectionTemplateScenarios,
   ...credentialSourceScenarios,
+  ...modelProviderScenarios,
   ...settingsScenarios,
   notFound: {
     group: "Pages/Navigation",
@@ -1592,10 +1594,12 @@ const authoredScenarios = {
     name: "Compact drawer scroll position",
     path: "/console/agents?namespace=ns_00000000-0000-4000-8000-000000000001",
     mobile: true,
+    debugEnabled: true,
     description:
       "The compact drawer keeps the document in place while its own contents scroll. API responses are simulated.",
     steps: [
       "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Agents page behind it stays in place.",
+      "Find Model providers in the drawer. Scroll inside Debug to see the Agent names. Check that the page behind the drawer stays in place.",
       "Choose Namespaces, then use Back. The Agents heading and search return in view.",
       "Open navigation and press Escape. Scroll Agents normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
     ],
@@ -1630,6 +1634,7 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -1660,6 +1665,7 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -1693,6 +1699,7 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -1764,6 +1771,7 @@ const authoredScenarios = {
       "The Agent was created with Enable browser chat unchecked. The panel says browser chat is off and links an editor to the draft Configuration and the browser chat settings (finding 3168). API responses are simulated.",
     steps: [
       "Read the panel: it names browser chat, not a version or Compute problem, and does not tell you to ask someone else.",
+      "Check that the panel says to stop the Agent and wait for shutdown before deploying if the current version uses staged managed credentials or the draft adds a staged managed model credential.",
       "Confirm Open draft opens the draft Configuration and Browser chat settings opens the setup guide in a new tab.",
     ],
     gap: "The fixture does not save or deploy the browser chat settings.",
@@ -1777,7 +1785,7 @@ const authoredScenarios = {
     nativeAdminReason: "not-enabled",
     agentPermissionSummary: {
       update: false,
-      deploy: false,
+      deploy: true,
       operate: true,
       delete: false,
       administer: false,
@@ -1786,11 +1794,12 @@ const authoredScenarios = {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: true,
       sandboxPolicyRead: false,
       readLogs: false,
     },
     description:
-      "An operator who cannot edit the Configuration is told that browser chat is off and to ask someone who can edit the Configuration. No settings link is shown. API responses are simulated.",
+      "A caller can deploy the draft but cannot edit the Configuration. The panel directs them to an editor and explains when to stop the Agent and wait for shutdown before deployment. No settings link is shown. API responses are simulated.",
   } satisfies LocalScenario,
   nativeDenied: {
     group: "Components/Native admin",

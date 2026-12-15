@@ -6,6 +6,8 @@ import {
   useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { provisioningJob, routeProvisioningJob } from "./console-provisioning-job-fixture.ts";
 import test, { type TestContext } from "node:test";
 import type { Page, Route } from "playwright";
 
@@ -104,9 +106,10 @@ function grantSourceOperate(
   };
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, agentProvisioning = false) {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Member team", {
     defaultPresets: [defaultCodexPreset],
+    agentProvisioning,
     dedicatedModelDelivery: () => "direct",
   });
   const source = await fixture.createStaticSource(
@@ -166,7 +169,7 @@ test("a member with Agent create completes the default Preset path without Insta
     tone: "info",
     body: `${ACCESS_FROM_PRESET} ${MEMBER_CREDENTIAL_ACCESS}`,
   });
-  // The member cannot provision, so the line under the fields claims no deploy outcome.
+  // This Installation offers no guided provisioning, so the line under the fields claims no deploy outcome.
   assert.equal(
     await page.locator("#create-agent-capability-status").textContent(),
     "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation.",
@@ -221,6 +224,52 @@ test("a member with Agent create completes the default Preset path without Insta
     [],
   );
   assert.equal(await page.getByRole("button", { name: "Retry credential access" }).count(), 0);
+});
+
+test("a member provisions the default Preset's Agent when the Installation offers guided provisioning", async (t) => {
+  const { fixture, namespace, source } = await setup(t, true);
+  const writer = await fixture.createNamespaceMember("member-write", namespace.id, MEMBER_WRITE);
+  const { page } = await newPage(t, fixture);
+  const answers = apiResponses(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, writer.credentials);
+  await fillDefaultPreset(page, source, "Member Agent");
+
+  // The Namespace's Agent capabilities include guided provisioning (RFC-0026), so the member's
+  // form provisions and deploys a Dedicated Agent as an administrator's does.
+  assert.ok(answers.includes("GET /installation 403"));
+  await page.getByLabel("Development mode").check();
+  assert.equal(
+    await page.locator("#create-agent-capability-status").textContent(),
+    "Dedicated Agents are provisioned and deployed when created.",
+  );
+  // This in-memory console fixture cannot queue provisioning work, so the route admits a request
+  // that passes the provisioning schema as one queued job. The PostgreSQL member provisioning
+  // test proves the API's admission and the worker for a member.
+  const work = provisioningJob(namespace.id, `work_${randomUUID()}`);
+  const served = await routeProvisioningJob(page, fixture, work, [
+    work.job("queued", { phase: "admitted", attemptCount: 0 }),
+  ]);
+  const provisionPath = `/namespaces/${namespace.id}/agents/provision`;
+  // Registered before the click, so the route's 202 is in the answers before they are checked.
+  const admitted = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === provisionPath && response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  assert.equal((await admitted).status(), 202);
+  assert.equal(served.submitted, 1);
+  await page.getByText("Provisioning queued…", { exact: true }).waitFor();
+  // The provisioning request, which the route answered, was the console's only write: it saved no
+  // draft Configuration or Agent and sent no IAM request, since the worker grants the Agent its
+  // Credential Source.
+  assert.deepEqual(
+    answers.filter((answer) => !answer.startsWith("GET ") && !answer.includes("/auth/")),
+    [`POST ${provisionPath} 202`],
+  );
+  assert.deepEqual(
+    answers.filter((answer) => answer.includes("/iam/")),
+    [],
+  );
 });
 
 test("composing an Agent name does not create a draft until the member presses Enter again", async (t) => {

@@ -126,6 +126,8 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- Run [`openshift-restricted-v2`](openshift-restricted-v2.md) on a prepared,
+  disposable OpenShift Installation. QA Advisory does not select this scenario.
 - Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)
   only on a disposable Installation. This QA scenario verifies User and Group
   provisioning and checks that deleting a User clears membership.
@@ -164,9 +166,26 @@ to the file's `ownership.cases`. For example, both checks below use one flow.
   `supportingChecks` for checks under the same fixture. For the [QA matrix](../../scripts/ci/test-suites/qa-matrix.json),
   register selectors in `ownership.selectors`. Keep each selector in the
   [existing installation](../../scripts/ci/qa-advisory.mjs) for its configuration.
-- For other lanes, use `ownership.scenario` only if the entire file, including
-  generated cases, belongs to one flow. Use `targetWorkflow` set to `end2end`
-  inside `ownership` for a cataloged journey. This does not change when it runs.
+- For baseline and browser lanes, use `ownership.scenario` for a file with
+  one flow. For a mixed file, assign each title in `ownership.cases`, including
+  imported registrations and required `expectedTests`. If a generator has no
+  fixed list of titles, use the family key that the check reports, such as
+  `generated: tests/browser/history.mts :: row.name`. All rows under that key
+  must support one outcome. Split a generator that tests independent outcomes.
+  Keep case owners while the file still contains tests for different flows.
+- For [installed tests](#read-installed-test-results), use one file owner or
+  enter each actual test title in `ownership.cases`. Include imported tests,
+  each generated row and each required title in `expectedTests`. Use the title
+  from the result JSON. A helper that the file never calls adds no test.
+- For [Go and interface sketches](../../scripts/ci/baseline-direct.json),
+  use the source path as the key and put `scenario` or `cases` directly under
+  it. Use Go function names for mixed files. Subtests inherit their parent's
+  owner. Omit files that only provide helpers or `TestMain`. Assign imported
+  sketch cases to the file that runs them. CI follows relative imports inside
+  `scripts/interface-sketches/`.
+- For other lanes, use `ownership.scenario` only if the whole file belongs
+  to one flow. Use `targetWorkflow` set to `end2end` inside `ownership` for
+  a cataloged journey. This does not change when it runs.
 - Extend a shared fixture first. A new lane, an extra OpenShell or local k3d
   job, a self-provisioned file, or an added call to `createQaInstallation`
   or `prepareQaPluginCatalogs` needs an
@@ -182,10 +201,48 @@ node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
 ```
 
 `CI Required` includes both checks. The first checks file registration.
-The second checks the catalog, selectors, changed registrations, new Node.js
-test declarations and statically imported test helpers. It leaves unchanged
-legacy cases in their lanes. New data in an existing generator, the meaning
-of a test and actual cleanup counts still need review and execution.
+The second checks the catalog, selectors, baseline owners, installed tests
+and First Agent Smoke. For the remaining lanes it checks changed registrations,
+new Node.js test declarations and imported helpers. Review new generator rows
+and verify the caller's result and cleanup during execution.
+
+### When baseline tests run
+
+[Ordinary CI](ci/required-checks.md#scenarios) selects the existing baseline
+and browser lanes. Node.js integration, conformance and docs tests share those
+lanes. The [lane action](../../.github/actions/run-ci-lane/action.yml) runs
+[Go tests](../../scripts/ci/go-test.ts) in the first baseline lane. A skipped
+required test fails the lane. The OpenShell chart test still requires the
+`openshell_chart_integration` build tag.
+
+The [Interface sketches workflow](../../.github/workflows/interface-sketches.yml)
+runs its own tests on pull requests and pushes to `main` that change the
+sketches, Credential Proxy assets, controller or package sources, or that
+workflow. Its Linux job fails on a skip or TODO. A local run on another
+platform skips the Linux pipe test. Scenario assignment does not add an
+Advisory job or change the merge gate.
+
+### Read installed test results
+
+Open the selected [ordinary CI lane](ci/required-checks.md#scenarios) and
+download its `ci-results-<lane>` artifact. Read `files[].tests[].scenario`
+beside the title and status. The same path can appear in several lanes.
+Compare each lane and configuration separately, including its source SHA,
+required cases and cleanup. A passing variant cannot qualify another.
+
+- PostgreSQL, image, Kubernetes, logging, repository credential and Keycloak
+  tests keep their existing jobs. A subtest uses its own assignment if present.
+  Otherwise, it inherits its parent's owner. A suite cannot assign one owner
+  to its children. A result without an owner fails the file.
+  The [Azure database check](manual-tests.md) still needs a prepared identity.
+- [First Agent Smoke](ci/first-agent-smoke.md#scenarios) reports three flows in
+  one job summary. The job uses one installation and controlled services.
+- The [observability demo](ci/observability-demo.md#results-and-limits) needs the
+  installed Grafana check and three dashboard images. Its chart and guide tests
+  alone cannot complete `observability/dashboard`.
+
+These paths describe results. They do not add jobs to QA Advisory or grant
+access to credentials.
 
 ### Select QA Advisory by feature
 

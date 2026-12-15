@@ -221,36 +221,38 @@ response status because an approval change can alter the token URLs while the
 dialog is open. If the reply is lost when registering a GitHub App through
 discovery, `oauth-client-registration.mts` looks up the registration ID.
 
-After revalidation or Back, `console.mts:loadPage` restores the Namespace search
-for the current session. The search filters readable names and IDs locally.
-`focusInShownView` restores selection or row focus unless focus moved.
-**Refresh** clears the search.
+`console.mts:loadPage` restores the session's Namespace search on revalidation
+or Back. It filters readable names and IDs locally. `focusInShownView` restores
+selection or row focus unless it moved. **Refresh** clears search.
 
 [`namespaces.mts:renderNamespaces`](../guides/console/create-namespace.md) validates names.
 `OpenClawController.createNamespace` authorizes `POST /namespaces` and queues
-provisioning. `perform` audits. After 201, `namespaces.mts:confirmCreation`
-keeps **Done** available. Exact list membership adds **Open Agents**.
-Omission or denial leaves only **Done**. Inconclusive reads allow another GET.
-Closing refocuses the opener. Create 403 disables creation account-wide until Refresh.
+provisioning. `perform` audits. After 201, `namespaces.mts:confirmCreation` shows
+**Done** and adds **Open Agents** when the list includes the Namespace.
+Inconclusive reads allow retry. Closing focuses the opener. Create 403 blocks
+creation account-wide until Refresh.
 
 `namespace-deletion.mts` blocks navigation and dismissal during writes. OCC
-rechecks IAM and contents (20 blocker IDs per kind). After 202, polling runs
-every three seconds. A 404 removes the row and repairs selection. If the focused
-search toolbar disappears, the result receives focus. A 403 signals lost access.
+rechecks IAM and contents (20 blocker IDs per kind). After 202, it polls every
+three seconds. A 404 removes the row and repairs selection. Search toolbar
+removal moves its focus to the result. A 403 signals lost access.
 `readStatus` requires the exact ID and scalar [NamespaceSchema status](../../packages/contracts/src/api/resources.ts).
-Failed or invalid reads close confirmation. For **Status unknown**,
-[**Refresh status**](../guides/console/delete-namespace.md) restores confirmed actions.
+Failed or invalid reads close confirmation. [**Refresh status**](../guides/console/delete-namespace.md)
+restores actions after **Status unknown**.
 
-Agents, Credentials and Create Agent read Namespace permissions. False `agents.create`
-or a blocking [Namespace status](../reference/namespaces.md#lifecycle) shows the reason.
-Failed reads keep creation open. Refused `GET /installation` limits creation to drafts.
-`agents/collection.mts:renderAgentList` polls `GET /namespaces` until provisioning ends.
-Readiness updates the live region. Rebuilds restore help focus while help is available.
-If help disappears, Search Agents receives its focus. Failed reads retry. Omission disables Create,
-clears rows and feedback, and closes confirmations. Late outcomes show generic feedback.
-A 401 expires the session.
+Agents, Credentials and Create Agent explain denied `agents.create` or a blocking
+[Namespace status](../reference/namespaces.md#lifecycle). Failed reads keep creation
+open. Refused `GET /installation` limits creation to drafts.
+`agents/collection.mts:renderAgentList` polls `GET /namespaces` during provisioning.
+Readiness updates the live region. Rebuilds restore help focus or focus Search
+Agents if help disappears. Failed polls retry. Omission disables Create,
+clears rows and feedback, and closes confirmations. Late outcomes show generic
+feedback. A 401 expires the session.
 
-See [Agent setup and provisioning](platform-console/agent-creation.md).
+`model-providers.mts` shows administrators the Installation catalog.
+The sidebar and [Create Agent](platform-console/agent-creation.md) share
+`agents/named-provider-choices.mts:usableProviders`. OCC checks Namespace
+`agent:create` and Template approval for each destination.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -384,7 +386,8 @@ gateway startup and file availability.
 
 ## Changelog
 
-- 2026-12-15 13:20: Trace Namespace readiness, help, and focus on the Agents list. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
+- 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
+- 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)

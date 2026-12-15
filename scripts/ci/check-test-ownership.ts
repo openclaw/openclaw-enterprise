@@ -4,12 +4,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { qaSelectors, selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
+import smokeScenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
 import { planAdvisory } from "./qa-advisory.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import catalog from "./qa-scenarios.json" with { type: "json" };
 import { isRecord, record } from "./records.ts";
 import { isTestSource, reachable, testModule } from "./test-declarations.ts";
-import { loadTestSuites } from "./test-suites.ts";
+import { baselineLanes, installedLanes, loadTestSuites } from "./test-suites.ts";
 
 const manifest = "scripts/ci/test-suites.json";
 const qa = new Set(catalog.qa);
@@ -183,6 +184,119 @@ function git(...args: string[]) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 }
 
+// An ordinary CI caller either owns the whole file or assigns each distinct
+// registration to one feature. Neither form changes the runner's file list.
+function checkFileOwners(
+  path: string,
+  owner: unknown,
+  names: (string | null)[],
+  prior: unknown,
+  installed = false,
+) {
+  assert.ok(isRecord(owner), `${path}: missing scenario ownership`);
+  assert.ok(
+    Object.keys(owner).every((key) => ["scenario", "cases", "isolationReason"].includes(key)),
+    `${path}: invalid file ownership`,
+  );
+  // A file can return to one owner after the other flows move or retire.
+  // Neither form of ownership may combine distinct flows that still run.
+  if (isRecord(prior) && isRecord(prior.cases)) {
+    const previousByOwner = new Map<string, unknown>();
+    for (const name of names) {
+      if (!name || !Object.hasOwn(prior.cases, name)) {
+        continue;
+      }
+      const scenario: unknown = isRecord(owner.cases) ? owner.cases[name] : owner.scenario;
+      if (typeof scenario === "string") {
+        assert.ok(
+          !previousByOwner.has(scenario) || previousByOwner.get(scenario) === prior.cases[name],
+          `${path}: keep case owners for distinct scenarios`,
+        );
+        previousByOwner.set(scenario, prior.cases[name]);
+      }
+    }
+  }
+  if (owner.scenario !== undefined) {
+    assert.ok(
+      typeof owner.scenario === "string" && owner.cases === undefined,
+      `${path}: choose file or case ownership`,
+    );
+    checkOwner(owner.scenario, undefined, path);
+    return;
+  }
+  const cases = owner.cases;
+  assert.ok(isRecord(cases) && Object.keys(cases).length, `${path}: missing case owners`);
+  const expected = new Set(names);
+  for (const name of expected) {
+    assert.ok(name && Object.hasOwn(cases, name), `${path}: missing owner for ${name}`);
+  }
+  for (const [name, scenario] of Object.entries(cases)) {
+    assert.ok(name && typeof scenario === "string", `${path}: missing owner for ${name}`);
+    if (installed) {
+      assert.ok(!name.startsWith("generated: "), `${path}: assign the emitted test title`);
+    } else {
+      assert.ok(expected.has(name), `${path}: no registration for ${name}`);
+    }
+    checkOwner(scenario, undefined, `${path} / ${name}`);
+  }
+}
+
+// Go and interface sketches run outside the Node suite manifests. Read the
+// sources without building packages, starting fixtures or changing build tags.
+function checkDirectTests(base: string) {
+  const pathToOwners = "scripts/ci/baseline-direct.json";
+  const owners = record(JSON.parse(readFileSync(pathToOwners, "utf8")));
+  const previous = git("ls-tree", "--name-only", base, "--", pathToOwners)
+    ? record(JSON.parse(git("show", `${base}:${pathToOwners}`)))
+    : {};
+  const sketches = "scripts/interface-sketches/";
+  const cache = new Map<string, ReturnType<typeof testModule>>();
+  function readSketch(path: string) {
+    let item = cache.get(path);
+    if (!item) {
+      item = testModule(path, existsSync(path) ? readFileSync(path, "utf8") : "", sketches);
+      cache.set(path, item);
+    }
+    return item;
+  }
+  const paths = git(
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    "*_test.go",
+    `:(glob)${sketches}*.test.ts`,
+  ).split("\0");
+  const remaining = new Set(Object.keys(owners));
+  for (const path of paths) {
+    if (!path || !existsSync(path)) {
+      continue;
+    }
+    let names;
+    if (path.endsWith(".go")) {
+      const source = readFileSync(path, "utf8");
+      // Exclude setup hooks, helpers, comments and sample Go code in raw strings.
+      const code = source.replace(
+        /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+        " ",
+      );
+      names = [...code.matchAll(/^\s*func\s+((?:Test|Fuzz|Example)(?![a-z])[\w]*)\s*\(/gm)]
+        .map((match) => match[1]!)
+        .filter((name) => name !== "TestMain");
+      if (!names.length) {
+        continue;
+      }
+    } else {
+      names = [...reachable(path, readSketch).values()].flatMap((item) => item.read().names);
+    }
+    checkFileOwners(path, owners[path], names, previous[path]);
+    remaining.delete(path);
+  }
+  assert.equal(remaining.size, 0, `No test source for ${[...remaining].join(", ")}`);
+}
+
 function previousFiles(base: string, changed: Set<string>, current: Record<string, Lane>) {
   const before = (path: string) => record(JSON.parse(git("show", `${base}:${path}`)));
   const lanes = record(before(manifest).lanes);
@@ -206,10 +320,7 @@ type Change = { added: (string | null)[]; removed: Set<string | null>; setup: bo
 
 function changes(base: string, changed: Set<string>, files: Index, previous: Index) {
   const changes = new Map<string, Change>();
-  const sources = [...changed].filter(isTestSource);
-  if (!sources.length) {
-    return changes;
-  }
+  const sources = [...changed].filter((path) => isTestSource(path));
   const prior = new Set(git("ls-tree", "-r", "--name-only", "-z", base, "--", "tests").split("\0"));
   const cache = new Map<string, ReturnType<typeof testModule>>();
   function read(path: string, before = false) {
@@ -227,8 +338,39 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
     return item;
   }
   const reached = new Set<string>();
-  for (const path of files.keys()) {
+  for (const [path, { file, lane }] of files) {
     const after = reachable(path, read);
+    const installed = installedLanes.has(lane);
+    if (baselineLanes.has(lane) || installed) {
+      const prior = previous.get(path)?.file.ownership;
+      const names: (string | null)[] = [...(file.expectedTests ?? [])];
+      if (file.ownership?.scenario === undefined || prior?.cases) {
+        if (installed) {
+          // Installed suites import helpers with unused registrations. Require
+          // literal entry titles here. The reporter checks the actual imported
+          // and generated titles, including rows outside expectedTests.
+          for (const name of read(path).read().names) {
+            if (name && !name.startsWith("generated: ")) {
+              names.push(name);
+            }
+          }
+          // An edit alone cannot prove an imported or generated flow retired.
+          // Remove retired titles from the case map before switching to a file owner.
+          if (
+            file.ownership?.scenario !== undefined ||
+            !sources.some((source) => after.has(source))
+          ) {
+            names.push(...Object.keys(prior?.cases ?? {}));
+          }
+        } else {
+          names.push(...[...after.values()].flatMap((item) => item.read().names));
+        }
+      }
+      checkFileOwners(path, file.ownership, names, prior, installed);
+    }
+    if (!sources.length) {
+      continue;
+    }
     for (const key of after.keys()) {
       reached.add(key);
     }
@@ -279,6 +421,7 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
 }
 
 function checkRegistrations(base: string) {
+  checkDirectTests(base);
   const changed = new Set([
     ...git(
       "diff",
@@ -307,19 +450,6 @@ function checkRegistrations(base: string) {
       (name) => !old?.file.expectedTests?.includes(name),
     );
     const change = edits.get(path);
-    const names = new Set([...(change?.added ?? []), ...extra]);
-    // Compare effective cases, including inherited and conditional evidence.
-    // A retired owner can disappear from today's catalog.
-    const cases = ownedCases(registration, files);
-    for (const [title, required] of old ? ownedCases(old, previous, false) : []) {
-      if (!change?.removed.has(title)) {
-        names.add(title);
-        assert.ok(
-          !required || cases.get(title) !== false,
-          `${path}: required check became optional: ${title}`,
-        );
-      }
-    }
     const moved = old?.lane !== lane;
     // New installations require a reviewable incompatibility. Ordinary files
     // reuse the owning lane's preparation and teardown without an extra job.
@@ -332,6 +462,22 @@ function checkRegistrations(base: string) {
         typeof owner?.isolationReason === "string" && owner.isolationReason.trim(),
         `${path}: reuse an existing fixture or explain isolation in ownership.isolationReason`,
       );
+    }
+    if (baselineLanes.has(lane) || installedLanes.has(lane)) {
+      continue;
+    }
+    const names = new Set([...(change?.added ?? []), ...extra]);
+    // Compare effective cases, including inherited and conditional evidence.
+    // A retired owner can disappear from today's catalog.
+    const cases = ownedCases(registration, files);
+    for (const [title, required] of old ? ownedCases(old, previous, false) : []) {
+      if (!change?.removed.has(title)) {
+        names.add(title);
+        assert.ok(
+          !required || cases.get(title) !== false,
+          `${path}: required check became optional: ${title}`,
+        );
+      }
     }
     if (
       !owner &&
@@ -377,6 +523,7 @@ function checkRegistrations(base: string) {
 const [base, ...extra] = process.argv.slice(2);
 assert.ok(base && !extra.length, "Usage: node scripts/ci/check-test-ownership.ts <base>");
 checkCatalog();
+checkOwner(smokeScenarios, undefined, "First Agent Smoke");
 checkRegistrations(git("rev-parse", "--verify", "--end-of-options", `${base}^{commit}`).trim());
 const plan = planAdvisory({ paths: "all" });
 for (const job of plan.invocations) {

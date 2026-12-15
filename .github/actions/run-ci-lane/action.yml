@@ -642,6 +642,33 @@ runs:
         overwrite: true
         if-no-files-found: ignore
         retention-days: 3
+    - name: Require the three Grafana views
+      id: verify-demo-dashboard
+      if: inputs.lane == 'k3d-observability-demo' && inputs.test-file == ''
+      shell: bash
+      run: |
+        for view in all-events details worker-filter; do
+          image="$RUNNER_TEMP/observability-demo/logs-$view.png"
+          if [[ ! -f "$image" || -L "$image" || "$(od -An -tx1 -N8 "$image" | tr -d '[:space:]')" != 89504e470d0a1a0a ]]; then
+            echo "::error::Missing or invalid Grafana view logs-$view.png" >&2
+            exit 1
+          fi
+        done
+    - name: Upload rendered log dashboard
+      id: retain-demo-dashboard
+      if: always() && inputs.lane == 'k3d-observability-demo' && inputs.test-file == ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: demo-log-dashboard
+        path: |
+          ${{ runner.temp }}/observability-demo/logs-all-events.png
+          ${{ runner.temp }}/observability-demo/logs-details.png
+          ${{ runner.temp }}/observability-demo/logs-worker-filter.png
+          ${{ runner.temp }}/observability-demo/logs-failure.png
+          ${{ runner.temp }}/observability-demo/logs-failure.json
+        if-no-files-found: ${{ steps.verify-demo-dashboard.outcome == 'success' && 'error' || 'ignore' }}
+        overwrite: true
+        retention-days: 7
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: aggregate-results
       if: always()
@@ -775,6 +802,8 @@ runs:
           retain-native-browser-receipt=${{ steps.retain-native-browser-receipt.conclusion }}
           upload-cluster-diagnostics=${{ steps.upload-cluster-diagnostics.conclusion }}
           upload-browser-diagnostics=${{ steps.upload-browser-diagnostics.conclusion }}
+          verify-demo-dashboard=${{ steps.verify-demo-dashboard.conclusion }}
+          retain-demo-dashboard=${{ steps.retain-demo-dashboard.conclusion }}
           aggregate-results=${{ steps.aggregate-results.conclusion }}
           attempt-results=${{ steps.attempt-results.conclusion }}
           verify-advisory=${{ steps.verify-advisory.conclusion }}
