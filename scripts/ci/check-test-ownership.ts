@@ -492,6 +492,10 @@ function checkRunTags(suites: Record<string, unknown>, lanes: Record<string, Lan
 function checkDirectCallers(base: string, files: Index, runTags: Record<string, unknown>) {
   const path = "scripts/ci/direct-test-callers.json";
   const callers = record(JSON.parse(readFileSync(path, "utf8")));
+  const previous = git("ls-tree", "--name-only", base, "--", path)
+    ? record(JSON.parse(git("show", `${base}:${path}`)))
+    : {};
+  const retained = new Set<string>();
   const sources = new Set(
     git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0"),
   );
@@ -522,6 +526,12 @@ function checkDirectCallers(base: string, files: Index, runTags: Record<string, 
     const key = JSON.stringify([source, selection]);
     assert.ok(!seen.has(key), `${name}: repeated direct configuration`);
     seen.add(key);
+    if (Object.hasOwn(previous, name)) {
+      const prior = record(previous[name]);
+      if (prior.source === source && prior.entry === entry && prior.selection === selection) {
+        retained.add(JSON.stringify([source, entry]));
+      }
+    }
     assert.equal(
       [selected, reference, scenario].filter((x) => x !== undefined).length,
       1,
@@ -554,20 +564,24 @@ function checkDirectCallers(base: string, files: Index, runTags: Record<string, 
     const expected = name === "go-baseline-linux" ? runTags["checks-baseline-1"] : [];
     assert.deepEqual(tags, expected, `${name}: invalid direct run tags`);
   }
-  if (git("ls-tree", "--name-only", base, "--", path)) {
-    const previous = record(JSON.parse(git("show", `${base}:${path}`)));
-    for (const [name, caller] of Object.entries(previous)) {
-      if (!Object.hasOwn(callers, name)) {
-        const { source, entry } = record(caller);
-        assert.ok(typeof source === "string" && typeof entry === "string");
-        assert.ok(
-          !sources.has(source) ||
-            !existsSync(source) ||
-            !readFileSync(source, "utf8").includes(entry),
-          `${name}: caller still exists`,
-        );
-      }
+  for (const [name, caller] of Object.entries(previous)) {
+    if (Object.hasOwn(callers, name)) {
+      continue;
     }
+    const { source, entry } = record(caller);
+    assert.ok(typeof source === "string" && typeof entry === "string");
+    // Both native architectures use one command. An unchanged sibling
+    // explains why the command remains after one configuration retires.
+    if (retained.has(JSON.stringify([source, entry]))) {
+      console.warn(
+        `${name}: shared caller in ${source}. Verify that ${entry} no longer runs this configuration.`,
+      );
+      continue;
+    }
+    assert.ok(
+      !sources.has(source) || !existsSync(source) || !readFileSync(source, "utf8").includes(entry),
+      `${name}: caller still exists`,
+    );
   }
 }
 

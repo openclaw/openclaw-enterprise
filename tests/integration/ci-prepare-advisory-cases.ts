@@ -213,6 +213,7 @@ function checkOwnership(repo: string, source: string, failure?: RegExp) {
   if (failure) {
     assert.match(result.stderr, failure);
   }
+  return result.stderr;
 }
 
 export function registerAdvisoryCases(repo: string) {
@@ -541,7 +542,22 @@ export function registerAdvisoryCases(repo: string) {
     await writeFile(planner, (await readFile(planner, "utf8")) + "\n// unrelated edit\n");
     await writeFile(direct, "{}");
     check(/focused: caller still exists/);
+
+    // Two configurations can share one command. Either can retire while
+    // the other still runs, but a new name cannot hide a missing owner.
+    const { focused } = JSON.parse(registration);
+    const compose = { ...focused, selection: "compose/Codex" };
+    const kubernetes = { ...focused, selection: "kubernetes/Codex" };
+    await writeFile(direct, JSON.stringify({ compose, kubernetes }));
+    git(source, "add", ".");
+    git(source, "commit", "-m", "register both deployments");
+    await writeFile(direct, JSON.stringify({ compose }));
+    assert.match(check(), /kubernetes: shared caller/);
+    await writeFile(direct, JSON.stringify({ kubernetes }));
+    assert.match(check(), /compose: shared caller/);
     await writeFile(direct, registration);
+    check(/compose: caller still exists/);
+    await writeFile(direct, JSON.stringify({ compose, kubernetes }));
 
     const qa = join(source, manifestDirectory, "qa-matrix.json");
     const suite = JSON.parse(await readFile(qa, "utf8"));
