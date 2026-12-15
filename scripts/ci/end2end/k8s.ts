@@ -115,10 +115,15 @@ async function ownedNamespace(name: string, namespaceId?: string) {
     assert.equal(record(metadata.annotations)["openclaw.dev/namespace-id"], namespaceId);
   }
   const receipt = join(directory, name + ".uid");
-  if (!existsSync(receipt)) {
+  // The first observer records the UID. Later observations must match it.
+  try {
     await writeFile(receipt, uid, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+      throw error;
+    }
+    assert.equal(await readFile(receipt, "utf8"), uid, `Replaced namespace ${name}`);
   }
-  assert.equal(await readFile(receipt, "utf8"), uid, `Replaced namespace ${name}`);
   return uid;
 }
 
