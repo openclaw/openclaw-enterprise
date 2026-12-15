@@ -1,7 +1,7 @@
 ---
 created: "2026-10-06"
 updated: "2026-12-15"
-last_updated_session: "authoring-run/91897e9a-4d68-4a09-81d0-6b5a03a9b4bd"
+last_updated_session: "authoring-run/4018aedb-99f9-4a48-b27a-39fea966041f"
 ---
 
 # Agent channel callback flow
@@ -79,8 +79,10 @@ workload and managed egress. Admission also requires managed mode and a
 `validateChannelSecretBindings` requires matching admitted Credential Source
 bindings. `deployment` projects the per-revision channel Secret only into the
 Gateway.
-`configuration-rules.ts:requireChannelProxyEnvironment` normalizes keys in
-`env` and `env.vars` as OpenClaw does before rejecting proxy overrides.
+`index.ts:validateConfigurationContent` calls
+`configuration-rules.ts:requireChannelProxyEnvironment` only when at least one
+provider is enabled. It normalizes keys in `env` and `env.vars` as OpenClaw
+does before rejecting proxy overrides.
 The error names the original key. After the worker verifies the revision's Envoy
 binding, `deployment` sets `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` on every
 channel Gateway, because a client such as the Teams SDK follows only Node's
@@ -160,6 +162,8 @@ by the serving revision.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 20:06: Limit the proxy check to Configurations with enabled channels. (authoring-run/4018aedb-99f9-4a48-b27a-39fea966041f - 0253d0483fe97d81cece7a502c28fd261dc4d7a3)
 
 - 2026-12-15 14:36: Trace Teams access checks at save and deployment. (authoring-run/91897e9a-4d68-4a09-81d0-6b5a03a9b4bd - 9c113472cb6c6f1f51771001fe1bec2d4817fcab)
 

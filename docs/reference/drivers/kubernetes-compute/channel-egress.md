@@ -109,6 +109,10 @@ Drivers on every attempt. It holds that result through preparation. A retry
 after a Driver upgrade can use different rules; no separate destination-policy
 snapshot is saved in PostgreSQL.
 
+Compute reserves `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`,
+`NODE_USE_ENV_PROXY` and `OPENCLAW_PROXY_*` in Configuration `env` and `env.vars`
+only for Agents with enabled channels. It ignores case and surrounding spaces.
+
 Each binding has its own actual Envoy listener port. Gateway `HTTPS_PROXY`
 points directly to that listener. Compute also sets `NODE_USE_ENV_PROXY=1` and
 `OPENCLAW_PROXY_ACTIVE=1`, so provider clients and native guarded fetches use

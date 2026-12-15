@@ -334,7 +334,11 @@ export async function verifyInlineConfigurationRefusals(state: InlineProvisionin
   await assertNoAgentsInNamespace(fixture, namespace.id);
   for (const [values, message] of [
     [
-      { ...model, env: { vars: { OPENCLAW_PROXY_ACTIVE: "1" } } },
+      {
+        ...model,
+        channels: { slack: { enabled: true } },
+        env: { vars: { OPENCLAW_PROXY_ACTIVE: "1" } },
+      },
       channelProxyEnvironmentRefusal("env.vars.OPENCLAW_PROXY_ACTIVE"),
     ],
     [

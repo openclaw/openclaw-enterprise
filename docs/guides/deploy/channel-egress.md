@@ -133,6 +133,8 @@ Proxy outage, certificate failure, or authentication refusal has no direct
 fallback. OCC uses a separate route for channel credential validation and
 directory lookup. Check the Agent's channel connection to diagnose its proxy.
 An Agent without enabled channels creates no proxy binding or egress grant.
+If enabling a channel fails because of a [reserved proxy setting](../../reference/drivers/kubernetes-compute/channel-egress.md#enforcement),
+remove the named key from `env` or `env.vars` in the Agent's Configuration and save again.
 
 ## Local development
 

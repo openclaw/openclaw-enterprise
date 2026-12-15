@@ -280,7 +280,7 @@ export function registerConfigurationChannelCredentialCases(
     fixtures.assertRefused({ status: response.status, body: response.body }, message, options);
   };
 
-  test("Configuration save and Kubernetes deployment refuse caller-owned credentials and channels with one named message", async () => {
+  test("Configuration save and Kubernetes deployment refuse caller-owned credentials and channels with one named message", async (t) => {
     // Finding 1116: deployment refused these with an unnamed 409; Configuration save accepted them.
     // Both now run the Kubernetes Compute rule module and name the setting.
     const configurationDriver = createConfigurationBackend();
@@ -299,6 +299,7 @@ export function registerConfigurationChannelCredentialCases(
     const binding = "model credentials come from the Agent's Harness authentication binding";
     const credentialHeader = (name: string) =>
       `must not set the credential header "${name}" (its name marks a credential)`;
+    const withChannel = { ...valid, channels: { slack: { enabled: true } } };
 
     for (const [values, message] of [
       ...(
@@ -309,16 +310,16 @@ export function registerConfigurationChannelCredentialCases(
           ["env.vars", "NO_PROXY", "*"],
         ] satisfies [string, string, string][]
       ).map(([parent, name, value]): [OpenClawConfigurationDocument, string] => [
-        { ...valid, env: parent === "env" ? { [name]: value } : { vars: { [name]: value } } },
+        { ...withChannel, env: parent === "env" ? { [name]: value } : { vars: { [name]: value } } },
         channelProxyEnvironmentRefusal(`${parent}.${name}`),
       ]),
       // OpenClaw trims keys before applying them. The refusal still names the submitted key.
       [
-        { ...valid, env: { " HTTPS_PROXY ": "http://proxy.example.invalid:3128" } },
+        { ...withChannel, env: { " HTTPS_PROXY ": "http://proxy.example.invalid:3128" } },
         channelProxyEnvironmentRefusal('env[" HTTPS_PROXY "]'),
       ],
       [
-        { ...valid, env: { vars: { " OPENCLAW_PROXY_LOOPBACK_MODE ": "block" } } },
+        { ...withChannel, env: { vars: { " OPENCLAW_PROXY_LOOPBACK_MODE ": "block" } } },
         channelProxyEnvironmentRefusal('env.vars[" OPENCLAW_PROXY_LOOPBACK_MODE "]'),
       ],
       [
@@ -490,6 +491,19 @@ export function registerConfigurationChannelCredentialCases(
     ] satisfies readonly OpenClawConfigurationDocument[]) {
       await updateSaved(context.request, item, values, JSON.stringify(values));
     }
+
+    await t.test("admits saved proxy settings with no enabled channels", async () => {
+      const env = { OPENCLAW_PROXY_ACTIVE: "1", vars: { NO_PROXY: "localhost" } };
+      await updateSaved(context.request, item, { ...valid, env });
+      // An explicitly disabled channel also leaves the Gateway without a channel listener.
+      await updateSaved(context.request, item, {
+        ...valid,
+        env,
+        channels: { slack: { enabled: false } },
+      });
+      const admitted = await context.request("POST", `${agentPath}/deploy`, { development: true });
+      assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
+    });
   });
 
   test("Configuration create, update and Agent create's check refuse a channel credential reference without a Credential Source binding (finding 2319)", async (t) => {

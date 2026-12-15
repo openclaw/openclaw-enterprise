@@ -5689,12 +5689,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
     options?: ConfigurationValidationOptions,
     admission = true,
   ): void {
-    enabledChannelProviders(
+    const providers = enabledChannelProviders(
       configuration,
       this.channelDrivers.map(({ provider }) => provider),
       callerSettingError,
     );
-    requireChannelProxyEnvironment(configuration, callerSettingError);
+    if (providers.length > 0) {
+      requireChannelProxyEnvironment(configuration, callerSettingError);
+    }
     requireHarnessCredentialBinding(configuration, callerSettingError, options);
     // Every OpenClaw topology applies the tool policy, embedded too (findings 2688, 2689), and the
     // plugin entry key rule (finding 3077). Preparation and activation skip them: an active
