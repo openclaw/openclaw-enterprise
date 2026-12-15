@@ -5,7 +5,10 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
-import { SandboxNetworkGrantsSchema } from "@openclaw-enterprise/contracts";
+import {
+  modelProviderBrowserModules,
+  SandboxNetworkGrantsSchema,
+} from "@openclaw-enterprise/contracts";
 
 import { templateDraftProblem, type TemplateDraft } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
@@ -50,6 +53,8 @@ const CONSOLE_ASSETS = new Map([
       "sign-in-presentation.mts",
       "configuration-fields.mts",
       "connection-templates.mts",
+      "model-providers.mts",
+      "model-provider-options.mts",
       "mcp-template-editor.mts",
       "connection-template-import.mts",
       "connection-template-draft.mts",
@@ -86,6 +91,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/logs-view.mts",
       "agents/presets.mts",
       "agents/create.mts",
+      "agents/named-provider-choices.mts",
       "agents/provisioning-job.mts",
       "agents/plugin-connection.mts",
       "agents/plugin-discovery.mts",
@@ -182,6 +188,28 @@ const CONSOLE_ASSETS = new Map([
       contentType: "text/javascript; charset=utf-8",
     },
   ],
+  // Preview the same inference request and template matching rules used at admission.
+  [
+    "/console/model-provider-contract.mjs",
+    {
+      path: modelProviderBrowserModules.modelProviders,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/connection-template-contract.mjs",
+    {
+      path: modelProviderBrowserModules.connectionTemplates,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/request-path.mjs",
+    {
+      path: modelProviderBrowserModules.requestPath,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
   // Source eligibility and Compute admission use the same model endpoint normalization.
   [
     "/console/openai-endpoint-url.mjs",
@@ -231,6 +259,7 @@ const CONSOLE_SHELL_ROUTES = new Set([
   "/console/login",
   "/console/agents",
   "/console/plugins",
+  "/console/model-providers",
   "/console/backends",
   "/console/namespaces",
   "/console/credentials",

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
 updated: 2026-12-14
-last_updated_session: authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486
+last_updated_session: authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c
 ---
 
 # Harness Execution Topology Flow
@@ -55,23 +55,23 @@ graph TD
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-OCC locks the authorized Agent and Configuration, resolves `agentRuntime.id`,
-and validates primary/fallback routes and Harness modes. Fallbacks preserve native order,
-primary provider and Harness. Only unambiguous built-in configuration defaults
-to embedded OpenClaw. Missing/ambiguous policies, unsupported IDs and incompatible
-modes fail closed.
-Compute's `apps/controller/src/drivers/compute/native-gateway-transport.ts:validatePlaintextNativeGateway`
-rejects `gateway.tls.enabled: true` before version creation and preparation:
-Docker, SSH and Kubernetes require native HTTP.
-The revision saves [Gateway managed mode](../reference/agent-native-admin.md#gateway-managed-mode),
-native configuration, Harness identity/version/mode, Compute selection, and Agent
-ServicePrincipal. Compute and Sandbox gate the [Harness topology](../reference/harness-execution.md).
-For Gateway delivery, OCC checks each static Source and records the TokenService
-instance. Kubernetes supports [Embedded OpenClaw](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
-for testing. Its Gateway, Harness and tools share the Pod and can read the model key.
-Custom images declare native-worker support. An associated `access_token` requires
-dedicated Codex and an opaque Secret snapshot. Compute resolves overrides before
-admission; OCC saves Harness settings, checks consent, and fingerprints the provider.
+OCC locks the Agent and Configuration, resolves `agentRuntime.id` and validates
+the [topology](../reference/harness-execution.md). Fallbacks keep native order,
+provider and Harness. Only unambiguous built-in settings default to Embedded OpenClaw.
+`apps/controller/src/drivers/compute/native-gateway-transport.ts:validatePlaintextNativeGateway`
+rejects Gateway TLS for Docker, SSH and Kubernetes before revision creation.
+
+The revision records Gateway managed mode, Configuration, Harness identity/version/mode,
+Compute and Agent ServicePrincipal. OCC verifies static Gateway Sources and records
+their TokenService instance. In [Embedded testing](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw),
+Gateway tools can read the key. Custom images declare native-worker support.
+
+For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md),
+OCC checks the Source’s Template ID.
+`packages/occ/src/configured-harness.ts:resolveModelProvider` selects the primary, fallbacks and alternatives from the catalog.
+`apps/controller/src/drivers/compute/model-provider.ts:renderKubernetesModelProvider`
+renders those models, URL and protocol. OCC checks Template approval and saves
+the provider ID, settings and credential policies for retries.
 
 For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the revision’s WebSocket address, token and peer certificate references together. The Gateway uses the listener for that revision even when a custom Configuration omits the URL or names another server.
 
@@ -352,7 +352,9 @@ removal.
 
 ## Changelog
 
+- 2026-12-14 21:39: Trace provider resolution in OCC. (authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c - b0e5fc427e2161661f17d79571eb6b5c3c1c70bb)
 - 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
+- 2026-12-14 19:00: Trace admission of a saved Model Provider. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 - 2026-12-14 15:01: Guard shared Gateway writes during replacement. (authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9 - e924021564)
 
 [Earlier changes](harness-execution-topology/history.md).

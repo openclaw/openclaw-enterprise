@@ -2243,6 +2243,130 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
   assert.equal(agentPostRequests(requests, namespace.id).length, 1);
 });
 
+test("Create Agent binds a saved provider to a matching Namespace credential", async (t) => {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Reusable provider", {
+    defaultPresets: [defaultCodexPreset],
+  });
+  const host = "inference.example.com";
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Research inference",
+      mode: "static",
+      destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
+    },
+  });
+  assert.equal(template.status, 201, JSON.stringify(template.body));
+  const provider = await fixture.request("POST", "/model-providers", {
+    body: {
+      displayName: "Research inference",
+      baseUrl: `https://${host}/v1`,
+      protocol: "openai-responses",
+      models: [{ id: "qwen3-8b" }, { id: "qwen3-coder" }],
+      connectionTemplateId: template.data.id,
+    },
+  });
+  assert.equal(provider.status, 201, JSON.stringify(provider.body));
+
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name").fill("Research assistant");
+  const providers = page.getByLabel("Provider", { exact: true });
+  await providers.selectOption(provider.data.id);
+  const models = page.getByLabel("Models offered by this provider");
+  // Enrollment comes before the model picker, even when the provider has no default.
+  assert.equal(await models.inputValue(), "");
+  assert.equal(await page.getByRole("button", { name: "Enter model ID manually" }).count(), 0);
+  const sourceId = await enterModelCredential(page, "test-inference-key");
+  const source = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/credential-sources/${sourceId}`,
+  );
+  assert.equal(source.data.connectionTemplateId, template.data.id);
+
+  // Switching providers must not carry a key across the template boundary.
+  const credential = page.getByLabel("Model credential", { exact: true });
+  await providers.selectOption("openai");
+  assert.equal(await credential.inputValue(), "");
+  assert.equal(
+    (await optionValues(credential)).some(({ value }) => value === sourceId),
+    false,
+  );
+  await providers.selectOption(provider.data.id);
+  await credential.selectOption(sourceId);
+  await models.selectOption("qwen3-coder");
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  assert.equal(agent.modelProviderId, provider.data.id);
+  assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
+  assert.deepEqual(agent.credentialSources, [{ sourceId }]);
+  const configuration = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.equal(configuration.data.values.agents.defaults.model, "codex/qwen3-coder");
+  await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
+  await page.getByRole("button", { name: "Deploy new version", exact: true }).waitFor();
+  assert.equal(await page.getByText("Harness destination", { exact: true }).isVisible(), false);
+});
+
+test("Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443", async (t) => {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Private inference", {
+    defaultPresets: [defaultCodexPreset],
+  });
+  const host = "model.tenant.svc.cluster.local";
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Private inference",
+      mode: "static",
+      destinations: [{ method: "POST", host, port: 8443, path: "/v1/chat/completions" }],
+    },
+  });
+  assert.equal(template.status, 201, JSON.stringify(template.body));
+  const provider = await fixture.request("POST", "/model-providers", {
+    body: {
+      displayName: "Private chat",
+      baseUrl: `https://${host}:8443/v1`,
+      protocol: "openai-completions",
+      connectionTemplateId: template.data.id,
+      models: [
+        { id: "missing-limits" },
+        {
+          id: "custom-chat",
+          contextWindow: 128000,
+          maxTokens: 8192,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+    },
+  });
+  assert.equal(provider.status, 201, JSON.stringify(provider.body));
+
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name").fill("Chat assistant");
+  const providers = page.getByLabel("Provider", { exact: true });
+  assert.equal(await providers.getByRole("option", { name: "Private chat" }).isEnabled(), true);
+  await providers.selectOption(provider.data.id);
+  assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
+  const sourceId = await enterModelCredential(page, "test-inference-key");
+  // An incomplete row must not hide the whole provider or become selectable for OpenClaw.
+  const models = page.getByLabel("Models offered by this provider");
+  assert.equal(await models.getByRole("option", { name: "missing-limits" }).count(), 0);
+  await models.selectOption("custom-chat");
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  assert.equal(agent.executionMode, "dedicated");
+  assert.equal(agent.modelProviderId, provider.data.id);
+  assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
+  const configuration = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.equal(configuration.data.values.agents.defaults.model, "openai/custom-chat");
+});
+
 test("Agent creation saves native models for dedicated and embedded harnesses", async (t) => {
   const dedicated = await createProxyModelFixture(t, "Dedicated starter models", {
     defaultPresets: [defaultCodexPreset],

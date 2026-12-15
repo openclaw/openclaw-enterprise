@@ -12,6 +12,7 @@ import type { ConnectionTemplateRepository } from "./connection-templates.ts";
 import type { CredentialClientRepository } from "./credential-clients.ts";
 import type { CredentialSourceRepository } from "./credential-sources.ts";
 import type { InstallationRepository } from "./installations.ts";
+import type { ModelProviderRepository } from "./model-providers.ts";
 import type { NamespaceRepository } from "./namespaces.ts";
 import type { PlatformOperationRepository } from "./platform-operations.ts";
 import { platformReadMethods, type PlatformReadView } from "./platform-read-view.ts";
@@ -38,6 +39,7 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly egressSendReceipts: EgressSendReceiptRepository;
   readonly sandboxPolicies: SandboxPolicyRepository;
   readonly installations: InstallationRepository;
+  readonly modelProviders: ModelProviderRepository;
   readonly namespaces: NamespaceRepository;
   readonly configurations: ConfigurationRepository;
   readonly connectionTemplates: ConnectionTemplateRepository;
@@ -86,6 +88,12 @@ export function bindPlatformUnitOfWork(
       "holdAuthenticationSession",
       "holdIAMConfiguration",
       "holdCredentialProxyAdmission",
+    ]),
+    modelProviders: bindRepository(repositories.modelProviders, lifetime, [
+      ...platformReadMethods.modelProviders,
+      "createModelProvider",
+      "lockModelProvider",
+      "updateModelProvider",
     ]),
     namespaces: bindRepository(repositories.namespaces, lifetime, [
       ...platformReadMethods.namespaces,
