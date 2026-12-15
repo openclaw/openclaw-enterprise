@@ -264,7 +264,12 @@ The dedicated-key installation ran controller `85f5f48f4` on an isolated
 Kubernetes 1.35.9 guest with PostgreSQL. The installed API rejected a
 curl-only scope and an over-ceiling rule. The Console saved whole-Agent
 access and rejected a stale second tab. Both the API and PostgreSQL returned
-the explicit selector.
+the explicit selector. Restarting the API and Worker preserved the version 7
+grant and the ceiling. Removing the test grant left version 8 empty.
+
+A separate Box process followed an exact hostname to two private addresses
+on port 8080. At each address, the wildcard, an unlisted port and an excluded
+alias failed. This check did not exercise Worker refresh of Pod egress.
 
 The process inside Box and its child passed the filesystem and identity
 comparison with AppArmor and seccomp enforced. They saw placeholders and

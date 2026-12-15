@@ -70,6 +70,7 @@
       "path": "tests/integration/sandbox-driver-startup.test.ts",
       "expectedTests": [
         "OpenShell observes canonical staged model and exact Repository policies",
+        "OpenShell compiles separate Google Workspace MCP routes for one shared Source",
         "OpenShell qualifies and stages the managed MCP session and selected tool policy",
         "OpenShell reconciles renewed codex workspace-node setup into its revision provider",
         "OpenShell reconciles renewed openclaw workspace-node setup into its revision provider",
@@ -83,6 +84,7 @@
       ],
       "ownership": {
         "cases": {
+          "OpenShell compiles separate Google Workspace MCP routes for one shared Source": "drivers/plugin/use-tool",
           "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy"
         }
       }

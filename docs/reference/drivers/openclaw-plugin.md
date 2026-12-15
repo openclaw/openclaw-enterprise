@@ -14,6 +14,10 @@ kind: reference/driver/impl
 
 ## Overview
 
+[Managed credential delivery is unavailable](credential-proxy.md#limits).
+The catalog and draft editor remain available. Deploy only selections that
+do not require managed delivery.
+
 Select the OpenClaw Plugin Driver (`occ-plugin`, implementation
 `occ/openclaw-plugin`) to offer plugins for OpenClaw and dedicated Codex. It follows the
 [PluginDriver contract](plugin.md). OpenClaw Control Plane (OCC) saves Agent
@@ -51,9 +55,8 @@ Compute uses `plugins install --no-enable`, refreshes the native registry, and
 checks the plugin ID, package name, version, integrity, and resolved source path
 before applying the selected policy. A runtime without `--no-enable` cannot
 prepare the package. Identity or integrity failure prevents Gateway startup.
-Deploy matching controller and runtime images for Dedicated OpenClaw. If a
-retained Sandbox has a different worker startup command, stop the Agent and
-deploy a new revision.
+Deploy matching controller and runtime images for Dedicated OpenClaw.
+A changed worker startup command requires a new revision. Check [deployment support](../agent-plugins.md#current-support) before stopping the Agent.
 
 Dedicated OpenClaw reads bundled material from the controller and runtime images.
 It resolves imports by name and version across the Installation and the Agent’s

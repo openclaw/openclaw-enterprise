@@ -5,7 +5,12 @@ last_verified: "2026-11-06"
 
 # Get started with managed OpenClaw plugins
 
-Add a reviewed Plugin to a dedicated OpenClaw Agent, select its account and tools, then deploy a new Agent revision.
+Select a Plugin, account and tools for a dedicated OpenClaw Agent draft.
+You can still discover tools and save the selection.
+
+**Do not stop a running Agent to apply these selections.**
+Both bundled Sandboxes [refuse managed credential delivery](../../reference/drivers/credential-proxy.md#limits).
+The replacement cannot start.
 
 For your own skills or hosted servers, [import a Namespace release](plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
 
@@ -17,7 +22,7 @@ For your own skills or hosted servers, [import a Namespace release](plugins-conf
 - Use dedicated OpenClaw with Kubernetes Compute and the `occ-plugin` Plugin Driver. See [Driver selection](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
 - Have Agent `read`, `update`, and `deploy` permission. To select an account, you also need `credential_source:operate` on its Source. Source `read` controls which accounts appear in the picker.
 - To connect a new OAuth account, have Namespace `credential_source:create`. To create an Agent, have Namespace `agent:create`.
-- Configure the selected Credential Proxy and Sandbox for native HTTP or MCP delivery. The OCE API must also reach the MCP server for tool discovery.
+- Give the OCE API access to the MCP server for tool discovery.
 - Prepare a configured OAuth Connection Template and compatible Client, or a ready static Source associated with a Static Template. See [credential sources](../../reference/credential-sources.md) and [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
 
 <a id="2-add-a-hosted-mcp-plugin-slack"></a>
@@ -47,7 +52,7 @@ for the Agent's task.
 
 Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
 `443` for `/**` in the Installation network ceiling. Any process in the
-Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#microsoft-graph-requests).
+Sandbox would have access to the [approved mail routes](../../reference/drivers/openclaw-plugin.md#microsoft-graph-requests).
 
 1. As an Installation administrator, [open Microsoft Graph in the Agent editor](#select-a-plugin-and-account).
    In the plugin details, choose **Create connection template**.
@@ -69,8 +74,7 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
    In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
    Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
 5. Return to Microsoft Graph in the Agent editor and [connect the account](#select-a-plugin-and-account).
-   After deployment, ask for the subjects of the five most recent inbox messages.
-   To check reads by ID, ask the Agent to summarize one of them.
+   Save the selection in the draft.
 
 <a id="1-add-a-cli-plugin-google-workspace"></a>
 <a id="account-and-request-guard-prerequisites"></a>
@@ -127,12 +131,13 @@ replace superseded selections with the current versions, such as
 2. Under **Configured plugins**, open the superseded entry, such as `occ-plugin:google@1.1.1` or `occ-plugin:microsoft-graph@1.0.0`, and choose **More actions** → **Remove**. Save rejects superseded selections even when disabled.
 3. Add the current Google Workspace or Microsoft Graph package.
 4. Select a compatible Source and choose tools for each MCP server. If the existing Template does not cover the new endpoints, [connect a new account](../console/secrets.md#share-one-sign-in-across-google-mcp-servers).
-5. Save the selection and deploy the draft.
+5. Save the selection. Keep the Agent on its current revision.
 
 ## Deploy and verify
 
-If an active revision exists and either it or the saved draft uses managed credential delivery, Stop the Agent and wait until it has no active revision. Deploy the draft to apply the account and tool selection. Edits to the draft do not change the running Agent. Follow
-[verify an Agent with the OpenClaw TUI](../deploy/production-tui.md) to start a real model turn.
+Managed deployment is unavailable on OpenShell and Strands Box.
+Saving a draft leaves the running revision unchanged. The checks below require a
+qualified Sandbox and Credential Proxy and a [real model turn](../deploy/production-tui.md).
 
 <a id="attach-to-the-agent"></a>
 <a id="verify-google-workspace-cli"></a>

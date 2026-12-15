@@ -63,7 +63,7 @@ import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/qa-wait.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
-import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
+import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
@@ -1398,6 +1398,60 @@ async function verifyWorkerGitActivation(
   }
 }
 
+function conflictingMcpHeaders(deployment: DeploymentPolicy): DeploymentPolicy {
+  return {
+    ...deployment,
+    injectionPolicies: deployment.injectionPolicies.map((policy, index) =>
+      index === 0
+        ? policy
+        : {
+            ...policy,
+            allowedRequests: policy.allowedRequests.map((rule) => ({
+              ...rule,
+              presentation: { header: "x-api-key" },
+            })),
+          },
+    ),
+  };
+}
+
+export async function verifyWorkspaceMcpRoutes(): Promise<void> {
+  // Compile the selected tools independently of the installed transport's qualification.
+  const gateway = workspaceGatewayClient();
+  const driver = openShellDriver(gateway, openShellWorkspaceHarnessConfiguration());
+  const { staged } = await stagedWorkspaceRelease(driver);
+  const duplicateSource = staged.revision.credentialDeployment!;
+  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
+  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
+  assert.equal(googleRoutes.length, 3);
+  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
+  assert.deepEqual(
+    Object.fromEntries(
+      googleRoutes.map(({ host, rules }) => [
+        host,
+        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
+      ]),
+    ),
+    {
+      "gmailmcp.googleapis.com": ["get_message", "send_message"],
+      "drivemcp.googleapis.com": ["search_files"],
+      "calendarmcp.googleapis.com": ["list_events"],
+    },
+  );
+  // A native Provider has just one placeholder and cannot isolate the three bindings.
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(duplicateSource, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
+  assert.throws(() => compileOpenShellCredentialPolicy(conflictingHeaders), /unsupported/);
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(conflictingHeaders, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  assert.equal(gateway.sandboxes.size, 0);
+}
+
 export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
@@ -1568,22 +1622,6 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   // has a single placeholder per Source and cannot safely share it across bindings.
   const { staged } = await stagedWorkspaceRelease(driver);
   const duplicateSource = staged.revision.credentialDeployment!;
-  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
-  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
-  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
-  assert.deepEqual(
-    Object.fromEntries(
-      googleRoutes.map(({ host, rules }) => [
-        host,
-        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
-      ]),
-    ),
-    {
-      "gmailmcp.googleapis.com": ["get_message", "send_message"],
-      "drivemcp.googleapis.com": ["search_files"],
-      "calendarmcp.googleapis.com": ["list_events"],
-    },
-  );
   assert.equal(gateway.sandboxes.size, 0);
   assert.equal(
     supportsOpenShellCredentialDeployment({
@@ -1601,20 +1639,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     }),
     true,
   );
-  const conflictingHeaders = {
-    ...duplicateSource,
-    injectionPolicies: duplicateSource.injectionPolicies.map((policy, index) =>
-      index === 0
-        ? policy
-        : {
-            ...policy,
-            allowedRequests: policy.allowedRequests.map((rule) => ({
-              ...rule,
-              presentation: { header: "x-api-key" },
-            })),
-          },
-    ),
-  };
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
