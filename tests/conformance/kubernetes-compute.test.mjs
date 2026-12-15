@@ -43,6 +43,7 @@ import {
   SandboxWorkspaceSetupRefusedError,
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
+import { RevisionGatewayConfigurationError } from "../../apps/controller/src/drivers/compute/configuration-failure.ts";
 import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import {
   OwnershipFailure,
@@ -191,8 +192,10 @@ import {
 } from "./kubernetes-cutover-policy-cases.ts";
 import { checkEmbeddedStartupProbe } from "./kubernetes-embedded-startup-cases.ts";
 import {
+  checkGatewaySnapshotSize,
   checkOpenClawConfigurationEnvironmentPin,
   enforceDedicatedGatewayToolAllowlist,
+  gatewayAuditTarget,
   preserveSlackReplyModesAndNativeOverrides,
   refuseGatewayBreakersBeforeDedicatedCutover,
   rejectPluginEntryKeyVariants,
@@ -715,6 +718,11 @@ function gatewayAuditSecretName(revision) {
     .digest("hex")
     .slice(0, 24)}`;
 }
+
+test(
+  "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit",
+  checkGatewaySnapshotSize,
+);
 
 test("an audited Gateway keeps its exact immutable document from before conversation capture", async (t) => {
   const fixture = dedicatedFirstDeployFixture({
@@ -1507,6 +1515,79 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
             },
           };
         }
+        if (!publicationAllowed) {
+          for (const [skills, message] of [
+            [{ entries: [] }, "Configuration setting skills.entries must be an object."],
+            [
+              { entries: { github: [] } },
+              "Configuration setting skills.entries.github must be an object.",
+            ],
+            [
+              { entries: { "github-repository-rest": [] } },
+              "Configuration setting skills.entries.github-repository-rest must be an object.",
+            ],
+          ]) {
+            assert.throws(
+              () =>
+                fixture.driver.admitRevision({
+                  ...fixture.revision,
+                  configuration: { ...fixture.revision.configuration, skills },
+                }),
+              (error) => {
+                assert.ok(error instanceof ConfigurationHarnessError);
+                assert.ok(error instanceof RevisionGatewayConfigurationError);
+                assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+                assert.equal(error.message, message);
+                assert.deepEqual(fixture.driver.describePrepareRevisionFailure(error), {
+                  code: "INVALID_GATEWAY_CONFIGURATION",
+                  stage: "prepare_revision",
+                  errorClass: "RevisionGatewayConfigurationError",
+                  message,
+                });
+                return true;
+              },
+            );
+          }
+        }
+        if (direct) {
+          const {
+            repositoryCredentials: _omitRepo,
+            sandboxPolicy: _omitPolicy,
+            ...withoutRepository
+          } = fixture.revision;
+          const directOnlyRevision = {
+            ...withoutRepository,
+            credentialDeployment: {
+              ...fixture.revision.credentialDeployment,
+              bindings: fixture.revision.credentialDeployment.bindings.filter(
+                ({ bindingRef }) => bindingRef !== "repository",
+              ),
+              injectionPolicies: fixture.revision.credentialDeployment.injectionPolicies.filter(
+                ({ bindingRef }) => bindingRef !== "repository",
+              ),
+            },
+          };
+          assert.throws(
+            () =>
+              fixture.driver.admitRevision({
+                ...directOnlyRevision,
+                configuration: {
+                  ...directOnlyRevision.configuration,
+                  skills: { load: { extraDirs: "/operator/skills" } },
+                },
+              }),
+            (error) => {
+              assert.ok(error instanceof ConfigurationHarnessError);
+              assert.ok(error instanceof RevisionGatewayConfigurationError);
+              assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+              assert.equal(
+                error.message,
+                "Configuration setting skills.load.extraDirs must be an array of strings.",
+              );
+              return true;
+            },
+          );
+        }
         fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
         fixture.revision.compute.runtimeInputs = fixture.driver.snapshotRuntimeInputs(
           fixture.revision,
@@ -1674,23 +1755,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
     );
   }
 });
-
-function gatewayAuditTarget(caBundle) {
-  return {
-    endpoint:
-      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
-    caBundle,
-    peer: {
-      namespace: "enterprise",
-      port: "runtime-audit",
-      podLabels: {
-        "app.kubernetes.io/name": "openclaw-enterprise",
-        "app.kubernetes.io/instance": "fixture",
-        "app.kubernetes.io/component": "api",
-      },
-    },
-  };
-}
 
 test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
   const recorded = [];
@@ -9587,6 +9651,26 @@ test("channel callbacks use only the active revision and withdraw when the domai
   driver.options.gatewayRouting = { ...gatewayRouting, public: { domains } };
   await driver.activateRevision(active, context);
   assert.ok(get("HTTPRoute"));
+});
+
+test("Strands Box admission rejects malformed skills even without repository bindings", async () => {
+  const { staged, fixture } = await stagedStockFixture();
+  const { revision } = staged;
+  assert.equal(revision.repositoryCredentials, undefined);
+  assert.throws(
+    () =>
+      fixture.driver.admitRevision({
+        ...revision,
+        configuration: { ...revision.configuration, skills: [] },
+      }),
+    (error) => {
+      assert.ok(error instanceof ConfigurationHarnessError);
+      assert.ok(error instanceof RevisionGatewayConfigurationError);
+      assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+      assert.equal(error.message, "Configuration setting skills must be an object.");
+      return true;
+    },
+  );
 });
 
 test("managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps", async () => {

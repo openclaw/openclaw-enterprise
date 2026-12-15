@@ -10,9 +10,6 @@ Enable Linear on the Codex Agent you created during setup (`fred` in this exampl
 
 ## Before you start
 
-**Keep the active Agent running.** OpenShell [refuses managed credential delivery](../../reference/drivers/credential-proxy.md#limits).
-You can save the draft. The deployment and verification steps require a qualified provider.
-
 Use a Dedicated Codex Agent with a ready model Source from ChatGPT device
 login (OAuth) or a Codex personal access token (PAT). Enable hosted Apps and
 authorize Linear for that ChatGPT account. Check [hosted discovery connectivity](../deploy/installation-profiles.md#hosted-discovery-connectivity).
@@ -28,7 +25,7 @@ Complete [Deploy your first Agent](../deploy/deploy-first-agent.md), including b
 
 <Snippet file="../../snippets/openshell-quickstart/linear-console-selections.md" />
 
-Save the plugin selections in the draft.
+Save the plugin selections, then continue below to stop and redeploy the Agent.
 
 </Accordion>
 <Accordion title="CLI">
@@ -61,7 +58,7 @@ request GET "$base/agents/$agent" |
 </Accordion>
 </AccordionGroup>
 
-**Only after the provider qualifies for managed delivery**, stop the Agent in the operator session. Wait for the worker to clear the active revision, then deploy the saved draft. This interrupts the running Agent.
+Stop the Agent in the operator session. Wait for the worker to clear the active revision, then deploy the saved draft. This interrupts the running Agent.
 
 ```bash
 request POST "$base/agents/$agent/stop" > "$RUN_DIR/plugin-stop"

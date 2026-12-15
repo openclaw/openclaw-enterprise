@@ -1,9 +1,5 @@
 # Set up and operate Credential Proxy
 
-**[Managed delivery is blocked](../reference/drivers/credential-proxy.md#limits).**
-Do not start the deployment procedures below on the bundled pairs.
-Use the withdrawal steps to retire existing access with the original Worker.
-
 OCC admits each Credential Source binding. TokenService owns the credential,
 Credential Proxy prepares and updates its delivery, and Sandbox enforces the
 network policy when the Agent sends a request. See the
@@ -12,6 +8,13 @@ contract.
 
 ## Choose the path before changing an installation
 
+Review the [Credential Proxy limits](../reference/drivers/credential-proxy.md#limits)
+before granting access. OpenShell can inject a credential on a matching
+plaintext request. Stock Box can forward an opaque placeholder without the
+credential on a different allowed route.
+
+- For [managed stock Box](../reference/drivers/strands-box.md#use-a-managed-openai-source),
+  select OCC TokenService and the matching Box Sandbox and Credential Proxy.
 - For staged OpenShell model delivery, select OCC or OpenShell TokenService, the
   OpenShell Sandbox, and its [Credential Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
 - For [OpenShell custody](../reference/credential-sources/openshell.md),

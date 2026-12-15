@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-07
-last_updated_session: authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439
+updated: "2026-12-14"
+last_updated_session: "authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8"
 ---
 
 # Console Agent editing and runtime requests
@@ -226,7 +226,7 @@ selection; redeployment applies it. See
 
 Channel saves reread the Agent and Configuration. A changed Configuration, service principal, or generation requires **Reload draft** before writing. The Configuration JSON editor derives Source fields from the unsaved Slack references, so adding a reference and binding can be one atomic PATCH. PATCH sends `{values, expectedGeneration}` and the canonical binding map when bindings change. The API authorizes Configuration update and exact Source operate on every submitted Source. For a known denied binding, Console compares the submitted and saved Source identities; an unchanged denied binding blocks the save or Disable locally, while an operable replacement may proceed. A permission reread updates the dependent draft controls.
 
-Source-bound Slack credentials require no Console IAM mutation. Deployment admission checks the deploying caller's exact Source `operate`. `agent-deployment-admission.ts` passes the saved Configuration bindings to `agent-credential-access.ts:grantDeployedAgentSources`. With OCC-managed transactional Native IAM, it can create missing exact grants for the Agent principal in the deploy unit. Otherwise, the selected IAM Driver must already authorize the Agent. Admission checks the Agent's authority. The Source owner and Compute must support Gateway startup delivery; selection metadata alone does not prove that capability.
+When a Slack Source changes, both **Credentials** and **Edit Slack** use `access-reasons.mts:credentialAccessAtDeploy` to explain who can grant access. Neither writes IAM policy. Deployment admission checks the deploying caller's exact Source `operate`. `agent-deployment-admission.ts` passes the saved Configuration bindings to `agent-credential-access.ts:grantDeployedAgentSources`. With OCC-managed transactional Native IAM, it can create missing exact grants for the Agent principal in the deploy unit. Otherwise, the selected IAM Driver must already authorize the Agent. Admission checks the Agent's authority. The Source owner and Compute must support Gateway startup delivery; selection metadata alone does not prove that capability.
 
 `agents/credentials.mts:missingChannelCredentialGroups` blocks deploy until each enabled Slack reference has a Source binding. A channel validation 400 names the affected setting. An uncertain PATCH blocks another write until Refresh. Disabling a draft channel changes Configuration but does not stop a running Agent.
 
@@ -252,8 +252,7 @@ prior saved-binding success and identify the failed read, without names or ident
 No write or grant starts on denied preflight. Transient reads and PATCH refusals keep their
 contextual recovery. Lifecycle polling remains separately owned.
 
-The Console disables Deploy when permission checks find a missing `operate`
-grant. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
+The Console disables Deploy when the caller lacks Source `operate`. A pending policy read or missing Agent grant leaves Deploy available. If the Console confirms the saved model Source grant is missing and deployment cannot add it, the status beside Deploy asks an Installation administrator to grant access. `apps/controller/src/http/permission-advice.ts:getAgentCallerPermissions` reports `deployGrantsSources` from the IAM policy owner. The Console checks `deploy` separately before it suggests deployment. When the window regains focus, the Console refreshes deployment advice for missing grants, successful credential saves, and failed authentication grants. This includes Slack bindings saved in Credentials or Edit Slack. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
 names denied Source bindings for callers who can read the Configuration and
 either update it or deploy the Agent. Deploy checks each bound Source again.
 Deployment requires neither draft editing nor Source metadata read access.
@@ -316,6 +315,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-14 16:56: Distinguish caller permission from Agent grants at deployment (authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8 - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
 

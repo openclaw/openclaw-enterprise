@@ -77,9 +77,9 @@ OCC saves the exact paths in the Agent revision. Only enabled plugins receive
 install access. If you enable at least one plugin, Codex also reads disabled
 selections to check for conflicting policies on the same app.
 
-On OpenShell, these routes cover every Sandbox process (`/**`).
-The Installation ceiling does not restrict them.
-[Managed credential delivery is blocked](credential-proxy.md#limits).
+On OpenShell, every Sandbox process can use these routes (`/**`). The
+Installation ceiling does not restrict them. OpenShell can also inject the
+credential into a [matching plaintext request on port 443](../credential-sources.md#implementation-status).
 
 Apps share `POST /backend-api/ps/mcp`. The network policy cannot restrict
 this endpoint to individual apps or tools. Codex applies app, tool and

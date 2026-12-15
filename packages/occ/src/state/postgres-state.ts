@@ -33,6 +33,7 @@ import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import { createPlatformReadView } from "../ports/platform-read-view.ts";
 import { postgresOAuthCredentials } from "./postgres-oauth-credentials.ts";
 import { postgresAuthenticationStates } from "./postgres-authentication-states.ts";
+import { postgresModelProviders } from "./postgres-model-providers.ts";
 import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
@@ -67,6 +68,7 @@ import {
   addLocalGroupMemberships,
   insertNativeIAMPrincipal,
   readNativeIAMState,
+  removeLocalGroupMemberships,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
 } from "./postgres-native-iam.ts";
@@ -502,6 +504,18 @@ export class PostgresPlatformState implements PlatformStateStore {
       throw new DependencyUnavailableError("The platform transaction is unavailable.");
     }
     return addLocalGroupMemberships(context.client, principalId, groupIds);
+  }
+
+  async removeLocalGroupMemberships(
+    unit: PlatformUnitOfWork,
+    principalId: string,
+    groupIds: readonly string[],
+  ): Promise<readonly string[]> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    return removeLocalGroupMemberships(context.client, principalId, groupIds);
   }
 
   async close(): Promise<void> {
@@ -2162,6 +2176,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       namespaces,
       configurations,
       oauthCredentials: postgresOAuthCredentials(client),
+      modelProviders: postgresModelProviders(client, () => this.requireInitialized(context)),
       connectionTemplates: postgresConnectionTemplates(client, () =>
         this.requireInitialized(context),
       ),

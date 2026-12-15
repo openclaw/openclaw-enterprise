@@ -414,7 +414,6 @@ export function supportsStockPolicy(
 
   const issues = validateDeploymentPolicy(policy, {
     ceiling: policy.networkAccessPolicy.allowed,
-    targetMayHoldPlaceholders: true,
     sandbox: {
       wildcards: true,
       portRanges: true,
@@ -459,9 +458,6 @@ export function supportsStockPolicy(
     proxy: {
       distinguishesExecutable: false,
       distinguishesPort: true,
-      // Box 0.3.3 checks only the bound placement. Other headers and unbound
-      // requests can carry placeholders unchanged. Cedar cannot inspect them.
-      rejectsStaleAndMisplacedPlaceholders: false,
       supportsBindingRequest: (requested, match) => {
         if (!isAgentHttpMatch(match)) {
           return false;
@@ -483,11 +479,6 @@ export function supportsStockPolicy(
       },
     },
   });
-  if (issues[0]?.path === "/injectionPolicies") {
-    capabilities.explain?.(
-      "Strands Box 0.3.3 cannot reject stale and misplaced placeholders on every request. Managed credential delivery is unavailable.",
-    );
-  }
   return issues.length === 0;
 }
 

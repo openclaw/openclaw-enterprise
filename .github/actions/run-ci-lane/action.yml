@@ -4,6 +4,10 @@ inputs:
   lane:
     description: Lane name passed to the CI runner.
     required: true
+  qa-request:
+    description: QA Matrix request from ordinary CI, QA Advisory or the observability demo.
+    required: false
+    default: ""
   test-file:
     description: Exact manifest file for focused proof. Empty runs the complete lane.
     required: false
@@ -121,6 +125,18 @@ runs:
             raise SystemExit(f"OpenShell requires Landlock ABI >=3; got {abi}, errno={ctypes.get_errno()}")
         print(f"Kernel {os.uname().release}: Landlock ABI {abi}")
         PYTHON
+    - name: Resolve the QA Matrix job before preparing resources
+      id: qa-matrix-job
+      if: inputs.qa-request != ''
+      shell: bash
+      env:
+        CI_QA_REQUEST: ${{ inputs.qa-request }}
+        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
+        CI_ADVISORY_INDEX: ${{ inputs.advisory-index }}
+        CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
+      run: node scripts/ci/qa-matrix-jobs.mjs
     - name: Validate focused test selection
       id: validate-selection
       if: inputs.test-file != ''
@@ -642,6 +658,33 @@ runs:
         overwrite: true
         if-no-files-found: ignore
         retention-days: 3
+    - name: Require the three Grafana views
+      id: verify-demo-dashboard
+      if: inputs.lane == 'k3d-observability-demo' && inputs.test-file == ''
+      shell: bash
+      run: |
+        for view in all-events details worker-filter; do
+          image="$RUNNER_TEMP/observability-demo/logs-$view.png"
+          if [[ ! -f "$image" || -L "$image" || "$(od -An -tx1 -N8 "$image" | tr -d '[:space:]')" != 89504e470d0a1a0a ]]; then
+            echo "::error::Missing or invalid Grafana view logs-$view.png" >&2
+            exit 1
+          fi
+        done
+    - name: Upload rendered log dashboard
+      id: retain-demo-dashboard
+      if: always() && inputs.lane == 'k3d-observability-demo' && inputs.test-file == ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: demo-log-dashboard
+        path: |
+          ${{ runner.temp }}/observability-demo/logs-all-events.png
+          ${{ runner.temp }}/observability-demo/logs-details.png
+          ${{ runner.temp }}/observability-demo/logs-worker-filter.png
+          ${{ runner.temp }}/observability-demo/logs-failure.png
+          ${{ runner.temp }}/observability-demo/logs-failure.json
+        if-no-files-found: ${{ steps.verify-demo-dashboard.outcome == 'success' && 'error' || 'ignore' }}
+        overwrite: true
+        retention-days: 7
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: aggregate-results
       if: always()
@@ -671,6 +714,8 @@ runs:
         CI_SELECTED_LANE: ${{ inputs.lane }}
         CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
         CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
+        CI_ADVISORY_INDEX: ${{ inputs.advisory-index }}
+        CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
       run: node scripts/ci/qa-advisory-results.ts
     - name: Summarize QA phase timing
       id: qa-phase-timing
@@ -737,6 +782,7 @@ runs:
           deadline=${{ steps.deadline.conclusion }}
           setup-node=${{ steps.setup-node.conclusion }}
           verify-landlock=${{ steps.verify-landlock.conclusion }}
+          qa-matrix-job=${{ steps.qa-matrix-job.conclusion }}
           validate-selection=${{ steps.validate-selection.conclusion }}
           require-runtime-artifact=${{ steps.require-runtime-artifact.conclusion }}
           image-mode=${{ steps.image-mode.conclusion }}
@@ -775,6 +821,8 @@ runs:
           retain-native-browser-receipt=${{ steps.retain-native-browser-receipt.conclusion }}
           upload-cluster-diagnostics=${{ steps.upload-cluster-diagnostics.conclusion }}
           upload-browser-diagnostics=${{ steps.upload-browser-diagnostics.conclusion }}
+          verify-demo-dashboard=${{ steps.verify-demo-dashboard.conclusion }}
+          retain-demo-dashboard=${{ steps.retain-demo-dashboard.conclusion }}
           aggregate-results=${{ steps.aggregate-results.conclusion }}
           attempt-results=${{ steps.attempt-results.conclusion }}
           verify-advisory=${{ steps.verify-advisory.conclusion }}

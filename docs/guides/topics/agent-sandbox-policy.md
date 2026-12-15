@@ -2,10 +2,11 @@
 
 ## Repository access
 
-**[Managed Git delivery is blocked](../../reference/drivers/credential-proxy.md#limits).**
-Review saved Git settings in the Agent draft's **Repositories** tab.
-Select its GitHub App Client, repositories, and **Read-only Git** or
-**Read/write Git** for each. These choices determine the Git rules.
+For OpenShell or managed stock Strands Box Git, open the Agent draft's **Repositories** settings.
+Select its GitHub App Client, repositories, and Git access level. For
+Console-managed accounts, one **Read-only Git** or **Read/write Git** choice
+applies to all selected repositories. Save the draft, then stop any active managed
+revision before deploying. OCC derives the Git rules from those choices.
 Clear the selections to withdraw managed Git access. Network policy may
 still allow public Git reads.
 
@@ -218,8 +219,7 @@ for defaults and operator ceiling inputs.
 
 ## Set GitHub access before the first deployment
 
-The following selections require [working managed delivery](../../reference/drivers/credential-proxy.md#limits)
-at deployment. In **Create Agent → Repository access**, choose the registered GitHub App
+In **Create Agent → Repository access**, choose the registered GitHub App
 Client and the repositories the dedicated Codex Agent needs. Use **Read-only
 Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
 access. Review the [metadata GET and other API permissions](../../reference/repository-credentials/access-levels.md#public-repository-metadata) that accompany each selection.

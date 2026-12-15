@@ -1,8 +1,8 @@
 # Credential source withdrawal
 
 Withdraw a [credential source](../credential-sources.md) from one Agent without
-deleting the Source. Some Drivers require Stop. A [delivery block](../drivers/credential-proxy.md#limits)
-does not revoke existing copies. Retire affected workloads with the original Worker.
+deleting the Source. Some Drivers require you to stop the Agent to complete
+withdrawal.
 
 ## Withdraw a source from an Agent
 

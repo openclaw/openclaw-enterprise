@@ -6,7 +6,6 @@ private `$KUBECONFIG`, selected `$CONTEXT`, image/chart references and network
 inventory. Do not restart the session setup or replace its protected files.
 
 Use this workflow for evaluation. [OpenShell production qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
-**[Managed Agent deployment is blocked](../../reference/drivers/credential-proxy.md#limits).**
 
 ## Check network policy coverage
 

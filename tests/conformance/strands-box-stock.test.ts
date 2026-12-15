@@ -3320,18 +3320,10 @@ test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores
 test("the Box credential deployment hook returns false for a refusal it names", async () => {
   const { sandbox, deployment } = await stockDeploymentCandidate();
   const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
-  // Even a model-only deployment can carry a stale placeholder in another header.
-  const unsupported: string[] = [];
   assert.equal(
-    supportsStrandsBoxCredentialDeployment({
-      sandbox,
-      proxy,
-      policy: deployment,
-      explain: (reason) => unsupported.push(reason),
-    }),
-    false,
+    supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy: deployment }),
+    true,
   );
-  assert.match(unsupported[0]!, /stale and misplaced placeholders/);
   const id = "cs_unlisted";
   const request = {
     binary: "/**" as const,
@@ -3357,8 +3349,8 @@ test("the Box credential deployment hook returns false for a refusal it names", 
     ],
     networkAccessPolicy: { allowed: [...deployment.networkAccessPolicy.allowed, request] },
   };
-  // An additional binding cannot supply the missing request guard.
-  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), false);
+  // The direct binding authorizes this route independently of ordinary grants.
+  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), true);
   const refusals: string[] = [];
   assert.equal(
     supportsStrandsBoxCredentialDeployment({

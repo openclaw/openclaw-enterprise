@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
-  hostPatternsMayOverlap,
-  validateMatches,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  hostPatternsMayOverlap,
+  isApprovedDestinationHost,
   isStandardHttpMethod,
   validateInjectionRules,
+  validateMatches,
   pathCovered,
   validRequestPath,
   type AgentRevision,
@@ -249,7 +250,7 @@ type CheckedRequest =
       readonly port: number;
     };
 
-function checkedRequest(request: DeploymentRequestMatch, publicHost = false): CheckedRequest {
+function checkedRequest(request: DeploymentRequestMatch): CheckedRequest {
   const selector = request.requestPolicy;
   const port = request.ports[0]?.from;
   const path = selector?.path;
@@ -258,9 +259,6 @@ function checkedRequest(request: DeploymentRequestMatch, publicHost = false): Ch
     // A credentialed route may name every executable; any other glob stays refused.
     (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
-    !validOpenShellNetworkHost(request.host) ||
-    (!publicHost && request.host.includes("*")) ||
-    !/[a-z]/i.test(request.host) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
     !port ||
@@ -290,14 +288,6 @@ function checkedRequest(request: DeploymentRequestMatch, publicHost = false): Ch
     path,
     port,
   };
-}
-
-function checkedHttpRequest(request: DeploymentRequestMatch, publicHost = false) {
-  const checked = checkedRequest(request, publicHost);
-  if (checked.protocol !== "rest") {
-    credentialPolicyFailure();
-  }
-  return checked;
 }
 
 function networkCoversRequest(
@@ -403,7 +393,7 @@ export function compileOpenShellCredentialPolicy(
       credentialPolicyFailure();
     }
     if (network.requestPolicy !== undefined) {
-      checkedRequest(network, true);
+      checkedRequest(network);
     }
   }
   for (const binding of policy.bindings) {
@@ -470,6 +460,9 @@ export function compileOpenShellCredentialPolicy(
       selectedTools = selected.toolNames;
     }
     for (const request of requests) {
+      if (!isApprovedDestinationHost(request.host)) {
+        credentialPolicyFailure();
+      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
@@ -699,8 +692,9 @@ function openShellPublicRoutes(
     }
   >();
   for (const request of networkOnly) {
-    const { method, path, port } = checkedHttpRequest(request, true);
+    const { method, path, port, protocol } = checkedRequest(request);
     if (
+      protocol !== "rest" ||
       routes.some(
         (route) =>
           hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&

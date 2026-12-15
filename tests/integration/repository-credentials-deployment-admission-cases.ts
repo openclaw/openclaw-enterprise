@@ -575,6 +575,100 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     );
   });
 
+  test("Deploy refuses malformed Gateway settings before saving a repository revision", async (t) => {
+    for (const { label, harness, executionMode, values, message } of [
+      {
+        label: "embedded repository tools.exec.pathPrepend string",
+        harness: "openclaw",
+        executionMode: "embedded",
+        values: { tools: { exec: { pathPrepend: "/operator/bin" } } },
+        message: "Configuration setting tools.exec.pathPrepend must be an array of strings.",
+      },
+      {
+        label: "dedicated repository skills.load.extraDirs string",
+        harness: "codex",
+        executionMode: "dedicated",
+        values: { skills: { load: { extraDirs: "/operator/skills" } } },
+        message: "Configuration setting skills.load.extraDirs must be an array of strings.",
+      },
+      {
+        label: "dedicated repository skills array",
+        harness: "codex",
+        executionMode: "dedicated",
+        values: { skills: [] },
+        message: "Configuration setting skills must be an object.",
+      },
+    ] as const) {
+      await t.test(label, async (t) => {
+        const f = await fixture(t, { harness });
+        const agent = await f.createAgent({
+          executionMode,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
+        });
+        await f.prepareDeployment(agent);
+        const path = `${f.collection}/${agent.id}`;
+        const configurationPath = `/namespaces/${f.namespace.id}/configurations/${f.configuration.id}`;
+        const deploy = () => f.request("POST", `${path}/deploy`, { development: true });
+
+        // Seed a selected revision pointer so the refusal proves admission preserves
+        // activeRevisionId without saving a revision, queueing work, or recording replacement.
+        const { data: first } = checkedEnvelope(await deploy(), AgentRevisionResponse, 202);
+        await f.controller.transact((state) =>
+          state.agents.compareAndSetActiveRevision(f.namespace.id, agent.id, undefined, first.id),
+        );
+
+        // Configuration save does not know which tools and skills deployment will add.
+        checkedEnvelope(
+          await f.request("PATCH", configurationPath, {
+            values: { ...f.configuration.values, ...values },
+          }),
+          ConfigurationResponse,
+          200,
+        );
+        const pending = f.state.pendingOperations();
+        const { error } = checkedEnvelope(await deploy(), ErrorResponse, 400);
+        assert.equal(error.code, "INVALID_REQUEST");
+        assert.equal(error.message, message);
+        assert.deepEqual(f.state.pendingOperations(), pending);
+        const { data } = checkedEnvelope(
+          await f.request("GET", `${path}/revisions`),
+          AgentRevisionListResponse,
+          200,
+        );
+        assert.deepEqual(
+          data.map(({ id }) => id),
+          [first.id],
+        );
+        await f.state.read(async (view) => {
+          assert.equal(
+            (await view.agents.findAgent(f.namespace.id, agent.id))?.activeRevisionId,
+            first.id,
+          );
+          assert.equal(
+            await view.agents.findPredecessorReplacement(f.namespace.id, agent.id),
+            undefined,
+          );
+        });
+
+        // The same repository selection can deploy once the Configuration is corrected.
+        checkedEnvelope(
+          await f.request("PATCH", configurationPath, { values: f.configuration.values }),
+          ConfigurationResponse,
+          200,
+        );
+        const { data: next } = checkedEnvelope(await deploy(), AgentRevisionResponse, 202);
+        if (executionMode === "dedicated") {
+          const replacement = await f.state.read((view) =>
+            view.agents.findPredecessorReplacement(f.namespace.id, agent.id),
+          );
+          assert.equal(replacement?.predecessorRevisionId, first.id);
+          assert.equal(replacement?.candidateRevisionId, next.id);
+          assert.equal(replacement?.phase, "pre-stop");
+        }
+      });
+    }
+  });
+
   test("Kubernetes admission supports dedicated Codex repositories for every profile", async (t) => {
     for (const profile of ["git-read", "git-write", "git-full"]) {
       await t.test(profile, async (t) => {

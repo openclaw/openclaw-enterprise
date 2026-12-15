@@ -22,6 +22,11 @@ read it.
 Creating a Source does not give an Agent access. Select the Source where the
 Agent needs the credential. This requires `operate` on that Source.
 
+For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+choose **Add new credential…** under **Model credential** in Create Agent.
+The Console selects the provider’s static Template. A second Agent in the same
+Namespace can reuse the Source with permission.
+
 ## Replace or remove a credential
 
 - **Replace value** updates a static Source and keeps its ID. You need Source

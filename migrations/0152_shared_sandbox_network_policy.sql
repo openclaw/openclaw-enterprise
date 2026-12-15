@@ -11,9 +11,10 @@ BEGIN
   -- receiver ID, so also require the bundled provider launch and direct delivery.
   WITH affected AS (
     SELECT namespace_id, agent_id, id, revision_number FROM occ.agent_revisions
-    -- Old OpenShell policies lack the protected CIDR complements. Its bundled
-    -- Provider also cannot require HTTPS for credential injection. Retire live
-    -- delivery on the installed Worker, preserving closed revision history.
+    -- Older bundled policies lack the protected address exclusions. OpenShell
+    -- delivery can also predate the frozen Sandbox policy and Compute marker.
+    -- Retire it with the original Worker before the exclusions change the
+    -- Driver registration used to resume or withdraw delivery.
     WHERE admitted_spec #>> '{sandbox_policy,implementation}' IN ('openshell','strands-box')
        OR admitted_spec #>> '{credential_deployment,driver,implementation}' = 'openshell'
        OR admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*].subject'

@@ -68,10 +68,8 @@ credentials through TokenService instead.
 
 ### Select a Credential Proxy
 
-**Both bundled pairs fail [delivery requirements](credential-proxy.md#limits).**
-Registration can succeed while OCC refuses managed deployment.
-
-The OpenShell registration requires a Sandbox and TokenService. Set `drivers.credential_proxy` to
+On a new Installation with bundled OpenShell, configure a Sandbox and
+TokenService, then set `drivers.credential_proxy` to
 `{ id: openshell-sandbox, implementation: openshell }` if the selected Sandbox
 ID is `openshell-sandbox`. Use the Sandbox ID for a shared registration or a
 distinct ID for a separate Proxy registration. Both registrations use the same
@@ -84,7 +82,8 @@ An installed Sandbox package can supply both capabilities in one registration.
 Select the same ID and the installed implementation identity, including its
 package version. The package reads its configuration from `drivers.sandbox`.
 Startup can register and list the package's Proxy in Settings. Production
-staged delivery requires a pair that can enforce the complete policy.
+staged delivery through a Proxy requires a qualified OpenShell or Strands
+Box pair.
 
 Startup refuses incompatible implementations and the retired protected sender
 configuration shape. Without a Proxy selection, credential-free Sandbox

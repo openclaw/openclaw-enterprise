@@ -227,6 +227,7 @@ export function createRepositoryFields(
     agentId?: string;
     repositoryAccess?: RepositoryAccess;
     scopedGrants?: [string, ReviewedGrant][] | undefined;
+    sharedGitAccess?: RepositoryNetworkGrant["access"] | undefined;
   } = {},
   // Read no choices until start(): Create Agent's permission answer is not known yet.
   {
@@ -323,6 +324,12 @@ export function createRepositoryFields(
       });
     }
   }
+  // The active choice and a removed repository's narrower recheck history are distinct.
+  let sharedAccess =
+    initial.sharedGitAccess ??
+    ([...state.selected.keys()].some((ref) => grants.get(ref)?.access === "read")
+      ? "read"
+      : "write");
   const pair = element("select", { id: "github-installation" });
   const savedAssignment = Boolean(initial.agentId && intent?.githubInstallationId);
   const account = element("p", { hidden: true });
@@ -353,6 +360,7 @@ export function createRepositoryFields(
     state.selected.clear();
     keepPair.checked = false;
     grants.clear();
+    sharedAccess = "write";
     state.undo = undefined;
     announcements.textContent = "";
     validation.hidden = true;
@@ -667,6 +675,86 @@ export function createRepositoryFields(
       (state.discovery === "not-configured" && state.selected.size > 0));
   const editable = () => !state.disabled && isSettled() && !blocksCreate();
   const isDirty = () => JSON.stringify(accessIntent()) !== initialAccess;
+  const reviewedSelection = (ref: string) => {
+    const limit = githubLimit(option(ref));
+    const grant = grants.get(ref);
+    return limit && grant?.repository === limit.repository && grant?.review === limit.review;
+  };
+
+  function sharedWriteLimit() {
+    const selections = [...state.selected.keys()].map(option);
+    if (selections.some((entry) => githubLimit(entry)?.access !== "write")) {
+      return "Read/write Git is unavailable because at least one selected repository allows only Read-only Git.";
+    }
+    const pullRequests = new Set(
+      selections.map((entry) => entry?.githubSelection?.apiLimits?.pull_requests === "write"),
+    );
+    if (pullRequests.size > 1) {
+      return "Read/write Git is unavailable because the selected repositories have different pull request creation permissions. Select repositories with matching permissions to use Read/write Git.";
+    }
+  }
+
+  function keepSharedRead() {
+    if (!installations || state.discovery !== "ready") {
+      return;
+    }
+    const selected = [...state.selected.keys()];
+    if (!selected.every(reviewedSelection)) {
+      return;
+    }
+    // Adding or restoring a repository can narrow the shared choice, never widen it.
+    // Keep review tokens intact: only choosing a live result accepts a new review.
+    if (sharedWriteLimit() || selected.some((ref) => grants.get(ref)?.access === "read")) {
+      sharedAccess = "read";
+      for (const ref of selected) {
+        const grant = grants.get(ref);
+        if (grant) {
+          grants.set(ref, { ...grant, access: "read" });
+        }
+      }
+    }
+  }
+
+  function sharedGitControl() {
+    const selected = [...state.selected.keys()];
+    const current = selected.every(reviewedSelection);
+    const reason = current
+      ? sharedWriteLimit()
+      : "Review or remove unavailable repositories before changing Git access.";
+    const levels = new Set(selected.map((ref) => grants.get(ref)?.access));
+    const level = element(
+      "select",
+      {
+        id: "repository-git-access",
+        disabled: !editable() || state.discovery !== "ready" || !current,
+      },
+      ...(levels.size > 1
+        ? [element("option", { value: "", disabled: true }, "Choose Git access")]
+        : []),
+      element("option", { value: "read" }, "Read-only Git"),
+      element("option", { value: "write", disabled: Boolean(reason) }, "Read/write Git"),
+    );
+    level.value = levels.size > 1 ? "" : (grants.get(selected[0]!)?.access ?? "read");
+    level.addEventListener("change", () => {
+      const access = level.value === "write" ? "write" : "read";
+      sharedAccess = access;
+      for (const ref of selected) {
+        const grant = grants.get(ref);
+        if (grant) {
+          grants.set(ref, { ...grant, access });
+        }
+      }
+      changed();
+      cards.querySelector<HTMLSelectElement>("#repository-git-access")?.focus();
+    });
+    return field({
+      label: "Git access for all selected repositories",
+      control: level,
+      help:
+        reason ??
+        "Applies to every selected repository. Read-only Git allows cloning and fetching. Read/write Git also allows pushing.",
+    });
+  }
 
   // Why a selected repository has no current option.
   function unlistedSelectionText() {
@@ -906,9 +994,10 @@ export function createRepositoryFields(
         grants.set(ref, {
           repository: limit.repository,
           review: limit.review,
-          access: previous?.access === "read" ? "read" : limit.access,
+          access: previous?.access === "read" || sharedAccess === "read" ? "read" : limit.access,
         });
       }
+      keepSharedRead();
     } else if (scoped()) {
       if (grants.get(ref)?.repository !== githubName(ref)) {
         grants.delete(ref);
@@ -939,6 +1028,7 @@ export function createRepositoryFields(
     if (scoped()) {
       selectConfiguredDefault(undo.ref);
     }
+    keepSharedRead();
   }
   search.addEventListener("focus", () => {
     searchState.dismissed = false;
@@ -1194,6 +1284,9 @@ export function createRepositoryFields(
         ),
       ),
     );
+    if (scoped() && installations && state.selected.size) {
+      cards.append(sharedGitControl());
+    }
     [...state.selected].forEach(([ref, override], index) => {
       const entry = option(ref);
       if (!scoped() && !state.showAll && index >= 5 && !invalid(ref)) {
@@ -1302,7 +1395,9 @@ export function createRepositoryFields(
                     ? "GitHub policy is unavailable or the repository changed. Remove this selection and choose a current GitHub repository."
                     : unlistedSelectionText(),
                 )
-              : element("div", { className: "field" }, level),
+              : installations
+                ? null
+                : element("div", { className: "field" }, level),
             remove,
             available && invalid(ref)
               ? element(
@@ -1852,7 +1947,7 @@ export function createRepositoryFields(
     if (!state.options.length) {
       return "No repositories are available for this account in this Namespace.";
     }
-    return "New selections use Read/write Git when available.";
+    return "Select repositories, then choose their shared Git access.";
   }
 
   function showReadyStatus() {
@@ -1948,6 +2043,7 @@ export function createRepositoryFields(
               (selectedInstallationId && hasPolicy() && grant.access === "read"),
           )
         : undefined,
+    sharedGitAccess: () => (installations ? sharedAccess : undefined),
     bindings,
     access: accessIntent,
     recordSuccessfulSave,

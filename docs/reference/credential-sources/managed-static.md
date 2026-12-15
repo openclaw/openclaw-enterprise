@@ -14,9 +14,9 @@ For startup delivery, API keys use the Installation-configured provider destinat
 
 ## Native model requests
 
-**[Managed delivery is blocked](../drivers/credential-proxy.md#limits).**
-The following rules describe the request scope. Neither bundled Credential
-Proxy qualifies to deliver these requests.
+Review the [Credential Proxy limits](../drivers/credential-proxy.md#limits)
+before deployment. OpenShell can inject a credential on a matching plaintext
+HTTP request, even on port 443.
 
 ### OpenAI API key
 
@@ -28,8 +28,8 @@ in the compiled policy. The saved addition stays unchanged. Remove a wildcard
 addition that covers the protected host and port before deploying.
 
 The static OpenAI API-key preset permits
-`POST api.openai.com:443/v1/responses`. Dedicated Codex with standalone web
-search also permits `POST api.openai.com:443/v1/alpha/search`.
+`POST api.openai.com:443/v1/responses`. On OpenShell, Dedicated Codex with standalone
+web search also permits `POST api.openai.com:443/v1/alpha/search`.
 
 ### Custom OpenAI-compatible endpoints
 
@@ -37,10 +37,15 @@ On OpenShell, a static Source enrolled with an approved Static Template can auth
 OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
 Installation-wide or belong to the Agent's Namespace.
 
-The endpoint host must be a DNS hostname. A Template can list a private IPv4
-address, but OpenShell cannot compile a credential rule for an IP literal, so
-deployment returns `409`. The [native delivery block](../drivers/credential-proxy.md#limits)
-also covers Template-backed Sources on custom ports.
+Use a DNS name or private IPv4 address in dotted decimal form (RFC 1918).
+Both Harnesses use the HTTPS port in the URL or 443 if you omit it. The
+Static Template must approve that host and port. The [cluster exclusions](../drivers/kubernetes-compute/configuration.md#network)
+still apply, including to an exact name that resolves to a protected Service IP.
+See [private endpoint checks](../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
+
+OpenShell can also inject the key on a matching plaintext request to a
+custom port. The HTTPS setting selects the model client’s transport. It does
+not constrain other Sandbox processes.
 
 At deployment, OCC appends `/responses` or `/chat/completions` to the configured
 base path, depending on the protocol. For example, a Responses base URL ending in
@@ -50,12 +55,15 @@ the current Template, narrows any matching wildcard to that request, records
 as a Bearer credential. The Template approves the request; the Installation
 `sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
 
-- **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
+For a [saved Model Provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+OCC takes the route from the provider and checks that the Source uses its exact Template.
+Without a saved provider, the Harness selects the endpoint as follows.
+
+- **Dedicated Codex** uses `openai-responses`, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
   Standalone web search (`supportsStandaloneWebSearch: true`) is refused for
   Template-backed Sources.
-- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions` on HTTPS
-  port 443, resolved from `models.providers.openai` in the Agent Configuration or
+- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions`, resolved from `models.providers.openai` in the Agent Configuration or
   overridden through deployment `harnessOverrides.modelProvider`.
 
 ### Codex PAT
@@ -64,7 +72,7 @@ The manually enrolled and ServiceAccount-issued PAT profiles define seven
 model and account requests for every Sandbox process. The Installation ceiling
 does not restrict them. An enabled hosted plugin adds
 [selected requests](../drivers/codex-plugin.md#hosted-plugin-requests).
-The [delivery block](../drivers/credential-proxy.md#limits) applies to all of them.
+The same [plaintext risk](../drivers/credential-proxy.md#limits) applies to each request.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |

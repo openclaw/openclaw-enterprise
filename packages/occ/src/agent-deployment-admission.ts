@@ -85,6 +85,8 @@ import {
   requireDedicatedNativeSupport,
   requireSandboxExecutionMode,
   resolveAgentHarness,
+  renderNamedModelProvider,
+  selectedModelProvider,
   validateAgentHarnessAuth,
   validateWorkspaceSetupTopology,
   type HarnessResolver,
@@ -95,7 +97,12 @@ import {
   type createAgentPluginValidation,
 } from "./agent-plugin-validation.ts";
 import { refuseUndeployableConfigurationValues } from "./configuration-settings.ts";
-import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-harness.ts";
+import {
+  resolveConfiguredHarness,
+  resolveConfiguredHarnessId,
+  type ConfiguredHarness,
+  type ModelPolicyAgent,
+} from "./configured-harness.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
@@ -172,7 +179,7 @@ export interface ModelCredentialPreset {
 
 // Guided setup checks these fields before there is a saved Agent.
 type ModelGrantAgent = Readonly<
-  Pick<Agent, "namespaceId" | "harnessAuth" | "plugins" | "networkProxy">
+  Pick<Agent, "namespaceId" | "harnessAuth" | "plugins" | "networkProxy" | "modelProviderId">
 >;
 
 /** Installation approval for one model request by every process of this Agent. */
@@ -615,36 +622,44 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return { source, authority, preset, agentGrant, ...delivery };
   }
 
-  function prepareHarnessDeployment(
+  async function prepareHarnessDeployment(
+    state: Pick<PlatformReadView, "modelProviders">,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
     auth: HarnessAuthSnapshot,
-    configuration: OpenClawConfigurationDocument,
+    configured: ConfiguredHarness,
     sandbox: SandboxDriver | undefined,
     modelSource: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
     agent: ModelGrantAgent,
   ) {
+    const provider = await selectedModelProvider(state, agent.modelProviderId, modelSource);
+    const resolved = renderNamedModelProvider(compute, provider, harness, configured);
+    const values = resolved?.values ?? configured.values;
     const presetId = authority?.kind === "preset" ? authority.presetId : undefined;
     const revisionHarness = immutableCopy({
       ...harness,
+      ...(provider === undefined ? {} : { modelProviderId: provider.id }),
       overrides: harness.overrides ?? {},
       configuration:
+        resolved?.settings ??
         compute.resolveHarnessConfiguration?.(
           harness,
           auth,
-          configuration,
+          configured.values,
           presetId === "builtin_codex" ? undefined : presetId,
-        ) ?? {},
+        ) ??
+        {},
     });
     return {
       revisionHarness,
+      values,
       stagedModel: prepareModelCredentialDeployment(
         agent,
         modelSource,
         authority,
         revisionHarness,
-        configuration,
+        values,
         sandbox,
       ),
     };
@@ -675,18 +690,23 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
-    values: OpenClawConfigurationDocument,
+    configured: ConfiguredHarness,
     secretBindings: SecretBindings | undefined,
   ): Promise<void> {
     const startupModel = startupModelSourceAuth(harness, auth);
     requireStartupModelDelivery(startupModel, compute, secretBindings);
     const source = startupModel ? undefined : modelSource;
     const sandbox = dependencies.sandboxDriver();
-    const { revisionHarness, stagedModel } = prepareHarnessDeployment(
+    const {
+      revisionHarness,
+      stagedModel,
+      values: resolvedValues,
+    } = await prepareHarnessDeployment(
+      state,
       compute,
       harness,
       auth,
-      values,
+      configured,
       sandbox,
       source,
       source && (await resolveModelCredentialAuthority(state, source)),
@@ -697,7 +717,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       revisionHarness,
       auth,
       agentRuntimeConfiguration(
-        values,
+        resolvedValues,
         revisionHarness,
         compute,
         sandbox,
@@ -1068,7 +1088,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       assertAgentConfiguration(metadata, agent.namespaceId, agent.configurationId);
       const { values } = await dependencies.configuration.savedConfigurationReader(metadata)();
-      const harnessId = resolveConfiguredHarnessId(values);
+      const configured = resolveConfiguredHarness(values);
+      const { harnessId } = configured;
       const harness = resolveHarness?.(harnessId, agent.executionMode);
       const source = sources.find(({ id }) => id === binding.sourceId);
       if (
@@ -1081,16 +1102,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const selected = { ...harness, mode: agent.executionMode };
       const auth = dependencies.harnessAuth.credentialSourceHarnessAuthSnapshot(source, selected);
       if (!startupModelSourceAuth(selected, auth)) {
-        model = prepareHarnessDeployment(
+        const deployment = await prepareHarnessDeployment(
+          state,
           dependencies.selectedCompute(),
           selected,
           auth,
-          values,
+          configured,
           sandbox,
           source,
           await resolveModelCredentialAuthority(state, source),
           agent,
-        ).stagedModel;
+        );
+        model = deployment.stagedModel;
       }
     }
     if (!model && !directBindings.length) {
@@ -1624,10 +1647,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           true,
         );
       }
-      const configuredHarnessId = resolveConfiguredHarnessId(
+      const configured = resolveConfiguredHarness(
         configuration.values,
         dependencies.modelPolicyAgent(lockedAgent.executionMode, resolveHarness),
       );
+      const { harnessId: configuredHarnessId } = configured;
       const approvedHarness = resolveAgentHarness(
         resolveHarness,
         configuredHarnessId,
@@ -1726,11 +1750,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const stagedSource = startupModel ? undefined : modelSource;
       const modelAuthority =
         stagedSource && (await resolveModelCredentialAuthority(state, stagedSource));
-      const { revisionHarness, stagedModel } = prepareHarnessDeployment(
+      const {
+        revisionHarness,
+        stagedModel,
+        values: resolvedValues,
+      } = await prepareHarnessDeployment(
+        state,
         compute,
         requestedHarness,
         harnessAuth,
-        configuration.values,
+        configured,
         sandbox,
         stagedSource,
         modelAuthority,
@@ -1761,7 +1790,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         metadata.secretBindings,
       );
       const runtimeConfiguration = agentRuntimeConfiguration(
-        configuration.values,
+        resolvedValues,
         revisionHarness,
         compute,
         sandbox,

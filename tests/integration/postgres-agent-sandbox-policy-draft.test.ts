@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
-import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
+import {
+  credentialSourceDeliveryBinding,
+  installationControllerOptions,
+} from "../../apps/controller/src/composition/installation-config.ts";
+import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import {
   buildSandboxInstallation,
@@ -18,52 +22,50 @@ test(
   "Agent network edits check draft Sources during withdrawal without changing the selected revision",
   requiresPostgres,
   async (t) => {
-    // The Workspace transport handles Namespace setup. The selected pair still
-    // owns policy admission, including refusal of unsupported credentials.
-    const runtime = await loadSelectedOpenShellAgentInstallation(t, {
-      installation: buildSandboxInstallation(),
-      computeId: "policy-draft-pg-compute",
-      tokenServiceId: "occ",
-      core: {},
-      gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
-    });
-    const { sandboxDriver, credentialDeliveryRegistration } = runtime;
-    assert.ok(sandboxDriver && credentialDeliveryRegistration);
-    const options = installationControllerOptions(runtime);
     const fixture = await createPostgresAgentApp(t, {
       label: "policy-draft",
       authSecret: "policy-draft-postgres-session-secret",
-      controllerOptions: { driverConfigurations: options.driverConfigurations },
-      sandboxDriver,
     });
-    const { namespace, agent, revision } = await fixture.deployAgent("Draft Source change");
     const { state, principal } = fixture;
+    const created = await fixture.inject("POST", "/namespaces", {
+      name: `Draft Source change ${randomUUID()}`,
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const namespace = created.json().data;
+    await fixture.controller.handleNamespaceLifecycle(principal.id, namespace.id, "ready");
+
+    // Use the installed Compute, Sandbox and Proxy for admission. The test
+    // controls Kubernetes and Workspace calls and does not start a Sandbox.
+    const core = new FakeSecretCoreV1Api();
+    const placed = core.addNamespace(namespace.id);
+    Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
+    const runtime = await loadSelectedOpenShellAgentInstallation(t, {
+      installation: buildSandboxInstallation(),
+      computeId: fixture.controller.selectedDriver("compute").id,
+      tokenServiceId: "occ",
+      core,
+      gatewayClient: workspaceGatewayClient(),
+    });
     const controller = new OpenClawController(fixture.controller.installation, {
       state,
-      ...options,
+      ...installationControllerOptions(runtime),
+      credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+      backends: runtime.installation.backend,
     });
-    for (const capability of ["iam", "configuration", "compute", "secret"] as const) {
+    for (const capability of ["iam", "configuration", "secret"] as const) {
       const driver = fixture.controller.selectedDriver(capability);
       controller.registerDriver(driver);
       controller.selectDriver(capability, driver.id);
     }
+    controller.registerDriver(runtime.computeDriver);
+    controller.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(controller, runtime);
-    const store = controller.selectedDriver("secret");
-    const ownerId = "occ";
-    const instanceId = await controller.activateTokenServiceInstance(
-      ownerId,
-      "policy-fixture-store",
-    );
-    const owner = new OCCTokenServiceDriver(
-      ownerId,
-      controller.installation.id,
-      store,
-      instanceId,
+    await installTokenServiceDriver(
+      controller,
+      { ...runtime, secretDriver: controller.selectedDriver("secret") },
       state,
     );
-    controller.registerDriver(owner);
-    controller.selectDriver("token_service", owner.id);
     const app = fixture.createApp(controller);
     const request = async (
       method: string,
@@ -76,6 +78,36 @@ test(
       return result.json().data;
     };
     const root = `/namespaces/${namespace.id}`;
+    const configuration = await request(
+      "POST",
+      `${root}/configurations`,
+      { kind: "agent", values: createHarnessConfiguration("codex", "gpt-4.1") },
+      201,
+    );
+    const model = await request(
+      "POST",
+      `${root}/credential-sources`,
+      {
+        name: "Model",
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: randomUUID(),
+      },
+      201,
+    );
+    const modelSelection = { sourceId: model.id };
+    const agent = await request(
+      "POST",
+      `${root}/agents`,
+      {
+        name: "Catalog client",
+        executionMode: "dedicated",
+        configurationId: configuration.id,
+        harnessAuth: { method: "credential_source", sourceId: model.id },
+        credentialSources: [modelSelection],
+      },
+      201,
+    );
     const agentPath = `${root}/agents/${agent.id}`;
     const policy = `${agentPath}/sandbox-policy/networking`;
     const catalog = {
@@ -140,74 +172,27 @@ test(
     const editDraft = (attached: boolean) =>
       request("PATCH", agentPath, {
         configurationId: agent.configurationId,
-        credentialSources: attached ? [selection] : [],
+        credentialSources: attached ? [modelSelection, selection] : [modelSelection],
       });
     await editDraft(true);
-    // OpenShell currently cannot guarantee HTTPS-only substitution. The application
-    // must refuse this otherwise authorized draft before storing a revision or work.
-    const deploymentState = async () =>
-      (
-        await fixture.pool.query(
-          `SELECT
-        (SELECT count(*) FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revisions,
-        (SELECT count(*) FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2) AS work`,
-          [namespace.id, agent.id],
-        )
-      ).rows;
-    const before = await deploymentState();
-    const refused = await fixture.inject("POST", `${agentPath}/deploy`, {}, app);
-    assert.equal(refused.statusCode, 409, refused.body);
-    assert.match(
-      refused.json().error.message,
-      /OpenShell .* cannot enforce HTTPS-only credential delivery/,
-    );
-    assert.deepEqual(await deploymentState(), before);
-
-    const { id: _id, ...endpoint } = catalog;
-    const route = {
-      ...endpoint,
-      requestPolicy: { type: "http", method: "GET", path: "/items" },
-    } as const;
-    const bindingRef = `credential_source:${source.id}`;
-
-    // Restore a previously admitted direct binding. No new deployment or provider operation
-    // is needed to check edits against the draft while this revision is selected.
+    const deployment = await request("POST", `${agentPath}/deploy`, {}, 202);
+    // Select the admitted revision so the API can request withdrawal.
+    // An edit during withdrawal must leave this revision unchanged.
     const active = await state.transact(async (unit) => {
-      const stored = await unit.revisions.createRevision({
-        ...revision,
-        id: `rev_${randomUUID()}`,
-        revision: revision.revision + 1,
-        executionAdmission: { version: 8, mode: "standalone" },
-        sandboxDriverId: sandboxDriver.id,
-        sandboxPolicy: sandboxDriver.admitNetworkPolicy!([], 1),
-        credentialSources: [
-          {
-            sourceId: source.id,
-            sourceType: "static",
-            tokenServiceInstanceId: instanceId,
-            connectionTemplate: { id: template.id, version: template.current.version },
-          },
-        ],
-        credentialDeployment: {
-          driver: credentialDeliveryRegistration.ref,
-          proxyDriverId: credentialDeliveryRegistration.require("credential_proxy").id,
-          networkAccessPolicy: { allowed: [route] },
-          bindings: [
-            {
-              bindingRef,
-              sourceRef: source.ref,
-              consumer: { kind: "credential_source", sourceId: source.id },
-              projection: { environment: selection.environment },
-            },
-          ],
-          injectionPolicies: [
-            {
-              bindingRef,
-              allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
-            },
-          ],
+      const stored = await unit.revisions.findRevision(namespace.id, agent.id, deployment.id);
+      assert.ok(stored?.credentialDeployment);
+      const direct = stored.credentialDeployment.injectionPolicies.find(
+        ({ bindingRef }) => bindingRef === `credential_source:${source.id}`,
+      );
+      assert.deepEqual(direct?.allowedRequests, [
+        {
+          binary: catalog.binary,
+          host: catalog.host,
+          ports: catalog.ports,
+          requestPolicy: { type: "http", method: "GET", path: "/items" },
+          presentation: { header: "authorization" },
         },
-      });
+      ]);
       const selected = await unit.agents.compareAndSetActiveRevision(
         namespace.id,
         agent.id,

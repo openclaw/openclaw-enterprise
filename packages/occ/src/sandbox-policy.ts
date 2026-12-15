@@ -84,7 +84,7 @@ interface SandboxPolicyDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<
     ControllerAuthority,
-    "authorize" | "authorizationDecision" | "holdAuthority"
+    "authorize" | "authorizationDecision" | "holdAuthority" | "canRead"
   >;
   readonly record: (
     state: PlatformUnitOfWork,
@@ -325,6 +325,13 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     if (operation === "apply") {
       await authorize(principalId, "read", resource);
     }
+  }
+
+  function canReadAgentSandboxPolicy(
+    principalId: string,
+    agent: Pick<Agent, "id" | "namespaceId">,
+  ) {
+    return dependencies.authority.canRead(principalId, policyResource(agent.namespaceId, agent.id));
   }
 
   async function authorizePolicyRead(principalId: string, namespaceId: string, agentId: string) {
@@ -1091,6 +1098,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     sandboxDriver,
     authorizeAgentSandboxPolicyWrite,
     validateAgentSandboxPolicy,
+    canReadAgentSandboxPolicy,
     getAgentSandboxPolicy,
     setAgentSandboxPolicyEditing,
     updateAgentSandboxPolicy,

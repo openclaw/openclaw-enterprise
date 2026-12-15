@@ -3,11 +3,6 @@ import {
   pathCovered,
   type DeploymentPolicy,
 } from "@openclaw-enterprise/contracts";
-import {
-  OPEN_SHELL_CREDENTIAL_TRANSPORT_REFUSAL,
-  requireOpenShellCredentialTransport,
-} from "../backends/openshell/backend.ts";
-import { CredentialDeploymentFailedError } from "@openclaw-enterprise/occ";
 import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import type { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
@@ -55,12 +50,9 @@ export function supportsOpenShellCredentialDeployment({
         return false;
       }
     }
-    requireOpenShellCredentialTransport(credentialRoutes.length > 0);
     return true;
   } catch (error) {
-    if (error instanceof CredentialDeploymentFailedError) {
-      explain?.(OPEN_SHELL_CREDENTIAL_TRANSPORT_REFUSAL);
-    } else if (error instanceof OpenShellPublicGitReadConflict) {
+    if (error instanceof OpenShellPublicGitReadConflict) {
       explain?.(error.message);
     }
     return false;

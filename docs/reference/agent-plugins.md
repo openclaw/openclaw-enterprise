@@ -7,14 +7,11 @@ checks policy before saving and [at startup](#failures-and-boundaries).
 
 ## Current support
 
-Both bundled Sandboxes [refuse deployments that need managed credentials](drivers/credential-proxy.md#limits).
-Tool discovery and draft edits remain available. Keep the active revision while you edit.
-
-On Kubernetes, dedicated OpenClaw and Codex drafts can combine [Google Workspace](drivers/openclaw-plugin.md#google-workspace-requests), Slack and [imported releases](namespace-plugin-releases.md) through `occ-plugin`. Choose an account and tools for each managed MCP server.
-Dedicated OpenClaw drafts also accept the [Microsoft Graph skill](drivers/openclaw-plugin.md#microsoft-graph-requests).
+On Kubernetes, dedicated OpenClaw and Codex Agents can combine [Google Workspace](drivers/openclaw-plugin.md#google-workspace-requests), Slack and [imported releases](namespace-plugin-releases.md) through `occ-plugin`. Choose an account and tools for each managed MCP server.
+Dedicated OpenClaw also supports the [Microsoft Graph skill](drivers/openclaw-plugin.md#microsoft-graph-requests).
 Gateway approval names the server and tool, without arguments. Direct scripts bypass approval.
 [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673)
-previously covered search and denial of an unselected tool. Static Slack MCP remains unverified.
+cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
 Codex accepts a model API key or account for this catalog. Hosted Codex apps use a separate Driver.
 

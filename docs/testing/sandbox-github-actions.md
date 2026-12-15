@@ -1,8 +1,5 @@
 # Verify Actions downloads through real Agents
 
-**[Managed GitHub delivery is unavailable](../reference/drivers/credential-proxy.md#limits).**
-Neither bundled pair currently satisfies this lane's prerequisites.
-
 Run the [`sandbox-github-actions` lane](../../scripts/ci/test-suites/sandbox-github-actions.json)
 against two disposable, idle, dedicated Codex Agents: OpenShell and stock Strands
 Box. Each model turn downloads a job log and artifact through its existing OCE

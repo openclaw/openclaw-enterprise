@@ -59,7 +59,6 @@ function credentialPolicyFixture<Policy extends DeploymentRequestPolicy>(
     ],
   } satisfies DeploymentPolicy;
   const context = {
-    targetMayHoldPlaceholders: false,
     ceiling: [{ id: "api", ...destination }],
     sandbox: { wildcards: false, portRanges: false, supportsNetworkPolicy: () => true },
     authorityForBinding: ({ sourceRef, consumer }) =>
@@ -69,7 +68,6 @@ function credentialPolicyFixture<Policy extends DeploymentRequestPolicy>(
     proxy: {
       distinguishesExecutable: false,
       distinguishesPort: false,
-      rejectsStaleAndMisplacedPlaceholders: true,
       supportsBindingRequest: (_binding, rule) =>
         rule.presentation.header.toLowerCase() === "authorization",
     },
@@ -134,16 +132,6 @@ export function registerDeploymentPolicyCases(): void {
     ]) {
       assert.ok(validateDeploymentPolicy(policy, { ...qualified, ...missing }).length);
     }
-    assert.ok(
-      validateDeploymentPolicy(
-        { ...policy, bindings: [], injectionPolicies: [] },
-        {
-          ...qualified,
-          targetMayHoldPlaceholders: true,
-          proxy: { ...context.proxy, rejectsStaleAndMisplacedPlaceholders: false },
-        },
-      ).length,
-    );
     const read = (allowed: readonly DeploymentRequestMatch[]) =>
       assertExecutionAdmission({
         executionAdmission: { version: 8, mode: "standalone" },
@@ -993,13 +981,10 @@ export function registerDeploymentPolicyCases(): void {
       ),
       [["/bindings/1", "INVALID_VALUE"]],
     );
-    assert.deepEqual(
-      policyRefusals(calendar, {
-        ...context,
-        proxy: { ...context.proxy, rejectsStaleAndMisplacedPlaceholders: false },
-      }),
-      [["/injectionPolicies/0", "INVALID_VALUE"]],
-    );
+    const { proxy: _proxy, ...withoutProxy } = context;
+    assert.deepEqual(policyRefusals(calendar, withoutProxy), [
+      ["/injectionPolicies/0", "INVALID_VALUE"],
+    ]);
   });
 
   test("each reviewed request authorizes only its own header, including on a shared host", () => {
@@ -1169,15 +1154,16 @@ export function registerDeploymentPolicyCases(): void {
       bindings: [],
       injectionPolicies: [],
     };
-    const afterWithdrawal = { ...context, targetMayHoldPlaceholders: true };
-    assert.deepEqual(policyRefusals(retained, afterWithdrawal), []);
-    assert.deepEqual(
-      policyRefusals(retained, {
-        ...afterWithdrawal,
-        proxy: { ...context.proxy, rejectsStaleAndMisplacedPlaceholders: false },
-      }),
-      [["/injectionPolicies", "INVALID_VALUE"]],
-    );
+    // A remaining network route grants no credential. It still needs its own
+    // ceiling, and a rule left behind without its binding cannot authorize injection.
+    const { sandbox, ceiling } = context;
+    assert.deepEqual(policyRefusals(retained, { sandbox, ceiling }), []);
+    assert.deepEqual(policyRefusals(retained, { sandbox, ceiling: [] }), [
+      ["/networkAccessPolicy/allowed/0", "OUTSIDE_CEILING"],
+    ]);
+    assert.deepEqual(policyRefusals({ ...policy, bindings: [] }, context), [
+      ["/injectionPolicies/0", "INVALID_VALUE"],
+    ]);
   });
 
   test("mandatory proxy routing covers credentialless destinations and every allowed port", () => {
@@ -1283,7 +1269,6 @@ export function registerDeploymentPolicyCases(): void {
         portRanges: false,
         supportsNetworkPolicy: () => true,
       },
-      targetMayHoldPlaceholders: true,
       authorityForBinding: ({ sourceRef }) => ({
         destinations: [
           {
@@ -1303,7 +1288,6 @@ export function registerDeploymentPolicyCases(): void {
       proxy: {
         distinguishesExecutable: true,
         distinguishesPort: true,
-        rejectsStaleAndMisplacedPlaceholders: true,
         supportsBindingRequest: (_binding, candidate) =>
           candidate.presentation.header.toLowerCase() === "authorization",
       },

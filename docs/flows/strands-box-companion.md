@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-15"
-last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
+last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
 ---
 
 # Run the Strands Box companion
@@ -9,7 +9,8 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 ## Overview
 
 Both Box launchers pin the listener certificate for each Dedicated Codex revision.
-[Managed delivery is blocked](../reference/drivers/credential-proxy.md#limits).
+Managed stock Box injects credentials on approved HTTPS requests. On other
+allowed requests, [the Proxy can forward an opaque placeholder](../reference/drivers/credential-proxy.md#limits).
 
 ## Entry Points
 
@@ -136,7 +137,7 @@ it forwards shutdown to Box. Loss of supervision ends the workload.
 
 ### Managed Source startup
 
-This path requires a [qualified Proxy](../reference/drivers/credential-proxy.md#limits).
+Use the [managed stock launcher](../reference/drivers/strands-box.md#use-a-managed-openai-source).
 Only the trusted launcher mounts credentials. Over pinned TLS it reports Source
 versions, policy and config hashes, and a challenge. The Worker verifies the
 challenge and model key by HMAC with a fresh Secret key. Neither the proof nor
@@ -315,6 +316,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 22:57: Distinguish bound credential injection from forwarding a placeholder. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 
 - 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 

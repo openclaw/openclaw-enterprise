@@ -54,6 +54,7 @@ import {
 } from "./controller-resource-values.ts";
 import { AgentRuntimeObservations } from "./agent-runtime-observations.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
+import { createModelProviderOperations } from "./model-provider-operations.ts";
 import { createPluginReleases } from "./plugin-releases.ts";
 import { deviceAuthorizationCipher } from "./device-authorization.ts";
 import { createDeviceAuthorizationFlow } from "./device-authorization-flow.ts";
@@ -991,6 +992,7 @@ export function createControllerComposition(
     authorizeRecord: provisioningRequests.authorizeProvisioningRecord,
     bindCreator: iamPolicy.bindCreator,
     ensureAgentOperateGrants: agentCredentialAccess.ensureAgentOperateGrants,
+    auditAgentOperateGrant: agentCredentialAccess.auditAgentOperateGrant,
     backendId: (ref) => resolveAgentBackendId(backendMap, ref),
     repository: repositoryPolicy,
     hasConfigurationDriver: () => drivers.hasSelection("configuration"),
@@ -1116,6 +1118,11 @@ export function createControllerComposition(
     getInstallationDeploymentInventory,
     iamPolicy,
     installationCapabilityQueries,
+    modelProviders: createModelProviderOperations({
+      installationId: admittedInstallation.id,
+      authority,
+      transactions,
+    }),
     namespaces,
     observeNamespaceLifecycle,
     pendingOperations,

@@ -1,8 +1,6 @@
 # Deploy your first Agent
 
-**This deployment is unavailable.** It requires the
-[blocked OpenShell Credential Proxy](../../reference/drivers/credential-proxy.md#limits).
-Do not supply credentials for this workflow.
+Deploy a dedicated Codex Agent with OCC TokenService and the native OpenShell Credential Proxy.
 
 <a id="evaluate-the-tokenservice-and-credential-proxy-cutover"></a>
 <a id="deploy-on-a-pre-cutover-release"></a>
@@ -14,11 +12,14 @@ Complete [local k3d](local-setup.md), [Kubernetes](kubernetes-setup.md), or
 session at the root of the matching release checkout. Use the API connection,
 Namespace, and browser origin from setup.
 
-This workflow requires bundled Kubernetes Compute, OCC TokenService and
-native Credential Proxy delivery on OpenShell.
+This workflow uses bundled Kubernetes Compute, OCC TokenService, and the
+OpenShell Sandbox that provides native Credential Proxy delivery.
 [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
 
 Before selecting a model credential, confirm that its account policy allows the [OpenShell permission profile](../../reference/drivers/openshell-sandbox.md#codex-permission-profile).
+Check the [Credential Proxy limits](../../reference/drivers/credential-proxy.md#limits).
+OpenShell can deliver a credential over plaintext HTTP on a matching route,
+even on port 443.
 
 ## Prepare an existing OpenShell Gateway
 

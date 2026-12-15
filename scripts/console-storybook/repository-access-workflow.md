@@ -33,10 +33,27 @@ Never enter a real key. Repeat the account review and repository edit at phone w
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
    **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
    Both should describe issue and PR writes, including approvals and merges where permitted.
-   Choose **Read-only Git** for both. Remove `acme/site` and select **Undo**. Uncheck and
+   Check that one **Git access for all selected repositories** selector controls
+   both rows. Choose **Read-only Git** once. Remove `acme/site` and select **Undo**. Uncheck and
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
+   Remove `acme/docs`, choose **Read/write Git**, then **Refresh** and open
+   **Repositories**. The shared choice should stay Write. Recheck `acme/docs`:
+   its remembered Read choice should narrow the list back to Read.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
+6. In **Assigned GitHub repositories with different PR permissions**, check that
+   the shared selector shows Read and disables Write. Its description explains
+   the different pull request creation permissions. Remove `acme/docs`: Write
+   becomes available but Read stays selected.
+
+## Preserve shared access through Refresh
+
+Open **Pages / Create Agent / Shared Git access after Refresh**
+(`createAssignedGitHubRefresh`). Add `acme/docs` and choose Read-only Git.
+Remove `acme/docs`, then explicitly choose Read/write Git for `acme/site`.
+Select **Refresh** and open **Repositories**. Add `acme/tools`: the shared
+choice must remain Write. Recheck `acme/docs`: its remembered Read choice
+must narrow all three selections to Read.
 
 ## Retry after removing the last GitHub repository
 
@@ -86,7 +103,8 @@ draft** appears.
 Select **Reload draft** and confirm that only `acme/docs` is selected. Select
 **Website** (`acme/site`) again, choose **Read-only Git** if needed, then
 select **Save repository access**. Confirm **Repository access saved.** and both
-selections. The preview simulates the API and keeps its state in memory.
+selections. Check that the single Git access selector changes both rows and that
+the Agent PATCH retains an access field for each repository. The preview simulates the API and keeps its state in memory.
 
 ## Review GitHub choices after a refused save
 

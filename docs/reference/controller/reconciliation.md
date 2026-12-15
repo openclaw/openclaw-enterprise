@@ -238,6 +238,14 @@ private Secret write fails preparation or activation at once with
 A new version's immutable ConfigMap that differs from what Compute renders for it
 fails preparation or activation at once with
 [`REVISION_SNAPSHOT_CONFLICT`](../../guides/topics/agent-troubleshoot.md#deployment-is-blocked-or-has-no-selected-version).
+A saved version whose
+[Gateway tool, skill, or agents setting](../drivers/compute-admission.md#gateway-tools-and-skills)
+Compute cannot apply fails preparation or activation at once with
+[`INVALID_GATEWAY_CONFIGURATION`](../../guides/topics/agent-troubleshoot.md#deployment-is-blocked-or-has-no-selected-version)
+after any unpublished candidate cleanup, without retrying; for a historical
+dedicated replacement, the worker may already have stopped the previous workload
+and does not restore it, while periodic maintenance keeps a running version's
+chain.
 A Sandbox Driver that cannot run
 the version fails it on the first attempt with its
 [closed code](../drivers/sandbox.md), such as

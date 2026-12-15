@@ -155,7 +155,6 @@ function deploymentNetworkAccessDetails(
 export interface CredentialInjectionCapabilities {
   readonly distinguishesExecutable: boolean;
   readonly distinguishesPort: boolean;
-  readonly rejectsStaleAndMisplacedPlaceholders: boolean;
   /** Qualifies the complete request and presentation for the binding identified by the placeholder. */
   readonly supportsBindingRequest: (
     binding: DeploymentCredentialBinding,
@@ -272,8 +271,6 @@ export interface DeploymentPolicyValidationContext {
   readonly authorityForBinding?: (
     identity: Pick<DeploymentCredentialBinding, "bindingRef" | "sourceRef" | "consumer">,
   ) => CredentialBindingAuthority | undefined;
-  /** False only for a target known to have no issued placeholders. Retain the guard through withdrawal. */
-  readonly targetMayHoldPlaceholders: boolean;
   readonly proxy?: CredentialInjectionCapabilities;
 }
 
@@ -357,18 +354,6 @@ export function validateDeploymentPolicy(
   if (details.length) {
     return details;
   }
-  if (
-    context.targetMayHoldPlaceholders !== false &&
-    networkAccessPolicy.allowed.length &&
-    proxy?.rejectsStaleAndMisplacedPlaceholders !== true
-  ) {
-    return [
-      invalid(
-        "/injectionPolicies",
-        "Withdrawal requires the proxy to reject previously issued placeholders on the remaining network routes.",
-      ),
-    ];
-  }
   for (const [index, injectionPolicy] of policy.injectionPolicies.entries()) {
     const path = `/injectionPolicies/${index}`;
     const resolved = unmatchedBindings.get(injectionPolicy?.bindingRef);
@@ -382,13 +367,8 @@ export function validateDeploymentPolicy(
     }
     const { binding, authority } = resolved;
     unmatchedBindings.delete(binding.bindingRef);
-    if (proxy?.rejectsStaleAndMisplacedPlaceholders !== true || !proxy.supportsBindingRequest) {
-      return [
-        invalid(
-          path,
-          "The selected proxy must reject stale and misplaced placeholders before forwarding.",
-        ),
-      ];
+    if (typeof proxy?.supportsBindingRequest !== "function") {
+      return [invalid(path, "The selected proxy cannot qualify credential requests.")];
     }
     const allowedRequests = injectionPolicy.allowedRequests;
     const issues = validateInjectionRules(allowedRequests, path + "/allowedRequests");
@@ -490,8 +470,8 @@ export function credentialProxyRoutingDetails(
       return [invalid(pointer + "/publicTrustBundlePem", "Supply only public CA certificates.")];
     }
   }
-  // A misplaced placeholder can be sent on a credentialless connection. Route all
-  // allowed destinations through the guard, even after a single binding is withdrawn.
+  // Standalone routing must prevent direct access on all allowed routes,
+  // including credential-free destinations retained after withdrawal.
   for (const grant of network.allowed) {
     const routedPorts = routing.destinations
       .filter((route) => hostCovered(grant.host, route.host))

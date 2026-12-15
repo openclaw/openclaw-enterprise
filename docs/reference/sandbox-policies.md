@@ -134,8 +134,10 @@ Restrictions.
 
 ### Managed requests
 
-**Both bundled [Credential Proxy pairs are blocked](drivers/credential-proxy.md#limits).**
-These checks specify the required policy.
+Check the [Credential Proxy limits](drivers/credential-proxy.md#limits)
+before approving a route. OpenShell can inject credentials on matching
+plaintext requests. Box may forward an opaque placeholder on an allowed
+request outside its binding.
 
 A preset or Connection Template approves model or direct API requests.
 The deployer and Agent need [Source access](credential-sources.md#bind-a-source-to-an-agent).
@@ -225,9 +227,9 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
-Repository grants govern managed access. The [delivery block](drivers/credential-proxy.md#limits)
-also applies to Git. [Public Git reads](repository-credentials/public-git-reads.md)
-use a separate rule.
+Repository grants govern managed access. OpenShell and managed stock Box
+allow [public Git reads](repository-credentials/public-git-reads.md) by default
+under a separate rule.
 
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
 omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. The Sandbox

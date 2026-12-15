@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-14
-last_updated_session: authoring-run/f647b437-7471-4106-b2f0-5e33b8823187
+updated: 2026-12-15
+last_updated_session: authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588
 ---
 
 # Console Agent creation
@@ -84,13 +84,10 @@ deletions persist. Server preflight and provisioning
 admission still apply. A refusal leaves the editable Configuration unchanged.
 See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
 
-`create.mts:MODEL_CHOICES` supplies unauthenticated static lists and manual entry.
-`renderAgentForm` toggles `manualModel`, updates Configuration and controls, and moves
-focus. Manual mode preserves `model.value` and clears the dropdown. `resetModelChoices`
-restores the provider list after JSON changes, retaining listed models or clearing both
-inputs. Provider and authentication changes normally reset the model. Returning preserves
-credentials and unrelated Configuration; a saved Configuration or pending request locks
-the toggle. `updateControls` sets the label, visibility, and required input.
+`create.mts:MODEL_CHOICES` lists built-in models. Manual entry keeps the ID
+and clears the dropdown. After JSON edits, `resetModelChoices` keeps listed
+models or clears both inputs. Switching back preserves credentials and other
+settings. Saved Configurations and pending requests lock the toggle.
 
 When `setModelFieldValue` replaces edited Model ID or Configuration JSON, it
 clears that field’s Undo and Redo history, including unrelated edits. This
@@ -124,13 +121,16 @@ Compute supplies gateway authentication; Presets replace the starter unchanged.
 
 ### 3. Load repository options
 
-`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`,
-authorized by Agent create, after permission allows create or Installation read succeeds
-without an answer. A known refusal prevents the read and retry. Discovery requests optional
-visible-ref descriptions. [Repository admission](../agent-repository-credentials.md) resolves
-`repositoryAccess`. Failed discovery retains selections; retry rechecks policy. Only `503
-REPOSITORY_OPTIONS_UNAVAILABLE` or `meta.notConfigured` (no `repository` settings), with no
-retained selections, allows creation without bindings. Other failures block submission.
+`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`
+after Agent create permission is confirmed or Installation read succeeds without an answer.
+A known refusal blocks discovery and retry. Requests can include visible-ref descriptions.
+[Repository admission](../agent-repository-credentials.md) resolves `repositoryAccess`.
+Discovery failure retains selections; retry rechecks policy. Only `503 REPOSITORY_OPTIONS_UNAVAILABLE`
+or `meta.notConfigured`, with no selections, allows creation without bindings.
+Other failures block submission.
+
+`create.mts:captureDraft` retains the shared Git choice separately from removed
+repositories' Read history. Refresh restores both.
 
 Native Git uses its GitHub App Client and repository grants independently of
 [model Source admission](../credential-source-lifecycle.md).
@@ -154,9 +154,13 @@ Saving a stopped draft omits the choice. A Preset cannot set it.
 **Retry provisioning request** calls `/retry` for a known job or resends the request.
 Recovery reuses the request ID and the original development choice. Retrying a failed job after `409` uses a new ID.
 
+`agents/named-provider-choices.mts:namedProviderChoices` loads usable providers.
+Preflight and save send `modelProviderId`. [OCC](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings)
+resolves models and endpoint at admission.
+
 **Model credential** lists readable, ready Namespace Sources.
 
-- Dedicated filters by the selected delivery profile and authentication method. Proxy uses its managed presets, interceptor API keys use plain static Sources, and direct Codex supports static keys or imported `codex-pat` Sources. Built-in Codex device login remains available where supported.
+- Dedicated filters by delivery profile and authentication method. Saved providers require a static Source matching their Template ID. Built-ins use managed presets or supported Codex device login. Interceptor keys use plain static Sources. Direct Codex accepts static keys or imported `codex-pat` Sources.
 - With `openclaw.embeddedModelSources`, Embedded accepts static Sources, including
   Connection Template Sources. This testing mode gives the Gateway the key directly.
   Redeploy after rotation.
@@ -256,6 +260,8 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
+- 2026-12-14 19:00: Trace saved provider selection and Source matching. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 - 2026-12-14 14:48: Clarify repository selection and the first deployment warning. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)
 - 2026-12-10 16:38: Trace separate Source creation and selection before the Agent save. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-07 22:26: Trace development opt-in during guided creation and recovery. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)

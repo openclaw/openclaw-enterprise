@@ -33,7 +33,7 @@ test(
 
     fixture.cancelProvisioningAtTeardown(namespace.id, created.agentId);
 
-    // Guided provisioning requires an administrator. Their existing grants would mask
+    // This requester is an administrator. Their existing grants would mask
     // missing Owner bindings if we checked only whether they can edit the new resources.
     const owners = await fixture.pool.query(
       `SELECT resource_kind, resource_id, identity_subject_id

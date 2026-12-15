@@ -1896,6 +1896,8 @@ async function composeInstallationConfiguration(
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
       channelDrivers,
+      // Admission sizes the same Gateway document without the worker's enrollment credentials.
+      gatewayRuntimeAuditEnabled: privateGatewayRuntimeAudit,
       ...(options.gatewayRuntimeAudit === undefined
         ? {}
         : { gatewayRuntimeAudit: options.gatewayRuntimeAudit }),

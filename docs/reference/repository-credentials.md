@@ -1,11 +1,11 @@
 # Repository credentials
 
-OpenClaw Control Plane (OCC) freezes HTTPS grants on each Agent revision.
+OpenClaw Control Plane (OCC) freezes repository grants on each Agent revision.
+Use verified HTTPS. [OpenShell can inject a credential](drivers/credential-proxy.md#limits)
+on a matching plaintext request, even on port 443.
 See [setup](../guides/repository-credentials.md) and [credential delivery](../design/credential-proxy-architecture.md).
 
 ## Native OpenShell Git with TokenService
-
-**[Native Git delivery is blocked](drivers/credential-proxy.md#limits).** The following rules describe the managed contract.
 
 Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived
 token. The Credential Proxy enforces [each Agent’s operations](repository-credentials/access-levels.md).

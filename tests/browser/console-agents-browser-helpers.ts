@@ -135,6 +135,7 @@ export async function createSlackSourceConsoleFixture(
   t: TestContext,
   name: string,
   options: {
+    stateOwnedIAM?: boolean;
     defaultPresets?: unknown[];
     filesystemConfiguration?: boolean;
     computeImplementation?: string;
@@ -216,7 +217,7 @@ export const AGENT_READ: typeof MEMBER_WRITE = [
 
 // The Credentials tab reports when Channel Source bindings are saved and ready for deployment.
 export const CHANNEL_SECRETS_SAVED = "Channel credential bindings saved.";
-export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deploy the new version to deliver them.`;
+export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.`;
 
 /**
  * Removes one [action, resourceKind] grant from member `label`'s Role, which must hold it.
@@ -465,7 +466,8 @@ export async function newPage(
   return { page, artifacts };
 }
 
-const signedInPath = /\/console\/(agents|backends|credentials|namespaces|plugins|settings|secrets)/;
+const signedInPath =
+  /\/console\/(agents|backends|credentials|model-providers|namespaces|plugins|settings|secrets)/;
 
 function assertCredentials(credentials: unknown): asserts credentials is Credentials {
   assert.ok(

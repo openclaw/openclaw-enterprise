@@ -1,8 +1,9 @@
 # Configure Agent plugins
 
-Choose plugins in the Console or OpenClaw Control Plane (OCC) CLI.
-For [managed credentials](../../reference/agent-plugins.md#current-support), save a draft only.
-The CLI example uses Diffs on embedded OpenClaw with Kubernetes.
+Choose plugins in the Console or OpenClaw Control Plane (OCC) CLI, then deploy
+a new Agent version. Check [plugin support](../../reference/agent-plugins.md#current-support)
+for catalog and approval options. The CLI example uses Diffs on embedded
+OpenClaw with Kubernetes.
 
 To switch Plugin Drivers or clear selections from an unknown Driver, save
 an empty plugin map before adding plugins.
@@ -79,7 +80,7 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
    If the server rejects public access, choose an account and load tools again.
    OpenClaw supports per-tool human approval for either access choice.
    See [MCP access and tools](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
-4. Save the selections. Only for a draft without managed credentials, use Agent `deploy` to select **Deploy new version**.
+4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its
    native plugin name. On OpenClaw, check for a same-name workspace skill.
@@ -100,9 +101,9 @@ for each bundled server you need. Select **Load tools** and enable the tools
 you need. An MCP-only plugin needs at least one tool to deploy. Codex cannot apply
 per-tool approvals to bundled or imported MCP tools.
 
-For managed access, [select a compatible Source](openclaw-plugins.md)
-and choose **Load tools**. Save the draft only. Both bundled Sandboxes
-[refuse managed delivery](../../reference/drivers/credential-proxy.md#limits).
+For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
+[Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
+walkthrough.
 
 For a static bearer, register a Source through a compatible static Connection
 Template. See [Register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
@@ -115,20 +116,20 @@ Open **Plugins** and add the plugin. Choose a compatible account directly in the
 plugin or use **Connect account** to authorize one from an approved Connection
 Template. Switching accounts clears that server’s tool inventory, tool selection,
 and per-tool approval overrides. Select **Load tools**, choose the tools to
-enable, and set their approvals again before saving. Loading tools
+enable, and set their approvals again before you save and deploy. Loading tools
 again refreshes the inventory and preserves your selection. On OpenClaw, an empty
 selection leaves that server disabled.
 On OpenClaw, open **Tool policy** for an enabled tool and set **Require approval for** to
 **Every action** to require human approval for each native call. Select
-**No additional approval** to run without a prompt. The request shows the server
-and tool and omits arguments. Save the draft. Gateway approval excludes direct
-scripts. Remove native Slack per-plugin approver overrides before selecting a
-managed MCP approval policy.
+**No additional approval** to run without a prompt. The request names the server and tool;
+it does not show arguments. Save and [deploy the change](#deploy-the-change). A direct
+script using the same credential can call that enabled tool without Gateway approval.
+If the Slack channel is enabled, remove native Slack per-plugin approver overrides before deploying a managed MCP approval policy.
 Removing the Plugin does not delete its Source or change an independent Agent credential attachment. [Withdraw the Source](../../reference/credential-sources/withdrawal.md) to revoke a running version's credential access.
 
-For Slack, select `slack_search_public` if the account advertises it.
-On a previously deployed Worker, inspect the `https://mcp.slack.com/mcp`
-server and tool filter.
+For example, the reviewed Slack MCP server is `https://mcp.slack.com/mcp`; the
+worker receives a credential placeholder in `SLACK_MCP_TOKEN`. Select `slack_search_public` if
+the account advertises it. Inspect its worker server and tool filter:
 
 ```sh
 OPENCLAW_CONFIG_PATH="$OPENCLAW_NODE_STATE_DIR/openclaw.json" openclaw config get nodeHost.mcp.servers.oce_mcp_slack --json
@@ -235,12 +236,12 @@ a newer plugin map can be overwritten by the one you read.
 
 ## Deploy the change
 
-**Do not stop an Agent to deploy a draft that needs managed credentials.**
-[Both bundled Sandboxes refuse delivery](../../reference/drivers/credential-proxy.md#limits).
-To retire an active managed revision, use the original Worker. Wait for
-`stopped` and an empty `activeRevisionId` before deploying a replacement.
+If the Agent is running and either its active revision or its draft uses managed
+credential delivery, stop it and wait until its desired runtime state is
+`stopped` and `activeRevisionId` is empty. OCC rejects replacement from
+or to managed delivery over an active revision with `409`.
 
-For a supported draft, deploy the Agent and keep the returned version ID.
+Deploy the Agent and keep the returned version ID:
 
 ```bash
 occ agent deploy "$AGENT_ID" --output json > agent-plugin-revision.json

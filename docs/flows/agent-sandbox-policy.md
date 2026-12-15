@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-15"
-last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
+last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
 ---
 
 # Agent sandbox policy flow
@@ -10,8 +10,7 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 
 OCC previews and saves network additions for one Agent. Deployment freezes
 a revision. Eligible OpenShell workloads can also apply changes live.
-The [managed delivery block](../reference/drivers/credential-proxy.md#limits)
-prevents both bundled pairs from reaching the credentialed paths below.
+OCC checks managed requests with the Sandbox and Credential Proxy.
 
 ## Entry Points
 
@@ -71,12 +70,10 @@ Preview uses the same checks without writes or reconciliation. Preview and save 
 Installation authority before reading bodies and share the finite 32 MiB policy
 request limit, including an explicit `maxBodyBytes` override.
 
-Admission and worker application explicitly use Read Committed, taking the shared
-ceiling lock before Namespace and Agent locks. They read committed updates;
-unrelated Stop and credential operations avoid this lock. Outer controller transactions
-request `{ readCommitted: true }` for these operations; unrelated mutations retain
-the normal transaction settings. Missing or invalid
-state fails explicitly. See the
+Admission and Worker application request `{ readCommitted: true }` on the outer
+transaction and take the shared ceiling lock before Namespace and Agent locks.
+Unrelated writes keep their isolation settings. Stop and unrelated credential
+operations avoid this lock. Missing or invalid state fails explicitly. See the
 [ceiling contract](../reference/sandbox-policies.md#installation-ceiling).
 
 ### 1. Admit and persist desired additions
@@ -88,7 +85,7 @@ Apply also requires policy `read`. Admission repeats these checks.
 `packages/contracts/src/sandbox-policy.ts:sandboxNetworkPolicyBinaries`
 expands omitted Installation rule selectors to `/**`.
 `SandboxNetworkAdditionsSchema` permits omission in Agent input.
-`SandboxNetworkGrantsSchema` and [PostgreSQL](../../migrations/0149_shared_sandbox_network_policy.sql)
+`SandboxNetworkGrantsSchema` and [PostgreSQL](../../migrations/0152_shared_sandbox_network_policy.sql)
 require explicit selectors in stored grants. See [limits](../reference/sandbox-policies.md#installation-ceiling).
 
 `internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON and rejects
@@ -296,6 +293,12 @@ preserves the attempted additions for correction without changing saved state.
 `console/navigation.mts:createNavigation` admits the `policy` tab in login
 destinations, preserving an Agent's Policy denials link after sign-in.
 
+The console asks whether the caller can read the Agent's sandbox policy.
+`permission-advice.ts` passes the Agent to `canReadAgentSandboxPolicy`, which
+checks the same policy resource as the read itself. Native IAM can match
+`sandbox_policy` read through the exact Agent binding. The policy request
+checks permission again.
+
 The console reads the policy owner even without a discovery descriptor.
 This reports unsupported capability or refusal before independently
 authorized log and suggestion reads. `sandboxPolicyRead: false` skips policy
@@ -326,7 +329,7 @@ credentialed hosts, ports and paths before persistence.
   `scripts/check-openshell-return-policy.ts:run` reads the active revision on a
   restored copy. It tests compilation and rendering in the return controller.
   Verify effective policy and withdrawal separately.
-- [Sandbox egress QA](../testing/ci.md#verify-sandbox-egress-on-a-disposable-installation)
+- [Sandbox egress QA](../testing/sandbox-network-policy.md)
   compares requests before and after redeployment on each Driver.
 - [PostgreSQL admission integration](../../tests/integration/postgres-agent-sandbox-policy.test.mjs)
   exercises HTTP/IAM/storage, application-role refusal of pending application
@@ -348,6 +351,8 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
+- 2026-12-15 22:57: Trace combined policy admission and explicit stored selectors. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
+
 - 2026-12-15 01:03: Distinguish policy admission from blocked credential delivery. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 
 - 2026-12-15 00:32: Trace shared network admission, protected ports and GitHub defaults. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
@@ -363,6 +368,7 @@ credentialed hosts, ports and paths before persistence.
 
 - 2026-12-10: Trace Strands Box public Git reads.
 - 2026-12-10: Trace OpenShell public Git defaults, OpenClaw worker CA trust, and managed baseline checks.
+- 2026-12-09 23:14: Trace the console policy check through the Agent binding. (authoring-run/0bb99895-15d1-4a45-b1a9-9bb4df9af25b - bfcf95441c5b3007f6d3deadcede3ce78f1b3b0f)
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 
 - 2026-12-08 08:38: Trace current Installation handlers, request admission, and asynchronous audit delivery after the main refactor. (authoring-run/d37176fd-2d0b-4247-a17e-262e58f194cf - 8b20080792)
@@ -374,13 +380,5 @@ credentialed hosts, ports and paths before persistence.
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
-
-- 2026-11-26 04:30: Trace public metadata routes derived from Repository grants. (authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
-
-- 2026-11-23 22:32: Preserve capacity beside saved repository API limits. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - c7519e99cacc4b50700808b15f5c4fa8a2619e09)
-
-- 2026-11-23 22:01: Preserve capacity admission alongside Namespace-derived REST permissions. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - 713ecb6effe69c9e254676e22aec6b00d1514794)
-
-- 2026-11-23 18:37: Preserve capacity and pre-body authorization across policy extraction and repository constraints. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - b3c6ef3d045f8812063ac0721b1d33afbd70a8c4)
 
 Earlier entries are preserved in the [documentation history](agent-sandbox-policy/history.md).

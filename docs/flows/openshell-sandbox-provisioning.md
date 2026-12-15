@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
 updated: "2026-12-15"
-last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
+last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -64,8 +64,8 @@ the cluster's ServiceCIDRs. Missing inventory stops setup, even with a
 custom ceiling or managed channel egress off. `internal/occdev/kubernetes.go:writeInstallation`
 writes the list to `network.excludedCidrs`. Enabled channel egress reuses it.
 `scripts/first-agent.ts:ensureModelCredentialGrant` authorizes the model Source.
-This step needs no generated ceiling or saved Agent addition. A Source grant
-cannot override the [managed delivery block](../reference/drivers/credential-proxy.md#limits).
+The first deployment needs no generated ceiling or saved Agent addition.
+OpenShell checks the approved request under its [native transport limits](../reference/drivers/credential-proxy.md#limits).
 
 `writeInstallation` selects the GitHub Backend and Repo Driver only for the
 Kubernetes-only profile (`authenticatedOpenShell()`). The bundled Gateway uses
@@ -246,6 +246,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 22:57: Describe the native model request after Source authorization. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 
 - 2026-12-15 01:05: Distinguish Source authorization from blocked delivery. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 

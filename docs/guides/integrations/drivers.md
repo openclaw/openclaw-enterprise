@@ -15,9 +15,6 @@ to find the required settings.
 
 ## Configure managed credential delivery
 
-**[Managed delivery is blocked](../../reference/drivers/credential-proxy.md#limits).**
-The registrations below do not qualify a deployment.
-
 Use bundled Kubernetes Compute. For OpenShell custody, follow the
 [Gateway and Backend setup](../../reference/credential-sources/openshell.md#configure-the-installation).
 

@@ -10,6 +10,7 @@
   "files": [
     {
       "path": "tests/integration/postgres-vault-token-service.test.ts",
+      "ownership": { "scenario": "drivers/secret/rotate" },
       "expectedTests": ["Vault uses native CAS and resolves current Source and Client credentials"]
     }
   ]

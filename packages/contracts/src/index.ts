@@ -191,6 +191,7 @@ export {
   ConnectionTemplateValidationError,
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
+  isApprovedDestinationHost,
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
@@ -477,6 +478,15 @@ export {
   normalizeInferenceBaseUrl,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "./model-providers.ts";
+
+// The Console serves this browser-safe dependency graph after erasing TypeScript.
+// Both the workspace and the published package include these sources.
+export const modelProviderBrowserModules = {
+  modelProviders: new URL("../src/model-providers.ts", import.meta.url),
+  connectionTemplates: new URL("../src/connection-templates.ts", import.meta.url),
+  requestPath: new URL("../src/request-path.ts", import.meta.url),
+} as const;
+
 export interface Installation {
   readonly id: string;
   readonly name: string;
@@ -1878,6 +1888,7 @@ export type {
 export type {
   RepositoryWorkerRestartDisposition,
   ComputeDriver,
+  ResolvedModelProvider,
   CredentialAttachmentStatus,
   AgentChatCompletionsEndpoint,
   AgentChatCompletionsResolution,

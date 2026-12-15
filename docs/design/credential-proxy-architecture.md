@@ -5,10 +5,6 @@ which requests an Agent can send and which can carry each credential. The select
 Drivers must enforce both decisions. A request can have network permission
 and still have no permission to use a credential.
 
-**[Both bundled Credential Proxies fail enforcement requirements](../reference/drivers/credential-proxy.md#limits).**
-The delivery sequence below requires a qualified pair. OCC refuses managed
-delivery on the current pairs.
-
 See [how Agent credentials work](credential-proxy.md) for other delivery paths,
 including [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw).
 

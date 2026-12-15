@@ -29,7 +29,10 @@
       "path": "tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts",
       "expectedTests": [
         "Helm installation upgrades from single to multi-provider Keycloak OIDC and removes a provider on k3d"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     }
   ]
 }

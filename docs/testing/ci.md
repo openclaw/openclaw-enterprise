@@ -60,8 +60,10 @@ The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials]
 | PR limited to eligible tests and related edits                                             | The lanes that own those tests and, for TypeScript, the type-checking lane |
 | Other PRs, other pushes to `main` (including test-only pushes), merge groups and manual CI | All ordinary CI lanes and First Agent Smoke                                |
 
-Ordinary CI includes PostgreSQL, container and Kubernetes integration tests.
-If CI cannot verify a narrower selection, it runs all ordinary lanes.
+In `full` mode, CI selects the 21 lanes tagged
+[`require-on-every-merge`](scenario-taxonomy.md#read-the-selection-tags).
+This includes PostgreSQL, container and Kubernetes tests. Broad QA stays opt-in.
+Unverified changes require full CI.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
 
@@ -126,6 +128,9 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- [Verify sandbox egress](sandbox-network-policy.md) on OpenShell and Strands Box.
+- Run [`openshift-restricted-v2`](openshift-restricted-v2.md) on a prepared,
+  disposable OpenShift Installation. QA Advisory does not select this scenario.
 - Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)
   only on a disposable Installation. This QA scenario verifies User and Group
   provisioning and checks that deleting a User clears membership.
@@ -138,52 +143,6 @@ It does not establish CI test coverage or staging installation readiness.
   or run the local installation rehearsal.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
-
-### Verify sandbox egress on a disposable installation
-
-**Blocked by [Credential Proxy limits](../reference/drivers/credential-proxy.md#limits).**
-Both cases require managed model delivery. Provider checks in isolation do
-not qualify the deployed Agent. Do not use live credentials for these cases
-while delivery is blocked.
-
-Run [`sandbox-network-policy`](../../tests/helpers/qa-sandbox-network-policy.ts)
-once for OpenShell and once for managed stock Strands Box. This manual QA
-scenario uses two real model turns per Driver. Hosted jobs do not select it.
-
-1. Prepare [disposable Kubernetes](kubernetes.md#kubernetes-model-turns-and-secrets)
-   with enforced NetworkPolicies and PostgreSQL. Use a ready Namespace, a
-   dedicated Codex Configuration with HTTP chat and shell access, and a managed
-   OpenAI Responses Source. Start with `networkPolicies: []`.
-2. On the runner, choose an isolated private IPv4 address outside protected
-   infrastructure and two free adjacent TCP ports. Map `exact.qa.test`,
-   `one.private.qa.test` and `deep.one.private.qa.test` to this address in
-   the Worker and Sandbox resolvers. Use only test-owned destinations.
-3. In the [Installation ceiling](../reference/settings/installation-network-policy-ceiling.md),
-   allow `/**` on the first port for those names, `*.private.qa.test` and the
-   literal address. On the second port, allow `/**` for `exact.qa.test` and
-   only `/usr/bin/curl` for `deep.one.private.qa.test`. Allow `/**` for
-   `api.openai.com:443` to check that the binding restricts the saved rule.
-4. Create a mode-`0600` JSON file with `apiOrigin` (numeric loopback HTTP origin
-   with port), `serviceKeyFile` (absolute path), `namespaceId`, `configurationId`,
-   `sourceId`, `address` and `port` (first port as an integer). The mode-`0600`
-   service key file contains the key or CLI response. The caller needs authority
-   to create, deploy, chat with, stop and delete the test Agent, read its
-   Configuration and Source, use the Source and
-   [enable and edit its policy](../reference/sandbox-policies.md#authority-and-admission).
-
-```sh
-OCC_TEST_QA_INSTALLATION=kubernetes OCC_TEST_QA_PRESET=Codex \
-OCC_TEST_QA_SCENARIOS=sandbox-network-policy OCC_TEST_QA_SANDBOX_DRIVER=openshell \
-OCC_TEST_SANDBOX_NETWORK_INPUT_FILE=/absolute/private/network.json \
-  node scripts/ci/run-tests.ts run qa-matrix --lifecycle complete
-```
-
-Repeat with `OCC_TEST_QA_SANDBOX_DRIVER=strands-box` and its input file.
-Require a passing stage for each Driver. The listener must receive only the
-control requests after save. After Stop and redeployment, it must also receive
-all four newly admitted requests without credentials. QA deletes its Agent and
-closes both listeners. If deletion fails, retry through the original Worker
-before removing the installation.
 
 ### Register a test under a scenario
 
@@ -210,9 +169,26 @@ to the file's `ownership.cases`. For example, both checks below use one flow.
   `supportingChecks` for checks under the same fixture. For the [QA matrix](../../scripts/ci/test-suites/qa-matrix.json),
   register selectors in `ownership.selectors`. Keep each selector in the
   [existing installation](../../scripts/ci/qa-advisory.mjs) for its configuration.
-- For other lanes, use `ownership.scenario` only if the entire file, including
-  generated cases, belongs to one flow. Use `targetWorkflow` set to `end2end`
-  inside `ownership` for a cataloged journey. This does not change when it runs.
+- For baseline and browser lanes, use `ownership.scenario` for a file with
+  one flow. For a mixed file, assign each title in `ownership.cases`, including
+  imported registrations and required `expectedTests`. If a generator has no
+  fixed list of titles, use the family key that the check reports, such as
+  `generated: tests/browser/history.mts :: row.name`. All rows under that key
+  must support one outcome. Split a generator that tests independent outcomes.
+  Keep case owners while the file still contains tests for different flows.
+- For [installed tests](#read-installed-test-results), use one file owner or
+  enter each actual test title in `ownership.cases`. Include imported tests,
+  each generated row and each required title in `expectedTests`. Use the title
+  from the result JSON. A helper that the file never calls adds no test.
+- For [Go and interface sketches](../../scripts/ci/baseline-direct.json),
+  use the source path as the key and put `scenario` or `cases` directly under
+  it. Use Go function names for mixed files. Subtests inherit their parent's
+  owner. Omit files that only provide helpers or `TestMain`. Assign imported
+  sketch cases to the file that runs them. CI follows relative imports inside
+  `scripts/interface-sketches/`.
+- For other lanes, use `ownership.scenario` only if the whole file belongs
+  to one flow. Use `targetWorkflow` set to `end2end` inside `ownership` for
+  a cataloged journey. This does not change when it runs.
 - Extend a shared fixture first. A new lane, an extra OpenShell or local k3d
   job, a self-provisioned file, or an added call to `createQaInstallation`
   or `prepareQaPluginCatalogs` needs an
@@ -228,10 +204,56 @@ node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
 ```
 
 `CI Required` includes both checks. The first checks file registration.
-The second checks the catalog, selectors, changed registrations, new Node.js
-test declarations and statically imported test helpers. It leaves unchanged
-legacy cases in their lanes. New data in an existing generator, the meaning
-of a test and actual cleanup counts still need review and execution.
+The second checks owners, [run tags](scenario-taxonomy.md#read-the-selection-tags), matrix
+configurations, new registrations and fixture sharing. For a new lane, set
+`runTags` to match its callers, including an explicit `[]` if neither group
+applies. The `openshell` caller also selects `openshell-private-model`.
+Register mandatory runners in [CI](../../.github/workflows/ci.yml).
+For a [direct call](../../scripts/ci/direct-test-callers.json), record the
+source, command (`entry`), configuration and tags. Identify the scenario,
+owner file or selected files. Check generated rows and cleanup in the run.
+These checks cannot discover every command embedded in a script.
+
+### When baseline tests run
+
+[Ordinary CI](ci/required-checks.md#scenarios) selects the existing baseline
+and browser lanes. Node.js integration, conformance and docs tests share those
+lanes. The [lane action](../../.github/actions/run-ci-lane/action.yml) runs
+[Go tests](../../scripts/ci/go-test.ts) in the first baseline lane. A skipped
+required test fails the lane. The OpenShell chart test still requires the
+`openshell_chart_integration` build tag.
+
+The [Interface sketches workflow](../../.github/workflows/interface-sketches.yml)
+runs its own tests on pull requests and pushes to `main` that change the
+sketches, Credential Proxy assets, controller or package sources, or that
+workflow. Its Linux job fails on a skip or TODO. A local run on another
+platform skips the Linux pipe test. Scenario assignment does not add an
+Advisory job or change the merge gate.
+
+### Read installed test results
+
+CI, Advisory and the demo share the [lane action](../../.github/actions/run-ci-lane/action.yml).
+Advisory verifies job position, configuration and shared image before setup and at result verification.
+
+Open the selected [ordinary CI lane](ci/required-checks.md#scenarios) and
+download its `ci-results-<lane>` artifact. Read `files[].tests[].scenario`
+beside the title and status. The same path can appear in several lanes.
+Compare each lane and configuration separately, including its source SHA,
+required cases and cleanup. A passing variant cannot qualify another.
+
+- PostgreSQL, image, Kubernetes, logging, repository credential and Keycloak
+  tests keep their existing jobs. A subtest uses its own assignment if present.
+  Otherwise, it inherits its parent's owner. A suite cannot assign one owner
+  to its children. A result without an owner fails the file.
+  The [Azure database check](manual-tests.md) still needs a prepared identity.
+- [First Agent Smoke](ci/first-agent-smoke.md#scenarios) reports three flows in
+  one job summary. The job uses one installation and controlled services.
+- The [observability demo](ci/observability-demo.md#results-and-limits) needs the
+  installed Grafana check and three dashboard images. Its chart and guide tests
+  alone cannot complete `observability/dashboard`.
+
+These paths describe results. They do not add jobs to QA Advisory or grant
+access to credentials.
 
 ### Select QA Advisory by feature
 

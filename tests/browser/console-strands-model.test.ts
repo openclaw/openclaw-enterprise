@@ -44,7 +44,7 @@ import {
 
 type Checkpoint = Parameters<PlatformUnitOfWork["provisioning"]["create"]>[0];
 
-async function boxFixture(t: TestContext) {
+async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
   const namespaceId = `ns_${randomUUID()}`;
   const config = createStrandsCredentialProxyInstallationConfiguration();
   config.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace =
@@ -78,6 +78,9 @@ async function boxFixture(t: TestContext) {
     sandboxDriver,
     credentialDeliveryRegistration,
   });
+  if (!guidedProvisioning) {
+    Object.assign(computeDriver, { agentProvisioning: undefined });
+  }
   computeDriver.discoverHarnessModels = async () => [];
   // Even an unexpected Kubernetes read cannot initialize an in-cluster client.
   assert.ok(Reflect.set(computeDriver, "apiClients", Promise.resolve({})));
@@ -149,8 +152,8 @@ async function boxFixture(t: TestContext) {
   return { fixture, namespaceId, checkpoints, state, configurationDriver };
 }
 
-async function setup(t: TestContext, role: "admin" | "member") {
-  const box = await boxFixture(t);
+async function setup(t: TestContext, role: "admin" | "member", guidedProvisioning = true) {
+  const box = await boxFixture(t, guidedProvisioning);
   const { fixture, namespaceId } = box;
   const actor =
     role === "admin"
@@ -287,7 +290,7 @@ test("Managed Box submits the admin's Codex model to guided provisioning", async
 });
 
 test("Managed Box saves a Namespace member's draft at 390px without deploying", async (t) => {
-  const box = await setup(t, "member");
+  const box = await setup(t, "member", false);
   const { fixture, page, namespaceId, name, root, checkpoints, state, auth, checkCustody } = box;
   const created = await createAgentThroughForm(page, fixture, namespaceId);
   await page.waitForURL(
@@ -319,8 +322,8 @@ test("Managed Box saves a Namespace member's draft at 390px without deploying", 
   ]);
 });
 
-test("Managed Box previews whole-Agent scope and refuses public Git conflicts and unsupported credential delivery", async (t) => {
-  const { fixture, page: creator, namespaceId, root, state } = await setup(t, "member");
+test("Managed Box refuses public Git conflicts and saves whole-Agent rules for deployment", async (t) => {
+  const { fixture, page: creator, namespaceId, root, state } = await setup(t, "member", false);
   const created = await createAgentThroughForm(creator, fixture, namespaceId);
   // The member creates a draft. Only the administrator may turn on policy editing.
   const { page } = await newPage(t, fixture);
@@ -360,21 +363,20 @@ test("Managed Box previews whole-Agent scope and refuses public Git conflicts an
   await host.fill("catalog.example.org");
   await dialog.getByLabel("Start port", { exact: true }).fill("8080");
   await dialog.getByLabel("End port", { exact: true }).fill("8080");
-  const delivery = responseTo(page, "POST", fixture.origin + base + "/validate");
   await action("Review changes").click();
-  const blocked = await delivery;
-  assert.equal(blocked.status(), 200);
-  const result = (await blocked.json()).data;
-  assert.equal(result.success, false);
-  assert.match(result.error.details[0].message, /cannot reject stale and misplaced placeholders/);
   await dialog
-    .getByText(/cannot reject stale and misplaced placeholders/)
+    .getByText("catalog.example.org:8080", { exact: true })
     .filter({ visible: true })
-    .first()
     .waitFor();
-  assert.equal(await action("Save for later").count(), 0);
   assert.equal(await action("Save and apply to current revision").count(), 0);
+  const save = responseTo(page, "PUT", fixture.origin + base);
+  await action("Save for later").click();
+  assert.equal((await save).status(), 200);
+  await page.getByText(/Deploy a new version to use the saved rules/).waitFor();
   const saved = await state.read((view) => view.sandboxPolicies.find(namespaceId, created.id));
-  assert.partialDeepStrictEqual(saved, { version: 1, additions: [] });
+  assert.partialDeepStrictEqual(saved, {
+    version: 2,
+    additions: [{ binary: "/**", host: "catalog.example.org", ports: [{ from: 8080, to: 8080 }] }],
+  });
   assert.equal(saved?.application, undefined);
 });

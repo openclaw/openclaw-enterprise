@@ -51,6 +51,7 @@ import { createHarnessConfiguration } from "../helpers/harness-configuration.ts"
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { managedBoxSelection, selection as boxSelection } from "../fixtures/strands-box.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -335,6 +336,7 @@ test(
       targetAgent: { id: string; servicePrincipalId: string },
       selectedApp: typeof nativeApp,
       sourceId = nativeSource.id,
+      status: 400 | 409 = 409,
     ) => {
       await waitUntil(
         "prior deployment audit delivery",
@@ -347,9 +349,16 @@ test(
         {},
         selectedApp,
       );
-      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.statusCode, status, refused.body);
       assert.deepEqual(await deploymentEffects(sourceId, targetAgent), before);
       return refused.json().error;
+    };
+
+    const withProjection = (config: ReturnType<typeof stockBoxInstallation>) => {
+      const projected = structuredClone(config);
+      projected.drivers.compute.configuration.servicePrincipalCredentials =
+        createInstallationDriverConfiguration().drivers.compute.configuration.servicePrincipalCredentials;
+      return projected;
     };
 
     // Start without a Proxy. After the first staged deployment below, even a stopped
@@ -360,9 +369,9 @@ test(
         ? "the stock interceptor receives the selected model with development off"
         : "the ARM64 receiver delivers the selected model only with development enabled";
       await t.test(scenario, async (subtest) => {
-        const config = structuredClone(
-          stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" }),
-        );
+        const initial = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
+        // The direct receiver can deploy with projection. The stock launcher cannot.
+        const config = stockLauncher ? structuredClone(initial) : withProjection(initial);
         // The address can be reached by exact DNS grants only after this exclusion is removed.
         config.drivers.compute.configuration.network.excludedCidrs.push("192.168.57.200/32");
         const box = await mountStockBox(subtest, config);
@@ -856,22 +865,30 @@ test(
     );
 
     await t.test(
-      "managed Box refuses credential delivery before creating a revision without a placeholder guard",
+      "managed Box refuses projected service credentials before creating a revision",
       async (subtest) => {
-        const box = await mountStockBox(subtest, stockBoxInstallation({ managed: true }));
+        const config = stockBoxInstallation({ managed: true });
+        const box = await mountStockBox(subtest, config);
         const model = await createStaticSource(
-          "Model requiring placeholder isolation",
+          "Managed model",
           { config: { provider_preset: "openai" } },
           box.app,
         );
         const agent = await createDedicatedAgent(
-          "Placeholder isolation",
+          "Box without projection",
           { configurationId: codexConfiguration.id, sourceId: model.id },
           box.app,
         );
-        // The controller must enforce the proxy capability before granting access or queuing work.
-        const error = await assertRefusedBoxDeploy(agent, box.app, model.id);
-        assert.match(error.message, /cannot reject stale and misplaced placeholders/);
+        // The draft predates the setting change. Exercise deployment with its real bindings.
+        const projected = await mountStockBox(subtest, withProjection(config));
+        const creates = core.calls.createNamespacedSecret;
+        const refusal = await assertRefusedBoxDeploy(agent, projected.app, model.id, 400);
+        assert.equal(refusal.code, "INVALID_REQUEST");
+        assert.match(
+          refusal.message,
+          /stock Strands Box.*servicePrincipalCredentials.mode to disabled/,
+        );
+        assert.equal(core.calls.createNamespacedSecret, creates);
       },
     );
 

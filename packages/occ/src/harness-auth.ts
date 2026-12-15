@@ -81,14 +81,14 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     principalId: string,
     namespaceId: string,
     binding: HarnessAuthBinding | null,
-  ): Promise<void> {
+  ): Promise<Readonly<CredentialSource> | undefined> {
     if (binding === null || binding.method === "runtime") {
       return;
     }
     if (binding.method !== "credential_source") {
       throw new ResourceStateConflictError(ISSUED_ACCOUNT_SOURCE_REQUIRED);
     }
-    await authorizeModelSource(state, principalId, namespaceId, binding.sourceId);
+    return authorizeModelSource(state, principalId, namespaceId, binding.sourceId);
   }
 
   async function authorizeBoundHarnessAuth(

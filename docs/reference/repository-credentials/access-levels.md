@@ -1,9 +1,5 @@
 # GitHub access levels
 
-**[Managed GitHub delivery is unavailable](../drivers/credential-proxy.md#limits).**
-These levels specify the requests that OCC checks during admission.
-They cannot enable a deployment on a blocked pair.
-
 For Credential Design 1.0, choose repository **Read** or **Read/write**.
 TokenService supplies credentials for admitted Git operations. Both levels
 permit [public repository metadata](#public-repository-metadata). Read/write can
@@ -71,7 +67,9 @@ headers. Issue and pull request creation keep their own checks.
 
 Renewal cannot add these reads to a running Agent. Box applies
 the grant to the [whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
-Configured registries keep their current routes.
+Configured registries keep their current routes. Use verified HTTPS.
+[OpenShell can inject a token](../drivers/credential-proxy.md#limits) on a
+matching plaintext request, even on port 443.
 
 ### Optional Installation limit across Clients
 
@@ -210,7 +208,8 @@ repositoryNetworkPolicyCeiling:
 ### Native Git delivery
 
 Native Git requires Kubernetes Compute, a Dedicated Agent, a supported
-TokenService model Source and a [qualified Sandbox and Credential Proxy](../drivers/credential-proxy.md#limits).
+TokenService model Source and a matching Sandbox and Credential Proxy on
+OpenShell or [managed stock Box](../drivers/strands-box.md#repository-access-and-direct-api-sources).
 [Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 Box supports Dedicated Codex. OpenShell also supports Dedicated OpenClaw.

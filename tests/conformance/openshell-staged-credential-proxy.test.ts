@@ -45,7 +45,6 @@ import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/driver
 import {
   OpenShellCredentialDeliveryRefusedError,
   openShellPushedPolicyMatches,
-  prepareOccTokenServiceProviderCopy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import {
   narrowOpenShellRepositoryRoutes,
@@ -2117,7 +2116,7 @@ test("staged OpenShell Proxy preserves a reconnect requirement during attachment
   });
 });
 
-test("staged OpenShell Proxy refuses new delivery and detaches a retained authoritative Provider", async (t) => {
+test("staged OpenShell Proxy attaches and detaches an authoritative Provider without copying it", async (t) => {
   const f = await fixture(t);
   const proxy = f.createProxy("openshell/token-service");
   const name = openShellProviderName(binding.sourceRef.id);
@@ -2156,26 +2155,17 @@ test("staged OpenShell Proxy refuses new delivery and detaches a retained author
       };
     },
   );
-  await assert.rejects(
-    proxy.configureDeployment(f.context, {
-      ...configuration,
-      bindings: [f.suppliedBinding],
-      injectionPolicies: [injection],
-    }),
-    { code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" },
-  );
-  assert.deepEqual(purposes, []);
-  assert.deepEqual(f.sandbox.spec.providers, []);
-  // A retained installation may already hold an attachment. Disable readiness
-  // while allowing its original owner to detach and retire that Provider.
-  f.sandbox.spec.providers = [name];
-  f.observeServing();
-  assert.deepEqual(await proxy.getDeploymentStatus(f.context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+  await proxy.configureDeployment(f.context, {
+    ...configuration,
+    bindings: [f.suppliedBinding],
+    injectionPolicies: [injection],
   });
+  assert.deepEqual(f.sandbox.spec.providers, [name]);
+  f.observeServing();
+  assert.deepEqual(await proxy.getDeploymentStatus(f.context, configuration), { state: "ready" });
+
   f.removeCredentialRoute();
-  assert.deepEqual(purposes, []);
+  assert.ok(purposes.every((purpose) => purpose === "delivery"));
   await proxy.removeDeployment(f.context, { targetRef: configuration.targetRef });
   assert.equal(purposes.at(-1), "withdrawal");
   await proxy.retireSource(namespace, binding.sourceRef, t.signal);
@@ -2475,31 +2465,20 @@ test("OpenShell Source notification fails closed when sourceRevisionResolver is 
   assert.equal(f.state.updates.length, 0);
 });
 
-test("OpenShell Source notification refuses renewal even before first activation", async (t) => {
+test("OpenShell Source notification updates an attached Sandbox before its first activation", async (t) => {
   const f = await fixture(t);
-  // Seed a retained provider through the actual custody protocol. The admission
-  // check must block both an idle recipient and one that previously served traffic.
-  const existing = await prepareOccTokenServiceProviderCopy({
-    client: f.client,
-    workspace: namespace.name,
-    namespaceId: namespace.id,
-    binding,
-    requireCurrentVersion: true,
-    resolveCredential: f.suppliedBinding.resolveCredential,
-    signal: t.signal,
-  });
-  f.sandbox.spec.providers = [existing.name];
+  await f.configure();
+  // The target has never been activated: Gateway admission is still pending and no supervisor
+  // can report READY yet. The idle target still receives its own UPDATE mutation receipt.
   f.sandbox.status = {
     phase: "SANDBOX_PHASE_PROVISIONING",
     configuration_activated: false,
     configuration_admission: { instance_id: randomUUID(), state: 1, policy_version: 1 },
   };
   f.setResolvedCredential("synthetic-material-v2", "source-v2");
-  await assert.rejects(f.notify("source-v2"), { code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" });
-  f.observeServing();
-  await assert.rejects(f.notify("source-v2"), { code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" });
-  assert.equal(f.resolutions(), 1);
-  assert.equal(f.state.updates.length, 0);
+  await f.notify("source-v2");
+
+  assert.equal(f.state.updates.length, 1);
   assert.equal(f.state.statusReads.length, 0);
 });
 
@@ -3098,6 +3077,34 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   const endpoint = (record(record(evidence.policy.network_policies).model).endpoints as Wire[])[0]!;
   assert.equal(endpoint.path, undefined, "model path is enforced by the REST rule");
   const status = () => f.proxy.getDeploymentStatus(f.context, configuration);
+
+  // The two Gateway reads can straddle publication of the new policy.
+  const current = record(f.sandbox.status.configuration_admission);
+  const previous = {
+    ...current,
+    policy_version: Number(current.policy_version) - 1,
+    policy_hash: "c".repeat(64),
+    config_revision: "10",
+  };
+  f.sandbox.status.configuration_admission = previous;
+  const config = f.state.config!;
+  f.state.config = {
+    ...config,
+    version: previous.policy_version,
+    policy_hash: previous.policy_hash,
+    config_revision: previous.config_revision,
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  f.state.config = config;
+
+  // Both Gateway reads now agree, but the supervisor is still on its previous policy.
+  const reads = f.state.sandboxReads;
+  for (let poll = 0; poll < 3; poll++) {
+    assert.deepEqual(await status(), { state: "pending" });
+  }
+  assert.equal(f.state.sandboxReads - reads, 3, "one Sandbox read per poll");
+  f.sandbox.status.configuration_admission = current;
+  assert.equal(f.state.statusReads.length, 0);
   assert.deepEqual(await status(), { state: "ready" });
   assert.equal(f.state.statusReads[0]?.sandbox, f.sandbox.metadata.name);
   assert.equal(f.state.statusReads[0]?.provider, f.state.provider!.metadata.name);
@@ -3106,6 +3113,20 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   // persist that receipt; this does not claim that the upstream RPC is write-free.
   assert.equal(f.state.statusReads[0]?.receipt_id, undefined);
 
+  // A restarting supervisor can have no acceptance yet, or lag a settings-only change.
+  f.sandbox.status.configuration_admission = { state: 1, instance_id: current.instance_id };
+  assert.deepEqual(await status(), { state: "pending" });
+  const stale = { ...current, config_revision: "15" };
+  f.sandbox.status.configuration_admission = stale;
+  assert.deepEqual(await status(), { state: "pending" });
+
+  // On rejection OpenShell can keep the last acceptance and attach the error to it.
+  f.sandbox.status.configuration_admission = { ...stale, error: "configuration rejected" };
+  assert.deepEqual(await status(), {
+    state: "failed",
+    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+  });
+  f.sandbox.status.configuration_admission = current;
   f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_PENDING";
   f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_WAITING_FOR_SUPERVISOR";
   for (const key of [
@@ -3232,19 +3253,7 @@ test("OpenShell refuses a direct Source on github.com:443 beside public Git read
   // The API cuts error messages at 256 characters (MESSAGE_CAP in apps/controller/src/http/errors.ts).
   assert.ok(conflict.length <= 256, `${conflict.length} characters`);
   assert.deepEqual(admit("github.com"), { supported: false, reasons: [conflict] });
-  // Removing the Git overlap still cannot make automatic TLS detection an HTTPS guarantee.
-  const transport = admit("api.github.com");
-  assert.equal(transport.supported, false);
-  assert.match(transport.reasons[0]!, /cannot enforce HTTPS-only/);
-  const staged = await fixture(t);
-  await assert.rejects(staged.configure(), { code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" });
-  assert.equal(staged.resolutions(), 0);
-  assert.equal(staged.state.creates.length, 0);
-  assert.equal(staged.state.attaches.length, 0);
-  assert.deepEqual(await staged.proxy.getDeploymentStatus(staged.context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  assert.deepEqual(admit("api.github.com"), { supported: true, reasons: [] });
   const defaults = pair.sandbox.admitNetworkPolicy([], 1).defaults;
   assert.throws(
     () => compileOpenShellCredentialPolicy(policy("github.com"), defaults),
@@ -6880,6 +6889,10 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
       .sort(),
   );
 
+  // A network grant can use a wildcard, but credential injection needs an exact Template host.
+  for (const address of ["*.example.com", "127.0.0.1", "192.0.2.1", "10.0.0.01"]) {
+    refused(policyWith([anyRoute(address, "/v1/responses")]), address);
+  }
   // A private Template model route on a cluster-local host renders for every process too, and
   // the saved exact rule a live workflow keeps for that host loses its only port.
   const privateHost = "model.tenant.svc.cluster.local";

@@ -146,7 +146,6 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   OpenShellBackendConfigurationFailure,
-  requireOpenShellCredentialTransport,
   isOpenShellProviderName,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
@@ -2278,7 +2277,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     ) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness revision is invalid.");
     }
-    requireOpenShellCredentialTransport(context.revision.credentialDeployment.bindings.length > 0);
     if (this.nativeSourceOwner) {
       compileOpenShellCredentialPolicy(
         context.revision.credentialDeployment,
@@ -2302,10 +2300,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
     }
     requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
-    requireOpenShellCredentialTransport(
-      context.revision.credentialDeployment !== undefined ||
-        context.requirements.credentialAttachments.length > 0,
-    );
     assertNoRepositoryEnrollment(context);
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
     const stagedRepository =
@@ -3318,7 +3312,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (!context.revision.sandboxPolicy) {
       throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
     }
-    requireOpenShellCredentialTransport(context.revision.credentialDeployment !== undefined);
     requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
     requireOpenShellDefaults(input.snapshot.defaults, this.allowsHost);
     const { client, request, sandbox } = await this.policyTarget(context);

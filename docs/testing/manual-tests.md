@@ -6,11 +6,10 @@ last_verified: "2026-11-04"
 
 # Manual tests
 
-**[Managed Credential Proxy lanes are blocked](../reference/drivers/credential-proxy.md#limits).**
-A controlled OpenShell 0.1.11 check confirmed substitution of a synthetic
-credential on matching HTTP and HTTPS requests on port 443. The provider
-denied a different path. This checks the native provider only. Keep live
-credentials out of these lanes.
+Review the [Credential Proxy limits](../reference/drivers/credential-proxy.md#limits)
+before supplying any test credentials. Use only synthetic credentials for
+plaintext requests. OpenShell 0.1.11 can inject a credential into a matching
+HTTP request on port 443.
 
 These lanes have no configured recurring GitHub runs and are excluded from
 `ci`, `full`, and Full Integration dispatch. Select a lane explicitly after
@@ -112,7 +111,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   Use a Namespace with no Agents. Supply its ID, a disposable Source ID and an authorized model in the manifest variables. **Both cases delete the Source during cleanup, even if deployment fails.**
 
-  - **OpenClaw (default)** uses a static OpenAI Source. Admit `api.openai.com:443` for the runtime Node.js executable. The test replaces the Source key with synthetic material after a live turn.
+  - **OpenClaw (default)** uses a static OpenAI Source. The [preset](../reference/credential-sources/managed-static.md#openai-api-key) approves the model route without a network ceiling entry. The test replaces the Source key with synthetic material after a live turn.
   - **Codex** uses a disposable account enrolled through device login. The [built-in model routes](../reference/credential-sources.md#codex-account-model-requests) need no network ceiling entry. Grant the service key access to Sandbox logs. Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_HARNESS=codex`. Put the expected Source owner’s principal ID in `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_DISPOSABLE_OWNER_PRINCIPAL_ID`. After a live turn, the test forces renewal, checks the updated Provider version on the same Sandbox and verifies another turn with a fresh model request.
 
   The original Codex token may still be valid. To wait for its expiry before the second turn, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_WAIT_FOR_EXPIRY=1` and start within 20 minutes of the first token’s expiry, before automatic renewal.
@@ -203,12 +202,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
-- Run the [sandbox network policy scenario](ci.md#verify-sandbox-egress-on-a-disposable-installation)
-  separately for each Driver. A successful credential-free request does not
-  establish rejection of misplaced placeholders. A controlled native Box 0.3.3
-  check observed an unchanged placeholder and no real key at an unbound
-  destination. This fails the [Proxy requirement](../reference/drivers/credential-proxy.md#limits).
-  Verification through a deployed Agent remains pending.
+- Run the [sandbox network policy scenario](sandbox-network-policy.md)
+  separately for each Driver. For a native Box check, use a synthetic key
+  and a controlled receiver. An allowed request outside the credential
+  route can carry the unchanged placeholder. Confirm that the receiver
+  gets no real key.
 - [`sandbox-github-actions`](sandbox-github-actions.md): real OpenShell and Strands Box Agents download logs and artifacts with managed credentials. The runner compares bytes with independent references.
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)

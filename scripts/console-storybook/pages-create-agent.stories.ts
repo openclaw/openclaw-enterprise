@@ -4,6 +4,12 @@ export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gatew
 
 export default { title: "Pages/Create Agent" };
 
+export const CreateSavedProvider = story("createSavedProvider");
+export const CreateSavedProviderMissingKey = story("createSavedProviderMissingKey");
+export const CreateSavedProvidersLoading = story("createSavedProvidersLoading");
+export const CreateSavedProvidersUnavailable = story("createSavedProvidersUnavailable");
+export const CreateSavedProviderEnrollmentDenied = story("createSavedProviderEnrollmentDenied");
+
 export const CreateStart = { ...story("createStart"), name: "New form" };
 export const NamespaceProvisioning = {
   ...story("createNamespaceProvisioning"),
@@ -213,6 +219,8 @@ export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharact
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
 export const AssignedGitHubRepositories = story("createAssignedGitHub");
+export const AssignedGitHubReadOnly = story("createAssignedGitHubReadOnly");
+export const AssignedGitHubRefresh = story("createAssignedGitHubRefresh");
 export const AssignedGitHubRecovery = {
   ...story("createAssignedGitHubRecovery"),
   name: "Retry after removing the last GitHub repository",
@@ -306,6 +314,10 @@ export const CreatePermissionRetryDenied = {
 export const CreateMember = {
   ...story("createMember"),
   name: "Member with Agent create",
+};
+export const CreateMemberProvisioning = {
+  ...story("createMemberProvisioning"),
+  name: "Member provisions a Dedicated Agent",
 };
 export const CreateMemberGrantRefused = {
   ...story("createMemberGrantRefused"),

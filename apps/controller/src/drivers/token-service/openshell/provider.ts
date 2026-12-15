@@ -21,7 +21,6 @@ import {
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
   openShellBearerProfile,
-  requireOpenShellCredentialTransport,
   openShellOwnedBy,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
@@ -146,25 +145,6 @@ interface StoreOptions {
   readonly backend: Backend<OpenShellGateway>;
   readonly storeIdentity: string;
   readonly resolveNamespace: (namespace: Readonly<Namespace>) => Promise<Readonly<Namespace>>;
-}
-
-// A native Provider pushes rotations to its recipients without an OCC delivery
-// callback. Keep unattached custody usable and require withdrawal before renewal.
-async function requireUnattachedProvider(
-  client: OpenShellGatewayClient,
-  provider: OpenShellNativeProvider,
-  signal: AbortSignal,
-) {
-  if (!client.listSandboxes) {
-    throw new DependencyUnavailableError("OpenShell Provider recipients cannot be checked.");
-  }
-  const sandboxes = await client.listSandboxes(provider.workspace, signal);
-  requireOpenShellCredentialTransport(
-    sandboxes.some(({ spec }) => {
-      const attached = spec?.providers ?? [];
-      return !spec || !Array.isArray(attached) || attached.includes(provider.name);
-    }),
-  );
 }
 
 /** Verify the store, Workspace, Provider and profile identities at every native operation. */
@@ -521,7 +501,6 @@ export class OpenShellProviderStore {
     if (credential === undefined) {
       return undefined;
     }
-    await requireUnattachedProvider(client, current, signal);
     const version = await this.replaceCredential(source, client, current, credential, signal);
     const { provider: observed } = await this.verifiedProvider(saved, signal);
     if (
@@ -556,7 +535,6 @@ export class OpenShellProviderStore {
     signal: AbortSignal,
   ) {
     const { client, provider, profile, key } = await this.renewableProvider(saved, signal);
-    await requireUnattachedProvider(client, provider, signal);
     const refresh = await refreshFor(provider.workspace);
     checkRenewableProfile(profile, key, refresh);
     const status = await client.configureProviderRefresh(
@@ -593,7 +571,6 @@ export class OpenShellProviderStore {
 
   async forceRefresh(saved: StoredProvider, signal: AbortSignal) {
     const { client, provider, key } = await this.renewableProvider(saved, signal);
-    await requireUnattachedProvider(client, provider, signal);
     return rotateProvider(client, provider, key, signal);
   }
 

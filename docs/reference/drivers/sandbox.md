@@ -48,7 +48,6 @@ last_verified: "2026-10-27"
 OCC supports it with [Kubernetes Compute](kubernetes-compute.md).
 The Sandbox can provision a dedicated Harness. Compute owns the gateway,
 workload identity, baseline isolation, routing, and activation.
-Ordinary policy remains independent of [blocked managed credential delivery](credential-proxy.md#limits).
 
 ## Interface
 

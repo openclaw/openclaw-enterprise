@@ -228,7 +228,7 @@ export function registerManagedPluginPolicyCases(): void {
         revision,
         requirements: { ...requirements, credentialAttachments: [{ sourceId, ref }] },
       }),
-      { code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" },
+      { code: "SANDBOX_HARNESS_UNSUPPORTED", message: /staged Credential Proxy delivery/ },
     );
     assert.equal(client.providers.size, 0);
 

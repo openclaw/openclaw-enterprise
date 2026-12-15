@@ -1,14 +1,14 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-15"
-last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
+last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-**[Both bundled Proxies block Source-backed Git](../reference/drivers/credential-proxy.md#limits).**
+OCC freezes Git grants at deployment.
 [Prepared Git](#prepared-repository-sessions) uses a broker.
 Credential Design 1.0 excludes branch protection.
 [Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
@@ -24,7 +24,8 @@ Credential Design 1.0 excludes branch protection.
 
 ### TokenService Git
 
-This path requires a qualified Proxy. Earlier revisions keep their executable restrictions.
+Every Sandbox process can use Git on managed stock Box and new OpenShell revisions.
+Older OpenShell revisions retain executable restrictions.
 
 ```mermaid
 graph TD
@@ -123,8 +124,9 @@ applies Namespace grants and [optional limits across Clients](../reference/repos
 It reports `githubSelection.issueCreation` from the permissions in the review
 hash. The Console includes `apiLimits.pull_requests: write` when an admin
 selects Write and the App permits it. Unedited grants keep their saved limits.
-New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
-The Console and OCC require matching token permissions.
+`repositories.mts:createRepositoryFields` offers one [Git access choice](../reference/console/repository-access.md).
+`sharedWriteLimit` checks Git and PR limits; `keepSharedRead` prevents automatic
+upgrades. `accessIntent` preserves per-repository grants and reviews.
 If preflight finds a changed assignment, the Console offers **Reload draft**.
 Otherwise Save and Clear send the saved version. Unassigned Agents have none.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
@@ -316,19 +318,18 @@ for Source-backed requests.
 
 ### 6. Maintain, recover and retire ownership
 
-For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
-checks authority and reads the revision's refresh Secret before resolving the
-Source token. On a write conflict it repeats all three steps. An authorized
-write can finish after withdrawal starts.
+[Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+checks authority, reads the revision’s refresh Secret and resolves the token.
+Write conflicts repeat all three checks. Authorized writes can finish during
+withdrawal.
 
-When Box asks [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
-for a token, the process rereads the projection. Git and draft lookups share
-its per-Source history. Until this process observes a rotation, a missing or
-malformed entry can fall back to the unexpired startup token. Once it observes
-one, it refuses missing, malformed, expired or superseded entries and shorter
-expiries for the current version (`REAUTH_REQUIRED`). It cannot order unseen
-versions. Stop retires the Pod and its copies. Cached tokens can work until
-expiry or provider revocation.
+[`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
+rereads each token on demand. Git and draft lookups share per-Source history.
+Before the first observed rotation, missing or malformed entries can use the
+unexpired startup token. Afterwards, missing, malformed, expired or superseded
+entries and shorter current-version expiries fail with `REAUTH_REQUIRED`.
+`credsd` cannot order unseen versions. Stop retires the Pod and copies.
+Cached tokens can work until expiry or revocation.
 
 Maintenance uses 30 seconds, the sender interval or shorter Compute interval. Restart invalidates missing sessions without reminting.
 [Prepared custody](../../apps/controller/src/drivers/repo/github/access/prepared-postgres.ts)
@@ -402,9 +403,11 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
+- 2026-12-15 22:55: Trace managed Git access with native request checks. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 
+- 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
 - 2026-12-15 00:32: Trace shared GitHub admission and metadata access. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
+- 2026-12-15 00:23: Use one Console Git access choice for selected repositories. (authoring-run/a77e66ac-208d-4d99-aab3-6cda4b41b8f3 - 0b9b1f0b6e94bb97ee81663ea174a555a0870bed)
 
 - 2026-12-14 12:22: Restrict prepared Git to native sessions. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 

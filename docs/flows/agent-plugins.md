@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-12-15
-last_updated_session: authoring-run/bdf59387-c9f9-40dd-88fe-b87c389319f0
+updated: "2026-12-15"
+last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
 ---
 
 # Agent Plugin Deployment Flow
@@ -132,7 +132,7 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-OCC checks [Source `operate`, Templates and slots](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority and intersects requests with the Template before freezing its version. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) refuses managed delivery before revision creation. See [provider limits](../reference/drivers/credential-proxy.md#limits).
+OCC checks [Source `operate`, Templates and slots](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority and intersects requests with the Template before freezing its version. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) checks route conflicts before revision creation. See [provider limits](../reference/drivers/credential-proxy.md#limits).
 
 The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) omits idle servers from credentials and revisions. [Both stores](../../packages/occ/src/state/platform-state.ts) check active selections against the locked draft. MCP-only plugins require a tool. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
 
@@ -326,6 +326,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 22:57: Trace managed request admission before Plugin deployment. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 
 - 2026-12-15 02:36: Separate Plugin selection from managed deployment. (authoring-run/bdf59387-c9f9-40dd-88fe-b87c389319f0 - 107637c5b1136abe16529a8826b99575ee1709c9)
 

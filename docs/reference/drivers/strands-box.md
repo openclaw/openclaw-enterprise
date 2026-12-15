@@ -78,9 +78,6 @@ With [managed credentials](#use-a-managed-openai-source), OCC
 [restricts exact additions](../sandbox-policies.md#managed-requests)
 to approved requests. GitHub and direct API bindings require managed stock Box.
 
-**[Managed delivery is blocked on Box 0.3.3](credential-proxy.md#limits).**
-Review the separate risks of the receiver and dedicated-key launcher.
-
 Box requires a private address pin for each exact name and port. On a shared
 port, every name eligible for private access must resolve to each pinned
 address, including a private literal. Wildcards and public-only rules cannot
@@ -275,10 +272,10 @@ Select development mode on each deployment and redeploy to use a replacement.
 
 ### Use a managed OpenAI Source
 
-**Unavailable.** The following settings describe the managed profile.
-OCC [refuses deployment](credential-proxy.md#limits), including GitHub and direct
-API access. [Retire managed revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-before changing controller versions.
+[Retire managed revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+before changing controller versions. Review the [Proxy limits](credential-proxy.md#limits).
+Box can forward an opaque placeholder on an allowed request outside its
+binding. It supplies no real key on that request.
 
 The managed profile requires the `occ` TokenService and the
 [Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with
@@ -287,12 +284,13 @@ image in the Installation and admission policy. Managed requests need no
 ordinary rule or network ceiling entry.
 
 OCC rejects `stockLauncher.agentGrants` at startup. Review Agent and Source
-permissions before removing the list.
+permissions before removing the list. Every process in an Agent’s Box can use
+the approved requests.
 
 For each dedicated Codex Agent, [register or select a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
 Grant the deployer and Agent principal `credential_source:operate` on each
 attached Source. Save the model Source in `harnessAuth` and
-`credentialSources`. These settings do not override the delivery block.
+`credentialSources`, then deploy. Adding an Agent requires no OCC restart.
 
 The managed launcher excludes Plugins.
 

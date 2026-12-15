@@ -1,6 +1,6 @@
 # OpenShell Sandbox Driver
 
-Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. **[Managed Credential Proxy delivery is blocked](credential-proxy.md#limits).** Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
+Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
 
 OpenShell owns the Harness and persistent storage. OCE owns the Agent Gateway and revision activation.
 
@@ -104,7 +104,7 @@ grants access to every process in the Sandbox.
 Use DNS names, supported patterns or canonical IPv4 addresses for ordinary access.
 OpenShell rejects gateway aliases, noncanonical numeric addresses and
 wildcards that can match IP literals or gateway aliases. Inspected port 443
-alone does not guarantee HTTPS. OCC [refuses managed credential delivery](credential-proxy.md#limits).
+alone does not guarantee HTTPS. OpenShell can [inject a credential on a matching plaintext request](credential-proxy.md#limits).
 
 Supply the [cluster exclusions](kubernetes-compute/configuration.md#network).
 OpenShell checks resolved addresses against the ranges OCC generates for

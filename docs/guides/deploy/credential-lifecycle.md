@@ -62,9 +62,9 @@ status does not prove provider acceptance.
 
 ### Replace an OCC TokenService-managed model key
 
-Revoke exposed keys immediately. [Managed delivery is blocked](../../reference/drivers/credential-proxy.md#limits)
-on both bundled Sandboxes. Retire existing copies with the original Worker.
-The replacement procedure requires a supported delivery path.
+Revoke exposed keys immediately. For routine rotation, check the
+[stock Box setup](../../reference/drivers/strands-box.md#use-a-managed-openai-source)
+or the [OpenShell prerequisites](../../reference/credential-sources/managed-static.md#deploy-an-agent-with-the-source).
 
 1. **Stock Strands Box only.** The trusted launcher loads the key at startup.
    Run `occ --namespace NS agent stop AGENT --if-active-revision OLD_REV`.

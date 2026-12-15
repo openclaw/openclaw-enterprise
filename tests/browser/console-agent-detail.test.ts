@@ -47,6 +47,7 @@ import {
   pathRequests,
   recordLayoutShifts,
   revealNativeConfiguration,
+  revokeAdministratorGrant,
   revokeMemberGrant,
   settlePageRequests,
   statusTone,
@@ -130,7 +131,7 @@ function text(value: unknown): string {
 declare global {
   interface Window {
     reloadedText?: (string | null)[];
-    __createStates?: ("disabled" | "enabled")[];
+    __createActionSeen?: boolean;
   }
 }
 
@@ -922,8 +923,8 @@ test("the Agent Network proxy editor sends a Source reference and refuses URL cr
 // Proxy placement still needs an explicit exact Source grant to the Agent principal. The
 // TokenService and IAM routes use the selected production Drivers; Kubernetes and the Gateway
 // client are fixtures, so these cases do not establish a running proxy or a model turn.
-async function proxyHarnessFixture(t: TestContext, name: string) {
-  const { fixture, namespace } = await createProxyModelFixture(t, name);
+async function proxyHarnessFixture(t: TestContext, name: string, stateOwnedIAM = false) {
+  const { fixture, namespace } = await createProxyModelFixture(t, name, { stateOwnedIAM });
   async function enroll(name: string) {
     const result = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
       body: {
@@ -947,11 +948,11 @@ async function proxyHarnessFixture(t: TestContext, name: string) {
 }
 
 const HARNESS_GRANT_REFUSED =
-  "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused. Granting it needs Installation administration access: ask an Installation administrator to open this Agent's Credentials and select Save authentication source. Select Retry credential access once you have that access.";
+  "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused. Retry credential access or reload the authentication source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.";
 const HARNESS_GRANT_MISSING =
-  "This Agent has no access to its authentication credential source, so deploying it would be refused. Select Save authentication source to grant it.";
+  "This Agent lacks access to its authentication Credential Source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it. Select Save authentication source to grant access now.";
 const HARNESS_SAVED_FOR_MEMBER =
-  "Authentication source saved. Deployment checks exact Credential Source operate permission and the Agent's access.";
+  "Authentication source saved. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.";
 
 test("Proxy authentication retains the saved Source after a grant refusal and retries only the exact access grant", async (t) => {
   const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
@@ -1105,6 +1106,77 @@ test("a Proxy member saves a Source without probing IAM; an administrator can gr
   );
 });
 
+test("Credentials refreshes the missing Source grant warning when Deploy is revoked", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Deploy advice",
+    true,
+  );
+  const source = await enroll("Saved model");
+  const agent = await createAgent("Deploy advice", source);
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  const warning = page.getByText(
+    /^This Agent lacks access to its authentication Credential Source/,
+  );
+  await warning.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+
+  // Returning to the window rechecks Deploy while the same reader can still edit the Source.
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  const refreshed = responseTo(
+    page,
+    "GET",
+    fixture.origin + `/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+  );
+  await refocus(page);
+  const { data } = wireBody(
+    fixture,
+    AgentCallerPermissionsResponse,
+    await (await refreshed).json(),
+  );
+  assert.equal(data.deploy, false);
+  assert.equal(data.update, true);
+  await warning.filter({ hasText: "Ask someone who can deploy this Agent" }).waitFor();
+});
+
+test("Credentials refreshes the failed grant receipt when Deploy is revoked", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Grant receipt",
+    true,
+  );
+  const original = await enroll("Original model");
+  const replacement = await enroll("Replacement model");
+  const agent = await createAgent("Grant receipt", original);
+  const { page } = await newPage(t, fixture);
+  const grantPath = fixture.origin + `/namespaces/${namespace.id}/iam/access-bindings`;
+  const requestId = "req_00000000-0000-4000-8000-000000000633";
+  // Only the follow-up grant fails. The Agent PATCH and permission refresh use the real routes.
+  await page.route(grantPath, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Grant denied", { requestId }))
+      : route.continue(),
+  );
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  const receipt = page.getByRole("alert").filter({ hasText: requestId });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.match(
+    await receipt.innerText(),
+    /Retry credential access or reload the authentication source/,
+  );
+  await waitForEnabled(page.getByRole("button", { name: "Retry credential access", exact: true }));
+  await waitForEnabled(
+    page.getByRole("button", { name: "Reload authentication source", exact: true }),
+  );
+});
+
 test("the Proxy missing-grant warning follows the saved Source across tab and selection changes", async (t) => {
   const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
     t,
@@ -1130,8 +1202,19 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   );
   await held.requested;
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  await waitForEnabled(deploy);
+  const deployWarning = page
+    .locator(".agent-draft-actions .card-actions")
+    .getByText(
+      "This Agent lacks access to its authentication Credential Source. Ask an Installation administrator to grant access before deploying.",
+      { exact: true },
+    );
+  assert.equal(await deployWarning.count(), 0);
   held.release();
-  await page.getByText("Confirm authentication access in Credentials before deploying.").waitFor();
+  await waitForIdleFetches(page);
+  await deployWarning.waitFor({ timeout: 5000 });
+  await waitForEnabled(deploy);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
   const picker = page.getByLabel("Model credential", { exact: true });
@@ -1162,6 +1245,7 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   await page.getByText(updateDenied, { exact: true }).waitFor();
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
   assert.equal(await save.isDisabled(), true);
+  assert.equal(await deployWarning.count(), 0);
 });
 
 test("a refused Proxy grant read does not falsely hold Deploy", async (t) => {
@@ -2438,8 +2522,8 @@ test("a read-only principal sees Agent mutation controls disabled or absent befo
   const requests = apiRequests(page, fixture.origin);
 
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, viewer.credentials);
-  await page.getByText(AGENT_CREATE_DENIED).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
+  await page.getByRole("link", { name: "Read-only Agent", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Agent" }).count(), 0);
 
   const current = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
   await page.goto(current.href);
@@ -2697,19 +2781,17 @@ test("the danger zone keeps both rows when the permission answer fails", async (
   }
 });
 
-// A member's full load of Agents painted Create Agent enabled, then disabled it and put the note
-// above the table: 59 px at 390x844, 36 px on desktop (finding 1517). In an empty Namespace the
-// copy then invited creating, and Create Agent by URL refused only at submit (finding 1521).
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
-  test(`a member without Agent create is refused from the first paint at ${viewport.width}x${viewport.height}`, async (t) => {
+// A denied Create Agent never appears during a fresh list load on desktop or mobile.
+for (const screen of ["desktop", "phone"]) {
+  test(`a member without Agent create sees no Create Agent action on ${screen}`, async (t) => {
+    const viewport =
+      screen === "desktop" ? { width: 1440, height: 900 } : { width: 390, height: 844 };
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
     const listed = await fixture.createNamespace("Member list", { ready: true });
     const empty = await fixture.createNamespace("Member empty", { ready: true });
     await fixture.createAgent(listed.id, "Member visible Agent", nativeValues("m1"));
+    // Allow row deletion so this layout check isolates the missing Create action.
     const member = await fixture.createAccountWithPolicy("agent-list-member", (principal) => {
       for (const namespace of [listed, empty]) {
         fixture.policy.roles.push({
@@ -2718,6 +2800,7 @@ for (const viewport of [
           permissions: [
             { action: "read", resourceKind: "namespace" },
             { action: "read", resourceKind: "agent" },
+            { action: "delete", resourceKind: "agent" },
           ],
         });
         fixture.policy.bindings.push({
@@ -2736,26 +2819,23 @@ for (const viewport of [
     // A full load has no recent input to excuse a shift.
     await page.addInitScript(recordLayoutShifts);
     await page.addInitScript(() => {
-      const states: ("disabled" | "enabled")[] = [];
-      globalThis.window.__createStates = states;
+      globalThis.window.__createActionSeen = false;
       new globalThis.MutationObserver(() => {
-        const create = [...globalThis.document.querySelectorAll("button")].find(
-          (node) => node.textContent === "Create Agent",
-        );
-        // An unavailable Create Agent with its reason is aria-disabled (finding 2899).
-        const unavailable = create?.disabled || create?.getAttribute("aria-disabled") === "true";
-        const state = create ? (unavailable ? "disabled" : "enabled") : null;
-        if (state && states.at(-1) !== state) {
-          states.push(state);
+        if (
+          [...globalThis.document.querySelectorAll("button")].some(
+            (node) => node.textContent === "Create Agent",
+          )
+        ) {
+          globalThis.window.__createActionSeen = true;
         }
       }).observe(globalThis.document, { subtree: true, childList: true, attributes: true });
     });
     await page.reload();
     const note = page.getByText(AGENT_CREATE_DENIED);
-    await note.waitFor();
     await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
     await page.getByText("Reading deployment…").first().waitFor({ state: "detached" });
-    assert.deepEqual(await page.evaluate(() => globalThis.window.__createStates), ["disabled"]);
+    assert.equal(await page.evaluate(() => globalThis.window.__createActionSeen), false);
+    assert.equal(await note.count(), 0);
     const { shifts } = await takeLayoutShifts(page);
     // Headless Chromium reports a body entry when the page gets shorter; the list must not move.
     const listShifts = shifts.filter((entry) =>
@@ -2763,13 +2843,13 @@ for (const viewport of [
     );
     assert.deepEqual(listShifts, []);
 
-    // With no readable Agents in this Namespace, the list scope is clear under the note.
+    // The empty state explains which Agents the member can see.
     await page.goto(`${fixture.origin}/console/agents?namespace=${empty.id}`);
     assert.equal(
       await page.getByRole("heading", { name: /^No Agents/ }).textContent(),
       "No Agents to show",
     );
-    await note.waitFor();
+    assert.equal(await note.count(), 0);
     await page
       .getByText("Agents you can read in this Namespace appear here.", { exact: true })
       .waitFor();
@@ -2856,6 +2936,7 @@ test("a version editor without Agent update can recover a failed deployment from
     configurationSecretsOperate: true,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: false,
+    deployGrantsSources: false,
     sandboxPolicyRead: false,
     readLogs: false,
   });
@@ -2984,6 +3065,7 @@ test("a reader without update views the version draft read-only", async (t) => {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: false,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -3192,6 +3274,7 @@ test("an Agent editor without Configuration update sees the Configuration read-o
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: true,
+      deployGrantsSources: false,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -3594,6 +3677,7 @@ test("a negative permission answer reaching an open Stop or Delete dialog preven
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: false,
           sandboxPolicyRead: false,
           readLogs: false,
         },
@@ -3769,4 +3853,36 @@ test("a parked Plugins tab becomes editable after a denied Slack Source is repla
   await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
   reread.release();
   await page.getByRole("button", { name: "Save plugin selections" }).waitFor();
+});
+
+test("a member authentication save receipt follows Deploy permission", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Authentication receipt",
+    true,
+  );
+  const first = await enroll("First model");
+  const second = await enroll("Second model");
+  const agent = await createAgent("Authentication receipt", first);
+  const member = await fixture.createNamespaceMember("receipt-editor", namespace.id, MEMBER_WRITE);
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
+    member.credentials,
+  );
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption(second.id);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  const receipt = page.getByRole("status").filter({ hasText: "Authentication source saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeMemberGrant(fixture, "receipt-editor", ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.equal(await picker.inputValue(), second.id);
+  await picker.selectOption(first.id);
+  assert.equal(await receipt.count(), 0);
 });

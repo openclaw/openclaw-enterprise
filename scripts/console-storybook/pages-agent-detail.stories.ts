@@ -252,6 +252,7 @@ export const DeploymentFailedCodexRequirementsSize = story("deploymentFailedCode
 export const DeploymentFailedGatewayCredentialDelivery = story(
   "deploymentFailedGatewayCredentialDelivery",
 );
+export const DeploymentFailedGatewayConfiguration = story("deploymentFailedGatewayConfiguration");
 export const DeploymentFailedStoredInconsistent = story("deploymentFailedStoredInconsistent");
 export const DeploymentModelProbeFailedDeployOnlyUnreadable = story(
   "deploymentModelProbeFailedDeployOnlyUnreadable",

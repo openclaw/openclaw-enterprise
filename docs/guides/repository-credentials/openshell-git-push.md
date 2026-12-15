@@ -6,9 +6,10 @@ last_verified: "2026-11-02"
 
 # Push a Git branch from an OpenShell Agent
 
-**[Managed delivery is blocked](../../reference/drivers/credential-proxy.md#limits).**
-Do not stage live credentials for this check. The steps below describe
-the workflow used for earlier verification.
+Use the Source-backed Git path to push an empty commit from a dedicated Codex
+Agent to an approved test repository. TokenService holds the GitHub App signing
+key and installation token. OpenShell Credential Proxy injects the token for
+requests allowed by the Agent's saved repository policy.
 
 An [isolated run](https://github.com/openclaw/openclaw-enterprise/pull/7224)
 at `a009380c` with OCC custody verified write access, denied a push from a

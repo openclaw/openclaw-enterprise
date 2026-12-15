@@ -70,9 +70,9 @@ function assertRecord(
 
 // The native admin panel's text for an Agent whose Configuration never turned on browser chat.
 const BROWSER_CHAT_OFF_EDITOR =
-  "Browser chat is off for this Agent. To turn it on, add the browser chat settings to its draft Configuration, then deploy it.";
+  "Browser chat is off for this Agent. Save the browser chat settings in its draft Configuration. If the current version uses staged managed credentials or the draft adds a staged managed model credential, an operator must stop the Agent and wait for shutdown. Then someone with deploy permission can deploy the draft.";
 const BROWSER_CHAT_OFF_READER =
-  "Browser chat is off for this Agent. Ask someone who can edit its Configuration to turn on browser chat, then deploy it.";
+  "Browser chat is off for this Agent. Ask someone who can edit its Configuration to turn on browser chat. If the current version uses staged managed credentials or the draft adds a staged managed model credential, an operator must stop the Agent and wait for shutdown. Then someone with deploy permission can deploy the draft.";
 // The editor's text when the API gives no cause for `unsupported`.
 const BROWSER_ACCESS_UNSUPPORTED_EDITOR =
   "Browser access is not supported by this Agent’s current version. Check the browser chat settings in its Configuration and its Compute support, then deploy a supported version.";
