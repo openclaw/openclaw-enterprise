@@ -316,6 +316,10 @@ accepts this field alone. Omission preserves selection. A list replaces it.
 Deploy `[]` to detach. Reads return draft IDs on Agents and frozen IDs on
 revisions. No credential API is required.
 
+For guarded first deployment, pass the selected IDs in draft order as
+`expectedPlatformDrivers`. Omission expects an empty selection. Reject a
+changed selection and bind the same expectation to receipt recovery.
+
 ### IAM
 
 Keep [Agent authorization](../../docs/reference/authorization.md) and existing
