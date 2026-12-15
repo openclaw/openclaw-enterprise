@@ -92,8 +92,11 @@ policy, in either edit order. Keep other ports, unrelated defaults and the
 saved additions intact. For example, a Responses binding can restrict 443 to
 `POST /v1/responses` and leave 8443 unchanged. Reject covering wildcards,
 ambiguous defaults and combinations the Drivers cannot enforce.
-Only inject on HTTPS for the approved binding, host, port, method, path and
-header. Reject stale or misplaced placeholders.
+Inject a credential only when the binding, host, port, method, path and
+header match. Keep the native transport and placement checks of each Proxy.
+This proposal does not require every Proxy to enforce HTTPS or reject every
+stale or misplaced placeholder. A placeholder alone grants no authority.
+Withdrawal must still stop substitution of the withdrawn credential.
 
 Use shared repository admission for OpenShell and managed stock Box with its
 Credential Proxy. Omission enables anonymous Git clone and fetch unless a rule
@@ -178,6 +181,9 @@ Keep immutable history. Do not convert old records.
 - Remove `supportsAgentSubject`. Check `distinguishesExecutable`,
   `supportsNetworkPolicy` and `supportsBindingRequest` where applicable.
   A selector alone identifies neither a Driver nor permission to use a credential.
+- Remove the blanket credential transport refusal and the
+  `rejectsStaleAndMisplacedPlaceholders` capability requirement. A Proxy must
+  still qualify each request and prevent substitution outside its binding.
 - Compute must check the frozen policy before publication. Recheck continuing
   authority on recovery and renewal. Withdrawal must never restore unrestricted
   access on a running revision.
@@ -222,10 +228,11 @@ The [implementation](https://github.com/openclaw/openclaw-enterprise/pull/8805)
 connects the shared selector to [Agent policy](../../docs/reference/sandbox-policies.md),
 the selected Drivers and PostgreSQL. The decision remains under review.
 
-**Release blocked.** Neither bundled Credential Proxy can meet every required
-check. Refuse managed credential deployments, recovery and renewed delivery
-until the [provider limits](../../docs/reference/drivers/credential-proxy.md#limits)
-are resolved. Keep retirement available.
+The revised contract permits managed delivery, recovery and renewal with
+the following [provider limits](../../docs/reference/drivers/credential-proxy.md#limits).
+An operator who needs a transport guarantee must prevent plaintext requests
+from reaching the credential route or avoid that configuration. Port 443
+alone does not guarantee encryption.
 
 - OpenShell 0.1.11 substituted a synthetic credential on both plaintext HTTP
   and HTTPS for an approved request to port 443. The receiver recorded no
@@ -252,8 +259,8 @@ provider refusals. First Agent Smoke used a simulated model.
   client. It denied an unrefreshed name at another route's private pin.
 - **AC-3.** Anonymous Git clone and fetch passed on OpenShell with the default
   and failed with `[]`. The control plane verified a read-only GitHub App
-  assignment. Managed requests remain blocked. Several existing test suites
-  expect successful credential delivery and fail at this refusal.
+  assignment. The earlier scope blocked managed requests before deployment.
+  Repeat the managed cases against the revised contract.
 - **AC-4.** PostgreSQL checks covered retirement with the previous Worker and
   preserved history. A changed cluster inventory refused first execution of a
   queued Box revision. Live OpenShell updates retained public-only ports.
@@ -282,6 +289,11 @@ The installed admission guard matched the exact tenant, image and ReplicaSet
 creator. The RBAC and NetworkPolicy controls passed. With the RuntimeClass
 exemption off, Restricted admission denied the unmasked Pod.
 
+On native Kubernetes at `479a336a4`, two synthetic revisions reached the
+expected model authentication failure. A dedicated-key stock Box Agent then
+activated on its first attempt and completed a real model turn. Both Pods
+became ready within 28 seconds with the default timeouts and no restarts.
+The operator retired the workload and restored Restricted admission.
+
 The [remaining matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
-requires a dedicated-key Agent launch, real model turns and managed repository
-verification. Native transport checks do not establish these outcomes.
+includes managed model turns and managed repository verification on both Drivers.

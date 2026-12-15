@@ -68,7 +68,7 @@ For the catalog example, a ceiling for `/usr/bin/curl` cannot authorize `/**`. F
 
 Remove the [Box endpoint check](../../apps/controller/src/drivers/sandbox/strands-box/model.ts) for managed Sources. Do not move the list to the Proxy or copy it into ordinary defaults.
 As on [OpenShell](../../docs/reference/sandbox-policies.md#authority-and-admission), a preset or Connection Template approves the model or direct API request.
-Require Agent and deployer permissions on the Source. No ordinary grant or ceiling entry is necessary. Inject only on HTTPS when the binding, host, port, method, path and header match.
+Require Agent and deployer permissions on the Source. No ordinary grant or ceiling entry is necessary. Inject only when the binding, host, port, method, path and header match. Retain each Proxy’s native transport checks.
 
 Reuse `replaceSavedL4Port` and `stripPortFromRanges` in [OCC admission](../../packages/occ/src/agent-deployment-admission.ts) for both Drivers, regardless of edit order.
 For model and direct API bindings, remove the protected port from every exact saved addition for that host in the compiled policy. Retain only approved requests on that port.
@@ -105,7 +105,7 @@ Retain cluster exclusions, DNS, control-plane and Gateway access, and ingress is
    Reject `policy.network` and its former fields. Remove mode-specific hashes and adoption exceptions.
 2. **Remove the second selector.** Use `ANY_EXECUTABLE` in [deployment matches](../../packages/contracts/src/credential-deployment.ts), defaults, injection rules and integration grants.
    Remove `supportsAgentSubject`. Require the [Sandbox and Proxy](../../packages/contracts/src/deployment-policy.ts) to accept the full rule through `supportsNetworkPolicy` and `supportsBindingRequest` where applicable.
-   Keep `distinguishesExecutable` and checks for stale or misplaced credential placeholders. Never infer the Driver or a credential exemption from `/**`.
+   Keep `distinguishesExecutable` and prevent credential substitution outside approved bindings. Universal rejection of stale or misplaced placeholders is outside this plan. Never infer the Driver or a credential exemption from `/**`.
    Update [OCC admission](../../packages/occ/src/agent-deployment-admission.ts), [Plugins](../../packages/occ/src/plugin-credential-bindings.ts), [GitHub](../../apps/controller/src/drivers/repo/github/access/registry.ts), Actions downloads and Compute's publication check.
    Replace the curl selector in [OpenShell admission](https://github.com/openclaw/openclaw-enterprise/blob/0b9b1f0b6e94bb97ee81663ea174a555a0870bed/apps/controller/src/drivers/sandbox/openshell/repository-admission.ts) and [staging](../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts). Exempt only the derived metadata GET from `sandboxNetworkPolicyCeiling`.
    Update [PostgreSQL constraints](../../migrations/0133_sandbox_wildcard_grants.sql) in a new migration. Enforce the same selector rules when reading executable revisions.
@@ -128,12 +128,12 @@ Console, PostgreSQL, native networking and retirement checks cover parts of
 the matrix below. Seven test lanes and the required aggregate failed on
 [implementation head `15dd6a5c6`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49443510503).
 
-The dedicated-key Box launch and real model turns remain unverified. The
-[provider limits](../../docs/reference/drivers/credential-proxy.md#limits)
-block managed deployment, renewal, withdrawal and end-to-end GitHub and
-Plugin checks. Complete these cases with qualified providers, disposable
-Kubernetes with enforcing NetworkPolicies, PostgreSQL, controlled destinations
-and test credentials.
+A dedicated-key Box Agent completed a real model turn on native Kubernetes
+at `479a336a4`. Repeat the managed deployment, renewal, withdrawal, GitHub
+and Plugin checks against the revised scope with disposable Kubernetes,
+enforcing NetworkPolicies, PostgreSQL, controlled destinations and test
+credentials. Review the [provider limits](../../docs/reference/drivers/credential-proxy.md#limits)
+before assigning a real credential.
 
 | Required outcome           | Proof through the supported workflow                                                                                                                                                                                     |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -163,6 +163,7 @@ application and to preserve cleanup.
 
 ## Changelog
 
+- 2026-12-15 — Retained native transport and placeholder checks without requiring universal enforcement. Recorded the dedicated-key Box result.
 - 2026-12-15 — Linked results for `15dd6a5c6` and recorded the Kubernetes exclusion owner.
 - 2026-12-14 16:18 — Removed the network ceiling requirement for repository metadata.
 - 2026-12-14 16:13 — Adopted exact private destinations, shared credential narrowing and GitHub policy without the Box endpoint list.
