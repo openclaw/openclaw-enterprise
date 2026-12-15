@@ -502,6 +502,15 @@ async function createReader(
         call.destroy(error);
       };
       call.on("timeout", () => timedOut("i/o timeout"));
+      // Node's request timeout only bounds an idle established socket: a connect stuck
+      // in SYN_SENT never fires it, and a read without an explicit deadline has no
+      // bound at all. Arm a hard wall-clock default only when the caller supplied no
+      // deadline, so an explicit longer --request-timeout keeps its own bound.
+      const bound =
+        deadlineAt === undefined
+          ? setTimeout(() => timedOut("bounded i/o timeout"), requestTimeoutMs)
+          : undefined;
+      bound?.unref?.();
       const deadline =
         deadlineAt === undefined
           ? undefined
@@ -509,7 +518,10 @@ async function createReader(
               () => timedOut("context deadline exceeded (Client.Timeout exceeded)"),
               Math.max(0, deadlineAt - Date.now()),
             );
-      call.on("close", () => clearTimeout(deadline));
+      call.on("close", () => {
+        clearTimeout(deadline);
+        clearTimeout(bound);
+      });
       call.on("error", (error) => reject(Object.assign(error, { reused: call.reusedSocket })));
       call.end();
     });
