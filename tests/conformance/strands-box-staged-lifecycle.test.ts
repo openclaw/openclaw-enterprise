@@ -14,13 +14,11 @@ import {
   stockStage,
 } from "../../deploy/runtime/strands-box/stock-stage.mjs";
 
-import {
-  KubernetesObjectApi,
-  type KubernetesObject,
-  type V1ConfigMap,
-  type V1Secret,
+import type {
+  KubernetesObject,
+  V1ConfigMap,
+  V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
-import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
@@ -32,7 +30,12 @@ import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
-import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
+import {
+  PUBLIC_GIT_READ_CEDAR_PREDICATES,
+  STOCK_RESPONSES_MATCH,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
+  strandsBoxPublicGitReadRule,
+} from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   strandsBoxAgentModelGrant,
@@ -52,6 +55,10 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import {
+  createAtDispatch,
+  createStrandsBoxKubernetesStore,
+} from "../fixtures/strands-box-kubernetes-store.ts";
+import {
   credsdClient,
   credsdLease,
   credsdSocketPath,
@@ -67,15 +74,6 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 // Direct Driver calls have no Worker. Stand in only for its per-call authorization.
 function allowStagedWrite<T>(send: () => Promise<T>): Promise<T> {
   return send();
-}
-
-// Keep CREATE observable by the existing lost-reply and queued-change controls.
-function createAtDispatch<T extends KubernetesObject>(
-  this: KubernetesObjectApi,
-  ref: T,
-  dispatch: typeof allowStagedWrite,
-): Promise<T> {
-  return dispatch(async () => this.create(ref));
 }
 
 function createListenerTls(directory: string, podUid: string, name: string, namespace: string) {
@@ -200,41 +198,28 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       res.end(JSON.stringify({ state, staged: receipt }));
     }),
   );
-  const resources = new Map<string, KubernetesObject>();
-  const key = (ref: KubernetesObject) => ref.kind + "/" + ref.metadata!.name;
   let pairedWrites = 0;
-  const create = (ref: KubernetesObject) => {
-    pairedWrites += 1;
-    assert.equal(resources.has(key(ref)), false);
-    const stored =
-      ref.kind === "NetworkPolicy"
-        ? (ObjectSerializer.deserialize(
-            JSON.parse(JSON.stringify(ObjectSerializer.serialize(ref, "V1NetworkPolicy"))),
-            "V1NetworkPolicy",
-          ) as KubernetesObject)
-        : ref;
-    const created = {
-      ...stored,
-      metadata: { ...stored.metadata, uid: randomUUID(), resourceVersion: "1" },
-    };
-    resources.set(key(ref), created);
-    return created;
-  };
-  const pods: KubernetesObject[] = [];
   // Each kubelet nudge, with whether its object already existed. Every nudge is
   // refused here: the write it follows must still succeed.
   const nudges: string[] = [];
-  const kubernetes = Object.assign(Object.create(KubernetesObjectApi.prototype), {
-    read(ref: KubernetesObject) {
-      const object = resources.get(key(ref));
-      if (!object) {
-        throw Object.assign(new Error("missing"), { code: 404 });
-      }
-      return object;
-    },
+  const {
+    client: kubernetes,
+    resources,
+    pods,
+    key,
     create,
-    createAtDispatch,
-    patch(ref: KubernetesObject) {
+  } = createStrandsBoxKubernetesStore({
+    guardedCreate: true,
+    onDuplicateCreate: "assert",
+    hooks: {
+      beforeCreate: () => {
+        pairedWrites += 1;
+      },
+      onDelete: () => {
+        pairedWrites += 1;
+      },
+    },
+    patch(ref) {
       assert.equal(key(ref), "Pod/launcher");
       assert.equal(ref.metadata!.namespace, namespace);
       const projection = ref.metadata!.annotations!["openclaw.dev/strands-box-projection"];
@@ -242,16 +227,6 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         projection === "material" ? `Secret/${name}-material` : `ConfigMap/${name}-release`;
       nudges.push(`${projection}:${resources.has(written)}`);
       throw Object.assign(new Error("forbidden"), { code: 403 });
-    },
-    list: (_apiVersion: string, kind: string) => ({
-      items:
-        kind === "Pod"
-          ? pods
-          : [...resources.values()].filter((resource) => resource.kind === kind),
-    }),
-    delete: (ref: KubernetesObject) => {
-      pairedWrites += 1;
-      return resources.delete(key(ref));
     },
   });
   const serviceAddress = Reflect.get(driver, "harnessServiceAddress").bind(driver);
@@ -558,7 +533,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
           return selected;
         });
         let writes = 0;
-        t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+        t.mock.method(kubernetes, "create", async (ref: KubernetesObject) => {
           writes++;
           assert.ok(ran);
           assert.equal(key(ref), resourceKey);
@@ -684,7 +659,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         resources.delete(materialKey);
       });
       let writes = 0;
-      t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+      t.mock.method(kubernetes, "create", async (ref: KubernetesObject) => {
         assert.equal(key(ref), materialKey);
         writes++;
         const stored = create(ref);
@@ -740,7 +715,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       });
       let writes = 0;
       // Vary the admitted Secret independently of the response to the writer.
-      t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+      t.mock.method(kubernetes, "create", async (ref: KubernetesObject) => {
         assert.equal(key(ref), materialKey);
         writes++;
         const original = create(ref);
@@ -752,7 +727,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
           throw new Error("Reply lost after commit");
         }
         if (reply === "empty") {
-          return undefined;
+          return undefined as unknown as KubernetesObject;
         }
         if (reply === "different UID") {
           return { ...original, metadata: { ...original.metadata, uid: randomUUID() } };
@@ -785,7 +760,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     });
   }
   resolved = 0;
-  const lost = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+  const lost = t.mock.method(kubernetes, "create", async (ref: KubernetesObject) => {
     create(ref);
     throw new Error("Reply lost after commit");
   });
@@ -886,7 +861,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     t.mock.method(kubernetes, "patch", () => {
       const signal = currentComputeAbortSignal();
       patched();
-      return new Promise((_resolve, reject) =>
+      return new Promise<KubernetesObject>((_resolve, reject) =>
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
       );
     });
@@ -1042,7 +1017,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   assert.equal(resources.has(releaseKey), false);
   // Simulate a committed release with a lost acknowledgement. Recovery must
   // check the material too, even though it need not write a second release.
-  const lostRelease = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+  const lostRelease = t.mock.method(kubernetes, "create", async (ref: KubernetesObject) => {
     assert.equal(key(ref), releaseKey);
     create(ref);
     throw new Error("Release reply lost");
@@ -1417,78 +1392,33 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       res.end(JSON.stringify({ state: "starting", staged: receipt }));
     }),
   );
-  const resources = new Map<string, KubernetesObject>();
-  const key = (ref: KubernetesObject) => ref.kind + "/" + ref.metadata!.name;
   let createConflicts = 0;
   let patchConflicts = 0;
   let onRefreshRead: (() => Promise<void>) | undefined;
-  const create = (ref: KubernetesObject) => {
-    if (resources.has(key(ref))) {
-      createConflicts += 1;
-      throw Object.assign(new Error("already exists"), { code: 409 });
-    }
-    const stored =
-      ref.kind === "NetworkPolicy"
-        ? (ObjectSerializer.deserialize(
-            JSON.parse(JSON.stringify(ObjectSerializer.serialize(ref, "V1NetworkPolicy"))),
-            "V1NetworkPolicy",
-          ) as KubernetesObject)
-        : ref;
-    const created = {
-      ...stored,
-      metadata: { ...stored.metadata, uid: randomUUID(), resourceVersion: "1" },
-    };
-    resources.set(key(ref), created);
-    return created;
-  };
-  const patch = (ref: KubernetesObject) => {
-    const existing = resources.get(key(ref));
-    if (!existing) {
-      throw Object.assign(new Error("missing"), { code: 404 });
-    }
-    if (
-      (ref.metadata?.resourceVersion !== undefined &&
-        ref.metadata.resourceVersion !== existing.metadata?.resourceVersion) ||
-      (ref.metadata?.uid !== undefined && ref.metadata.uid !== existing.metadata?.uid)
-    ) {
-      patchConflicts += 1;
-      throw Object.assign(new Error("conflict"), { code: 409 });
-    }
-    const nextResourceVersion = String(Number(existing.metadata?.resourceVersion ?? "0") + 1);
-    const updated = {
-      ...existing,
-      ...ref,
-      metadata: {
-        ...existing.metadata,
-        ...ref.metadata,
-        resourceVersion: nextResourceVersion,
-      },
-    };
-    resources.set(key(ref), updated);
-    return updated;
-  };
-  const pods: KubernetesObject[] = [];
-  const kubernetes = Object.assign(Object.create(KubernetesObjectApi.prototype), {
-    async read(ref: KubernetesObject) {
-      const object = resources.get(key(ref));
-      if (ref.kind === "Secret" && ref.metadata?.name === `${name}-refresh` && onRefreshRead) {
-        await onRefreshRead();
-      }
-      if (!object) {
-        throw Object.assign(new Error("missing"), { code: 404 });
-      }
-      return object;
-    },
+  const {
+    client: kubernetes,
+    resources,
+    pods,
     create,
-    createAtDispatch,
     patch,
-    list: (_apiVersion: string, kind: string) => ({
-      items:
-        kind === "Pod"
-          ? pods
-          : [...resources.values()].filter((resource) => resource.kind === kind),
-    }),
-    delete: (ref: KubernetesObject) => resources.delete(key(ref)),
+  } = createStrandsBoxKubernetesStore({
+    guardedCreate: true,
+    onDuplicateCreate: "conflict",
+    patchMode: "replace",
+    hooks: {
+      afterReadSnapshot(id) {
+        if (id === `Secret/${name}-refresh` && onRefreshRead) {
+          return onRefreshRead();
+        }
+        return undefined;
+      },
+      onCreateConflict: () => {
+        createConflicts += 1;
+      },
+      onPatchConflict: () => {
+        patchConflicts += 1;
+      },
+    },
   });
   const serviceAddress = Reflect.get(driver, "harnessServiceAddress").bind(driver);
   Object.assign(driver, {
@@ -2555,100 +2485,17 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
   const { resourceName: name, namespaceName: namespace } = driver.harnessResource(context);
   const { key, cert } = createListenerTls(dir, podUid, name, namespace);
 
-  const resources = new Map<string, KubernetesObject>();
-  const pods: KubernetesObject[] = [];
-  let rv = 1;
-  const keyOf = (ref: KubernetesObject) => `${ref.kind}/${ref.metadata!.name}`;
-  const deserialize = <T extends KubernetesObject>(obj: T): T => {
-    const copy = structuredClone(obj);
-    if (copy.kind === "NetworkPolicy" || copy.kind === "ConfigMap") {
-      return ObjectSerializer.deserialize(copy, `V1${copy.kind}`) as T;
-    }
-    return copy;
-  };
-  let onRefreshRead: (() => Promise<void>) | undefined;
-  const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
-    async read(ref: KubernetesObject) {
-      const found = resources.get(keyOf(ref));
-      if (keyOf(ref) === `Secret/${name}-refresh` && onRefreshRead) {
-        const action = onRefreshRead;
-        onRefreshRead = undefined;
-        await action();
-      }
-      if (!found) {
-        throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
-      }
-      return deserialize(found);
-    },
-    createAtDispatch,
-    async create(ref: KubernetesObject) {
-      const k = keyOf(ref);
-      if (resources.has(k)) {
-        throw Object.assign(new Error("exists"), { statusCode: 409, code: 409 });
-      }
-      const serialized =
-        ref.kind === "NetworkPolicy"
-          ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(ref, "V1NetworkPolicy")))
-          : structuredClone(ref);
-      const created = {
-        ...serialized,
-        metadata: { ...serialized.metadata, uid: randomUUID(), resourceVersion: String(rv++) },
-      };
-      resources.set(k, created);
-      return deserialize(created);
-    },
-    async patch(ref: KubernetesObject) {
-      const k = keyOf(ref);
-      const existing = resources.get(k);
-      if (!existing) {
-        throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
-      }
-      if (
-        ref.metadata?.resourceVersion &&
-        ref.metadata.resourceVersion !== existing.metadata?.resourceVersion
-      ) {
-        throw Object.assign(new Error("conflict"), { statusCode: 409, code: 409 });
-      }
-      const updated = structuredClone({
-        ...existing,
-        ...ref,
-        metadata: { ...existing.metadata, ...ref.metadata, resourceVersion: String(rv++) },
-      });
-      resources.set(k, updated);
-      return deserialize(updated);
-    },
-    async delete(ref: KubernetesObject) {
-      resources.delete(keyOf(ref));
-    },
-    async list(
-      _apiVersion: string,
-      kind: string,
-      _namespace?: string,
-      _pretty?: string,
-      _exact?: boolean,
-      _export?: boolean,
-      _field?: string,
-      selector?: string,
-    ) {
-      if (kind === "Pod") {
-        const labels = selector?.split(",") ?? [];
-        return {
-          items: structuredClone(
-            pods.filter((pod) =>
-              labels.every((pair) => {
-                const [key, value] = pair.split("=");
-                return pod.metadata?.labels?.[key!] === value;
-              }),
-            ),
-          ),
-        };
-      }
-      return {
-        items: [...resources.values()]
-          .filter((r) => r.kind === kind)
-          .map((r) => structuredClone(r)),
-      };
-    },
+  const {
+    client: objects,
+    resources,
+    pods,
+    hooks,
+  } = createStrandsBoxKubernetesStore({
+    guardedCreate: true,
+    onDuplicateCreate: "conflict",
+    patchMode: "replace",
+    resourceVersions: "monotonic",
+    filterPodsByLabelSelector: true,
   });
   Object.assign(driver, {
     observer: Promise.resolve(objects),
@@ -2786,7 +2633,13 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
     objects,
     expected,
     afterNextRefreshSnapshot(action: () => Promise<void>) {
-      onRefreshRead = action;
+      hooks.afterReadSnapshot = (id) => {
+        if (id !== `Secret/${name}-refresh`) {
+          return undefined;
+        }
+        hooks.afterReadSnapshot = undefined;
+        return action();
+      };
     },
     setReceipt(value: Record<string, unknown>) {
       receipt = value;
@@ -4609,4 +4462,177 @@ test("staticUpdateGuard bounds hung Kubernetes probes with DependencyUnavailable
     t.signal,
   );
   assert.equal(liveNotifyCalls, 1);
+});
+
+test("staged Box inspects and observes frozen oce-public-git-reads policy even after admin opts out for new revisions", async (t) => {
+  const { staged, stagedOptions, deployment, configurationId } = await stagedStockFixture();
+  const githubOptions = {
+    ...stagedOptions,
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+        ],
+      },
+    },
+  };
+  const publicDriver = new StrandsBoxSandboxDriver(githubOptions, {
+    managed: true,
+    id: deployment.driver.id,
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  });
+  const admittedPolicy = publicDriver.admitNetworkPolicy!([], 1);
+  assert.deepEqual(admittedPolicy.defaults, {
+    [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
+  });
+  const publicRevision = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      sandboxPolicy: admittedPolicy,
+    },
+  };
+
+  // Switch to an opted-out driver (sandboxNetworkPolicyDefaults: []) to verify the saved revision
+  // still provisions, passes inspectLauncher/stagedTarget, and observes its frozen public Git policy.
+  const optedOutDriver = new StrandsBoxSandboxDriver(githubOptions, {
+    managed: true,
+    id: deployment.driver.id,
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    sandboxNetworkPolicyDefaults: [],
+  });
+  assert.equal(optedOutDriver.publicGitReadsEnabled, false);
+  const { resourceName: name, namespaceName: namespace } =
+    optedOutDriver.harnessResource(publicRevision);
+  const transportToken = "synthetic-transport-pubgit";
+  const podUid = randomUUID();
+  const directory = await temporaryDirectory(t, "oce-box-pubgit-");
+  const tls = createListenerTls(directory, podUid, name, namespace);
+  const port = await listen(
+    t,
+    createServer(tls, (_req, res) => {
+      res.end(JSON.stringify({ state: "starting" }));
+    }),
+  );
+  const {
+    client: kubernetes,
+    resources,
+    pods,
+    create,
+  } = createStrandsBoxKubernetesStore({
+    guardedCreate: true,
+    onDuplicateCreate: "conflict",
+    patchMode: "replace",
+  });
+  const serviceAddress = Reflect.get(optedOutDriver, "harnessServiceAddress").bind(optedOutDriver);
+  Object.assign(optedOutDriver, {
+    observer: Promise.resolve(kubernetes),
+    harnessServiceAddress: async (...args: unknown[]) => {
+      await serviceAddress(...args);
+      return "localhost:" + port;
+    },
+    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
+    gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
+  });
+  const labels = {
+    "openclaw.dev/namespace": publicRevision.namespace.id,
+    "openclaw.dev/agent": publicRevision.revision.agentId,
+    "openclaw.dev/revision": publicRevision.revision.id,
+  };
+  const transport = publicRevision.requirements.environment.find(
+    (entry) => entry.name === "APP_SERVER_TOKEN",
+  );
+  assert.ok(transport && "valueFrom" in transport);
+  const transportRef = transport.valueFrom.secretKeyRef;
+  create({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { labels, namespace, name: transportRef.name },
+    data: { [transportRef.key]: Buffer.from(transportToken).toString("base64") },
+  } as KubernetesObject);
+
+  const context = {
+    ...publicRevision,
+    dispatchStagedWrite: allowStagedWrite,
+    kubernetes,
+    signal: new AbortController().signal,
+  };
+  const targetRef = await optedOutDriver.provisionStagedHarness(context);
+  const configMap = resources.get(`ConfigMap/${name}`) as V1ConfigMap;
+  const policy = configMap.data?.["policy.dw"] ?? "";
+  const toml = configMap.data?.["box.toml"] ?? "";
+  for (const predicate of PUBLIC_GIT_READ_CEDAR_PREDICATES) {
+    assert.ok(policy.includes(predicate));
+  }
+  assert.equal(toml.includes("[egress.github_git]"), false);
+
+  const deploymentObj = resources.get(`Deployment/${name}`)!;
+  const deploymentLabels = deploymentObj.metadata?.labels ?? {};
+  const rs = create({
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    metadata: {
+      name: `${name}-rs`,
+      namespace,
+      labels: deploymentLabels,
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          name,
+          uid: deploymentObj.metadata!.uid!,
+          controller: true,
+        },
+      ],
+    },
+  });
+  const rsUid = rs.metadata!.uid!;
+  pods.push({
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: `${name}-pod`,
+      namespace,
+      uid: podUid,
+      labels: deploymentLabels,
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "ReplicaSet",
+          name: `${name}-rs`,
+          uid: rsUid,
+          controller: true,
+        },
+      ],
+    },
+    status: { phase: "Running" },
+  } as KubernetesObject);
+  create({
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    immutable: true,
+    metadata: {
+      name: `${name}-listener`,
+      namespace,
+      labels: deploymentLabels,
+    },
+    data: {
+      deploymentUid: deploymentObj.metadata!.uid!,
+      podUid,
+      certificate: tls.cert,
+    },
+  } as KubernetesObject);
+
+  const inspected = await optedOutDriver.stagedTarget(context, { targetRef, configurationId });
+  assert.equal(inspected.podUid, podUid);
+  const observation = await optedOutDriver.observeNetworkPolicy!(context, admittedPolicy);
+  assert.equal(observation.matches, true);
+  assert.equal(observation.state, "pending");
+  assert.equal(observation.policyVersion, "1");
 });

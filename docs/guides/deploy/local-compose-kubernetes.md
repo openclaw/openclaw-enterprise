@@ -34,7 +34,7 @@ rendering and applying the routing resources.
 
 ## Install routing prerequisites
 
-Download the cert-manager and Envoy Gateway versions pinned in the [Kubernetes launcher](../../../internal/occdev/gateway_k3d.go). Verify both original downloads against its SHA-256 values before installation. Install cert-manager as described in [private routing prerequisites](workspace-routing.md#requirements). Wait for its required CRDs to be `Established` and its controller rollouts to complete.
+This manual walkthrough uses the chart's default `cert-manager` mode (automatic `occ dev up` instead installs Envoy Gateway with `gatewayRouting.private.tlsMode=existingSecret` and Go-minted TLS Secrets). Download the Envoy Gateway version pinned in the [Kubernetes launcher](../../../internal/occdev/gateway_k3d.go) and the cert-manager version pinned in the [CI routing helper](../../../scripts/ci/routing.ts). Verify both original downloads against their SHA-256 values before installation. Install cert-manager as described in [private routing prerequisites](workspace-routing.md#requirements). Wait for its required CRDs to be `Established` and its controller rollouts to complete.
 
 K3s owns its Gateway API CRDs. Wait for `gatewayclasses`, `gateways`, `httproutes` and `referencegrants` under `gateway.networking.k8s.io` to be `Established`. In a private copy of the verified Envoy manifest, omit every complete `CustomResourceDefinition` document whose `metadata.name` ends in `.gateway.networking.k8s.io`. Keep all other documents intact, including Envoy's CRDs. Inspect and apply only the filtered file server-side. Wait for Envoy's required CRDs to be `Established` and its controller rollout to complete. Stop if verification, filtering or readiness fails.
 

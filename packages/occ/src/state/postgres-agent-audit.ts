@@ -49,7 +49,11 @@ const publicColumns = `id, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T
 const eligibleReasonLink = `(
     candidate.action <> 'openclaw.runtime.tool_content.linked'
     OR candidate.details->>'contentKind' = 'arguments'
-    OR (candidate.details->>'contentKind' = 'classifierReason' AND (
+    OR (candidate.details->>'contentKind' = 'classifierReason' AND NOT EXISTS (
+      SELECT 1 FROM occ.audit_review_withholding hidden
+      WHERE hidden.namespace_id = candidate.namespace_id AND hidden.agent_id = candidate.resource_id
+        AND hidden.identity_sha256 = occ.audit_review_identity(candidate.details)
+    ) AND (
       SELECT count(*) = 1 AND bool_and(
         verdict.occurred_at <= statement_timestamp()
         AND candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'

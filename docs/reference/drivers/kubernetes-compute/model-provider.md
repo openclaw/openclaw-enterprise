@@ -88,6 +88,76 @@ submit the overrides from the selected baseline revision. For first-deployment
 receipt recovery, supply the same normalized values. See
 [Agent revisions](../../../guides/topics/agent-revisions.md).
 
+## Use a team inference gateway on OpenShell
+
+Choose the Harness from the API the gateway exposes for the selected model.
+For a base URL of `https://models.example.com/team/v1`, the Static Template
+must allow the corresponding request on `models.example.com:443`.
+
+| Gateway protocol     | Dedicated Harness | Request                          |
+| -------------------- | ----------------- | -------------------------------- |
+| `openai-responses`   | Codex or OpenClaw | `POST /team/v1/responses`        |
+| `openai-completions` | OpenClaw          | `POST /team/v1/chat/completions` |
+
+Use the provider's documented base URL. Omit the operation suffix. If the
+gateway exposes only a path without a final `/v1`, ask its administrator for
+a compatible route. Appending `/v1` cannot create one.
+
+### Keep team credentials separate
+
+1. In the team’s Namespace, [create a Static Template](../../connection-templates.md#create-a-template)
+   for the exact method, host, port and path. Check the
+   [proxy transport and process limits](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints)
+   before granting access.
+2. [Register a static Credential Source](../../credential-sources/managed-static.md#register-a-source)
+   with that Template in the same Namespace. Use a credential the gateway
+   accepts directly as a Bearer token. The built-in `openai` preset has a
+   fixed destination.
+3. Select the Source for the Agent, grant access to that specific Source and
+   use a model ID the gateway grants to the team. An OCE Agent service
+   principal controls access to the Source. The gateway sees the identity
+   represented by the token. To attribute requests to separate teams, use
+   distinct upstream identities and restrict who can operate each Source.
+
+**OAuth client credentials require a token exchange.** A static model Source
+sends the supplied value as the bearer credential. It cannot exchange a client
+ID and secret or renew an expiring access token. Never put a client secret in
+the model key field. For unattended use, arrange token acquisition and renewal
+at a trusted gateway that accepts a supported credential from OCE. Keep the
+upstream client secret outside the Agent and its Configuration.
+
+### Override the first Codex deployment
+
+If the Installation already uses the right provider, run the standard
+[deployment step](../../../guides/deploy/deploy-first-agent.md#3-grant-model-access-and-deploy).
+Otherwise, after granting access and provisioning transport in that step,
+run this block once in the same Bash session. Replace the example URL with
+the approved Responses base URL. Keep the Gateway’s loopback URL unchanged.
+
+```bash
+deploy_with_provider() {
+  local revision
+  deployment_preflight || return 1
+  revision=$(request POST "$base/agents/$agent/deploy" --data '{
+    "harnessOverrides": {
+      "modelProvider": {
+        "baseUrl": "https://models.example.com/team/v1",
+        "protocol": "openai-responses"
+      }
+    }
+  }' | jq -er '.data.id | strings | select(length > 0)') || return 1
+  printf '%s\n' "$revision" > "$RUN_DIR/requested-revision" || return 1
+  wait_deployment "$revision"
+}
+deploy_with_provider
+```
+
+If the response is lost, inspect the Agent’s revisions before submitting
+another deployment. Check the saved revision’s `harness.configuration` for
+the resolved provider. Repeat the override on later deployments that need
+it. A successful chat-completions request alone cannot establish
+[Codex compatibility](../../../guides/operate/model-verification.md#qualify-a-custom-codex-provider).
+
 ## Credential destination authorization
 
 On a direct development path, select a static Source that the provider accepts

@@ -174,42 +174,17 @@ log text.
 
 ## Manage audit storage
 
-OCC retains audit rows after resource deletion. The application role cannot
-directly update, delete, or truncate ledger rows. An explicitly configured
-metadata retention policy permits bounded privileged expiry; without that policy,
-metadata remains indefinitely, preserving the installation's existing behavior.
+Installation administrators can [check capacity and change metadata retention](audit-storage.md).
+OCC retains metadata indefinitely by default, even after resource deletion.
+The application role cannot directly update, delete, or truncate audit rows.
+Expiry and accepted Agent purges can free space for PostgreSQL to reuse.
+Encrypted content has its own capture limits.
 
-PostgreSQL limits each metadata event to 8 KiB of JSON. By default, PostgreSQL
-stops new metadata at 1 GiB of combined ledger and content-descriptor table and
-index size. Concurrent writes can push usage slightly past the limit. Gateway
-runtime events and content descriptors stop earlier at 90 % of the
-limit (`gateway_runtime_audit_headroom`) so control-plane events retain
-headroom. The Gateway [retries](#recover-delayed-runtime-events) its events.
-
-Check capacity before enabling Control Plane audit and while it runs:
-
-```sql
-SELECT occ.audit_metadata_used_bytes() AS used_bytes,
-       occ.control_plane_audit_max_bytes() AS max_bytes,
-       occ.control_plane_audit_capacity_available() AS accepts_new_events;
-```
-
-`accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
-runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
-Encrypted content has a separate explicit quota. Expiry never removes unexpired
-content to make room, and metadata expiry skips events whose content is still
-within retention. Deleting rows does not necessarily shrink PostgreSQL relation
-files; normal vacuum and disk monitoring remain necessary, and backups follow
-their own lifecycle.
-Capacity limits apply to evidence writers. When a tier is full, the Gateway
-queue retries within its bounds and OCC reports delayed or missing records;
-ordinary Agent work, send receipts and worker claims continue.
-A full ledger can block fresh installation and reads that require a receipt.
-OCC does not delete evidence before its retention deadline to make room. Preserve
-existing rows and monitor database free disk space separately. A database
-administrator can provision space, raise `occ.control_plane_audit_max_bytes`
-(positive integer in bytes, up to 16 digits), restart the API and worker, and
-re-run the query.
+When a writer reaches its limit, the Gateway [retries delivery](#recover-delayed-runtime-events)
+and OCC reports delayed or missing records. Ordinary Agent work, send receipts,
+and worker claims continue. A full ledger can block installation and reads that
+require an audit receipt. A database administrator can
+[restore capacity](audit-storage.md#recover-capacity-after-expiry-or-purge).
 
 ## Investigate an uncertain Agent edit
 
@@ -227,7 +202,9 @@ Using approved database access, inspect recent sign-in outcomes:
 ```sql
 SELECT occurred_at, outcome,
        details -> '__occAuditMetadata' ->> 'reasonCode' AS reason,
-       details ->> 'provider' AS provider, details ->> 'subject' AS subject,
+       details ->> 'provider' AS provider, details ->> 'providerId' AS provider_id,
+       details ->> 'subject' AS subject, details ->> 'userId' AS user_id,
+       details ->> 'methodId' AS method_id,
        details ->> 'attemptId' AS attempt_id
 FROM occ.audit_events
 WHERE action = 'authentication.login'
@@ -236,11 +213,15 @@ WHERE action = 'authentication.login'
 ORDER BY occurred_at DESC;
 ```
 
-Failures before identity verification omit `subject`. To trace one attempt, the
-user can share only `attemptId` from `/api/auth/providers/oidc/start` or
-`/api/auth/providers/google/start` (never authorization URLs, callbacks,
-cookies, or codes). Unmatched callbacks have no audit row, and `attemptId` does
-not correlate separate attempts.
+Request only the start response’s unique `data.attemptId`. Keep audit results,
+URLs, callbacks, tokens, cookies and codes private. Unmatched callbacks leave
+no login row. Unverified identities lack `subject`.
+
+To [identify an attached method](../deploy/oidc-operations.md#identify-an-attached-method),
+match the `success` row’s `user_id`, `method_id` and exact subject to the
+account. Confirm which provider served that route. Named OIDC records include
+the full `provider_id` even on legacy callbacks, but omit the key. Match it
+against the account method. Flat OIDC omits this ID. Stop if evidence is incomplete.
 
 ## Read an Agent’s audit events
 

@@ -20,7 +20,7 @@ func TestOpenShellDestinationTrustPublishesOnlyTheRoutingCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := fakeProfileCommands(t, map[string]string{
-		"kubectl": `"-n oce-system get secret occ-gateway-acce0c8a7f22-root -o jsonpath={.data.tls\\.crt}") printf '%s' ` + shellQuote(base64.StdEncoding.EncodeToString(ca)) + ` ;;
+		"kubectl": `"-n oce-system get secret occ-private-gateway-ca -o jsonpath={.data.ca\\.crt}") printf '%s' ` + shellQuote(base64.StdEncoding.EncodeToString(ca)) + ` ;;
 "apply -f "*) ;;`,
 		"helm": `"upgrade openshell-gateway pinned-chart "*) ;;`,
 	})

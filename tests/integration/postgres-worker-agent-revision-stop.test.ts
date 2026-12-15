@@ -40,6 +40,7 @@ import {
 } from "../helpers/postgres-repository-restart-inventory.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { waitFor, within } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import {
   advanceCleanupRetries,
@@ -338,6 +339,7 @@ test(
     const targetRevision = await fixture.revision(owner, 1);
     const siblingRevision = await fixture.revision(sibling, 1);
     const stoppedRevisions: string[] = [];
+    const events: WorkerEvent[] = [];
     let failStopOnce = true;
     const scenario: { failedCandidate?: AgentRevision & WorkIdentity } = {};
     await fixture.start(
@@ -376,7 +378,7 @@ test(
           stoppedRevisions.push(revision.id);
         },
       },
-      { convergenceTimeoutMs: 50 },
+      { convergenceTimeoutMs: 50, emit: (event) => events.push(checkedWorkerEvent(event)) },
     );
     await Promise.all([
       fixture.work(targetRevision, "succeeded"),
@@ -440,6 +442,9 @@ test(
       targetRevision.id,
       failedCandidate.id,
     ]);
+    // The observer can see the Work commit before the worker queues its audit events.
+    // Wait for the repeated stop to finish enqueueing before checking delivery.
+    await completedPasses(events, repeatedStop);
     await fixture.waitForAudit();
     const audit = await fixture.observerPool.query(
       `SELECT action, resource_id, details->>'reasonCode' AS reason_code
@@ -553,7 +558,7 @@ function stopPasses<T extends WorkerEvent>(events: readonly T[], stop: { idempot
 }
 
 async function deletionAudit(fixture: Fixture, owner: { id: string }) {
-  return waitFor("Agent deletion audit delivery", async () => {
+  return waitForAuditRows(fixture.waitForAudit, "Agent deletion audit delivery", async () => {
     const result = await fixture.observerPool.query(
       `SELECT outcome, details->>'reasonCode' AS reason_code,
               (details->>'attemptCount')::integer AS attempt_count
@@ -927,6 +932,7 @@ for (const change of ["redeploy", "deletion"]) {
         assert.equal(current.desiredRuntimeState, "running");
         assert.equal(current.activeRevisionId, redeployed.id);
         assert.equal(record.calls, 1, "the superseded stop is not repeated");
+        await completedPasses(events, stop);
         assert.deepEqual(await stopAudit(fixture, owner), ["STOP_SUPERSEDED"]);
       } else {
         await fixture.requestDeletion(owner);
@@ -1658,7 +1664,7 @@ test(
       resolveApprovedHarness,
     );
     assert.equal(revision.repositoryCredentials, undefined);
-    assert.equal(revision.egressPlan, undefined);
+    assert.deepEqual(revision.executionAdmission, { version: 2, mode: "unprotected" });
     assert.equal(revision.compute.id, compute.id);
     assert.equal(revision.compute.implementation, compute.implementation);
     assert.match(required(revision.compute.admission), /^model-provider:v1:[a-f0-9]{64}:$/u);
@@ -2634,7 +2640,9 @@ revisionTest(
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
     await fixture.work(deleteNamespaceWork(namespace), "failed_permanent");
     assert.equal(deleteCalls, 0, "a refused participant cleanup blocks Compute teardown");
-    const completed = events.find(
+    const completed = await completion(
+      events,
+      "the blocked Namespace delete pass",
       (event) =>
         event.event === "worker.completed" &&
         event.namespaceId === namespace.id &&
@@ -2692,21 +2700,25 @@ revisionTest(
     };
     await fixture.state.transact((unit) => unit.namespaces.createNamespace(namespace));
     let deleteAttempts = 0;
-    await fixture.start({
-      ...fixture.compute,
-      async deleteNamespace(target) {
-        assert.equal(target.id, namespace.id);
-        deleteAttempts += 1;
-        return { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 4 };
+    const events: WorkerEvent[] = [];
+    await fixture.start(
+      {
+        ...fixture.compute,
+        async deleteNamespace(target) {
+          assert.equal(target.id, namespace.id);
+          deleteAttempts += 1;
+          return { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 4 };
+        },
       },
-    });
-    const deletion = {
-      id: namespace.id,
-      idempotencyKey: `namespace:${namespace.id}:reconcile:deleted`,
-    };
+      { emit: (event) => events.push(checkedWorkerEvent(event)) },
+    );
+    const deletion = deleteNamespaceWork(namespace);
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
     await fixture.work(deletion, "succeeded");
     assert.equal(deleteAttempts, 4);
+    // The Work commit is visible before the worker queues its audit events.
+    // Wait for the terminal pass before checking that delivery has drained.
+    await completedPasses(events, deletion);
     await fixture.waitForAudit();
     const { rows } = await fixture.observerPool.query<Pick<AuditRow, "outcome" | "details">>(
       `SELECT outcome, details FROM occ.audit_events
@@ -2913,22 +2925,25 @@ revisionTest(
     };
     await fixture.state.transact((unit) => unit.namespaces.createNamespace(namespace));
     let deleteAttempts = 0;
-    await fixture.start({
-      ...fixture.compute,
-      async deleteNamespace(target) {
-        deleteAttempts += 1;
-        // waiting, waiting, retryable failure, waiting, waiting, deleted
-        return deleteAttempts === 3
-          ? { namespaceId: target.id, namespaceDeleted: false, failure: "retryable" }
-          : { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 6 };
+    const events: WorkerEvent[] = [];
+    await fixture.start(
+      {
+        ...fixture.compute,
+        async deleteNamespace(target) {
+          deleteAttempts += 1;
+          // waiting, waiting, retryable failure, waiting, waiting, deleted
+          return deleteAttempts === 3
+            ? { namespaceId: target.id, namespaceDeleted: false, failure: "retryable" }
+            : { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 6 };
+        },
       },
-    });
-    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
-    await fixture.work(
-      { id: namespace.id, idempotencyKey: `namespace:${namespace.id}:reconcile:deleted` },
-      "succeeded",
+      { emit: (event) => events.push(checkedWorkerEvent(event)) },
     );
+    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    const deletion = deleteNamespaceWork(namespace);
+    await fixture.work(deletion, "succeeded");
     assert.equal(deleteAttempts, 6);
+    await completedPasses(events, deletion);
     await fixture.waitForAudit();
     const { rows } = await fixture.observerPool.query<{ outcome: string; code: string | null }>(
       `SELECT outcome, details->>'reasonCode' AS code FROM occ.audit_events
@@ -2961,6 +2976,7 @@ revisionTest(
     // A stuck finalizer keeps the Namespace terminating past the deadline.
     let terminating = true;
     let deleteAttempts = 0;
+    const events: WorkerEvent[] = [];
     await fixture.start(
       {
         ...fixture.compute,
@@ -2970,12 +2986,9 @@ revisionTest(
           return { namespaceId: target.id, namespaceDeleted: !terminating };
         },
       },
-      { convergenceTimeoutMs: 1 },
+      { convergenceTimeoutMs: 1, emit: (event) => events.push(checkedWorkerEvent(event)) },
     );
-    const deletion = {
-      id: namespace.id,
-      idempotencyKey: `namespace:${namespace.id}:reconcile:deleted`,
-    };
+    const deletion = deleteNamespaceWork(namespace);
     const observe = () =>
       fixture.state.read((view) => view.operations.findWork(deletion.idempotencyKey));
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
@@ -3007,19 +3020,8 @@ revisionTest(
     );
     assert.deepEqual(await observe(), exhausted);
 
-    terminating = false;
-    const repeated = await fixture.controller.deleteNamespace(otherActor, namespace.id);
-    assert.equal(repeated.status, "deleting");
-    const retried = await observe();
-    assert.ok(
-      retried === undefined || ["queued", "claimed", "succeeded"].includes(retried.state),
-      "an authorized takeover must requeue the exhausted teardown",
-    );
-    if (retried !== undefined) {
-      assert.equal(retried.actorId, otherActor);
-      assert.equal(retried.idempotencyKey, exhausted.idempotencyKey);
-    }
-    // Namespace policy left at teardown is removed with the tombstone and audited.
+    // Seed both policy rows while teardown is exhausted. Once requeued, the worker
+    // can remove the role before the binding is inserted.
     const policyRole = `role-${randomUUID()}`;
     const policyBinding = `binding-${randomUUID()}`;
     await fixture.observerPool.query(
@@ -3033,6 +3035,19 @@ revisionTest(
        VALUES ($1, $2, $3, $4, 'namespace', $2)`,
       [policyBinding, namespace.id, otherActor, policyRole],
     );
+
+    terminating = false;
+    const repeated = await fixture.controller.deleteNamespace(otherActor, namespace.id);
+    assert.equal(repeated.status, "deleting");
+    const retried = await observe();
+    assert.ok(
+      retried === undefined || ["queued", "claimed", "succeeded"].includes(retried.state),
+      "an authorized takeover must requeue the exhausted teardown",
+    );
+    if (retried !== undefined) {
+      assert.equal(retried.actorId, otherActor);
+      assert.equal(retried.idempotencyKey, exhausted.idempotencyKey);
+    }
     await fixture.work(deletion, "succeeded");
     assert.equal(deleteAttempts, 2);
     assert.equal(
@@ -3045,6 +3060,7 @@ revisionTest(
       [namespace.id],
     );
     assert.deepEqual(leftover, [{ roles: 0, bindings: 0 }]);
+    await completedPasses(events, deletion);
     await fixture.waitForAudit();
     const { rows: teardownAudit } = await fixture.observerPool.query<{ details: unknown }>(
       `SELECT details FROM occ.audit_events
@@ -3336,13 +3352,19 @@ test(
       await metrics.exposition(),
       /occ_agent_operation_duration_seconds_count\{[^\n]*operation="stop"[^\n]*\} 0(?:\n|$)/,
     );
-    await fixture.waitForAudit();
-    const audit = await fixture.observerPool.query(
-      `SELECT details->>'reasonCode' AS reason_code
-       FROM occ.audit_events
-       WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.stop'
-         AND resource_id = $2`,
-      [fixture.namespace.id, owner.id],
+    const audit = await waitForAuditRows(
+      fixture.waitForAudit,
+      "superseded stop audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT details->>'reasonCode' AS reason_code
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.stop'
+             AND resource_id = $2`,
+          [fixture.namespace.id, owner.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
     );
     assert.deepEqual(audit.rows, [{ reason_code: "STOP_SUPERSEDED" }]);
   },
@@ -3521,15 +3543,21 @@ for (const { operation, action } of [
       assert.equal(current.activeRevisionId, revision.id);
       assert.equal(current.desiredRuntimeState, "stopped");
       assert.equal(current.status, operation === "delete" ? "deleting" : "active");
-      await fixture.waitForAudit();
-      const audit = await fixture.observerPool.query(
-        `SELECT kind, action, outcome,
-              details->'__occAuditMetadata'->'authorization' AS authorization,
-              details->'__occAuditMetadata'->>'reasonCode' AS reason_code
-       FROM occ.audit_events
-       WHERE namespace_id = $1 AND resource_id = $2
-         AND kind = 'authorization_denial'`,
-        [fixture.namespace.id, owner.id],
+      const audit = await waitForAuditRows(
+        fixture.waitForAudit,
+        "lifecycle authorization denial audit",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT kind, action, outcome,
+                    details->'__occAuditMetadata'->'authorization' AS authorization,
+                    details->'__occAuditMetadata'->>'reasonCode' AS reason_code
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND resource_id = $2
+             AND kind = 'authorization_denial'`,
+            [fixture.namespace.id, owner.id],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
       );
       assert.deepEqual(audit.rows, [
         {
@@ -3856,7 +3884,10 @@ revisionTest(
         return fixture.compute.stopRevision(revision);
       },
     };
-    await fixture.start(compute);
+    const events: WorkerEvent[] = [];
+    const emit: NonNullable<ControllerWorkerOptions["emit"]> = (event) =>
+      events.push(checkedWorkerEvent(event));
+    await fixture.start(compute, { emit });
     let stop: Awaited<ReturnType<Fixture["requestStop"]>> | undefined;
     try {
       await waitFor("candidate activation to start", async () =>
@@ -3865,7 +3896,7 @@ revisionTest(
       // A second worker stands in for another controller replica: the first is busy activating,
       // and only the one-claim-per-Agent rule (the claim query skips an Agent with claimed work,
       // backed by controller_work_one_claim_per_resource) keeps this one from taking the stop.
-      await fixture.start(compute, { pool: fixture.createWorkerPool() });
+      await fixture.start(compute, { pool: fixture.createWorkerPool(), emit });
       stop = await fixture.requestStop(owner);
       // Claimed in queue order, the sibling's later stop finishing shows the second worker has
       // passed over the owner's stop while the revision work held its claim.
@@ -3891,6 +3922,7 @@ revisionTest(
     assert.equal(stopped.desiredRuntimeState, "stopped");
     assert.equal(stopped.activeRevisionId, undefined);
     assert.deepEqual(stoppedRevisions, [[candidate.id, "succeeded"]]);
+    await completedPasses(events, stop);
     assert.deepEqual(await stopAudit(fixture, owner), ["AGENT_STOPPED"]);
   },
 );
@@ -3929,7 +3961,9 @@ revisionTest(
     };
     assert.equal(compute.requiresStoppedPredecessors, undefined, "replacement is non-exclusive");
     try {
+      const events: WorkerEvent[] = [];
       await fixture.start(compute, {
+        emit: (event) => events.push(checkedWorkerEvent(event)),
         transformDrivers: (drivers) => {
           const createIAMDriver = drivers.createIAMDriver;
           return {
@@ -3973,6 +4007,7 @@ revisionTest(
       await removeAccessBindings(fixture, replacementActor);
       releaseStopAuthorization.resolve();
       await fixture.work(stop, "succeeded");
+      await completedPasses(events, stop);
       assert.deepEqual(await stopAudit(fixture, owner), ["STOP_SUPERSEDED"]);
       await fixture.work(second, "failed_permanent");
       assert.equal(

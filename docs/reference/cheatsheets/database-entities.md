@@ -4,7 +4,7 @@ Look up the SQL table and column names stored by OpenClaw Control Plane (OCC).
 The tables below are in the `occ` PostgreSQL schema; use `occ."user"` when
 querying the `user` table.
 
-The [database schema](../../../packages/occ/src/state/postgres-schema.ts) defines
+The [database schema](../../../packages/occ/src/state/postgres-schema.ts) and SQL migrations define
 columns and constraints. The
 [repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
 adds the repository binding and session-attempt storage below. The
@@ -23,6 +23,16 @@ Stores the single OCC Installation record.
 - `id`
 - `name`
 - `created_at`
+
+### `installation_network_policy_ceiling`
+
+Stores the Installation's versioned [network policy ceiling](../sandbox-policies.md#installation-ceiling).
+
+- `installation_id`
+- `version`
+- `rules`
+- `updated_at`
+- `updated_by`
 
 ### `namespaces`
 
@@ -82,12 +92,12 @@ See [per-Agent policies](../sandbox-policies.md).
 
 ### `plugin_releases`
 
-Retains an immutable [imported plugin release](../agent-plugins.md#current-support). The primary key combines `namespace_id` and `digest`. The row records the publishing `actor_id` and the inspected `document`, including the skill files and hosted server definitions.
+Retains an immutable [imported plugin release](../agent-plugins.md#current-support). A null `namespace_id` denotes the Installation. Each scope stores one `document` per `digest` and the original `actor_id`. Clearing `published` hides the entry while preserving files pinned by existing revisions.
 
 ### `agent_revisions`
 
-Stores numbered, immutable snapshots of Agent settings accepted for deployment.
-`admitted_spec` includes the explicit v2
+Stores numbered, immutable Agent revisions. [Retired protected revisions](../agents.md#unreadable-saved-settings) retain metadata only.
+For new revisions, `admitted_spec` records the v2 or v8
 [execution admission decision](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `id`
@@ -104,7 +114,7 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
   binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
   Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
   metadata, separate from `admitted_spec` and public revision responses.
-- `admitted_spec` (includes requested `harness.overrides` and resolved `harness.configuration`)
+- `admitted_spec` (current revisions include requested `harness.overrides` and resolved `harness.configuration`)
 - `admitted_at`
 
 ### `workspace_setups`
@@ -249,10 +259,8 @@ Stores static, OAuth and GitHub App installation Sources. Each Source identifies
 
 ### `egress_installations`
 
-Binds authenticated supervisor/Sandbox identity and an immutable loaded-enforcement
-instance/configuration fingerprint to the exact admitted revision plan. Retains retired
-receipts while allowing one current enrollment per sender and Sandbox.
-See [protected inference](../credential-sources/protected-inference.md).
+Retains the authenticated sender, Sandbox and enforcement fingerprint for a
+[historical egress plan](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `sender_id`, `sandbox_id`
 - `namespace_id`, `agent_id`, `revision_id`
@@ -313,8 +321,7 @@ Retains the single draft-creation allowance for a grant, independently of later 
 
 ### `protected_repository_git_recipients`
 
-Records where the selected Driver observed the protected Git recipient and which token version it installed.
-If the installation result is unknown, `state` stays `installing`. The sender must still get permission for each Git request.
+Retains recipient and token installation records for the retired protected Git sender.
 
 - `revision_id`, `installation` (the exact installation OCC recorded for this Agent revision)
 - `fence` (advances before each attempt to install a token), `state` (`observed`, `installing`, or `installed`)
@@ -394,7 +401,7 @@ Retains repository-session identity and cleanup context after AgentRevision dele
 - `admission_id`
 - `duration_seconds`
 - `deadline_wall_ms`
-- `broker_protocol` (0/1: historical native; 2: protected; 3: prepared native)
+- `broker_protocol` (0/1: historical native; 2: historical protected; 3: prepared native)
 - `phase`
 - `session_id`
 - `created_at`
@@ -532,13 +539,45 @@ Records the Namespace capture override and who changed it.
 
 ### `audit_metadata_retention_policy`
 
-Sets the Installation retention period for event metadata.
+Stores the Installation metadata retention period and version. A null period
+means indefinite retention.
 
 - `installation_id`
 - `version`
 - `retention_days`
 - `updated_by`
 - `updated_at`
+
+### `audit_review_withholding`
+
+Keeps conflicting automatic review explanations hidden through expiry and replay.
+An authorized Agent audit purge removes these records.
+
+- `namespace_id`
+- `agent_id`
+- `identity_sha256`
+
+### `audit_otlp_approvals`
+
+Approves [audit export](../../guides/topics/audit-export.md) for one Agent, principal and Collector.
+Columns include `id`, `installation_id`, `namespace_id`, `agent_id`, `principal_id` and `destination_id`.
+
+### `audit_otlp_outbox`
+
+Tracks queued events and leases.
+Columns include `slot`, `event_id`, `approval_id`, `enqueued_at`, `available_at`, `lease_id`, `sending` and `attempts`.
+
+### `audit_otlp_slots`
+
+Each of 4,096 slots (`slot`) is free when `occupied` is null.
+
+### `audit_otlp_pauses`
+
+Workers share `retry_at` by `destination_id`.
+
+### `audit_otlp_health`
+
+The `singleton` tracks `failed_requests`, `rejected_events`, `unconfirmed_events` and `latest_acceptance`.
 
 ### `audit_content_descriptors`
 
@@ -807,6 +846,71 @@ provider token. Consumed attempts are deleted before exchange.
 - `code_verifier`
 - `created_at`
 - `expires_at`
+
+### `scim_sources`
+
+Stores [SCIM configuration](../../guides/deploy/scim-users.md#select-the-source-and-identity-mode).
+Only one source per Installation can be enabled. The application reads the
+`scim_source_status` view, which omits the digest.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `identity_mode` (`reserved`)
+- `enabled`
+- `groups_enabled`
+- `version`
+- `generation`
+- `token_digest`
+
+### `scim_users`
+
+Records each immutable User ID and its account. A deleted row keeps the
+original directory anchor and cannot be reactivated.
+
+- `user_id`
+- `resource_id`
+- `method_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `directory_anchor`
+- `profile`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_resource_ids`
+
+Records issued User and Group IDs to prevent reuse.
+
+### `scim_groups`
+
+Stores directory Group profiles, lifecycle state, and the database-maintained member count.
+
+- `group_id`
+- `iam_group_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `profile`
+- `member_count`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_group_memberships`
+
+Stores direct memberships within one directory. `user_id` references
+`scim_users.resource_id`. PostgreSQL mirrors linked memberships to native IAM.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `group_id`
+- `user_id`
 
 ### `native_browser_intents`
 

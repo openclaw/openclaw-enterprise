@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-07
-last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
+updated: 2026-12-14
+last_updated_session: authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9
 ---
 
 # Harness Execution Topology Flow
@@ -109,6 +109,26 @@ The Strands supervisor and workload share read-only runtime objects. `listenerCe
 reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
 separately reads saved launch facts for cleanup and public-reader withdrawal.
 
+`apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
+checks ownership, routing preconditions and Deployment authorization.
+
+Compute rejects newer or conflicting Gateway revisions. Deployment and
+Service updates require the observed UID and `resourceVersion`. The same
+read determines the Service selector. Compute creates missing objects with
+POST and transfers its fields to the Apply manager before caching a later
+Apply. Conflicts require a fresh read.
+
+`apps/controller/src/drivers/compute/kubernetes/applied-manifests.ts:AppliedManifests.apply`
+skips writes when canonical digest and fresh UID match a verified apply for that
+plane/resource, and either
+[resource version](https://kubernetes.io/docs/reference/using-api/api-concepts/#resource-versions)
+or (`Deployment`) `generation`, labels, annotations, `ownerReferences`,
+finalizers, and non-status apply `managedFields` match. Failed writes or extra
+co-owned list items drop receipts; its 4,096-entry LRU keeps no bodies.
+`projectRuntimeSecrets` rejects terminating `Secret` objects before writes and
+reuses verified reads when `data` (and `HARNESS_SOURCE_VERSION_ANNOTATION` on
+model Secrets) matches.
+
 Direct startup uses a revision-specific Kubernetes Secret. Embedded OpenClaw
 receives the static model credential in its Gateway. Dedicated Codex receives
 it in the Harness only. These placements require
@@ -187,7 +207,6 @@ Missing or inconsistent saved settings refuse execution before workload effects.
 Source authorization cannot override routing.
 `pluginRuntimeConfigMapData` in `apps/controller/src/drivers/compute/plugin-runtime.ts`
 writes Codex's provider and optional standalone-search declaration.
-Protected `providerTools: none` still disables search.
 Nested Codex omits native helpers (`runtime-entrypoints.ts:pluginRuntimeHelpers`).
 OpenShell compresses preludes with `node-program.ts:prependNodeProgramArguments`.
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:writeCodexConfigToml`
@@ -199,12 +218,8 @@ Login, authentication probes and app-server launch override native log and metri
 uses CLI overrides because the probe ignores user configuration. Account login and
 other Harnesses keep their endpoints; only the Harness holds model credentials.
 
-Compute records inference launch settings in new protected Codex revisions. The authentication probe and app-server disable unbounded
-native connection retries, avoiding indefinite reconnects. Stored revisions retain
-original retry settings.
-
 For a new dedicated Codex revision on a provider-owned Sandbox other than OpenShell,
-Kubernetes Compute also records which probe command to use. That probe inherits the
+Kubernetes Compute records which probe command to use. That probe inherits the
 Harness's nonempty `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` settings in either case, just
 as the serving Codex process already did. Codex decides how to use them; the Sandbox
 still enforces egress. Retrying a revision admitted before this change reuses its
@@ -216,7 +231,9 @@ to clone the admitted document and qualify chat selections checked by
 `configuration-rules.ts:rewriteModelSelections`, including allowlists,
 primary/fallback objects and catalog IDs. It drops the `openai` source provider block. Selections
 enter the projected catalog; aliases and omitted selectors retain their meaning.
-Full refs preserve native ID namespaces, including `codex/`. OpenClaw separates
+Full refs preserve native ID namespaces, including `codex/`. The projected `codex` provider sets
+`nativeCodexRouting`, so the runtime's first-start config migrations keep that catalog and its
+`codex/<model>` refs executable in a writable, unmanaged configuration. OpenClaw separates
 the explicit provider for thread start, resume and turns; the Harness probe keeps
 the native ID.
 
@@ -253,7 +270,7 @@ exit promptly. Forced termination requires proof the old owner stopped before
 reusing retained state; see
 [embedded recovery](../guides/topics/agent-troubleshoot.md#an-embedded-gateway-reports-an-unverifiable-state-owner).
 
-Gateway state survives replacements.
+Gateway replacement retains SQLite and the separate `delivery-queue-media` spool.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.gatewayPrivateStateClaim`
 uses `runtime.gatewayStorageSizeGiB`, default 10. `verifyPersistentVolumeClaim`
 compares storage quantities exactly, accepting equivalent units while rejecting
@@ -300,18 +317,20 @@ removal.
   Pipe-write completion does not establish native acceptance. Counts retain no ID
   values or payloads; stderr suppression and deadlines remain.
 
-- Check placement, immutable policy, and conflicts:
+- Placement, immutable policy and conflicts:
   `node --test tests/conformance/configuration-occ.test.ts`.
-- Check guarded activation and recovery:
+- Check delayed Gateway writes with
+  `node --test --test-name-pattern='delayed Gateway writes' tests/conformance/kubernetes-compute.test.mjs`.
+- Guarded activation and recovery:
   `node --test tests/integration/postgres-worker-agent-revision.test.mjs` with an explicitly
   provisioned application-role PostgreSQL database.
-- Check dedicated Gateway repair after an unready predecessor:
+- Dedicated Gateway repair after an unready predecessor:
   `pnpm test:files --test-name-pattern='dedicated replacement starts a candidate Gateway' -- tests/conformance/kubernetes-compute.test.mjs`.
-- Check embedded Gateway repair after a never-served unready predecessor:
+- Embedded Gateway repair after a never-served unready predecessor:
   `pnpm test:files --test-name-pattern='never-served unready Gateway' -- tests/conformance/kubernetes-compute.test.mjs`.
-- For real model turns, run
-  `node --test tests/integration/harness-topology-k3d-real.test.mjs` (Kubernetes) with the
-  inputs in [the real-runtime suite](../testing/kubernetes.md#run-the-real-runtime-suite-directly).
+- Real model turns:
+  `node --test tests/integration/harness-topology-k3d-real.test.mjs` with
+  [Kubernetes test inputs](../testing/kubernetes.md#run-the-real-runtime-suite-directly).
   Docker Compute deploys no Agent: it rejects every Harness authentication binding.
 - Missing credentials, images, access or either model response fail verification;
   readiness probes, handshakes, fixtures and skipped tests are not substitutes.
@@ -320,9 +339,9 @@ removal.
 
 ## Related docs
 
-- [Harness execution topology implementation specification](../../specs/.archive/07-harness-execution-topology.md)
+- [Harness topology specification](../../specs/.archive/07-harness-execution-topology.md)
 - [Platform design](../design/workloads.md#openclaw-gateways)
-- [Agent placement and deployment](../reference/agents/deployment.md#execution-mode)
+- [Agent placement](../reference/agents/deployment.md#execution-mode)
 - [Controller worker](../reference/controller/reconciliation.md#agentrevision-lifecycle)
 - [Docker Compute Driver](../reference/drivers/docker-compute.md)
 - [Kubernetes Compute Driver](../reference/drivers/kubernetes-compute.md)
@@ -336,17 +355,6 @@ removal.
 
 ## Changelog
 
-- 2026-12-07 22:34: Link the per-deployment development requirements. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
+- 2026-12-14 15:01: Guard shared Gateway writes during replacement. (authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9 - e924021564)
 
-- 2026-12-05 05:42: Distinguish direct model copies from Proxy placeholders. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
-- 2026-12-04 22:23: Include Embedded Gateway Source delivery for testing. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
-- 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
-
-- 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
-
-- 2026-11-24 10:41: Describe placeholder-backed Codex account launch through the native HTTPS provider. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
-
-- 2026-11-23 03:34: Correct dedicated preparation, readiness and stop ordering. (authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77 - 627029a99cf9b5dc5f20bda8450cffd73900a538)
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-
-[Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.
+[Earlier changes](harness-execution-topology/history.md).

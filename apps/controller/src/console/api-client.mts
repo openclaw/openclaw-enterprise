@@ -4,6 +4,7 @@ export interface RequestOptions {
   method?: string;
   body?: unknown;
   signal?: AbortSignal;
+  timeoutMs?: number;
   expectedStatus?: number;
   /** Which statuses settle this request even if reading its response body fails. */
   preserveStatusOnBodyError?(status: number): boolean;
@@ -131,6 +132,7 @@ export function createApiClient({
       method = "GET",
       body,
       signal,
+      timeoutMs = 15_000,
       expectedStatus,
       preserveStatusOnBodyError,
       includeMeta = false,
@@ -149,7 +151,7 @@ export function createApiClient({
     const requestSignal = AbortSignal.any([
       ...(outlivesView ? [] : [lifetime.signal]),
       ...(signal ? [signal] : []),
-      AbortSignal.timeout(15_000),
+      AbortSignal.timeout(timeoutMs),
     ]);
     const response = await fetch(path, {
       method,

@@ -36,7 +36,7 @@ async function waitForNamespaceLock(pool: Pool, blockerPid: number): Promise<num
       `SELECT pid FROM pg_stat_activity
        WHERE datname = current_database() AND wait_event_type = 'Lock'
          AND $1::int = ANY(pg_blocking_pids(pid))
-         AND query LIKE '%FROM occ.namespaces%' AND query LIKE '%FOR UPDATE%'`,
+         AND query LIKE '%FROM occ.namespaces%' AND query LIKE '%FOR NO KEY UPDATE%'`,
       [blockerPid],
     );
     assert.ok(result.rows.length <= 1, "ambiguous Namespace lock waiter");
