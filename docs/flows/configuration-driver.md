@@ -1,22 +1,20 @@
 ---
 created: 2026-08-19
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: 2026-12-15
+last_updated_session: authoring-run/8d6a24d5-3f80-4f2e-ae0f-3c1d20c92bbb
 ---
 
 # Configuration Driver and Agent Revision Flow
 
 ## Overview
 
-Authenticated requests manage Namespace-owned OpenClaw configuration documents
-through the selected Configuration Driver (tenant-owned ConfigMaps on
-Kubernetes). Each Configuration requires immutable `kind: "agent"` and a
-server-managed generation, preserving unresolved inline SecretRefs. Agent
-deployment authorizes Credential Source bindings, applies any Sandbox
-transformation, validates Compute admission, and saves the version with
-separate identity, generation, and credential references. This flow stops when
-OCC hands reconciliation to Compute; worker execution and secret resolution are
-outside this flow.
+OCC manages Namespace-owned OpenClaw documents through the selected
+Configuration Driver. Kubernetes stores each in a tenant-owned ConfigMap.
+Configurations have immutable `kind: "agent"` and a server-managed generation.
+The Driver preserves unresolved inline SecretRefs. Deployment authorizes
+Credential Source bindings, applies any Sandbox transformation and checks
+Compute admission. OCC saves the version with its identity, generation and
+credential references. This flow ends at the handoff to reconciliation.
 
 ## Entry Points
 
@@ -174,7 +172,8 @@ Ordinary deployment retains validated Configuration and Driver identities.
 Admission rejects changed Agent bindings, Configuration content or generation,
 or selected Drivers before recording revisions and work. Provider calls remain
 outside the transaction.
-Kubernetes Compute also [checks the rendered Gateway ConfigMap](../reference/drivers/compute-admission.md#gateway-configmap-size).
+Kubernetes Compute checks the [required tool and skill settings](../reference/drivers/compute-admission.md#gateway-tools-and-skills)
+and the [rendered Gateway ConfigMap size](../reference/drivers/compute-admission.md#gateway-configmap-size).
 
 ## Debugging and Verification
 
@@ -232,6 +231,7 @@ its optional integration is skipped.
 
 ## Changelog
 
+- 2026-12-15 13:12: Trace Gateway tool and skill checks alongside the ConfigMap size check. (authoring-run/8d6a24d5-3f80-4f2e-ae0f-3c1d20c92bbb - dfbe49060e45028d003b3bb3c64d1045cbb5637f)
 - 2026-12-05 05:42: Record the model Source owner in the revision trace. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-04 17:06: Trace exact Source checks for Configuration bindings. (authoring-run/9575b5ce-92c6-4aa2-abd6-de71eaefd16e - 39442ded1cc6aeb0495730da99d50700e0c527f4)
 
