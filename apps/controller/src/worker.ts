@@ -2029,6 +2029,8 @@ export class ControllerWorker {
               kind = "agent_stop";
             } else if (isCredentialWithdrawalWork(claim)) {
               kind = "agent_credential_withdrawal";
+            } else if (isRepositoryCleanupWork(claim)) {
+              kind = "agent_repository_cleanup";
             } else if (claim.revisionId !== undefined) {
               kind = "agent_revision";
             } else if (claim.namespaceTarget === "deleted") {
