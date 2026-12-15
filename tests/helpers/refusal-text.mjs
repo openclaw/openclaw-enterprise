@@ -286,6 +286,8 @@ export const DEPLOYMENT_FAILED = {
     "The Backend this revision was admitted with is no longer configured on the Installation. Ask an Installation administrator to restore it, or move the Agent to a configured Backend, then deploy again.",
   DEPENDENCY_UNAVAILABLE:
     "A dependency the controller needs stayed unavailable through every attempt. Deploy again; if it keeps failing, ask an Installation administrator to check the controller worker log.",
+  INVALID_GATEWAY_CONFIGURATION:
+    "This version's saved Configuration has a tools, skills or agents setting Compute cannot apply, so the controller did not retry. Fix the setting, then deploy a new version; a new deploy or the worker log names the setting.",
   REPOSITORY_BINDING_UNAVAILABLE:
     "A repository this revision binds, or its access level, is no longer approved for the Agent's Namespace. Choose approved repository access on the Agent, or ask an Installation administrator to approve it again, then deploy again.",
   REPOSITORY_DRIVER_MISMATCH:

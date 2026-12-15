@@ -2498,7 +2498,10 @@ function syntheticLanes(root: string, sha: string, group: string[], prefix: stri
   mkdirSync(join(root, "results"));
   const manifest: {
     version: number;
-    lanes: Record<string, { files: { path: string; expectedTests: string[] }[] }>;
+    lanes: Record<
+      string,
+      { files: { path: string; expectedTests: string[]; ownership: { scenario: string } }[] }
+    >;
     groups: { ci: string[] };
   } = { version: 1, lanes: {}, groups: { ci: group } };
   for (const lane of group) {
@@ -2507,7 +2510,11 @@ function syntheticLanes(root: string, sha: string, group: string[], prefix: stri
       join(root, path),
       `import test from "node:test"; test("case ${lane}", () => {});\n`,
     );
-    manifest.lanes[lane] = { files: [{ path, expectedTests: [`case ${lane}`] }] };
+    manifest.lanes[lane] = {
+      files: [
+        { path, expectedTests: [`case ${lane}`], ownership: { scenario: "tooling/select-tests" } },
+      ],
+    };
   }
   writeFileSync(join(root, "manifest.json"), JSON.stringify(manifest));
   const invoke = (args: string[], at = sha) =>
@@ -3025,7 +3032,8 @@ function laneManifest(
   paths: string[],
   env: NodeJS.ProcessEnv = { NODE_OPTIONS: "--max-old-space-size=4096" },
 ) {
-  return `${JSON.stringify({ env, files: paths.map((path) => ({ path })) }, null, 2)}\n`;
+  const files = paths.map((path) => ({ path, ownership: { scenario: "tooling/select-tests" } }));
+  return `${JSON.stringify({ env, files }, null, 2)}\n`;
 }
 
 function suiteFiles(

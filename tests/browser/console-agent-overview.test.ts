@@ -2953,6 +2953,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "INVALID_ACTIVE_REVISION",
       "INVALID_ADMITTED_REVISION",
       "INVALID_AGENT_PRINCIPAL",
+      "INVALID_GATEWAY_CONFIGURATION",
       "INVALID_HARNESS_AUTH",
       "INVALID_REPOSITORY_ATTEMPT_OWNER",
       "INVALID_REVISION_OWNER",

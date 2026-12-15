@@ -18,7 +18,10 @@
       "path": "tests/integration/provider-cutover-real.test.ts",
       "expectedTests": [
         "dedicated provider routing withholds the candidate route until its Harness exists"
-      ]
+      ],
+      "ownership": {
+        "scenario": "network/change-routing"
+      }
     }
   ]
 }

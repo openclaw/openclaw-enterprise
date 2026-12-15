@@ -94,6 +94,7 @@ function readSuite(view = "default") {
       };
     },
     lanes,
+    tags: record(suite.runTags),
     group(name: string): string[] {
       const group = groups[name];
       assert.ok(Array.isArray(group) && group.every((lane: unknown) => typeof lane === "string"));
@@ -119,7 +120,14 @@ test("Full Integration partitions OpenShell without changing the default focused
   const shared = ["openshell-policy", "openshell-installers"];
   const privateLanes = ["openshell-private-model-codex", "openshell-private-model-openclaw"];
   assert.deepEqual(shards, [...shared, ...privateLanes]);
+  // Count each configuration once. Only the selected jobs can report coverage.
+  assert.equal(selected.tags.openshell, undefined);
+  assert.equal(selected.tags["openshell-private-model"], undefined);
+  for (const name of shared) {
+    assert.deepEqual(selected.tags[name], legacy.tags.openshell);
+  }
   for (const name of privateLanes) {
+    assert.deepEqual(selected.tags[name], legacy.tags["openshell-private-model"]);
     assert.deepEqual(
       selected.lane(name).files.map(({ path }) => path),
       [`tests/integration/${name}-real.test.ts`],
