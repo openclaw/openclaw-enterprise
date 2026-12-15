@@ -92,6 +92,7 @@ import { provisioningJob } from "./provisioning-job.mjs";
 import { createPluginDiscovery, PLUGIN_CREDENTIAL_REQUIRED } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
+  retireChangedPluginConsent,
   retirePluginConsent,
   type SlotConnection,
 } from "./plugin-connection.mjs";
@@ -255,6 +256,7 @@ export interface CreateAgentDraft {
   modelCredentialSource: CredentialSourceReference | null | undefined;
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
+  sharedGitAccess?: ReturnType<Repositories["sharedGitAccess"]>;
   directCredentialSources?: DirectCredentialSourceRowDraft[];
   savedConfiguration: SavedConfiguration | undefined;
   // The Preset chooser's selection and variables, applied or not.
@@ -410,7 +412,7 @@ function configurationTemplate(
   }
   const provider = {
     [providerId]: {
-      // Compute resolves the saved provider's current endpoint and model metadata at deployment.
+      // OCC resolves the saved provider's endpoint and model metadata when it creates a revision.
       ...(named
         ? {}
         : {
@@ -1489,6 +1491,10 @@ function renderAgentForm(
   function pluginIdsValid(ids: unknown) {
     return ids === undefined || (isArray(ids) && ids.every((id) => typeof id === "string"));
   }
+  // Codex controls require a valid allowlist when supplied; other Harness drafts stay editable.
+  function validModelPluginAllow(values: Record<string, unknown>, targetHarness = harness.value) {
+    return targetHarness !== "codex" || pluginIdsValid(objectFields(values.plugins).allow);
+  }
   function readModelConfiguration(
     targetHarness = harness.value,
   ): Record<string, unknown> | "invalid-json" | "number-range" | "invalid-allow" {
@@ -1502,12 +1508,7 @@ function renderAgentForm(
     if (values === undefined) {
       return diagnostic.kind === "number-range" ? "number-range" : "invalid-json";
     }
-    // Codex controls require a valid allowlist when supplied; other Harness drafts stay editable.
-    if (targetHarness !== "codex" || !Object.hasOwn(objectFields(values.plugins), "allow")) {
-      return values;
-    }
-    const allow = objectFields(values.plugins).allow;
-    if (pluginIdsValid(allow)) {
+    if (validModelPluginAllow(values, targetHarness)) {
       return values;
     }
     configurationError.show("Set plugins.allow to an array of strings, or remove the field.");
@@ -2076,6 +2077,9 @@ function renderAgentForm(
         manualModel = true;
         modelChoice.value = "";
       }
+    } else if (values && !ref && !pendingModelSelections && validModelPluginAllow(values)) {
+      setModelFieldValue(model, "");
+      modelChoice.value = "";
     }
     if (previousProvider !== nativeProvider.value || previousHarness !== harness.value) {
       resetPluginDiscovery();
@@ -2188,6 +2192,11 @@ function renderAgentForm(
       };
       pluginDiscovery.fields.refresh();
     },
+    clearPendingFeedback() {
+      if (pluginConnectionNotice?.retry) {
+        pluginConnectionNotice = undefined;
+      }
+    },
     async refreshSlot(slot) {
       const page = await pluginDiscovery.refreshCatalog();
       return page?.credentialSlots?.find(
@@ -2237,8 +2246,14 @@ function renderAgentForm(
       pluginSlots = page.credentialSlots ?? [];
       applyPluginCapabilities();
     },
-    renderAccountConnection: (slot, stage) =>
-      pluginConnectionControl(context, slot, draftConnection, stage),
+    onAccountSelectionChange(slot) {
+      if (slot && draftConnection.feedback?.(slot)) {
+        pluginConnectionNotice = undefined;
+      }
+      retireChangedPluginConsent(draftConnection);
+    },
+    renderAccountConnection: (slot, stage, canStage) =>
+      pluginConnectionControl(context, slot, draftConnection, stage, canStage),
     unavailableMessage: () => {
       const discovery = currentPluginCatalog()?.pluginDiscovery;
       if (!discovery) {
@@ -2834,6 +2849,7 @@ function renderAgentForm(
       {
         ...agent,
         scopedGrants: draft.scopedGrants,
+        sharedGitAccess: draft.sharedGitAccess,
         ...(draft.repositoryAccess ? { repositoryAccess: draft.repositoryAccess } : {}),
       },
       // New-Agent repository choices authorize Agent create: read them once an answer allows it,
@@ -3043,6 +3059,7 @@ function renderAgentForm(
     oauthLogin: oauthLogin.capture(),
     repositoryAccess: repositories.access(),
     scopedGrants: repositories.scopedGrants(),
+    sharedGitAccess: repositories.sharedGitAccess(),
     directCredentialSources: directCredentialSources.capture(),
     savedConfiguration,
   });

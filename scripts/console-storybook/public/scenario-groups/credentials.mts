@@ -104,6 +104,8 @@ type CredentialScenario = Pick<
   configurationChangedElsewhere?: boolean | { afterReads: number; values: Configuration["values"] };
   deployed?: boolean;
   harnessGrantMissing?: boolean;
+  revokeDeployOnRefresh?: boolean;
+  deployGrantsSources?: boolean;
   oauthPending?: boolean;
   oauthPollCreateDenied?: boolean;
   observabilityDenied?: boolean;
@@ -284,6 +286,7 @@ export function credentialsScenarios({
         configurationSecretsOperate: true,
         configurationSecretsOperateDeniedBindings: [],
         agentSourcesOperate: false,
+        deployGrantsSources: true,
         sandboxPolicyRead: false,
         readLogs: true,
       },
@@ -307,6 +310,7 @@ export function credentialsScenarios({
         configurationSecretsOperate: true,
         configurationSecretsOperateDeniedBindings: [],
         agentSourcesOperate: false,
+        deployGrantsSources: true,
         sandboxPolicyRead: false,
         readLogs: true,
       },
@@ -413,6 +417,7 @@ export function credentialsScenarios({
       name: "Slack token switch",
       path: `${draft}&tab=credentials`,
       slack: true,
+      revokeDeployOnRefresh: true,
       actions: [
         { selector: "#runtime-slack-app-token", value: "cs_00000000-0000-4000-8000-000000000043" },
       ],
@@ -420,7 +425,37 @@ export function credentialsScenarios({
         "A different app Credential Source is selected but not saved. Deploy would use the saved Credential Source, not the one shown in the picker.",
       steps: [
         "Deploy new version is disabled. Choose the saved Slack app token again; Deploy becomes available without a save.",
-        "Choose the Slack backup token, then Save channel credentials. Deploy becomes available when the save succeeds; do not deploy.",
+        "Choose the Slack backup token, then Save channel credentials. Deploy becomes available when the save succeeds. Switch to another window and return. The saved confirmation now names someone who can deploy.",
+      ],
+    },
+    credentialsSlackMemberNoGrant: {
+      group: "Components/Credentials",
+      name: "Slack Source save without deploy grants",
+      path: `${draft}&tab=credentials`,
+      slack: true,
+      actions: [
+        { selector: "#runtime-slack-app-token", value: "cs_00000000-0000-4000-8000-000000000043" },
+      ],
+      observabilityDenied: true,
+      agentPermissionSummary: {
+        update: true,
+        deploy: false,
+        operate: true,
+        delete: true,
+        administer: false,
+        configurationUpdate: true,
+        configurationRead: true,
+        configurationSecretsOperate: true,
+        configurationSecretsOperateDeniedBindings: [],
+        agentSourcesOperate: true,
+        deployGrantsSources: false,
+        sandboxPolicyRead: false,
+        readLogs: true,
+      },
+      description:
+        "A member can replace Slack Sources but cannot deploy. Deployment cannot add grants on this Installation.",
+      steps: [
+        "Select Save channel credentials. The message identifies the Installation administrator who can grant access.",
       ],
     },
     credentialsSaveProvisioningReserved: {
@@ -613,25 +648,33 @@ export function credentialsScenarios({
       name: "Authentication saved, grant denied",
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
+      revokeDeployOnRefresh: true,
       rules: [{ suffix: "/iam/access-bindings", method: "POST", status: 403, once: true }],
       actions: [click("Save authentication source")],
       description:
         "The managed Proxy binding is saved, but the exact Agent Source grant is refused. Retry credential access retries the grant without another Agent PATCH.",
+      steps: [
+        "Switch to another window and return. Check that the receipt names someone who can deploy and still offers Retry and Reload.",
+      ],
     },
     authSourceGrantMissing: {
       group: "Components/Credentials",
       name: "Authentication Source without an Agent grant",
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
+      revokeDeployOnRefresh: true,
       description:
-        "An Installation administrator opens a managed Proxy Agent whose saved Source has no exact Agent grant. Save authentication source confirms the grant before deployment.",
-      steps: ["Read the warning, then select Save authentication source and check that it clears."],
+        "An Installation administrator opens a managed Proxy Agent whose saved Source has no exact Agent grant. Deploy can grant access. Save authentication source grants it immediately.",
+      steps: [
+        "Check that the warning suggests deployment. Switch to another window and return. The fixture revokes Deploy on the next permission read. Check that the warning now suggests asking someone who can deploy, then select Save authentication source and check that the warning clears.",
+      ],
     },
     authSourceGrantParked: {
       group: "Components/Credentials",
       name: "Parked authentication grant",
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
+      deployGrantsSources: false,
       rules: [
         { suffix: "/iam/roles", delayMs: 4000 },
         { suffix: "/iam/access-bindings", delayMs: 4000 },
@@ -639,18 +682,22 @@ export function credentialsScenarios({
       actions: [
         { selector: "#harness-auth-method" },
         click("Configuration"),
-        click("Set up credentials"),
+        click("Credentials"),
         { selector: 'p.status[data-tone="warning"][role="alert"]' },
       ],
       description:
         "An administrator returns to Credentials after a delayed managed Proxy grant read. The warning remains attached to the same saved Source.",
+      steps: [
+        "Check that Deploy remains available and its status asks an Installation administrator to grant access.",
+      ],
       gap: "The IAM delay is simulated.",
     },
-    authSourceGrantMemberUnverified: {
+    authSourceGrantMemberAtDeploy: {
       group: "Components/Credentials",
-      name: "Member authentication saved, access checked at deploy",
+      name: "Member authentication saved, access granted at deployment",
       path: `${draft}&tab=credentials`,
       observabilityDenied: true,
+      revokeDeployOnRefresh: true,
       initialCredentialSources: [previewCodexPatSource],
       actions: [
         { selector: "#harness-auth-method", value: "codex_pat" },
@@ -658,8 +705,10 @@ export function credentialsScenarios({
         click("Save authentication source"),
       ],
       description:
-        "A member saves a compatible Source for a managed Proxy Agent without probing IAM. Deployment checks the Agent's exact Source access; an Installation administrator can grant it if required.",
-      steps: ["Check the request log for the Agent PATCH and no IAM request."],
+        "A member saves a compatible Source for a managed Proxy Agent without probing IAM. Deployment grants the Agent access to Sources the member can operate.",
+      steps: [
+        "Check the request log for the Agent PATCH and no IAM request. Switch to another window and return. The receipt now identifies someone who can deploy.",
+      ],
     },
     authSaveRefused: {
       group: "Components/Credentials",
@@ -785,6 +834,22 @@ export function credentialsScenarios({
       steps: [
         "Edit REPORTS_TOKEN without saving, then select Save authentication source. Confirm the unsaved direct API credential edit stays in the editor.",
         "Select Withdraw on REPORTS_TOKEN and confirm in the dialog. Confirm the status transitions from Active to Pending against the simulated API.",
+      ],
+    },
+    credentialsDirectMember: {
+      group: "Components/Credentials",
+      name: "Member Direct API credential save",
+      path: `${draft}&tab=credentials`,
+      observabilityDenied: true,
+      revokeDeployOnRefresh: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        { sourceId: "cs_00000000-0000-4000-8000-000000000021", environment: "REPORTS_TOKEN" },
+      ],
+      description:
+        "A member saves a Direct API credential binding before losing Deploy permission.",
+      steps: [
+        "Edit the environment variable and select Save direct API credentials. Switch to another window and return. Check the saved variable and the updated deployment advice.",
       ],
     },
     credentialsDirectLoading: {

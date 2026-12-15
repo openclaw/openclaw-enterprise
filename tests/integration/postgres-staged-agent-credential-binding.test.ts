@@ -25,9 +25,11 @@ import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  bundledReleases,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -564,6 +566,16 @@ test(
         "staged Agent audit delivery",
         () => state.auditDelivery.health().queuedEvents === 0,
       );
+    // The HTTP queue forwards each denial to State before its request result.
+    // State alone can be idle while the HTTP queue still holds those events.
+    const waitForRequestResult = (requestId: string) =>
+      waitUntil("staged Agent request result audit", async () => {
+        const result = await pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE action='openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId'=$1",
+          [requestId],
+        );
+        return result.rows.length > 0;
+      });
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -1058,7 +1070,7 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedEnrollment.json().meta.requestId);
     const enrollmentDenial = await pool.query(
       `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
@@ -1576,10 +1588,13 @@ test(
       assert.ok(mutations.rows.some((row) => row.action === action && row.actor_id === actorId));
     }
     assert.ok(logs.length > 0, "the actual API logger must have emitted records");
-    const requestAudit = await pool.query(
-      "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
-      [namespaceId],
-    );
+    const requestAudit = await waitFor("durable HTTP request audit record", async () => {
+      const result = await pool.query(
+        "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
+        [namespaceId],
+      );
+      return result.rows[0].count > 0 ? result : undefined;
+    });
     assert.ok(requestAudit.rows[0].count > 0, "durable HTTP request audit must be enabled");
     // Production composition must admit the actual selected Sandbox and native delivery Proxy,
     // rather than relying on a test-supplied qualification callback.
@@ -1907,34 +1922,34 @@ test(
     }
     await request("PATCH", `${base}/agents/${dedicatedId}`, { configurationId }, 200);
 
-    // The Google release declares its account in Agent.plugins. Submit only that selection.
-    const googleTemplate = await request(
+    // A manual OAuth slot cannot accept a static Source, even for an approved destination.
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
+    const graphTemplate = await request(
       "POST",
       "/connection-templates",
       {
         namespaceId,
-        displayName: "Gmail Plugin access",
+        displayName: "Graph Plugin access",
         mode: "static",
         destinations: [
-          { method: "GET", host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/**" },
+          { method: "GET", host: "graph.microsoft.com", port: 443, path: "/v1.0/me/events" },
         ],
       },
       201,
     );
-    const googleTemplateId: string = googleTemplate.id;
-    const googleSource = await createStaticSource("Gmail Source", {
-      connectionTemplateId: googleTemplateId,
+    const graphTemplateId: string = graphTemplate.id;
+    const graphSource = await createStaticSource("Graph Source", {
+      connectionTemplateId: graphTemplateId,
     });
     const pluginSelection = (sourceId: string) => ({
-      [google.id]: {
+      [graph.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: sourceId },
-        },
+        releaseSha256: graph.digest,
+        driverPolicy: { credentials: { account: sourceId } },
       },
     });
-    const googleSelection = pluginSelection(googleSource.id);
+    const graphSelection = pluginSelection(graphSource.id);
     const updateUrl = `${base}/agents/${dedicatedId}`;
     // The member may update the Agent and operate its model Source, but lacks access to the
     // separately selected Plugin Source. The audit must identify that exact Source.
@@ -1953,11 +1968,11 @@ test(
     const deniedSelection = await memberRequest(
       "PATCH",
       updateUrl,
-      { configurationId, plugins: googleSelection },
+      { configurationId, plugins: graphSelection },
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedSelection.json().meta.requestId);
     const selectionDenial = await pool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
@@ -1970,13 +1985,13 @@ test(
         authorization: {
           principalId: authorId,
           action: "operate",
-          resource: { kind: "credential_source", namespaceId, id: googleSource.id },
+          resource: { kind: "credential_source", namespaceId, id: graphSource.id },
         },
       },
     ]);
     // The generic Source is valid for a draft Harness. A Plugin also requires a Template.
     const missingTemplate = pluginSelection(providerlessId);
-    const preflight = (plugins: typeof googleSelection) => ({
+    const preflight = (plugins: typeof graphSelection) => ({
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
       executionMode: "dedicated",
       harnessAuth: { method: "api_key" },
@@ -1985,7 +2000,7 @@ test(
     const deniedPreflight = await memberRequest(
       "POST",
       `${base}/agents/validate`,
-      preflight(googleSelection),
+      preflight(graphSelection),
       nativeApp,
     );
     assert.equal(deniedPreflight.statusCode, 403, deniedPreflight.body);
@@ -2006,11 +2021,11 @@ test(
     assert.equal(refusedAssociation.statusCode, 409, refusedAssociation.body);
     assert.match(refusedAssociation.json().error.message, /Connection Template/);
 
-    // A valid static Template cannot make its Source eligible for Google's OAuth slot.
+    // A valid static Template cannot make its Source eligible for Graph's OAuth slot.
     const refusedSlot = await inject(
       "PATCH",
       updateUrl,
-      { configurationId, plugins: googleSelection },
+      { configurationId, plugins: graphSelection },
       nativeApp,
     );
     assert.equal(refusedSlot.statusCode, 400, refusedSlot.body);
@@ -2019,7 +2034,7 @@ test(
     assert.equal(unchanged.statusCode, 200, unchanged.body);
     assert.equal(Object.hasOwn(unchanged.json().data, "plugins"), false);
     assert.deepEqual(unchanged.json().data.credentialSources, [{ sourceId: nativeSource.id }]);
-    for (const id of [googleSource.id, providerlessId]) {
+    for (const id of [graphSource.id, providerlessId]) {
       assert.deepEqual(await deploymentEffects(id, dedicatedAgent), noDeploymentEffects);
     }
 
@@ -2230,33 +2245,33 @@ test(
     ).rows[0].admitted_spec;
     const mixedSpec = structuredClone(storedSpec);
     const pluginRequest = {
-      binary: google.binaryPath,
-      host: "gmail.googleapis.com",
+      binary: "/**",
+      host: "graph.microsoft.com",
       ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/**" },
+      requestPolicy: { type: "http", method: "GET", path: "/v1.0/me/events" },
     };
     const pluginBinding = {
       bindingRef: "plugin-structural-check",
-      sourceRef: { kind: "credential_source", namespaceId, id: googleSource.id },
+      sourceRef: { kind: "credential_source", namespaceId, id: graphSource.id },
       consumer: {
         kind: "plugin",
-        pluginId: google.id,
+        pluginId: graph.id,
         requirement: "account",
         connection: "default",
       },
       projection: {
-        environment: "GOG_ACCESS_TOKEN",
+        environment: "MICROSOFT_GRAPH_TOKEN",
       },
     };
     mixedSpec.plugins = {
       driver: { id: pluginDriver.id, implementation: pluginDriver.implementation },
-      plugins: googleSelection,
+      plugins: graphSelection,
     };
     mixedSpec.credential_sources.push({
-      sourceId: googleSource.id,
+      sourceId: graphSource.id,
       sourceType: "static",
       tokenServiceInstanceId: instanceId,
-      connectionTemplate: { id: googleTemplateId, version: 1 },
+      connectionTemplate: { id: graphTemplateId, version: 1 },
     });
     mixedSpec.credential_deployment.networkAccessPolicy.allowed.push(pluginRequest);
     mixedSpec.credential_deployment.bindings.push(pluginBinding);
@@ -2540,10 +2555,10 @@ test(
       plugins: {
         [slack.id]: {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: {
-              [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+              [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
             },
           },
         },
@@ -3712,7 +3727,14 @@ test(
         await request("POST", `${mixedWithdrawal}/withdraw`, undefined, 202);
         nativeTransport.effectivePolicyPermissive = true;
         try {
-          await withWorker(runtime, async () => {
+          const readConfirmation = async () => {
+            const { rows } = await pool.query(
+              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
+              [namespaceId, mixedAgent.id],
+            );
+            return rows;
+          };
+          const checkWithdrawal = async () => {
             await waitFor("the mixed Proxy withdrawal to remain unconfirmed", async () => {
               const status = await request("GET", `${mixedWithdrawal}/withdrawal`, undefined, 200);
               return status.state === "pending" && status.reason === "DEPENDENCY_UNAVAILABLE"
@@ -3779,15 +3801,26 @@ test(
               ),
               "per-Agent revocation does not claim Source-owned Provider custody was erased",
             );
-            await waitForAudit();
-            const { rows: confirmation } = await pool.query(
-              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
-              [namespaceId, mixedAgent.id],
+            await waitUntil(
+              "credential withdrawal confirmation audit",
+              async () => (await readConfirmation()).length > 0,
             );
-            assert.deepEqual(confirmation, [
-              { actor_id: principal.id, revision_id: mixedRevision.id },
-            ]);
+          };
+          // The Worker owns a separate audit queue. Its shutdown must finish delivery
+          // before the final read can rule out a second confirmation.
+          let auditShutdownTimedOut = false;
+          await withWorker(runtime, checkWithdrawal, undefined, (event) => {
+            if (
+              event.event === "audit.delivery_health" &&
+              event.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT"
+            ) {
+              auditShutdownTimedOut = true;
+            }
           });
+          assert.equal(auditShutdownTimedOut, false, "Worker audit delivery timed out at shutdown");
+          assert.deepEqual(await readConfirmation(), [
+            { actor_id: principal.id, revision_id: mixedRevision.id },
+          ]);
         } finally {
           nativeTransport.effectivePolicyPermissive = false;
           nativeTransport.sandboxCleanupRefused = false;
@@ -5288,10 +5321,10 @@ test(
         const slackPlugins = {
           [slack.id]: {
             enabled: true,
+            releaseSha256: slack.digest,
             driverPolicy: {
-              releaseSha256: slack.digest,
               servers: {
-                [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+                [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
               },
             },
           },
@@ -5401,6 +5434,7 @@ test(
                 deploymentEffects(id, target, directNamespaceId),
               ),
             );
+          await waitForAudit();
           const before = await effects();
           const blocker = await pool.connect();
           let deploying: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
@@ -5817,7 +5851,7 @@ test(
           403,
           manualGrantApp,
         );
-        await waitForAudit();
+        await waitForRequestResult(spDeniedDeploy.meta.requestId);
         const spDenialAudit = await pool.query(
           `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
                   details->>'action' AS action,
@@ -6634,6 +6668,7 @@ test(
               [{ ...head, path: "/v1/contacts" }, contacts],
             ]) {
               await editCrm(destinations);
+              await waitForAudit();
               const before = await deploymentEffects(crmSource.id, codexAgent, directNamespaceId);
               const shadowed = await directRequest(
                 "POST",
@@ -6734,8 +6769,8 @@ test(
         "named providers resolve a Namespace key into a frozen model route",
         async () => {
           const host = "inference.models.svc.cluster.local";
-          const nextHost = "replacement.models.svc.cluster.local";
-          const destinations = [host, nextHost].map((name) => post(name, 443, "/v1/**"));
+          const nextHost = "10.42.0.12";
+          const destinations = [post(host, 443, "/v1/**"), post(nextHost, 8443, "/v1/**")];
           const template = await createTemplate("Inference", undefined, destinations);
           const source = await createStaticSource("Inference key", {
             connectionTemplateId: template.id,
@@ -6889,10 +6924,25 @@ test(
             },
           ]);
 
+          // An Agent saved before a catalog edit cannot deploy a model the admin has removed.
+          const changed = await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...settings,
+              models: [{ id: "replacement" }],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          const refused = remember(await inject("POST", `${path}/deploy`, {}, nativeApp));
+          assert.equal(refused.statusCode, 400, refused.body);
+          assert.match(refused.json().error.message, /must be offered by the named Model Provider/);
+
           // A later deployment gets the new route. Recovery of the old one keeps the original.
           const replacement = {
             ...settings,
-            baseUrl: `https://${nextHost}/v1`,
+            baseUrl: `https://${nextHost}:8443/v1`,
             protocol: "openai-completions",
           };
           await request(
@@ -6900,7 +6950,7 @@ test(
             `/model-providers/${provider.id}`,
             {
               ...replacement,
-              expectedSettingsFingerprint: provider.settingsFingerprint,
+              expectedSettingsFingerprint: changed.settingsFingerprint,
             },
             200,
           );
@@ -6931,8 +6981,13 @@ test(
             201,
           );
           const revision = await deploy(second.id);
-          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [
-            modelRequest(ANY_EXECUTABLE, nextHost, 443, "/v1/chat/completions"),
+          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, "/v1/chat/completions");
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [nextRoute]);
+          assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...nextRoute, presentation: { header: "authorization" } }],
+            },
           ]);
           assert.partialDeepStrictEqual(revision.configuration, {
             agents: { defaults: { model: "openai/custom-chat" } },
@@ -7099,6 +7154,7 @@ test(
           const privateHost = "model.tenant.svc.cluster.local";
           const privateTemplate = await createTemplate("Private Codex", namespaceId, [
             post(privateHost, 443, "/v1/responses"),
+            post("10.42.0.12", 8443, "/v1/responses"),
           ]);
           const privateSource = await createStaticSource("Private Codex key", {
             connectionTemplateId: privateTemplate.id,
@@ -7121,6 +7177,19 @@ test(
           assert.deepEqual(privateRevision.credentialDeployment?.networkAccessPolicy.allowed, [
             privateRoute,
           ]);
+
+          // A numeric destination must match the Template as precisely as a Service name.
+          const ipRevision = await deploy(privateAgent.id, responses("https://10.42.0.12:8443/v1"));
+          const ipRoute = modelRequest(ANY_EXECUTABLE, "10.42.0.12", 8443, "/v1/responses");
+          assert.deepEqual(ipRevision.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...ipRoute, presentation: { header: "authorization" } }],
+            },
+          ]);
+          assert.deepEqual(ipRevision.credentialDeployment?.networkAccessPolicy.allowed, [ipRoute]);
+          await assertRefused(privateAgent.id, responses("https://10.42.0.13:8443/v1"));
+          await assertRefused(privateAgent.id, responses("https://10.42.0.12/v1"));
         },
       );
 
@@ -7230,8 +7299,8 @@ test(
             "Shared custom OpenAI-compatible inference",
             undefined,
             [
-              post("llm.example.test", 443, "/v1/responses"),
-              post("llm.example.test", 443, "/v1/chat/completions"),
+              post("172.20.0.8", 9443, "/v1/responses"),
+              post("model.tenant.svc.cluster.local", 8443, "/v1/chat/completions"),
             ],
           );
           const source = await createStaticSource("Shared custom LLM key", {
@@ -7255,7 +7324,7 @@ test(
                   providers: {
                     openai: {
                       api: "openai-completions",
-                      baseUrl: "https://llm.example.test/v1",
+                      baseUrl: "https://model.tenant.svc.cluster.local:8443/v1",
                       models: [
                         {
                           id: "custom-chat",
@@ -7288,7 +7357,12 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/chat/completions"),
+                  ...modelRequest(
+                    ANY_EXECUTABLE,
+                    "model.tenant.svc.cluster.local",
+                    8443,
+                    "/v1/chat/completions",
+                  ),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7297,14 +7371,15 @@ test(
 
           const agentPath = `${base}/agents/${agent.id}`;
           await request("PATCH", agentPath, { configurationId }, 200);
-          const override = responses("https://llm.example.test/v1");
+          const override = responses("https://172.20.0.8:9443/v1");
+          await assertRefused(agent.id, responses("https://172.20.0.8:8443/v1"));
           const overridden = await deploy(agent.id, override);
           assert.deepEqual(overridden.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/responses"),
+                  ...modelRequest(ANY_EXECUTABLE, "172.20.0.8", 9443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7312,7 +7387,7 @@ test(
           ]);
 
           const completionsOnly = await createTemplate("Completions only", namespaceId, [
-            post("llm.example.test", 443, "/v1/chat/completions"),
+            post("172.20.0.8", 9443, "/v1/chat/completions"),
           ]);
           const restricted = await createStaticSource("Completions only key", {
             connectionTemplateId: completionsOnly.id,

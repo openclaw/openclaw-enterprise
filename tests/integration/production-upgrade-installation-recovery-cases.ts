@@ -16,6 +16,7 @@ import {
   runWithInjectedFault,
 } from "../helpers/production-upgrade-recovery-evidence.ts";
 import type {
+  RecoveryFixture,
   RecoveryFixtureFactory,
   RecoveryFixtureOptions,
 } from "../helpers/production-upgrade-recovery-fixture.ts";
@@ -73,6 +74,11 @@ function decodedInstallation(encoded: unknown): string {
 
 function firstMapping(value: unknown): Record<string, unknown> {
   return mapping(list(value, "test document")[0]);
+}
+
+function operatorDirectory(container: Record<string, unknown>) {
+  const env = list(container.env, "container environment");
+  return mapping(env.find((entry) => mapping(entry).name === "OCC_CHART_OPENSHELL_OPERATOR_DIR"));
 }
 
 function changeFirstInitContainerMount(spec: unknown): void {
@@ -398,6 +404,16 @@ export function registerInstallationRecoveryCases({
     await assert.rejects(f.run(), /Installation consumer mount differs/);
     const accepted = await f.state();
     delete accepted.installationDeploymentMountPath;
+    // Helm retains the explicit empty string. The API omits only its value field
+    // when it serializes the same EnvVar in the Job template and its Pod.
+    const initializer = mapping(accepted.installationInitializer);
+    const jobSpec = mappingAt(initializer.job, "spec", "template", "spec");
+    const podSpec = mappingAt(initializer.pod, "spec");
+    for (const spec of [jobSpec, podSpec]) {
+      const entry = operatorDirectory(firstMapping(spec.initContainers));
+      assert.equal(entry.value, "");
+      delete entry.value;
+    }
     const mutations: [string, (value: RecoveryState) => void][] = [
       [
         "controller Pod mount",
@@ -419,6 +435,31 @@ export function registerInstallationRecoveryCases({
         (value) => {
           assert.ok(value.installationInitializer);
           changeFirstInitContainerMount(mapping(mapping(value.installationInitializer).pod).spec);
+        },
+      ],
+      [
+        "removed empty initializer variable",
+        (value) => {
+          const spec = mappingAt(mapping(value.installationInitializer).pod, "spec");
+          const container = firstMapping(spec.initContainers);
+          const entry = operatorDirectory(container);
+          container.env = list(container.env, "installation check environment").filter(
+            (item) => item !== entry,
+          );
+        },
+      ],
+      [
+        "initializer value source override",
+        (value) => {
+          const spec = mappingAt(
+            mapping(value.installationInitializer).job,
+            "spec",
+            "template",
+            "spec",
+          );
+          operatorDirectory(firstMapping(spec.initContainers)).valueFrom = {
+            secretKeyRef: { name: "other", key: "directory" },
+          };
         },
       ],
       [
@@ -630,10 +671,32 @@ export function registerInstallationRecoveryCases({
 
   test("immutable Installation reference survives same-candidate Helm recovery and acknowledged resume", async (t) => {
     const f = await immutableInstallationSwitch(fixture, t, { recoveryHooks: true });
-    await loseHelmResponseWithCompletedHook(f);
+    const apiDirectory = (state: RecoveryState) => {
+      const spec = mappingAt(
+        state.recoveryResources,
+        "Deployment/openclaw-enterprise-api",
+        "spec",
+        "template",
+        "spec",
+      );
+      return operatorDirectory(firstMapping(spec.containers));
+    };
+    const pending = await loseHelmResponseWithCompletedHook(f);
+    // The candidate adds the variable to the API. Its live Deployment omits the empty value.
+    delete apiDirectory(pending).value;
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
     await runWithInjectedFault(f, "fail-rollout-api", ...recoverHelm);
     assert.equal((await f.state()).version, 3);
     assert.equal((await f.state()).rollbackSubmissions, 1);
+    const acknowledged = await f.state();
+    const changed = structuredClone(acknowledged);
+    apiDirectory(changed).value = "/other";
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+    await assert.rejects(
+      f.run("--resume"),
+      /live environment differs from a changed candidate selection/,
+    );
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));
     await f.run("--resume");
     await assertImmutableInstallationRetained(f);
     assert.equal((await f.state()).helmSubmissions, 1);
@@ -786,6 +849,52 @@ export function registerInstallationRecoveryCases({
 
   registerDispatchRestoreTests(fixture, injectedFault);
 
+  for (const lostReply of [false, true]) {
+    test(`refuse reformatted Installation bytes ${lostReply ? "on resume after a lost reply" : "after an acknowledged replacement"}`, async (t) => {
+      const f = await fixture(t);
+      await f.failNext("reformat-installation");
+      if (lostReply) {
+        await runWithInjectedFault(f, "lost-secret-response");
+      }
+      await assert.rejects(lostReply ? f.run("--resume") : f.run(), {
+        stderr: /live Installation Secret does not match the prepared bytes/,
+      });
+      const state = await f.state();
+      const candidate = await readFile(join(f.evidence, "candidate-installation.yaml"), "utf8");
+      assert.equal(
+        decodedInstallation(mappingAt(state.secret, "data")["installation.yaml"]),
+        candidate + "\n",
+      );
+      assert.deepEqual(await f.events(), ["scale-api", "scale-worker", "secret-replaced"]);
+      assert.equal(state.helmSubmissions ?? 0, 0);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+  }
+
+  test("a changed Installation after rollout blocks completion of the Agent upgrade", async (t) => {
+    const f: RecoveryFixture = await fixture(t, {
+      agent: true,
+      afterDeploy: async () => {
+        // The rollout already passed. A later edit must invalidate completion even
+        // when the Agent deployment and its health checks succeed.
+        const state = await f.state();
+        const data = mappingAt(state.secret, "data");
+        const metadata = mappingAt(state.secret, "metadata");
+        const edited = decodedInstallation(data["installation.yaml"]) + "\n";
+        data["installation.yaml"] = Buffer.from(edited).toString("base64");
+        metadata.resourceVersion = String(Number(metadata.resourceVersion) + 1);
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+      },
+    });
+    await assert.rejects(f.run(), {
+      stderr: /live Installation Secret does not match the prepared bytes/,
+    });
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    assert.equal(state.dispatches, 1);
+    assert.equal(existsSync(join(f.evidence, "completed")), false);
+  });
+
   test("resume requires update access only while the Installation Secret write is pending", async (t) => {
     const f = await fixture(t);
     // Preparation passed, but the operator loses access before either writer stops.
@@ -900,6 +1009,24 @@ export function registerInstallationRecoveryCases({
         assert.equal((await f.events()).filter((event) => event === "migration").length, 1);
       });
     }
+  });
+
+  test("resume refuses a case-only change to protected Helm values", async (t) => {
+    const f = await fixture(t, { controllerOnly: true });
+    await runWithInjectedFault(f, "fail-scale-api");
+
+    // A Secret key is case-sensitive. Resume must preserve the edit and leave both writers up.
+    const path = join(f.directory, "values.json");
+    const values = mapping(await yamlFile(path));
+    mappingAt(values, "installation").key = "Installation.yaml";
+    const edited = JSON.stringify(values);
+    await writeFile(path, edited);
+    await assert.rejects(f.resumeWithNocasematch(), {
+      code: 1,
+      stderr: /protected Helm values changed outside this upgrade/,
+    });
+    await assertStoppedBeforeWriters(f);
+    assert.equal(await readFile(path, "utf8"), edited);
   });
 
   test("resume refuses an intervening same-values Helm revision even with checked history", async (t) => {

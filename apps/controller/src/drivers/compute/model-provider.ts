@@ -1,6 +1,6 @@
 import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
 import type {
-  ModelProvider,
+  ResolvedModelProvider,
   OpenClawConfigurationDocument,
   RevisionHarnessDescriptor,
 } from "@openclaw-enterprise/contracts";
@@ -92,9 +92,9 @@ export function normalizeHarnessSettings(
   };
 }
 
-/** Project only selected models and administrator-owned metadata. Never copy endpoint or authentication from a draft row. */
-export function resolveKubernetesModelProvider(
-  provider: Readonly<ModelProvider>,
+/** Replace draft provider settings with the route and model metadata resolved by OCC. */
+export function renderKubernetesModelProvider(
+  provider: ResolvedModelProvider,
   harness: RevisionHarnessDescriptor,
   configuration: OpenClawConfigurationDocument,
 ) {
@@ -109,8 +109,7 @@ export function resolveKubernetesModelProvider(
   const settings = normalizeHarnessSettings({
     modelProvider: { baseUrl: provider.baseUrl, protocol: provider.protocol },
   });
-  const selections = nativeOpenAiModelSelections(configuration);
-  const primary = selections?.[0];
+  const primary = nativeOpenAiModelSelections(configuration)?.[0];
   if (
     !primary ||
     (primary.provider !== "openai" && !(harness.id === "codex" && primary.provider === "codex"))
@@ -119,29 +118,8 @@ export function resolveKubernetesModelProvider(
       "Select a provider-qualified model for the named Model Provider.",
     );
   }
-  // The Harness has already checked which extra catalog rows are selectable. A policy
-  // wildcard, disabled utility model or alias does not itself request a catalog row.
   const models = asRecord(configuration.models);
   const providers = asRecord(models?.providers);
-  const catalog = asRecord(providers?.[primary.provider])?.models;
-  const references = new Map(selections?.map((ref) => [ref.reference, ref.id]));
-  const selected = new Set(references.values());
-  for (const row of Array.isArray(catalog) ? catalog : []) {
-    const id = asRecord(row)?.id;
-    if (typeof id === "string") {
-      selected.add(references.get(id) ?? id);
-    }
-  }
-  const entries = new Map(provider.models.map((row) => [row.id, row]));
-  const rows = [...selected].map((id) => {
-    const row = id && entries.get(id);
-    if (!row) {
-      throw new ConfigurationHarnessError(
-        "Each selected model must be offered by the named Model Provider.",
-      );
-    }
-    return { ...row, name: row.name ?? row.id };
-  });
   const values = {
     ...configuration,
     models: {
@@ -154,7 +132,7 @@ export function resolveKubernetesModelProvider(
           ...(harness.id === "openclaw"
             ? { baseUrl: provider.baseUrl, api: provider.protocol }
             : {}),
-          models: rows,
+          models: provider.models.map((row) => ({ ...row, name: row.name ?? row.id })),
         },
       },
     },
@@ -205,12 +183,6 @@ export function modelProviderConfiguration(
   harness: RevisionHarnessDescriptor,
   provider?: ModelProviderConfiguration,
 ): OpenClawConfigurationDocument {
-  const models = asRecord(configuration.models);
-  const providers = asRecord(models?.providers);
-  const selections = nativeOpenAiModelSelections(configuration);
-  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
-    return configuration;
-  }
   if (
     harness.id === "codex" &&
     provider !== undefined &&
@@ -221,6 +193,12 @@ export function modelProviderConfiguration(
     );
   }
   if (harness.id === "codex") {
+    return configuration;
+  }
+  const models = asRecord(configuration.models);
+  const providers = asRecord(models?.providers);
+  const selections = nativeOpenAiModelSelections(configuration);
+  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
     return configuration;
   }
   const endpoint = modelProviderBaseUrl(provider);

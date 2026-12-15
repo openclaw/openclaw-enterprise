@@ -1,7 +1,10 @@
 // Eligibility runs before tool setup. Use only the Node built-ins on the runner.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import catalog from "./qa-scenarios.json" with { type: "json" };
 
 // These are the existing installation boundaries and the order of their callers.
 // "focused" selects a credential policy. Filtering scenarios must not change it.
@@ -29,7 +32,55 @@ const fullQa = [
 ];
 
 const podmanModel = { installation: "compose", preset: "OpenClaw", scenarios: "model-ui" };
-const scenarioName = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
+const qaScenarios = new Set(catalog.qa);
+
+function matrixConfiguration(row, podman) {
+  const configuration = [row.installation, row.preset];
+  if (podman) {
+    configuration.push("Podman", "OpenShell");
+  } else if (row.scenarios === "vault-gateway-startup-credentials") {
+    configuration.push("Vault");
+  }
+  return configuration;
+}
+
+function advisorySetup({ file, lane, matrix, podman }) {
+  if (matrix) {
+    // The Podman job already names its container engine.
+    return matrixConfiguration(matrix, podman)
+      .filter((part) => part !== "Podman")
+      .join(" / ");
+  }
+  if (podman || lane === "gateway-routing") {
+    return "";
+  }
+  // File jobs can cover the same path on different installations.
+  return basename(file)
+    .replace(/^dev-up-/, "")
+    .replace(/(?:-real)?\.test\.(?:mjs|ts)$/, "");
+}
+
+export function advisoryJobTitle(job) {
+  const setup = advisorySetup(job);
+  const direct = [];
+  const support = [];
+  for (const item of job.cases) {
+    const group = item.kind === "support" ? support : direct;
+    group.push(...item.paths);
+  }
+  // Keep direct results ahead of supporting checks in the Actions sidebar.
+  const paths = [...new Set([...direct.sort(), ...support.sort()])];
+  function title(count) {
+    const more = count < paths.length ? ` +${paths.length - count}` : "";
+    return `${paths.slice(0, count).join(", ")}${more}${setup ? " · " + setup : ""}`;
+  }
+  // Leave room for the job label. Always show at least one whole path.
+  let count = paths.length;
+  while (count > 1 && title(count).length > 80) {
+    count -= 1;
+  }
+  return title(count);
+}
 
 function files(lane) {
   const { files } = JSON.parse(readFileSync(`scripts/ci/test-suites/${lane}.json`, "utf8"));
@@ -40,8 +91,8 @@ function files(lane) {
 function owners(value) {
   const paths = typeof value === "string" ? [value] : Object.values(value);
   assert.ok(
-    paths.length && paths.every((path) => typeof path === "string" && scenarioName.test(path)),
-    "Invalid or missing Advisory owner",
+    paths.length && paths.every((path) => qaScenarios.has(path)),
+    "Invalid or missing Advisory owner. Use a QA path from scripts/ci/qa-scenarios.json",
   );
   assert.equal(new Set(paths).size, paths.length, "Repeated Advisory owner");
   return paths;
@@ -73,7 +124,8 @@ function fileCases(entry, entries, select) {
   const shared = ownership.sharesCasesAndChecksWith;
   const source = shared ? entries.find((other) => other.path === shared)?.ownership : ownership;
   assert.ok(
-    source?.cases && !(shared && (ownership.cases || ownership.supportingChecks)),
+    source?.cases &&
+      !(shared && (ownership.cases || ownership.outcomeChecks || ownership.supportingChecks)),
     "Invalid shared Advisory cases",
   );
   assert.deepEqual(
@@ -92,6 +144,12 @@ function fileCases(entry, entries, select) {
     }
   }
   for (const [name, owner] of Object.entries(source.cases)) {
+    add(name, "case", owner);
+  }
+  // These children depend on their parent fixture. They cannot be started
+  // directly with the runner's top-level --test-name filter.
+  for (const [name, owner] of Object.entries(source.outcomeChecks ?? {})) {
+    assert.equal(typeof owner, "string", "Each outcome needs one Advisory owner");
     add(name, "case", owner);
   }
   for (const [name, owner] of Object.entries(source.supportingChecks ?? {})) {
@@ -113,6 +171,13 @@ function fileCases(entry, entries, select) {
     }
   }
   return cases;
+}
+
+// A path limits which results get credit. The runner still executes each
+// selected file in full, including the other outcomes that share its fixture.
+export function requiredAdvisoryChecks(lane) {
+  const entries = files(lane);
+  return entries.flatMap((entry) => fileCases(entry, entries, () => true));
 }
 
 function matrixInvocations(entry, select, labels, testFile) {
@@ -138,19 +203,18 @@ function matrixInvocations(entry, select, labels, testFile) {
     ];
   }
   const scheduled = new Set();
+  const installations = new Set();
   const invocations = [];
   for (const row of [...fullQa, podmanModel]) {
     const podman = row === podmanModel;
-    const configuration = [row.installation, row.preset];
-    if (podman) {
-      configuration.push("Podman", "OpenShell");
-    } else if (row.scenarios === "vault-gateway-startup-credentials") {
-      configuration.push("Vault");
-    }
+    const placement = matrixConfiguration(row, podman).join("/");
+    // Split selectors in separate rows would each start and tear down a
+    // complete installation, even when no selector appears twice.
+    assert.ok(!installations.has(placement), `Reuse the existing QA installation for ${placement}`);
+    installations.add(placement);
     const cases = [];
     for (const name of row.scenarios.split(",")) {
       const selector = selectors[name];
-      const placement = configuration.join("/");
       const key = `${name}:${placement}`;
       assert.ok(
         !scheduled.has(key) && selector?.advisory?.includes(placement),

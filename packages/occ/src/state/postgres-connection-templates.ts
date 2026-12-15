@@ -11,7 +11,9 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
 
-const versionColumns = `v.template_id, v.version, v.issuer, v.mode, v.observed_metadata, v.callback_path, v.revocation_url,
+// Template versions are immutable. Omit the retired grant group from historical discovery metadata.
+const versionColumns = `v.template_id, v.version, v.issuer, v.mode,
+  v.observed_metadata - 'sharedGrantGroup' AS observed_metadata, v.callback_path, v.revocation_url,
   v.authorization_url, v.token_url, v.scopes, v.authorization_parameters, v.destinations, v.created_at AS version_created_at`;
 
 function invalid(): never {

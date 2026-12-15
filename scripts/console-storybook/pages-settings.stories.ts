@@ -3,14 +3,6 @@ import { story } from "./story.ts";
 export default { title: "Pages/Settings" };
 
 export const Settings = { ...story("settings"), name: "Account" };
-export const ModelProviders = { ...story("modelProviders"), name: "Model providers" };
-export const ModelProvidersEmpty = { ...story("modelProvidersEmpty") };
-export const ModelProvidersLoading = { ...story("modelProvidersLoading") };
-export const ModelProvidersUnavailable = { ...story("modelProvidersUnavailable") };
-export const ModelProvidersDenied = {
-  ...story("modelProvidersDenied"),
-  name: "Model provider access denied",
-};
 export const StrandsBoxCredentialProxy = {
   ...story("settingsStrandsProxy"),
   name: "Strands Box Credential Proxy",

@@ -48,7 +48,7 @@ import {
   OwnershipFailure,
   RevisionSnapshotConflict,
 } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
+import { bundledImage } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import {
@@ -181,8 +181,10 @@ import {
 } from "./kubernetes-cutover-policy-cases.ts";
 import { checkEmbeddedStartupProbe } from "./kubernetes-embedded-startup-cases.ts";
 import {
+  checkGatewaySnapshotSize,
   checkOpenClawConfigurationEnvironmentPin,
   enforceDedicatedGatewayToolAllowlist,
+  gatewayAuditTarget,
   preserveSlackReplyModesAndNativeOverrides,
   refuseGatewayBreakersBeforeDedicatedCutover,
   rejectPluginEntryKeyVariants,
@@ -194,6 +196,7 @@ import {
   checkCandidateGatewayReplacement,
   checkDedicatedHarnessServiceCutover,
   checkGatewayRolloutReadiness,
+  checkGatewayWriteRaces,
   checkLegacyHarnessServiceDeactivation,
   checkOtherModeRuntimeRetirement,
   checkSurvivingDedicatedPredecessor,
@@ -704,6 +707,11 @@ function gatewayAuditSecretName(revision) {
     .digest("hex")
     .slice(0, 24)}`;
 }
+
+test(
+  "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit",
+  checkGatewaySnapshotSize,
+);
 
 test("an audited Gateway keeps its exact immutable document from before conversation capture", async (t) => {
   const fixture = dedicatedFirstDeployFixture({
@@ -1663,23 +1671,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
   }
 });
 
-function gatewayAuditTarget(caBundle) {
-  return {
-    endpoint:
-      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
-    caBundle,
-    peer: {
-      namespace: "enterprise",
-      port: "runtime-audit",
-      podLabels: {
-        "app.kubernetes.io/name": "openclaw-enterprise",
-        "app.kubernetes.io/instance": "fixture",
-        "app.kubernetes.io/component": "api",
-      },
-    },
-  };
-}
-
 test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
   const recorded = [];
   const fixture = dedicatedFirstDeployFixture({
@@ -2037,7 +2028,7 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
   const gatewayService = driver.service(gatewayName, gatewayOwnership, execution, {
     "app.kubernetes.io/name": gatewayName,
   });
-  gatewayService.metadata.uid = "gateway-service-uid";
+  gatewayService.metadata.uid = `${gatewayName}-uid`;
   save(gatewayService);
   const activeRoute = driver.gatewayRoute(oldRevision, gatewayOwnership, execution, gatewayService);
   activeRoute.metadata.uid = "route-uid";
@@ -2101,12 +2092,13 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
 test("staged Compute prepares mixed model and HTTP Plugin credential projections", async () => {
   // This exercises Compute with an admitted policy and controlled Drivers. It does not prove
   // that the Agent API can admit a Plugin Source or that OpenShell enforces the request.
-  const google = managedGoogleInstall;
-  const slot = Object.keys(google.credentials)[0];
+  const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph && "skill" in graph);
+  const slot = Object.keys(graph.credentials)[0];
   const pluginSource = {
-    id: "cs_staged_google",
+    id: "cs_staged_graph",
     namespaceId: tenant.id,
-    name: "Google credential",
+    name: "Graph credential",
     ownerCapability: "token_service",
     tokenServiceInstanceId: "tokens",
     type: "oauth2-refresh-token",
@@ -2116,23 +2108,23 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     createdAt: tenant.createdAt,
   };
   const pluginGrant = {
-    id: "google-egress",
-    binary: google.binaryPath,
-    host: "www.googleapis.com",
+    id: "graph-egress",
+    binary: "/**",
+    host: "graph.microsoft.com",
     ports: [{ from: 443, to: 443 }],
   };
   const pluginRequest = {
     binary: pluginGrant.binary,
     host: pluginGrant.host,
     ports: pluginGrant.ports,
-    requestPolicy: { type: "http", method: "GET", path: "/calendar/v3/colors" },
+    requestPolicy: { type: "http", method: "GET", path: "/v1.0/me/events" },
   };
   const pluginBinding = {
-    bindingRef: "google-default",
+    bindingRef: "graph-default",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: pluginSource.id },
-    consumer: { kind: "plugin", pluginId: google.id, requirement: slot, connection: "default" },
+    consumer: { kind: "plugin", pluginId: graph.id, requirement: slot, connection: "default" },
     projection: {
-      environment: google.credentials[slot].delivery.env,
+      environment: graph.credentials[slot].delivery.env,
     },
   };
   const stagedAuth = {
@@ -2256,12 +2248,10 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
       plugins: {
         driver: { id: "openclaw-plugin", implementation: "occ/openclaw-plugin" },
         plugins: {
-          [google.id]: {
+          [graph.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: google.digest,
-              credentials: { [slot]: pluginSource.id },
-            },
+            releaseSha256: graph.digest,
+            driverPolicy: { credentials: { [slot]: pluginSource.id } },
           },
         },
       },
@@ -5795,11 +5785,11 @@ test("non-model credential sources resolved at dispatch must match the revision'
     ...tool,
     type: "oauth2-refresh-token",
     config: {
-      env_var: "GOG_ACCESS_TOKEN",
-      host: "gmail.googleapis.com",
-      path: "/gmail/v1/users/me/messages",
-      token_url: "https://oauth2.googleapis.com/token",
-      scope: "https://www.googleapis.com/auth/gmail.readonly",
+      env_var: "MICROSOFT_GRAPH_TOKEN",
+      host: "graph.microsoft.com",
+      path: "/v1.0/me/messages",
+      token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      scope: "https://graph.microsoft.com/Mail.Read",
     },
   }));
   const native = {
@@ -5812,7 +5802,9 @@ test("non-model credential sources resolved at dispatch must match the revision'
     })),
   };
   const context = { credentialSources: accounts };
-  const { id, releaseSha256 } = managedGoogleInstall;
+  const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(graph);
+  const { id, digest: releaseSha256 } = graph;
   const bound = {
     ...native,
     plugins: {
@@ -5820,7 +5812,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
       plugins: {
         [id]: {
           enabled: true,
-          driverPolicy: { releaseSha256, credentials: { account: second.id } },
+          releaseSha256,
+          driverPolicy: { credentials: { account: second.id } },
         },
       },
     },
@@ -6256,7 +6249,7 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     enabledChannels: [],
     nativeRuntime: { configuration: JSON.stringify(nativeInference) },
   });
-  driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined, undefined);
+  driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined);
   assertExecStringsWithinBudget([gatewayDeployment, workerDeployment]);
   const gateway = gatewayDeployment.spec.template.spec.containers[0];
   const worker = workerDeployment.spec.template.spec.containers[0];
@@ -6850,7 +6843,7 @@ async function exerciseEmbeddedReplacement(scenario) {
       "app.kubernetes.io/name": gatewayName,
     },
   );
-  gatewayService.metadata.uid = "gateway-service-uid";
+  gatewayService.metadata.uid = `${gatewayName}-uid`;
   save(gatewayService);
   const activeRoute = driver.gatewayRoute(
     oldRevision,
@@ -9070,6 +9063,11 @@ for (const embedded of [true, false]) {
 test(
   "dedicated Harness Service selector satisfies the gateway policy during cutover",
   checkDedicatedHarnessServiceCutover,
+);
+
+test(
+  "delayed Gateway writes cannot replace a successor or disable its Service",
+  checkGatewayWriteRaces,
 );
 
 // Agent-scoped policies have one name per Agent. Preparing a successor must not

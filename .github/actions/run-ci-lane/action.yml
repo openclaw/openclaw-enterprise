@@ -12,6 +12,10 @@ inputs:
     description: Resolved QA Advisory scenarios to check against the completed lane and its cleanup.
     required: false
     default: ""
+  advisory-index:
+    description: Zero-based index in the caller's job matrix. The browser has one job.
+    required: false
+    default: "0"
   suite-view:
     description: Suite registry view used by selection, preparation, and execution.
     required: false
@@ -25,6 +29,10 @@ inputs:
   artifact-prefix:
     description: Prefix for the uploaded result artifact.
     required: true
+  require-runtime-artifact:
+    description: Fail before setup if the planned shared image is missing or belongs to another run.
+    required: false
+    default: "false"
   runtime-artifact-id:
     description: Exact same-run artifact ID from the shared runtime producer.
     required: false
@@ -69,7 +77,7 @@ runs:
       shell: bash
       env:
         JOB_TIMEOUT_MINUTES: ${{ inputs.job-timeout-minutes }}
-        QA_TIMING: ${{ inputs.lane == 'qa-matrix' }}
+        QA_TIMING: ${{ inputs.lane == 'qa-matrix' || inputs.advisory-paths != '' }}
         OPENSHELL_TIMING: ${{ (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers') }}
         STARTUP_TIMING: >-
           ${{ inputs.lane == 'images-runtime-startup' && github.repository == 'openclaw/openclaw-enterprise' &&
@@ -85,7 +93,8 @@ runs:
         fi
         printf 'ms=%s\n' "$(( $(date +%s%3N) + (JOB_TIMEOUT_MINUTES - 5) * 60000 ))" >> "$GITHUB_OUTPUT"
         if [[ "$QA_TIMING" == true ]]; then
-          node scripts/ci/qa-phase-timing.ts entry 2>/dev/null >> "$GITHUB_OUTPUT" || true
+          # The runner's default Node may not load TypeScript before setup-node.
+          node -p '"qa-start-ns=" + process.hrtime.bigint()' >> "$GITHUB_OUTPUT"
         fi
         # OpenShell has not set up pinned Node yet. All its marks use Linux uptime.
         if [[ "$OPENSHELL_TIMING" == true ]] && read -r uptime _ </proc/uptime; then
@@ -95,6 +104,23 @@ runs:
       id: setup-node
       with:
         node-version: ${{ inputs.node-version }}
+    - name: Verify Landlock support
+      id: verify-landlock
+      if: inputs.lane == 'openshell' && inputs.advisory-paths != ''
+      shell: bash
+      run: |
+        python3 - <<'PYTHON'
+        import ctypes
+        import os
+        import platform
+        assert platform.machine() == "x86_64", "This probe requires the x86_64 runner."
+        # x86_64 __NR_landlock_create_ruleset, LANDLOCK_CREATE_RULESET_VERSION.
+        libc = ctypes.CDLL(None, use_errno=True)
+        abi = libc.syscall(444, 0, 0, 1)
+        if abi < 3:
+            raise SystemExit(f"OpenShell requires Landlock ABI >=3; got {abi}, errno={ctypes.get_errno()}")
+        print(f"Kernel {os.uname().release}: Landlock ABI {abi}")
+        PYTHON
     - name: Validate focused test selection
       id: validate-selection
       if: inputs.test-file != ''
@@ -104,6 +130,24 @@ runs:
         OCC_CI_SUITE_VIEW: ${{ inputs.suite-view }}
         CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
       run: node scripts/ci/run-tests.ts check-selection "$CI_SELECTED_LANE" --file "$CI_SELECTED_TEST_FILE"
+    - name: Require the selected same-run runtime artifact
+      id: require-runtime-artifact
+      if: inputs.require-runtime-artifact == 'true'
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.runtime-artifact-id }}
+        ARCHIVE_SHA256: ${{ inputs.runtime-artifact-sha256 }}
+        SOURCE_SHA: ${{ inputs.runtime-artifact-source-sha }}
+        PRODUCER_RUN: ${{ inputs.runtime-artifact-run-id }}
+        PRODUCER_ATTEMPT: ${{ inputs.runtime-artifact-attempt }}
+      run: |
+        # A consumer rerun can still use the successful producer's earlier attempt.
+        if ! [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARCHIVE_SHA256" =~ ^[a-f0-9]{64}$ &&
+                "$SOURCE_SHA" == "$GITHUB_SHA" && "$PRODUCER_RUN" == "$GITHUB_RUN_ID" &&
+                "$PRODUCER_ATTEMPT" =~ ^[1-9][0-9]*$ && "$PRODUCER_ATTEMPT" -le "$GITHUB_RUN_ATTEMPT" ]]; then
+          echo "::error::Missing or mismatched shared runtime artifact outputs." >&2
+          exit 1
+        fi
     - name: Select installer image preparation
       id: image-mode
       shell: bash
@@ -372,6 +416,7 @@ runs:
       id: prepare-lane
       shell: bash
       env:
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.advisory-index) || '' }}
         # Image builds keep a few minutes of it for the lane's tests (prepare.ts).
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
         OCC_CI_IMAGE_CACHE: ${{ steps['image-cache'].outcome == 'success' && '1' || '' }}
@@ -423,10 +468,12 @@ runs:
     # monotonic clock and leave the lane and cleanup commands in their own steps.
     - name: Mark QA run start
       id: qa-run-start
-      if: inputs.lane == 'qa-matrix'
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
       continue-on-error: true
       shell: bash
-      run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
+      env:
+        QA_SETUP_OUTCOME: ${{ github.action_status }}
+      run: node scripts/ci/qa-phase-timing.ts run-start 2>/dev/null >> "$GITHUB_OUTPUT"
     - name: Mark OpenShell run start
       id: openshell-run-start
       if: (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
@@ -437,6 +484,7 @@ runs:
       id: run-lane
       shell: bash
       env:
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.advisory-index) || '' }}
         # Each file's timeout is CI_RUNNER_TEST_TIMEOUT_MS (60 minutes when unset), cut to what
         # is left before the lane deadline.
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
@@ -487,7 +535,7 @@ runs:
       run: tail -n 120 "$RUNNER_TEMP/memory/${{ inputs.lane }}.log" || true
     - name: Mark QA cleanup start
       id: qa-cleanup-start
-      if: always() && inputs.lane == 'qa-matrix'
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -501,6 +549,8 @@ runs:
       id: cleanup-lane
       if: always()
       shell: bash
+      env:
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.advisory-index) || '' }}
       run: node scripts/ci/cleanup.ts --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --results "$RUNNER_TEMP/results/${{ inputs.lane }}.json"
     - name: Stop memory sampling
       if: always() && steps.memory-sampler.outputs.pid != ''
@@ -515,7 +565,7 @@ runs:
         tail -n 20 "$RUNNER_TEMP/memory/${{ inputs.lane }}.summary.log" || true
     - name: Mark QA cleanup end
       id: qa-cleanup-end
-      if: always() && inputs.lane == 'qa-matrix'
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -623,8 +673,9 @@ runs:
         CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
       run: node scripts/ci/qa-advisory-results.ts
     - name: Summarize QA phase timing
-      if: always() && inputs.lane == 'qa-matrix'
-      continue-on-error: true
+      id: qa-phase-timing
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
+      continue-on-error: ${{ inputs.advisory-paths == '' }}
       shell: bash
       env:
         QA_ENTRY_NS: ${{ steps.deadline.outputs.qa-start-ns }}
@@ -633,8 +684,22 @@ runs:
         QA_CLEANUP_END_NS: ${{ steps.qa-cleanup-end.outputs.ns }}
         QA_RUN_OUTCOME: ${{ steps.run-lane.outcome }}
         QA_CLEANUP_OUTCOME: ${{ steps.cleanup-lane.outcome }}
-        QA_SELECTION: ${{ inputs.test-file == '' && 'full' || 'focused' }}
-      run: node scripts/ci/qa-phase-timing.ts summarize 2>/dev/null
+        QA_SETUP_OUTCOME: ${{ steps.qa-run-start.outputs.setup }}
+        QA_LANE: ${{ inputs.lane }}
+        QA_JOB_INDEX: ${{ inputs.advisory-index }}
+        QA_VERIFY_OUTCOME: ${{ steps.verify-advisory.outcome }}
+        QA_ACTION_OUTCOME: ${{ github.action_status }}
+        QA_SELECTION: ${{ inputs.advisory-paths != '' && 'advisory' || inputs.test-file == '' && 'full' || 'focused' }}
+      run: node scripts/ci/qa-phase-timing.ts summarize "$RUNNER_TEMP/qa-phase-timing.json"
+    - name: Retain Advisory lane timing
+      id: retain-qa-timing
+      if: always() && inputs.advisory-paths != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: qa-timing-${{ github.job }}-${{ inputs.advisory-index }}-attempt-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/qa-phase-timing.json
+        if-no-files-found: error
+        retention-days: 7
     - name: Summarize OpenShell phase timing
       id: openshell-phase-timing
       if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
@@ -671,7 +736,9 @@ runs:
         CI_LANE_CONCLUSIONS: |-
           deadline=${{ steps.deadline.conclusion }}
           setup-node=${{ steps.setup-node.conclusion }}
+          verify-landlock=${{ steps.verify-landlock.conclusion }}
           validate-selection=${{ steps.validate-selection.conclusion }}
+          require-runtime-artifact=${{ steps.require-runtime-artifact.conclusion }}
           image-mode=${{ steps.image-mode.conclusion }}
           pnpm-store=${{ steps.pnpm-store.conclusion }}
           test-docker=${{ steps.test-docker.conclusion }}
@@ -711,6 +778,8 @@ runs:
           aggregate-results=${{ steps.aggregate-results.conclusion }}
           attempt-results=${{ steps.attempt-results.conclusion }}
           verify-advisory=${{ steps.verify-advisory.conclusion }}
+          qa-phase-timing=${{ steps.qa-phase-timing.conclusion }}
+          retain-qa-timing=${{ steps.retain-qa-timing.conclusion }}
       run: |
         declare -A conclusions
         first=unavailable

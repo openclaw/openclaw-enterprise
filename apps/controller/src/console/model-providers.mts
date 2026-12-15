@@ -6,6 +6,7 @@ import type {
   ModelProviderView,
 } from "@openclaw-enterprise/contracts";
 
+import { usableProviders } from "./agents/named-provider-choices.mjs";
 import {
   INSTALLATION_ADMINISTRATION,
   requestFailure,
@@ -18,11 +19,7 @@ import {
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
 } from "./model-provider-contract.mjs";
-import {
-  hasOpenClawMetadata,
-  providerSupportsCodex,
-  providerSupportsOpenClaw,
-} from "./model-provider-options.mjs";
+import { hasOpenClawMetadata, providerSupportsCodex } from "./model-provider-options.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthFailure } from "./oauth-client-registration.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -158,14 +155,72 @@ function formatLink(path: string, text: string) {
   );
 }
 
+function providerCatalog(add: HTMLButtonElement | null) {
+  return oauthCatalog(add ? "Saved providers" : "Available providers", add, "Provider", [
+    "Models",
+    "API format",
+    "Endpoint",
+  ]);
+}
+
+function providerRow(provider: ModelProviderSettings, actions: HTMLButtonElement[] = []) {
+  const models = provider.models.map((model) => {
+    const name = model.name && model.name !== model.id ? model.name + " · " + model.id : model.id;
+    return element("div", {}, name + (model.id === provider.defaultModelId ? " (default)" : ""));
+  });
+  return {
+    name: provider.displayName,
+    details: [element("div", {}, ...models), formats[provider.protocol], provider.baseUrl],
+    actions,
+  };
+}
+
+export function renderAvailableProviders(
+  context: Context & Pick<ConsolePageContext, "onExpired"> & { namespaceId: string },
+  canCreateAgent: boolean | undefined,
+) {
+  const { section, list, notice, showRows } = providerCatalog(null);
+  const denied =
+    "You need permission to create Agents in this Namespace to view its model providers.";
+  if (canCreateAgent === false) {
+    notice.textContent = denied;
+    return section;
+  }
+  async function load() {
+    list.replaceChildren();
+    notice.textContent = "Loading model providers…";
+    try {
+      const providers = await usableProviders(context);
+      if (!context.isCurrent()) {
+        return;
+      }
+      showRows(providers.map((provider) => providerRow(provider)));
+      notice.textContent = providers.length
+        ? ""
+        : "No saved providers are available in this Namespace. Ask an Installation administrator to add a provider.";
+    } catch (error) {
+      if (!context.isCurrent()) {
+        return;
+      }
+      const { status } = requestFailure(error);
+      if (status === 401) {
+        context.onExpired();
+      } else if (status === 403) {
+        notice.textContent = denied;
+      } else {
+        notice.textContent = "Could not load model providers.";
+        list.replaceChildren(button("Reload model providers", () => void load()));
+      }
+    }
+  }
+  void load();
+  return section;
+}
+
 export function renderModelProviders(context: Context) {
   let templates: ConnectionTemplate[] = [];
   const add = button("Add model provider", () => edit(), { tone: "primary", size: "sm" });
-  const { section, list, notice, showRows } = oauthCatalog("Model providers", add, "Provider", [
-    "Endpoint",
-    "API format",
-    "Models",
-  ]);
+  const { section, list, notice, showRows } = providerCatalog(add);
   async function load(saved = "") {
     add.disabled = true;
     list.replaceChildren();
@@ -182,22 +237,14 @@ export function renderModelProviders(context: Context) {
       }
       templates = available.filter((t) => !t.namespaceId && t.current.mode === "static");
       showRows(
-        providers.map((provider) => ({
-          name: provider.displayName,
-          details: [
-            provider.baseUrl,
-            formats[provider.protocol],
-            provider.models
-              .map((m) => (m.id === provider.defaultModelId ? m.id + " (default)" : m.id))
-              .join(", "),
-          ],
-          actions: [
+        providers.map((provider) =>
+          providerRow(provider, [
             button("Edit", () => edit(provider), {
               size: "sm",
               "aria-label": "Edit " + provider.displayName,
             }),
-          ],
-        })),
+          ]),
+        ),
       );
       notice.textContent =
         saved ||
@@ -257,29 +304,21 @@ export function renderModelProviders(context: Context) {
         setText(compatibility, "");
         return;
       }
-      const current = { ...route(), models: rows.map((row) => row.read()) };
-      const endpoint = new URL(current.baseUrl);
-      const summary = [];
-      if (/^[0-9.]+$/.test(endpoint.hostname)) {
-        summary.push(
-          "OCE’s OpenShell integration currently checks for a DNS hostname. Use a DNS name for a private address.",
+      const codex = providerSupportsCodex(route());
+      const allModelsReady =
+        rows.length > 0 && rows.every((row) => hasOpenClawMetadata(row.read()));
+      if (allModelsReady) {
+        setText(
+          compatibility,
+          codex
+            ? "This format and model catalog support Dedicated Codex and Dedicated OpenClaw."
+            : "This format supports Dedicated OpenClaw. Dedicated Codex requires Responses.",
         );
+        return;
       }
-      if (!providerSupportsCodex(current)) {
-        summary.push("Dedicated Codex requires Responses.");
-      }
-      if (endpoint.port) {
-        summary.push("OCE currently requires HTTPS port 443 for Dedicated OpenClaw.");
-      } else if (!providerSupportsOpenClaw(current) || !current.models.every(hasOpenClawMetadata)) {
-        summary.push(
-          "OCE currently requires token limits and all four costs for each model used with Dedicated OpenClaw.",
-        );
-      }
-      setText(
-        compatibility,
-        summary.join(" ") ||
-          "This format and model catalog support Dedicated Codex and Dedicated OpenClaw.",
-      );
+      const limits =
+        "Dedicated OpenClaw needs token limits and all four costs for each model it uses.";
+      setText(compatibility, codex ? limits : `Dedicated Codex requires Responses. ${limits}`);
     }
 
     function syncModels() {
@@ -393,6 +432,7 @@ export function renderModelProviders(context: Context) {
         currentNamespace: null,
         initialAvailability: null,
         lockAvailability: true,
+        lockAuthentication: true,
         example: {
           displayName: name.value.trim(),
           mode: "static",

@@ -37,16 +37,28 @@ startup configuration; Source creation does not change that configuration.
 
 ## Reuse an Installation provider
 
-Open **Pages/Settings → Model providers**. Select **Add model provider** and
+Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
+through **Model providers** in the sidebar. In Engineering, check that
+**Research inference** lists `qwen3-8b` as the default and `qwen3-32b` by ID.
+The page has no **Add model provider** or **Edit** buttons. Switch to Research,
+where the member cannot create Agents. The provider list should disappear.
+Switch back to Engineering to restore it. In **Creator Unavailable**,
+retry the request and check that both providers appear.
+
+Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
+that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
+OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
 enter a name and an HTTPS URL ending in `/v1`. Change **API format** and check
 the POST path. Select **Create connection template** and verify the same host,
 port and path. Add a model, choose the default and save. Check that editing the
 provider restores the selected Template.
 
 Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
-choose a Namespace key and check **qwen3-coder**. Set it as the default.
-Both models stay checked. Switch to **Team gateway**.
-Check that the Harness changes to OpenClaw and the previous key clears. Choose
+choose a Namespace key and switch from Codex to OpenClaw. Check **qwen3-coder**
+and set it as the default. Both models stay checked.
+Select **Team gateway**. Both providers use port 8443, but only **Research
+inference** uses Responses. Check that only OpenClaw is available for
+**Team gateway** and the previous key clears. Choose
 **Add new credential…** and check the Template before canceling. In **Create
 Saved Provider Missing Key**, confirm the form offers to create a credential.
 These scenarios use simulated responses.
@@ -68,6 +80,12 @@ Open **Import template JSON**. Remove the last brace and select **Use JSON**.
 Check the error and restore the brace. Select **Use JSON** again and inspect
 the Reports settings. Cancel and confirm the list stays empty. Repeat with a
 sample JSON file that contains no credentials.
+
+Open **Import a shared MCP template** and choose **Use JSON**. Check that
+both server URLs and the warning about the full token are visible. Clear
+`reports.write` and `tickets.write`, then choose **Create template**.
+Edit **Team operations** and verify that each server still lists `read`.
+This preview simulates OAuth discovery and storage.
 
 Open **Import Google Workspace**. Choose the
 [Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)

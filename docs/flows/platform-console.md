@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-11"
-last_updated_session: "authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee"
 ---
 
 # Platform console request flow
@@ -248,7 +248,10 @@ omission disables Create (`NAMESPACE_MISSING`), clears rows and feedback, closes
 confirmations, and ends polling. Its note replaces empty states. Late outcomes are
 generic, without replay; 401 expires the session. Focus: Search. Failed reads retry.
 
-See [Agent setup and provisioning](platform-console/agent-creation.md).
+`model-providers.mts` shows administrators the Installation catalog.
+The sidebar and [Create Agent](platform-console/agent-creation.md) share
+`agents/named-provider-choices.mts:usableProviders`. OCC checks Namespace
+`agent:create` and Template approval for each destination.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -382,6 +385,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
