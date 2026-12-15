@@ -16,7 +16,7 @@ import {
   configurationSettingMessage,
   secretInputReference,
 } from "@openclaw-enterprise/occ";
-import { asRecord, deepFreeze, GUID_PATTERN, isGuid } from "@openclaw-enterprise/utils";
+import { asRecord, deepFreeze, GUID_PATTERN, isGuid, sha256Hex } from "@openclaw-enterprise/utils";
 import { match } from "ts-pattern";
 
 import {
@@ -308,20 +308,16 @@ export class TeamsChannelDriver implements ChannelDriver {
     }
     const path = `/v1.0/teams/${teamId}/${input.kind === "users" ? "members" : "channels"}`;
     const query = (input.query ?? "").trim().toLocaleLowerCase();
-    const scope = JSON.stringify([appId, tenantId, teamId, input.kind, query]);
+    // Keep the cursor under 2,048 characters even if JSON escapes all 800 skip token characters.
+    const scope = sha256Hex(JSON.stringify([appId, tenantId, teamId, input.kind, query]));
     let skip: string | undefined;
     let offset = 0;
     if (input.cursor !== undefined) {
       try {
-        const cursor = asRecord(
-          JSON.parse(Buffer.from(input.cursor, "base64url").toString("utf8")),
-        );
+        const cursor = asRecord(JSON.parse(input.cursor));
         if (
           cursor?.scope !== scope ||
-          (cursor.skip !== undefined &&
-            (typeof cursor.skip !== "string" ||
-              cursor.skip.length === 0 ||
-              cursor.skip.length > 800)) ||
+          (cursor.skip !== undefined && !boundedText(cursor.skip, 800)) ||
           !Number.isInteger(cursor.offset) ||
           (cursor.offset as number) < 0 ||
           (cursor.offset as number) > 1000
@@ -392,14 +388,11 @@ export class TeamsChannelDriver implements ChannelDriver {
         ) {
           candidates.set(id, { id, name });
           if (ids === undefined && candidates.size === 100 && position + 1 < body.value.length) {
-            const nextCursor = Buffer.from(
-              JSON.stringify({ scope, skip, offset: position + 1 }),
-            ).toString("base64url");
             return {
               workspaceId,
               candidates: [...candidates.values()],
               complete: false,
-              nextCursor,
+              nextCursor: JSON.stringify({ scope, skip, offset: position + 1 }),
             };
           }
         }
@@ -409,7 +402,7 @@ export class TeamsChannelDriver implements ChannelDriver {
       if (body["@odata.nextLink"] !== undefined) {
         try {
           const next = new URL(body["@odata.nextLink"] as string);
-          const value = next.searchParams.get("$skiptoken");
+          const value = boundedText(next.searchParams.get("$skiptoken"), 800);
           // Never follow a provider URL: extract a bounded token after checking the scope.
           if (
             next.origin !== GRAPH ||
@@ -418,7 +411,6 @@ export class TeamsChannelDriver implements ChannelDriver {
             next.password ||
             next.hash ||
             !value ||
-            value.length > 800 ||
             [...next.searchParams.keys()].some(
               (key) => !["$skiptoken", "$select", "$top"].includes(key),
             )
@@ -446,7 +438,7 @@ export class TeamsChannelDriver implements ChannelDriver {
       workspaceId,
       candidates: [...candidates.values()],
       complete: false,
-      nextCursor: Buffer.from(JSON.stringify({ scope, skip, offset: 0 })).toString("base64url"),
+      nextCursor: JSON.stringify({ scope, skip, offset: 0 }),
     };
   }
 }

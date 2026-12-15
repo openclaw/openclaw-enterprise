@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-15
-last_updated_session: authoring-run/25576a0a-2ba6-4106-9642-2d2e804af0b2
+last_updated_session: authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -106,7 +106,9 @@ roster. A Graph `404` for the Team returns `400 INVALID_REQUEST` for
 `/context/teamId`. Member requests use Graph's default representation, which
 includes `userId`. Microsoft checks application RSC consent independently of
 OCC authorization; missing consent does not affect bot credential admission.
-The Driver rebuilds Graph URLs from the checked scope and skip token.
+The cursor stores a SHA-256 digest of the app, tenant, Team, lookup kind and
+normalized query. This leaves room for the Graph skip token within OCC's
+2,048-character limit. The Driver checks the digest and rebuilds the Graph URL.
 
 `apps/controller/src/drivers/channel/transport.ts:fetchProviderJson` sends
 every Slack and Teams request. It refuses redirects, ends a request after eight
@@ -227,6 +229,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 22:03: Explain how Teams cursors fit the directory response limit. (authoring-run/4e009dd9-abb6-4072-8bb0-ca365deb9487 - 64a231d0915e0f1e18587623aa224107433fa0bf)
 
 - 2026-12-15 18:40: Cover prefixed native Team keys when the editor saves policies. (authoring-run/25576a0a-2ba6-4106-9642-2d2e804af0b2 - 0253d0483fe97d81cece7a502c28fd261dc4d7a3)
 

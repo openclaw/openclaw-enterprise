@@ -277,7 +277,28 @@ test("Teams lookup bounds pagination, rejects foreign continuations, and reports
     ),
     roster.map((channel) => channel.id),
   );
+  // A full-length Unicode query and Graph skip token must still leave the first page usable.
+  const query = "界".repeat(200);
+  const skip = "a".repeat(800);
+  const channels = `${provider.path}/channels`;
+  provider.routes.set(channels, {
+    body: {
+      value: [{ id: teamsNativeId, displayName: query, membershipType: "standard" }],
+      "@odata.nextLink": `https://graph.microsoft.com${channels}?$skiptoken=${skip}`,
+    },
+  });
+  provider.routes.set(`${channels}?${skip}`, { body: { value: [] } });
+  const search = { ...channelBody, query };
+  const page = await lookup(path, search);
+  assert.deepEqual(page.candidates, [{ id: teamsNativeId, name: query }]);
+  assert.ok(page.nextCursor);
+  const last = await lookup(path, { ...search, cursor: page.nextCursor });
+  assert.equal(last.complete, true);
   const before = provider.calls.length;
+  const changedQuery = await fixture.request("POST", path, {
+    body: { ...channelBody, cursor: page.nextCursor },
+  });
+  assert.equal(changedQuery.status, 400);
   const changed = await fixture.request("POST", path, {
     body: {
       ...body,
