@@ -238,9 +238,17 @@ SCIM group test and its parent. Cleanup passed. PR 10 took 12m 06s through
 `CI Required` and 17m 41s through Smoke. This run alone cannot verify the target.
 
 [Main at `f8ab15707`](https://github.com/openclaw/openclaw-enterprise/commit/f8ab1570774ab84e17df8e67e22353f590d67063)
-adds six model provider cases under `agent/switch-model`. Keep the existing
-browser, baseline and PostgreSQL jobs. Recheck results against PR 9 on the
-same base before merging.
+added six model provider cases under `agent/switch-model` and six database
+upgrade results. [PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49624885650)
+and [PR 10](https://github.com/openclaw/openclaw-enterprise/actions/runs/49624939411)
+matched on 13,303 ordinary results, file order, concurrency and cleanup.
+`CI Required` took 18m 41s and 17m 54s respectively. Both workflows exceeded
+20 minutes including Smoke.
+
+[OpenShift](../../docs/testing/openshift-restricted-v2.md) requires an
+explicit selection for either runtime. Keep both configurations outside
+the default CI, Advisory and Full Integration selections. Recheck results
+against PR 9 on the same base before merging.
 
 ### Remaining work
 
@@ -254,6 +262,7 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-15 11:37 PST — Recorded the provider comparison and the explicit OpenShift selection.
 - 2026-12-15 11:09 PST — Recorded the second PR 10 run and the new provider cases.
 - 2026-12-15 10:06 PST — Linked PR 10 and recorded the first hosted comparison.
 - 2026-12-15 10:04 PST — Counted private model checks under the OpenShell caller.
