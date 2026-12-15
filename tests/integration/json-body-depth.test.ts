@@ -14,11 +14,12 @@ import {
   nested,
   pointer,
   TOO_DEEP,
+  type DepthRoutes,
+  type SendRaw,
 } from "./json-body-depth-http-cases.ts";
 
 // Sends `text` as the exact request body, without re-encoding it.
-/** @type {import("./json-body-depth-http-cases.ts").SendRaw} */
-const sendRaw = async (fixture, method, path, text) => {
+const sendRaw: SendRaw = async (fixture, method, path, text) => {
   const response = await fixture.fetch(
     new Request(new URL(path, fixture.origin), {
       method,
@@ -30,18 +31,13 @@ const sendRaw = async (fixture, method, path, text) => {
       signal: AbortSignal.timeout(60_000),
     }),
   );
-  /** @type {unknown} */
-  const body = await response.json();
+  const body: unknown = await response.json();
   return { status: response.status, body };
 };
 
 // Each route's body with a leaf `extra` levels below where its free-form JSON starts, and
 // the depth of that start.
-/**
- * @param {string} namespaceId
- * @returns {import("./json-body-depth-http-cases.ts").DepthRoutes}
- */
-const routes = (namespaceId) => [
+const routes = (namespaceId: string): DepthRoutes => [
   {
     name: "Configuration create",
     path: `/namespaces/${namespaceId}/configurations`,
@@ -84,7 +80,7 @@ test("a 6 MB deeply nested Configuration is refused quickly without parsing it",
 });
 
 test("the depth scan reads raw JSON text in one pass", () => {
-  const cases = [
+  const cases: [text: string, maxDepth: number, expected: string | undefined][] = [
     // [text, maxDepth, expected path]
     ["1", 0, undefined],
     ["[]", 0, undefined],
