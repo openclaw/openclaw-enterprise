@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-12-12
-last_updated_session: authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4
+updated: 2026-12-15
+last_updated_session: authoring-run/4d61127f-f941-437b-9bc9-e66ce0a8ee4f
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -172,9 +172,11 @@ Their JSON remains inspectable; no editor save can disable that existing policy.
 `apps/controller/src/console/channels/teams.mts:appendFields`
 
 The Teams editor accepts a native Team ID for manual setup, or a Team link/group
-UUID for lookup. A successful lookup resolves a bare group UUID to the native
-bot Team ID before channel access can be saved. Link/native ID mismatch rejects
-the result. Search and saved-name hydration use the selected app-password
+UUID for lookup. For a new Team, lookup resolves a bare group UUID to the
+native Team ID before save. A mismatch between the link and lookup blocks
+the save. If the Team key is already the same group UUID, `updatedValues`
+uses that key to retain the Team and channel policies even if lookup fails.
+Search and saved-name hydration use the selected app-password
 Credential Source and exact Configuration edit target. Selecting a candidate
 adds its exact ID. Manual sender entries require Entra object IDs.
 The existing channel transaction persists channel and personal rules. Native
@@ -189,7 +191,6 @@ It also saves the optional SharePoint site ID in native
 `channels.msteams.sharePointSiteId`; clearing the field removes that key.
 Saving this setting performs no provider request or permission grant; see
 [outgoing channel files](../guides/integrations/teams.md#configure-outgoing-channel-files).
-Only native IDs persist, so reopening requires a Team link again for browsing.
 
 ## Debugging and Verification
 
@@ -225,6 +226,8 @@ Only native IDs persist, so reopening requires a Team link again for browsing.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 16:55: Trace how the editor preserves policies keyed by a Team group UUID. (authoring-run/4d61127f-f941-437b-9bc9-e66ce0a8ee4f - a80179de91d91df8558ee28fc752607e8f1dd813)
 
 - 2026-12-12 18:58: Record manual sender IDs and channel access after a save conflict. (authoring-run/22b295aa-7f00-4ec4-a727-2d876aa69de4 - ab549e23ea79d8de1b8cba482a71264cd66cef93)
 

@@ -51,7 +51,7 @@ const INHERITED_ACCESS =
 const SEPARATED_ACCESS =
   "Channel access is now set separately: opening personal messages does not open these channels.";
 
-// Per open editor: the native Team ID to save (null when a Team link names two Teams), and
+// Per open editor: the Team key to save (null when a Team link names two Teams), and
 // whether channel access still inherits the personal-message list.
 const editors = new WeakMap<
   HTMLFormElement,
@@ -337,8 +337,12 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
       const reference = teamsReference(teamInput.value);
       const found =
         searched?.scope === JSON.stringify(lookupInput()) ? searched.nativeId : undefined;
-      return reference?.nativeId && found && found !== reference.nativeId
-        ? null
+      if (reference?.nativeId && found && found !== reference.nativeId) {
+        return null;
+      }
+      // Keep the API-saved key so a directory lookup cannot detach Team and channel rules.
+      return reference?.groupId?.toLowerCase() === savedTeamId.toLowerCase()
+        ? savedTeamId
         : (reference?.nativeId ?? found);
     },
     inheritsAccess: () => follows(personalUsers()),
@@ -363,7 +367,9 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     field(
       "Team ID or link",
       teamInput,
-      "Paste a Teams Team link or its Entra group UUID for name lookup. Native Team IDs also work for manual setup. Only native IDs are saved; paste the link again when reopening to browse names.",
+      GUID.test(savedTeamId)
+        ? "This Team is saved by its Entra group UUID. Looking up names keeps the saved UUID and access rules."
+        : "Paste a Teams Team link or its Entra group UUID for name lookup. Native Team IDs also work for manual setup. Only native IDs are saved; paste the link again when reopening to browse names.",
     ),
     channelField,
     accessMode,

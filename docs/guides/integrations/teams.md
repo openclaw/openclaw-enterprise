@@ -206,9 +206,10 @@ Source. In Teams, use **Get link to team**, then paste that link in **Team ID or
 link**. Search **Channels** and the appropriate **Allowed people** field and
 select a result. For people outside that Team, enter their Microsoft Entra object
 IDs. Bot Framework IDs (`29:…`) cannot grant sender access.
-A group UUID also enables lookup. Resolve it through a successful
-search before saving channel access. OCE saves native IDs only, so paste the
-Team link again when reopening to browse names. See the
+For a new Team, you can also enter its group UUID and search to resolve its
+native ID before saving. Paste the link again to browse names after reopening.
+If the API already saved the Team by group UUID, you can edit other settings
+without a lookup. The editor keeps the UUID and its rules. See the
 [directory reference](../../reference/drivers/teams-channel.md) for bounds and
 visibility limits.
 

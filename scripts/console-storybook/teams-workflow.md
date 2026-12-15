@@ -16,9 +16,11 @@ In **Teams Channel Access Conflict**, both lists show the same person after
 the channel list still shows one person after saving and reopening. A Bot
 Framework ID such as `29:example` must not appear as an exact ID to add.
 
-The optional **SharePoint site ID** starts with a simulated destination. Change
-it, save and reopen to verify persistence; clear it and save to remove the native
-`sharePointSiteId` setting. Read the storage and organization-link explanation.
+In **Teams Editor**, wait for **General** to appear. Change only **SharePoint
+site ID** and save. In **View native Configuration**, check that the Team keeps
+its group UUID, the Team still denies `exec` and the channel still denies
+`write`. Reopen the editor, clear the site ID and save to remove
+`sharePointSiteId`. Read the storage and organization-link explanation.
 An empty value must not block text-only Teams configuration.
 
 Also inspect **Teams**, **Teams Missing Source**, **Teams Unsupported**, and

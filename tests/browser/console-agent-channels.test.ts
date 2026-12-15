@@ -1878,6 +1878,62 @@ test("Teams directory selects names, saves native IDs and preserves manual entry
   assert.deepEqual(manual.data.values.channels.msteams.allowFrom, [teamsUser("7")]);
 });
 
+for (const consent of [true, false]) {
+  test(`Teams keeps saved tool rules ${consent ? "after lookup" : "without directory consent"}`, async (t) => {
+    const provider = await teamsDirectoryProvider(t);
+    if (!consent) {
+      provider.routes.set(`${provider.path}/channels`, {
+        status: 403,
+        body: { error: { code: "Forbidden" } },
+      });
+    }
+    const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+      t,
+      "Teams policy",
+      {
+        channelDrivers: createChannelProviders(undefined, { request: provider.request }),
+      },
+    );
+    // The API accepts a group UUID as the Team key. Graph returns a different, native ID.
+    const teams = {
+      [teamsDirectoryContext.teamId]: {
+        tools: { deny: ["exec"] },
+        channels: { [teamsNativeId]: { requireMention: true, tools: { deny: ["write"] } } },
+      },
+    };
+    const msteams = {
+      enabled: true,
+      appId: teamsDirectoryContext.appId,
+      tenantId: teamsDirectoryContext.tenantId,
+      appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+      authType: "secret",
+      groupPolicy: "allowlist",
+      groupAllowFrom: ["*"],
+      teams,
+    };
+    const agent = await fixture.createAgent(
+      namespace.id,
+      "Teams policy Agent",
+      nativeValues("teams-policy", { harnessId: "codex", channels: { msteams } }),
+      { executionMode: "dedicated", secretBindings: await teamsPasswordBinding(enroll) },
+    );
+    const { page } = await newPage(t, fixture);
+    await openDraft(page, fixture, agent, "Teams policy Agent");
+    await page.getByRole("button", { name: "Edit Microsoft Teams" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Microsoft Teams" });
+    await dialog.getByText(consent ? /^General$/ : /Directory consent is missing/).waitFor();
+    await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
+    await dialog.getByRole("button", { name: "Save configuration" }).click();
+    await page.getByText("Channels saved.", { exact: true }).waitFor();
+    const saved = await fixture.request(
+      "GET",
+      `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+    );
+    assert.equal(saved.data.values.channels.msteams.sharePointSiteId, sharePointSiteId);
+    assert.deepEqual(saved.data.values.channels.msteams.teams, teams);
+  });
+}
+
 // Reloading a conflict must not restore channel or sender access another editor revoked.
 test("Teams conflict recovery preserves concurrent channel and sender revocations", async (t) => {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(

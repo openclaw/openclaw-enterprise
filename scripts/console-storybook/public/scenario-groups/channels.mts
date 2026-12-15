@@ -81,10 +81,18 @@ export function channelsScenarios({
       teamsConfiguration: {
         sharePointSiteId:
           "example.sharepoint.com,55555555-5555-4555-8555-555555555555,66666666-6666-4666-8666-666666666666",
+        teams: {
+          "33333333-3333-4333-8333-333333333333": {
+            tools: { deny: ["exec"] },
+            channels: {
+              "19:demo@thread.tacv2": { requireMention: true, tools: { deny: ["write"] } },
+            },
+          },
+        },
       },
       actions: [click("Edit Microsoft Teams")],
       description:
-        "App and tenant IDs, app password Credential Source, channel access, optional outgoing-file storage with sharing information, and personal-message policies.",
+        "Edit the SharePoint destination after General resolves. The saved Team UUID and both tool restrictions must stay in the native Configuration.",
     },
     teamsInheritedChannelAccess: {
       group: "Components/Channels",
