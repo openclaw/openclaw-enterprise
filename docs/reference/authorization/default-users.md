@@ -155,7 +155,10 @@ account joined none.
 With [OIDC enrollment](../authentication/team-enrollment.md#select-admission-and-initial-access)
 configured, eligible accounts can join locally managed Groups at sign-in. If the enrollment policy omits `groupIds`, OCC uses
 `defaultUserGroups`. An explicit `groupIds` list replaces those defaults for
-enrollment, and `[]` adds no memberships. OCC preserves all other memberships.
+enrollment, and `[]` disables only fixed assignments. OCC preserves all other memberships,
+except those in [mapped Groups](../authentication/team-enrollment.md#map-claim-values-to-groups):
+a configured `groupMappings` rule adds a membership at sign-in and removes it
+when the claim no longer selects it.
 OCC applies an initial Role binding only if enrollment creates the account.
 
 Removing a Group binding and disabling an account have different results:
@@ -283,8 +286,11 @@ missing grants described above. See [Agent browser access](../agent-native-admin
 
 These parts of the Default users design are not implemented:
 
-- Identity provider group mappings, automatic removal of Group memberships at
-  sign-in, and an API to add or remove Group members.
+- Identity provider group mappings that an administrator changes at runtime,
+  mappings for Google sign-in, and an API to add or remove Group members.
+  OIDC provider configuration has
+  [group mappings](../authentication/team-enrollment.md#map-claim-values-to-groups)
+  that add and remove memberships at sign-in.
 - Namespace-wide and Group bindings through the Namespace policy API.
 - Shared team Namespaces.
 - Removal of deploy-time grants when an Agent stops using a source.

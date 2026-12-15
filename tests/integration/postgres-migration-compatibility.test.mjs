@@ -1954,6 +1954,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preOidcGroupMappingIat"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3931,6 +3932,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preOidcGroupMappingIat"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6907,6 +6909,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preOidcGroupMappingIat"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7098,6 +7101,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preOidcGroupMappingIat"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7973,6 +7977,7 @@ test(
       [143, "preNamespaceNoKeyUpdateLocks"],
       [144, "preRetireProtectedRevisionSettings"],
       [145, "preAdminSelectedMcpRecipients"],
+      [146, "preOidcGroupMappingIat"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8159,7 +8164,8 @@ test(
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
         } else if (
           history === "preAgentRevisionDevelopment" ||
-          history === "preAdminSelectedMcpRecipients"
+          history === "preAdminSelectedMcpRecipients" ||
+          history === "preOidcGroupMappingIat"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";

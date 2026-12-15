@@ -9,7 +9,7 @@ import {
 } from "../errors.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PersistedNativeIAMPrincipalSeed, PostgresPlatformState } from "./postgres-state.ts";
-import type { AuditEvent } from "@openclaw-enterprise/contracts";
+import { CONFIGURED_IAM_ID_PREFIXES, type AuditEvent } from "@openclaw-enterprise/contracts";
 import type { AccountEnrollmentRole } from "@openclaw-enterprise/iam";
 
 export interface HumanAuthenticationActor {
@@ -702,6 +702,7 @@ export class PostgresHumanAuthentication {
 
   async validateEnrollment(input: {
     readonly groupIds: readonly string[];
+    readonly groupMappings?: { readonly managed: readonly string[] } | undefined;
     readonly role: AccountEnrollmentRole | null;
   }): Promise<void> {
     await this.state.transact((unit) => this.holdEnrollmentPolicy(unit, input));
@@ -711,6 +712,7 @@ export class PostgresHumanAuthentication {
     unit: PlatformUnitOfWork,
     input: {
       readonly groupIds: readonly string[];
+      readonly groupMappings?: { readonly managed: readonly string[] } | undefined;
       readonly role: AccountEnrollmentRole | null;
     },
   ): Promise<void> {
@@ -724,6 +726,22 @@ export class PostgresHumanAuthentication {
       );
       if (group === undefined) {
         throw new ScopeViolationError("Enrollment requires existing Installation Groups.");
+      }
+    }
+    // Sign-in removes mapped memberships, and PostgreSQL lets the application role delete
+    // memberships only from configured Groups.
+    for (const groupId of input.groupMappings?.managed ?? []) {
+      const [group] = groupId.startsWith(CONFIGURED_IAM_ID_PREFIXES.group)
+        ? await this.query(
+            unit,
+            "SELECT id FROM occ.iam_groups WHERE id = $1 AND namespace_id IS NULL",
+            [groupId],
+          )
+        : [];
+      if (group === undefined) {
+        throw new ScopeViolationError(
+          "Enrollment groupMappings require configured Installation Groups.",
+        );
       }
     }
     if (input.role !== null) {
@@ -764,6 +782,14 @@ export class PostgresHumanAuthentication {
     readonly providerId: string;
     readonly subject: string;
     readonly groupIds: readonly string[];
+    /** The mapped Groups that this sign-in matched, out of all the policy's mapped Groups. */
+    readonly groupMappings?:
+      | {
+          readonly issuedAt: number;
+          readonly matched: readonly string[];
+          readonly managed: readonly string[];
+        }
+      | undefined;
     readonly role: AccountEnrollmentRole | null;
     readonly policyId?: string | undefined;
     readonly attemptCreatedAt: Date;
@@ -794,7 +820,7 @@ export class PostgresHumanAuthentication {
       }
       const [method] = await this.query(
         unit,
-        "SELECT user_id, identity_only FROM occ.account WHERE provider_id = $1 AND account_id = $2",
+        "SELECT user_id, identity_only, group_mapping_iat FROM occ.account WHERE provider_id = $1 AND account_id = $2",
         [input.providerId, input.subject],
       );
       let snapshot: HumanAuthenticationSnapshot | DisabledExternalAccount | undefined;
@@ -865,19 +891,47 @@ export class PostgresHumanAuthentication {
       if (directory !== undefined) {
         return snapshot;
       }
+      // The identity lock serializes callbacks, but they can arrive out of issuance order.
+      // Advance even on a no-op claim so a delayed token cannot undo that decision.
+      const mapping = input.groupMappings;
+      const previous = method?.group_mapping_iat as number | null | undefined;
+      const grants = [...input.groupIds];
+      let withdrawals: string[] = [];
+      if (mapping && (previous == null || mapping.issuedAt >= previous)) {
+        // Equal timestamps cannot establish order. Only removals are safe in a tie.
+        if (previous !== mapping.issuedAt) {
+          await this.query(
+            unit,
+            "UPDATE occ.account SET group_mapping_iat = $3 WHERE provider_id = $1 AND account_id = $2",
+            [input.providerId, input.subject, mapping.issuedAt],
+          );
+          grants.push(...mapping.matched);
+        }
+        withdrawals = mapping.managed.filter((groupId) => !mapping.matched.includes(groupId));
+      }
       const added = await this.state.addLocalGroupMemberships(
         unit,
         snapshot.proof.principalId,
-        input.groupIds,
+        grants,
       );
-      for (const groupId of added) {
-        await this.audit(unit, "authentication.group.enrol", snapshot.proof.principalId, {
-          userId: snapshot.user.id,
-          groupId,
-          providerId: input.providerId,
-          subject: input.subject,
-          policyId: input.policyId,
-        });
+      const removed = await this.state.removeLocalGroupMemberships(
+        unit,
+        snapshot.proof.principalId,
+        withdrawals,
+      );
+      for (const [action, groupIds] of [
+        ["authentication.group.enrol", added],
+        ["authentication.group.unenrol", removed],
+      ] as const) {
+        for (const groupId of groupIds) {
+          await this.audit(unit, action, snapshot.proof.principalId, {
+            userId: snapshot.user.id,
+            groupId,
+            providerId: input.providerId,
+            subject: input.subject,
+            policyId: input.policyId,
+          });
+        }
       }
       return snapshot;
     });

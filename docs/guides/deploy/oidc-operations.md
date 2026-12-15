@@ -20,7 +20,18 @@ Fix auth settings outside the image upgrade via
 [secret rotation](#rotate-the-client-secret), then repeat preflight with fresh
 evidence.
 
+## Retire a Group mapping
+
+Removing the last rule for a Group or removing its provider leaves the Group's grants in effect. Members who can still sign in retain that access. Use a dedicated Group for each set of grants you plan to retire together.
+
+1. Identify every binding for the Group. Move any grants you must keep to a separate Group and verify access first.
+2. During the [stopped change](production-installation.md#enable-external-browser-sign-in), remove the rule or provider and the Group's entries in `iam.roleBindings` together. For provider changes, follow [Change or restore providers](#change-or-restore-providers). Apply the same IAM configuration to the API and worker.
+3. Restart both. When the configuration no longer declares the Group, OCC deletes its memberships and the Group. Check for `openclaw.iam.access_bindings.delete` and `openclaw.iam.groups.delete` in the audit log. If another binding prevents startup, follow [IAM configuration recovery](../../reference/authorization/default-users.md#how-occ-applies-the-configuration).
+4. Before reopening ingress, use an account whose only access to the Namespace came from this Group. With a retained sign-in method or valid session, expect `GET /namespaces/<id>` to return `403`. Check that a separately granted Namespace still returns `200`. If the first read succeeds, check other bindings and grants before you resume service.
+
 ## Change or restore providers
+
+If you retire a provider that maps Groups, [retire its mapped grants](#retire-a-group-mapping) during the same change.
 
 Key or callback changes preserve attachments while issuer and client ID stay
 fixed; changing either creates a new instance. Removing settings leaves old
@@ -72,7 +83,7 @@ API rollout. Verify every remaining route and recovery access before reopening.
 
 ### Remove an OIDC provider
 
-If this is the last external provider, use [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in).
+[Withdraw mapped Group bindings](#retire-a-group-mapping) as part of the removal. If this is the last external provider, use [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in).
 Otherwise, follow [Change or restore providers](#change-or-restore-providers).
 Prepare these values for the removal step.
 
@@ -244,8 +255,10 @@ WHERE action = 'authentication.login'
 ORDER BY occurred_at;
 ```
 
-Account changes have their own actions, such as `authentication.method.attach` and
-`authentication.account.disable`.
+Account changes have their own actions, such as `authentication.method.attach`,
+`authentication.account.disable`, and, for
+[Group mappings](../../reference/authentication/team-enrollment.md#map-claim-values-to-groups),
+`authentication.group.enrol` and `authentication.group.unenrol`.
 
 ## Related
 

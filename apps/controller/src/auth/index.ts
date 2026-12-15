@@ -52,7 +52,7 @@ import {
   type OidcSignInConfiguration,
 } from "./oidc.ts";
 import { directoryObjectId } from "./directory-anchor.ts";
-import { resolveOidcEnrollmentPolicy } from "./oidc-enrollment.ts";
+import { oidcMappedGroupIds, resolveOidcEnrollmentPolicy } from "./oidc-enrollment.ts";
 import { sessionBindingKey, sessionKeyHeader, sessionKeyMatches } from "./session-binding.ts";
 import { sessionAuthority } from "./session-authority.ts";
 import { createServiceKeyVerification } from "./service-key-verification.ts";
@@ -2199,6 +2199,25 @@ export async function createPostgresControllerAuth(
           : resolveOidcEnrollmentPolicy(provider.config.enrollment, defaultUserGroupIds),
     },
   }));
+  // Each provider's sign-in sets its mapped memberships, so no other provider can map or
+  // assign one. Resolution already refuses a provider's own groupIds.
+  const assignedGroupIds = new Set(
+    oidcProviders.flatMap(({ config }) => config.enrollment?.groupIds ?? []),
+  );
+  const mappedGroupIds = new Set<string>();
+  for (const groupId of oidcProviders.flatMap(({ config }) =>
+    config.enrollment === undefined ? [] : oidcMappedGroupIds(config.enrollment),
+  )) {
+    if (mappedGroupIds.has(groupId)) {
+      throw new Error(`OIDC enrollment groupMappings name Group ${groupId} in two providers.`);
+    }
+    if (assignedGroupIds.has(groupId)) {
+      throw new Error(
+        `OIDC enrollment groupMappings name Group ${groupId} from another provider's groupIds.`,
+      );
+    }
+    mappedGroupIds.add(groupId);
+  }
 
   const recoveryUserId = google?.recoveryUserId ?? oidcProviders[0]?.config.recoveryUserId;
   const guarded = recoveryUserId !== undefined;
@@ -2289,7 +2308,9 @@ export async function createPostgresControllerAuth(
                   clientId: oidc.clientId,
                   enrollment: {
                     createAccount: oidc.enrollment?.createAccount.enabled ?? false,
-                    assignGroups: (oidc.enrollment?.groupIds.length ?? 0) > 0,
+                    assignGroups:
+                      (oidc.enrollment?.groupIds.length ?? 0) > 0 ||
+                      oidc.enrollment?.groupMappings !== undefined,
                   },
                 },
               }),
@@ -2341,6 +2362,7 @@ export async function createPostgresControllerAuth(
     if (provider.config.enrollment !== undefined) {
       await persistence!.validateEnrollment({
         groupIds: provider.config.enrollment.groupIds,
+        groupMappings: { managed: oidcMappedGroupIds(provider.config.enrollment) },
         role: provider.config.enrollment.createAccount.role,
       });
     }

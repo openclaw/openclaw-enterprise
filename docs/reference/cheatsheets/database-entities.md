@@ -787,6 +787,7 @@ See [External sign-in](../authentication/external-sign-in.md#external-sign-in-pr
 - `password`
 - `authentication_version`
 - `identity_only`
+- `group_mapping_iat` (latest signed issuance time applied to OIDC Group mappings)
 - `created_at`
 - `updated_at`
 
