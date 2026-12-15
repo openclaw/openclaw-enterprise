@@ -999,7 +999,7 @@ const authoredScenarios = {
     description:
       "A first run's Namespace is still provisioning. The status shows an animated progress icon and Create Agent stays available for drafts.",
     steps: [
-      "Open About Namespace provisioning to read about Kubernetes setup and draft limits. Press Escape to close the help and return to its button.",
+      "Open About Namespace provisioning to read about setup and draft limits. Press Escape to close the help and return to its button.",
     ],
   } satisfies LocalScenario,
   agentsNamespaceBecomesReady: {

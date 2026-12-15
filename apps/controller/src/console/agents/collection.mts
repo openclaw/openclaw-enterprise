@@ -405,7 +405,7 @@ export function renderAgentList(context: AgentListContext) {
           element(
             "p",
             {},
-            "The Namespace becomes ready when Kubernetes setup finishes. Check the Namespaces page for its status. If provisioning continues, ask an operator to check the setup.",
+            "The Namespace becomes ready when its setup finishes. Check its status on the Namespaces page. If setup takes longer than expected, ask an operator to check it.",
           ),
         );
         if (canSaveDraft) {
