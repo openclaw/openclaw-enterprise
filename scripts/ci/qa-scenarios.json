@@ -43,6 +43,7 @@
     "drivers/token-service/renew",
     "identity/connect-database",
     "identity/sign-in",
+    "installation/create-namespace",
     "installation/initialize",
     "installation/remove-namespace",
     "installation/upgrade",

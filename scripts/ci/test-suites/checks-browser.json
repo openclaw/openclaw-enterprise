@@ -108,6 +108,11 @@
     },
     {
       "path": "tests/browser/console-namespace-not-ready.test.ts",
+      "ownership": {
+        "cases": {
+          "a foreground rebuild returns focus from Namespace help to the matching control": "installation/create-namespace"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
