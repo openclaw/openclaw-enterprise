@@ -255,8 +255,11 @@ to inspect the recorded state without contacting the cluster:
 occ installation upgrade status /path/to/original/evidence
 ```
 
-Status compares two reads of local markers. Run it again if the markers changed
-during inspection. For standalone preflight, it reports recorded startup checks
+Status reads the local markers twice. It then checks that the path still names
+the same directory. If status reports a change, verify the path and run status
+again. The evidence can change after the check.
+
+For standalone preflight, status reports recorded startup checks
 and any original-worker blocker. A startup marker alone leaves the final
 preflight outcome unknown. Standalone preflight exits without preparing an
 upgrade. Resolve any blocker and use fresh evidence for `apply`.

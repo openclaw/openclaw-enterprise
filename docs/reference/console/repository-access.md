@@ -10,18 +10,27 @@ With [Console-managed GitHub access](../../guides/repository-credentials.md#assi
 an Installation administrator assigns the Client and GitHub account first.
 An Agent editor can then choose repositories within the Namespace assignments.
 
-New selections start with **Read/write Git** where allowed and **Read-only Git**
-otherwise. Before saving, check the access level for each repository under
-**Selected repositories**. The Console saves only the repositories in that list.
+Under **Selected repositories**, use **Git access for all selected repositories**
+to choose **Read-only Git** or **Read/write Git** once for the whole list.
+Write is available only when every selected repository allows it and their
+pull request creation permissions match. Otherwise, the Console explains why
+only Read is available. The Console saves only the repositories in that list.
+
+The first selection starts at Write when allowed, otherwise Read. Adding or
+restoring a repository keeps an existing Read choice. If its limits require
+Read, all selected repositories use Read. Removing it does not restore Write;
+choose Write explicitly when it becomes available.
 
 **Undo** restores the removed selection. If you keep the same account and
 Client, selecting that repository again in the same picker keeps a narrower
 Read choice. **Create Agent** keeps that choice across **Refresh** while the
 draft retains the account and Client. Changing either clears your choices.
+Refresh also keeps the active shared choice. A removed repository's remembered
+Read choice does not replace an explicit Write choice for the selected list.
 On an existing Agent, **Refresh** reloads saved access and can discard unsaved edits.
 
-Choose the same access for all selected repositories. For Write, they must
-also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
+See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access)
+for the permissions each choice grants.
 If a name or permission changes, refresh and review the selection before deployment.
 When an Agent already has a versioned GitHub assignment, the Console checks it
 before a repository Save or Clear. If the preflight finds a change, the Console
