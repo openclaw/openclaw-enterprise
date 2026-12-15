@@ -74,6 +74,31 @@ registered workflows; no new QA scenario, Driver contract, API, database entity,
 configuration setting, runtime image, or Console UI is introduced. Cheat-sheet
 inventories and navigation do not change. Manual Notes are preserved.
 
+### Review follow-up
+
+The previous head, `efc49b042ca9be7259b63151c2ebdf82c61e5e42`, failed
+[PostgreSQL Application run 49434781603](https://github.com/openclaw/openclaw-enterprise/actions/runs/49434781603/job/152168975263):
+the original-sender cleanup case still selected `agent_revision` and failed its
+pending-pass assertion at line 686. Its pending, success, and error selectors now
+use `agent_repository_cleanup`, preserving the existing outcome checks.
+
+The retained wrong-sender case now records the event index before the new worker
+starts, requires its warning and pending completion after that index, and checks
+that the scraped pending cleanup count increases by exactly one. Earlier attached
+passes remain available for aggregate checks but cannot satisfy the new phase.
+
+Verification after both fixes:
+
+- Repository roles file: 20 passed, 0 failed, 0 skipped.
+- Focused retained sender refusal/recovery case: 1 passed, 0 failed, 0 skipped.
+- Complete `postgres-application` lane: 389 passed, 0 failed, 0 skipped across
+  17 files. The prepared PostgreSQL fixture and its resources were removed.
+- Lint, typecheck, formatting, workspace isolation, CI registration and scenario
+  ownership checks, and diff checks passed.
+
+This follow-up changes only tests and the delivery record. The documented runtime
+flow is unchanged. Current hosted CI and review status belong to the PR.
+
 The implementation is open in [PR #8808](https://github.com/openclaw/openclaw-enterprise/pull/8808). Independent review and required PR CI
 remain pending; merging is not authorized by this handoff.
 
@@ -84,6 +109,8 @@ linked to its owning flow. It stays below the 2,500-word hard limit.
 
 ## Changelog
 
+- 2026-12-15 10:08: Address both review findings and record 389 passing PostgreSQL
+  Application cases (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c).
 - 2026-12-14 20:01: Resolve the latest flow metadata conflict and record 128 passing cases
   against current GitHub main (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c).
 - 2026-12-14 19:55: Record current-main refresh and 129 passing PostgreSQL cases

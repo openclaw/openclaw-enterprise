@@ -163,6 +163,10 @@ async function assertRepositoryCleanupMetrics(
       assert.match(label, /^(service|work_kind|outcome|le)=/);
     }
   }
+  return sampleTotal("occ_reconciliation_attempts_total", {
+    work_kind: "agent_repository_cleanup",
+    outcome: "pending",
+  });
 }
 // The deletion refusal case supplies a Driver with a provisioning marker but no
 // credential deletion capability. Its marker is never called.
@@ -1659,6 +1663,13 @@ test(
     ]);
     const callsBeforeRefusal = [...repository.calls];
     repository.driver.close = close;
+    // Keep the aggregate history, but require this detached refusal to finish a
+    // new pass and add its own observation after the earlier attached failure.
+    const refusalEventStart = events.length;
+    const pendingBeforeRefusal = await assertRepositoryCleanupMetrics(metrics, events, {
+      deploy: 1,
+      stop: 1,
+    });
     await fixture.start(fixture.compute, {
       emit,
       transformDrivers(drivers) {
@@ -1676,7 +1687,8 @@ test(
     await completion(
       events,
       "retained cleanup to report the sender mismatch",
-      (event) =>
+      (event, index) =>
+        index >= refusalEventStart &&
         event.event === "worker.repository-cleanup-warning" &&
         event.workId === cleanupKey &&
         event.cause === "REPOSITORY_DRIVER_MISMATCH",
@@ -1684,14 +1696,23 @@ test(
     await completion(
       events,
       "the exact refused cleanup to remain pending",
-      (event) =>
+      (event, index) =>
+        index >= refusalEventStart &&
         event.event === "worker.completed" &&
         event.workId === cleanupKey &&
         event.outcome === "pending" &&
         event.code === "REPOSITORY_CLEANUP_PENDING",
     );
     await fixture.stop();
-    await assertRepositoryCleanupMetrics(metrics, events, { deploy: 1, stop: 1 });
+    const pendingAfterRefusal = await assertRepositoryCleanupMetrics(metrics, events, {
+      deploy: 1,
+      stop: 1,
+    });
+    assert.equal(
+      pendingAfterRefusal,
+      pendingBeforeRefusal + 1,
+      "the detached wrong-sender pass must add its own pending cleanup observation",
+    );
     await fixture.work({ id: candidate.id, idempotencyKey: cleanupKey }, "queued");
     assert.deepEqual(await repositoryAttempts(fixture, candidate), baseline);
     assert.deepEqual(
