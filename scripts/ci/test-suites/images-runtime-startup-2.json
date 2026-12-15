@@ -83,6 +83,7 @@
       ],
       "ownership": {
         "cases": {
+          "OpenShell stages Codex plugin files privately before activation": "drivers/sandbox/openshell/provision",
           "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy"
         }
       }

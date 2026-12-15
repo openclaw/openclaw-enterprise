@@ -136,6 +136,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     providerEnvironment: ReadonlySet<string>,
     binding?: WorkspaceNodeBinding,
     mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
+    stagedArchive = false,
   ) {
     if (
       context.requirements.workspaceMounts.length !== 0 ||
@@ -183,6 +184,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         context.requirements.workspaceSetup,
         context.revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined,
         binding?.inspected,
+        stagedArchive,
       ),
     ];
     const index = RUNTIME_WRAPPER_COMMAND.length;

@@ -115,7 +115,7 @@ With a model API key or Codex account, [combine](drivers/plugin.md#package-impor
 
 Compute verifies the digest and builds `oce-imports` locally with manifests, skills and `.mcp.json` for connected servers. Claude skills get their inspected name and any missing description. Compute omits `agents/openai.yaml` display and invocation settings because that file can declare dependencies.
 
-Kubernetes mounts read-only ConfigMaps. OpenShell receives the compressed package in `runtime.json` (64 KiB per runtime file). Uncompressed files must fit within 16 MiB. Strands Box cannot deliver local plugins.
+Kubernetes mounts read-only ConfigMaps. On OpenShell, OCE [transfers each Codex archive privately](drivers/openshell-sandbox/harness-providers.md#codex-plugin-installation). The serialized plugin files must fit within 16 MiB before compression. Strands Box cannot deliver local plugins.
 
 Readiness requires matching policy, active skills and selected tools. Codex reads supporting files from its native cache or through the Gateway’s read-only `skills_read` tool using `plugin:skill` and a path relative to `SKILL.md`. Hosted apps and remote marketplace loading stay off.
 

@@ -191,7 +191,7 @@ before startup.
 
 Dedicated launchers capture [Gateway tool policy](../reference/configuration.md#gateway-tool-policy) before grants. Startup or respawn failures block readiness. Automation `plan` reserves names per turn. `add` checks caller and command-job restrictions. Policy changes require replacement after active work ends. Human permissions stay unchanged. Embedded Gateways apply Configuration policy directly. Compute validates at save and deployment admission, outside maintenance (`gateway-tool-policy.ts:validateGatewayToolPolicy`).
 
-Codex uses `skills_search` and `skills_read` for pinned Skill Library skills. The [Gateway](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-config-maps.ts) also mounts imported skills read-only under their native `plugin:skill` names for companion reads.
+The [Gateway](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-config-maps.ts) mounts Codex imports under `plugin:skill` for read-only companion access. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/plugin-archive.ts) stages all Codex plugin archives over private exec and verifies the digest before startup.
 
 Dedicated Codex [disables plugins by default](../reference/drivers/plugin-bundled.md#native-mappings-and-limits) in isolated `CODEX_HOME`.
 

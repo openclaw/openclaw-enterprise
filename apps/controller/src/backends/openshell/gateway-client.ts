@@ -115,6 +115,8 @@ export interface OpenShellSandboxDeleteRequest {
   readonly workspace: string;
 }
 
+export const MAX_EXEC_STDIN_BYTES = 400_000;
+
 export interface OpenShellSandboxExecRequest {
   readonly workspace: string;
   readonly sandbox: string;
@@ -1792,7 +1794,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
   ): Promise<number> {
     const stdin = Buffer.from(request.stdin, "utf8");
     if (
-      stdin.length > 400_000 ||
+      stdin.length > MAX_EXEC_STDIN_BYTES ||
       request.command.length === 0 ||
       request.command.length > 1024 ||
       request.command.some(

@@ -26,6 +26,12 @@ import { randomUUID } from "node:crypto";
 import { namespaceIdentityRefusal } from "../../../backends/openshell/gateway-errors.ts";
 import { managedCredentialAliasesEnvironment } from "./plugin-runtime.ts";
 import {
+  type PluginArchive,
+  PLUGIN_ARCHIVE_WAIT,
+  projectPluginArchive,
+  stagePluginArchive,
+} from "./plugin-archive.ts";
+import {
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
@@ -360,8 +366,6 @@ const RUNTIME_PROFILE_IDS = {
 } as const;
 const RUNTIME_PROFILE_MANAGED_ANNOTATION = "openclaw.dev/managed-by";
 const RUNTIME_PROFILE_MANAGED_VALUE_PREFIX = `${OPENSHELL_MANAGED_BY}:`;
-const MAX_PROVIDER_FILE_BYTES = 65_536;
-const MAX_PROVIDER_FILES_BYTES = 262_144;
 
 function nonempty(value: unknown, description: string): string {
   if (!isNonEmptyString(value)) {
@@ -657,17 +661,20 @@ function exposesHarnessPort(requirements: HarnessWorkloadRequirements, codex: bo
 }
 
 interface HarnessRuntimeFiles {
+  readonly archive: PluginArchive | undefined;
   readonly config: Readonly<Record<string, string>>;
   readonly profile: OpenShellProviderProfile;
 }
 
+const MAX_PROVIDER_FILE_BYTES = 65_536;
 const runtimeFileProviderNetwork = { credentials: [], endpoints: [], binaries: [] } as const;
 
-function harnessRuntimeFiles(
-  requirements: HarnessWorkloadRequirements,
-  harnessId: keyof typeof RUNTIME_PROFILE_IDS,
-): HarnessRuntimeFiles {
-  const codex = harnessId === "codex";
+function harnessRuntimeFiles({
+  requirements,
+  revision,
+}: SandboxHarnessContext): HarnessRuntimeFiles {
+  const codex = revision.harness.id === "codex";
+  const harnessId = codex ? "codex" : "openclaw";
   const expected = new Map(
     codex
       ? [
@@ -683,10 +690,9 @@ function harnessRuntimeFiles(
       (file) =>
         expected.get(file.name) !== file.environmentVariable ||
         !isNonEmptyString(file.content) ||
-        Buffer.byteLength(file.content, "utf8") > MAX_PROVIDER_FILE_BYTES,
+        (file.name !== "runtime.json" && Buffer.byteLength(file.content) > MAX_PROVIDER_FILE_BYTES),
     ) ||
-    files.reduce((total, file) => total + Buffer.byteLength(file.content, "utf8"), 0) >
-      MAX_PROVIDER_FILES_BYTES
+    new Set(files.map((file) => file.name)).size !== files.length
   ) {
     throw new SandboxRevisionUnsupportedError(
       "SANDBOX_HARNESS_UNSUPPORTED",
@@ -695,6 +701,7 @@ function harnessRuntimeFiles(
         : "OpenShell dedicated OpenClaw cannot receive Codex plugin-runtime files.",
     );
   }
+  let archive: PluginArchive | undefined;
   if (codex) {
     const runtime = files.find((file) => file.name === "runtime.json")!;
     let manifest: ConfigurationRecord;
@@ -721,6 +728,13 @@ function harnessRuntimeFiles(
         "OpenShell dedicated Codex requires a Codex plugin-runtime manifest.",
       );
     }
+    archive = projectPluginArchive(manifest);
+    if (Buffer.byteLength(archive?.manifest ?? runtime.content) > MAX_PROVIDER_FILE_BYTES) {
+      throw new SandboxRevisionUnsupportedError(
+        "SANDBOX_HARNESS_UNSUPPORTED",
+        "The Codex configuration exceeds the OpenShell Provider file size limit.",
+      );
+    }
   }
   const nodeCaEntries = requirements.environment.filter(
     (entry) => entry.name === WORKSPACE_NODE_CA_ENVIRONMENT,
@@ -740,10 +754,11 @@ function harnessRuntimeFiles(
   const nodeCa = nodeCaEntries[0];
   const config = Object.freeze({
     ...Object.fromEntries(
-      files.map((file) => [
-        file.name === "runtime.json" ? "runtime_json" : "config_toml",
-        file.content,
-      ]),
+      files.map((file) =>
+        file.name === "runtime.json"
+          ? ["runtime_json", archive?.manifest ?? file.content]
+          : ["config_toml", file.content],
+      ),
     ),
     [WORKSPACE_NODE_SETUP_CONFIG]: "{}",
     node_ca_pem: nodeCa === undefined || "valueFrom" in nodeCa ? "" : nodeCa.value,
@@ -776,6 +791,7 @@ function harnessRuntimeFiles(
     inferenceCapable: false,
   };
   return {
+    archive,
     config,
     profile: {
       ...profileBase,
@@ -975,6 +991,7 @@ export function sandboxCommand(
   workspaceSetup: HarnessWorkloadRequirements["workspaceSetup"],
   repositoryPolicy = false,
   inspectedWorkspace?: true,
+  stagedArchive = false,
 ): readonly string[] {
   const loaderIndex = RUNTIME_WRAPPER_COMMAND.length;
   const loader = nodeProgramArguments("")[0]!;
@@ -991,7 +1008,7 @@ export function sandboxCommand(
   const bootstrap = `{\nconst fs = require("node:fs");\nconst path = require("node:path");\nfor (const [link, target] of ${JSON.stringify(
     links.map(({ path, target }) => [path, target]),
   )}) {\n  fs.mkdirSync(path.dirname(link), { recursive: true });\n  try {\n    const existing = fs.lstatSync(link);\n    if (!existing.isSymbolicLink() || fs.readlinkSync(link) !== target) {\n      throw new Error("OpenShell workspace link conflicts with existing runtime state: " + link);\n    }\n  } catch (error) {\n    if (error?.code !== "ENOENT") {\n      throw error;\n    }\n    fs.symlinkSync(target, link);\n  }\n}\n}\n`;
-  const prelude = `${bootstrap}${inspectedWorkspace ? inspectedWorkspaceNodeTrustPrelude : ""}${native ? 'process.env.TMPDIR = require("node:path").join(process.env.HOME, "tmp");\n' : ""}${workspaceSetup === undefined ? "" : WORKSPACE_SETUP_WAIT}${loginMode === "chatgptAuthTokens" ? OPENSHELL_CHATGPT_AUTH_BOOTSTRAP : ""}`;
+  const prelude = `${bootstrap}${stagedArchive ? PLUGIN_ARCHIVE_WAIT : ""}${inspectedWorkspace ? inspectedWorkspaceNodeTrustPrelude : ""}${native ? 'process.env.TMPDIR = require("node:path").join(process.env.HOME, "tmp");\n' : ""}${workspaceSetup === undefined ? "" : WORKSPACE_SETUP_WAIT}${loginMode === "chatgptAuthTokens" ? OPENSHELL_CHATGPT_AUTH_BOOTSTRAP : ""}`;
   const composed = [
     ...command.slice(0, loaderIndex),
     prelude + loader,
@@ -2242,7 +2259,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       },
     );
     const ref = this.sandboxRef(context);
-    if (!(await this.initializeWorkspace(context, ref, client))) {
+    if (
+      !(await this.initializeWorkspace(context, ref, client, harnessRuntimeFiles(context).archive))
+    ) {
       throw new ActivationPendingError(
         "CREDENTIAL_ACTIVATION_PENDING",
         "The staged Sandbox is not ready for initial workspace setup.",
@@ -2388,7 +2407,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (exposed) {
       harnessTransportVerifier(context.requirements);
     }
-    const runtimeFiles = harnessRuntimeFiles(context.requirements, codex ? "codex" : "openclaw");
+    const runtimeFiles = harnessRuntimeFiles(context);
     const runtimeCredentialMaterial = await harnessRuntimeCredentials(context);
     await this.ensureRuntimeProfile(client, workspace, runtimeFiles.profile, context.signal);
     const { name: runtimeProvider } = await this.ensureRuntimeProvider(
@@ -2448,10 +2467,12 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       providerEnvironment,
       runtimeCredentialMaterial.binding,
       mcpPolicies,
+      !!runtimeFiles.archive,
     );
     let spec = launchSpec;
     const publicWorkerGit = !codex && hasPublicGitReads(context.revision.sandboxPolicy?.defaults);
     if (staged) {
+      // Only the prepared child consumes the launch files. The supervisor must start before private exec.
       const { workspaceSetup: _workspaceSetup, ...requirements } = context.requirements;
       const supervisorSpec = this.harnessSpec(
         {
@@ -2541,7 +2562,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       }
     }
     if (!staged) {
-      await this.initializeWorkspace(context, reconciled, client);
+      await this.initializeWorkspace(context, reconciled, client, runtimeFiles.archive);
     }
     return reconciled;
   }
@@ -2552,6 +2573,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     providerEnvironment: ReadonlySet<string>,
     binding?: WorkspaceNodeBinding,
     mcpPolicies?: ReturnType<typeof openShellManagedMcpPolicies>,
+    stagedArchive?: boolean,
   ): ReturnType<typeof sandboxLaunchSpec>;
 
   protected harnessSpecForLayout(
@@ -2665,9 +2687,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     sandbox: SandboxResourceRef,
     client: OpenShellGatewayClient,
+    archive: PluginArchive | undefined,
   ): Promise<boolean> {
     const setup = context.requirements.workspaceSetup;
-    if (setup === undefined) {
+    if (setup === undefined && !archive) {
       return true;
     }
     const workspace = workspaceName(context.namespace);
@@ -2682,6 +2705,19 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     // pass, nothing is recorded as gone, and the next pass's create fails closed.
     if (current?.phase !== "SANDBOX_PHASE_READY" && current?.phase !== 2) {
       return false;
+    }
+    if (archive) {
+      await stagePluginArchive(
+        client,
+        workspace,
+        sandbox.resourceName,
+        this.harnessHome,
+        archive,
+        context.signal,
+      );
+    }
+    if (!setup) {
+      return true;
     }
     let exit: number;
     try {

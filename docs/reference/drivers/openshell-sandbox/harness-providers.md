@@ -43,6 +43,12 @@ for normal Agent revision cleanup with the Sandbox.
 
 ## Codex plugin installation
 
+For local plugins, the Provider holds the archive digest and part count.
+After the Sandbox is ready, OCE sends the compressed archive through private
+`ExecSandbox` calls. OCE allows 400,000 bytes of standard input per call.
+Larger archives use multiple calls. The launcher verifies the assembled archive
+against the digest before starting Codex. Reconciliation reuses verified parts.
+
 After login, the dedicated Codex Harness installs selected plugins through a
 temporary native app-server over stdio. Both native processes use the same
 private `CODEX_HOME`. The 60-second preparation deadline includes shutdown.
