@@ -444,6 +444,18 @@ const callerSettingError = (setting: string, requirement: string) =>
 const preparationSettingError = (setting: string, requirement: string) =>
   new ConfigurationFailure(configurationSettingMessage(setting, requirement));
 
+function createSecretBindingLookup(secretBindings: SecretBindings | undefined) {
+  let bindings: SecretBindings | undefined;
+  return (name: string) => {
+    try {
+      bindings ??= normalizeSecretBindings(secretBindings);
+    } catch {
+      throw new ConfigurationFailure("AgentRevision Secret bindings are invalid.");
+    }
+    return Object.hasOwn(bindings, name);
+  };
+}
+
 // Initial workspace files land in the managed workspace; a dedicated Harness also mounts that
 // storage at its working directory.
 const kubernetesSetupWorkspaces = (mode: "embedded" | "dedicated"): readonly string[] =>
@@ -17884,25 +17896,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     topology: KubernetesHarnessTopology,
     secretBindings: SecretBindings | null | undefined,
   ): void {
-    let bindings: ReturnType<typeof normalizeSecretBindings> | undefined;
+    const hasBinding =
+      secretBindings === null ? undefined : createSecretBindingLookup(secretBindings);
     requirePluginSecretInputs(
       configuration,
       topology,
-      secretBindings === null
+      hasBinding === undefined
         ? undefined
-        : (name) => {
-            if (this.lifecycle.contributesLaunchEnvironment) {
-              return true;
-            }
-            if (bindings === undefined) {
-              try {
-                bindings = normalizeSecretBindings(secretBindings);
-              } catch {
-                throw new ConfigurationFailure("AgentRevision Secret bindings are invalid.");
-              }
-            }
-            return Object.hasOwn(bindings, name);
-          },
+        : (name) => this.lifecycle.contributesLaunchEnvironment || hasBinding(name),
       callerSettingError,
     );
   }
@@ -17913,7 +17914,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     configuration: Readonly<OpenClawConfigurationDocument>,
     secretBindings: SecretBindings | undefined,
   ): void {
-    let bindings: ReturnType<typeof normalizeSecretBindings> | undefined;
     requireChannelSecretBindings(
       configuration,
       enabledChannelProviders(
@@ -17921,16 +17921,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         this.channelDrivers.map(({ provider }) => provider),
         callerSettingError,
       ),
-      (name) => {
-        if (bindings === undefined) {
-          try {
-            bindings = normalizeSecretBindings(secretBindings);
-          } catch {
-            throw new ConfigurationFailure("AgentRevision Secret bindings are invalid.");
-          }
-        }
-        return Object.hasOwn(bindings, name);
-      },
+      createSecretBindingLookup(secretBindings),
       callerSettingError,
     );
   }

@@ -16,6 +16,7 @@ import { unexpectedNodeEnrollment } from "./kubernetes-namespace-placement-cases
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import assert from "node:assert/strict";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { ConfigurationFailure } from "../../apps/controller/src/drivers/compute/configuration-failure.ts";
 import { managedGatewayConfiguration } from "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
@@ -1152,19 +1153,14 @@ export function validatePluginSecretInputs() {
       "Google",
     ],
     [
-      {
-        ...embeddedBase,
-        plugins: {
-          entries: { GOOGLE: { enabled: false }, ...searchHeaderEntry("${RELAY_TOKEN}") },
-        },
-      },
+      withEntries(embeddedBase, {
+        GOOGLE: { enabled: false },
+        ...searchHeaderEntry("${RELAY_TOKEN}"),
+      }),
       undefined,
     ],
     [
-      {
-        ...embeddedBase,
-        plugins: { entries: { GOOGLE: null, ...searchHeaderEntry("${RELAY_TOKEN}") } },
-      },
+      withEntries(embeddedBase, { GOOGLE: null, ...searchHeaderEntry("${RELAY_TOKEN}") }),
       undefined,
     ],
   ] as const) {
@@ -1267,7 +1263,18 @@ export function validatePluginSecretInputs() {
     ],
   });
   const launchAdmission = admission(launch, embedded);
-  launchAdmission(withSearchHeader("${RELAY_TOKEN}"), {});
+  const header = withSearchHeader("${RELAY_TOKEN}");
+  launchAdmission(header, {});
+  // PATH is reserved. Only a lookup that needs the binding map should reject it.
+  const malformed = { PATH: { source } };
+  embeddedAdmission(withSearchHeader("${RELAY_TOKEN}", { enabled: false }), malformed);
+  launchAdmission(header, malformed);
+  assert.throws(
+    () => embeddedAdmission(header, malformed),
+    (error: unknown) =>
+      error instanceof ConfigurationFailure &&
+      error.message === "AgentRevision Secret bindings are invalid.",
+  );
   refusedByMode(
     launchAdmission,
     withCodex({ config: { appServer } }),
