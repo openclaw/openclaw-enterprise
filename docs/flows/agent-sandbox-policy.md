@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-11"
-last_updated_session: "authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/f647b437-7471-4106-b2f0-5e33b8823187"
 ---
 
 # Agent sandbox policy flow
@@ -28,8 +28,8 @@ graph TD
   Draft --> Preview["Preview draft<br/>without writes"]
   Preview -->|errors| Draft
   Preview -->|valid| U2["Review proposal"]
-  Cfg --> Grants["Choose repository grants<br/>or confirm deny all"]
-  Grants --> A
+  U --> Grants["Select repositories<br/>in the Agent draft"]
+  Grants -->|Check current scope and approval| D
   U2 --> A["OCC save admission<br/>IAM, schema and ceiling"]
   A --> P["PostgreSQL<br/>desired policy version"]
   P --> D["Explicit deployment<br/>immutable snapshot"]
@@ -141,6 +141,8 @@ have separate reference owners.
 additions and version in the save transaction. The only facet is `networking`.
 `TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing` requires
 Installation and Agent administration. New Agents start with editing disabled.
+Enabling editing requires a Driver that supports per-Agent network policy,
+even for an Agent with a saved repository list.
 
 `packages/occ/src/state/postgres-state.ts` versions saves. A trigger creates
 one policy per Agent. Constraints check revision and Agent ownership, document
@@ -149,21 +151,22 @@ of pending applications. The Worker records the expected provider version
 and settles the application as `applied` or `failed`. Deleting the Agent
 removes its policy and exact IAM access.
 
-For the separate Sandbox policy list, omission preserves saved grants. OCC
-checks SandboxPolicy `read` before handling an empty list in a PUT. Withdrawal
-saves the empty list as deny-all. A PUT with `resetLegacyRepositoryPolicy: true`
-removes that list. The Agent must be stopped with no selected revision,
-unfinished deployment, or saved Git access. Its latest Stop must have succeeded
-if one was requested. Reset preserves ordinary additions and historical
-revision policy snapshots. PUT uses Read Committed
-to observe revocations during IAM lock waits. Live application refuses
-explicit lists.
+With Agent and SandboxPolicy `read`, GET returns the repository ceiling and
+any [separately saved list](../reference/sandbox-policies.md#separately-saved-repository-grants).
+The Console displays the list read-only. Agent creation and Sandbox policy PUT
+reject `repositoryNetworkPolicy`. PUT rejects `resetLegacyRepositoryPolicy`
+and preserves any saved list when updating ordinary additions.
+
+For Agents with a `protected` revision, the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
+checks Stop, pending work and repository selections under lock. It withdraws
+nonempty lists, then removes the empty list. Each change advances the policy
+version and preserves additions and application evidence.
 
 On the Source-backed path, an authorized operator edits Git access in the Agent
 draft. Removing the selections requests withdrawal from the active revision
-and leaves independently admitted model access in place. OCC and the Worker
-reject earlier unscoped Git history through `supportsScopedRepositoryHistory`.
-A supported standalone model-only history can add Git after Stop.
+and leaves independently admitted model access in place. An existing Agent
+can add Git regardless of its prior revisions. For an active managed
+revision, `refuseActiveStagedReplacement` requires Stop first.
 Deployment rechecks the scope and enforcing Driver identities before saving
 the revision. Git uses a repository-scoped HTTPS credential helper with
 OpenShell's placeholder.
@@ -214,8 +217,8 @@ reuses the Channel handoff transaction and its lock. The IAM reads after the
 lock wait see permission changes committed by the
 previous lock holder, even when the connection defaults to Repeatable Read.
 A platform dependency failure returns a retryable `503 DEPENDENCY_UNAVAILABLE`
-with bounded request diagnostics. An incompatible Compute topology or an
-unscoped revision history returns `409 RESOURCE_CONFLICT` with recovery
+with bounded request diagnostics. An incompatible Compute topology
+returns `409 RESOURCE_CONFLICT` with recovery
 instructions. Credential check failures use the Channel credential response.
 Authorization denials still return `403 FORBIDDEN`.
 
@@ -348,6 +351,11 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
+- 2026-12-14 14:48: Trace read-only repository lists and Git selection in the Agent draft. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)
+- Removed manual withdrawal and reset of separately saved repository policies. (NOT_IN_SPEC)
+
+- 2026-12-14 13:32: Trace native Git admission and automatic policy reset. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
 - 2026-12-11 11:12: Trace the shared ceiling lock in deployment admission and Channel policy preview. (authoring-run/b3a429f6-d29f-43c5-a06d-0df2ae5921cd - b49a2c7cfb)
 
 - 2026-12-10 13:44: Preserve the saved Installation ceiling alongside Sandbox Driver defaults. (authoring-run/17830cb8-65a9-4feb-8cc5-d5d7a4abaab2 - 27747be511)
@@ -366,13 +374,5 @@ credentialed hosts, ports and paths before persistence.
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
-
-- 2026-11-26 04:30: Trace public metadata routes derived from Repository grants. (authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
-
-- 2026-11-23 22:32: Preserve capacity beside saved repository API limits. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - c7519e99cacc4b50700808b15f5c4fa8a2619e09)
-
-- 2026-11-23 22:01: Preserve capacity admission alongside Namespace-derived REST permissions. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - 713ecb6effe69c9e254676e22aec6b00d1514794)
-
-- 2026-11-23 18:37: Preserve capacity and pre-body authorization across policy extraction and repository constraints. (01a1cb2b-f8fd-79b0-9789-7d0ca67c4ddd - b3c6ef3d045f8812063ac0721b1d33afbd70a8c4)
 
 Earlier entries are preserved in the [documentation history](agent-sandbox-policy/history.md).

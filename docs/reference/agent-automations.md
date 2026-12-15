@@ -73,7 +73,10 @@ a conflict. A stopped or unavailable Agent cannot serve these requests.
 ## Unanswered automation mutations
 
 If you lose the response or OCC returns `UNKNOWN_OUTCOME`, the change may
-have taken effect. After POST, if you have no job ID, list the Agent's jobs,
+have taken effect. This includes a PATCH whose Gateway reply omits the
+configuration revision or fails to identify the job you edited.
+
+After POST, if you have no job ID, list the Agent's jobs,
 check all pages, and inspect possible matches. If none match, the create
 outcome remains unknown. An enabled one-time `at` job can run successfully
 and be removed before you list jobs. After PATCH or DELETE, read the job by

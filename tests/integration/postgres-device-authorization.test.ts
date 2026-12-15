@@ -30,6 +30,7 @@ import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import { deviceTestSandbox } from "./device-authorization-api-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 
@@ -437,10 +438,13 @@ test(
       { resource_kind: "credential_source", resource_id: ready.device_source_id },
     ]);
     async function sourceAudit(sourceId: string) {
-      const evidence = await first.pool.query(
-        "SELECT actor_id,resource_kind,resource_id,details->>'phase' AS phase,details->>'sourceId' AS source_id FROM occ.audit_events WHERE action='openclaw.agents.device_authorization.poll' AND resource_kind='credential_source' AND resource_id=$1",
-        [sourceId],
-      );
+      const evidence = await waitFor("device authorization source audit", async () => {
+        const result = await first.pool.query(
+          "SELECT actor_id,resource_kind,resource_id,details->>'phase' AS phase,details->>'sourceId' AS source_id FROM occ.audit_events WHERE action='openclaw.agents.device_authorization.poll' AND resource_kind='credential_source' AND resource_id=$1",
+          [sourceId],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      });
       assert.deepEqual(evidence.rows, [
         {
           actor_id: first.principal.id,
