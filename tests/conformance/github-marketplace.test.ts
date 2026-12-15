@@ -8,6 +8,7 @@ import {
   inspectPluginPackage,
   listPluginMarketplaceEntries,
 } from "../../apps/controller/src/drivers/plugin/import-package.ts";
+import { createPluginMarketplace } from "../../apps/controller/src/plugin-marketplace.ts";
 import { PluginPackageInspectionError } from "../../packages/contracts/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
@@ -37,6 +38,8 @@ test("GitHub marketplace rejects ambiguous destinations and pins before connecti
     { repositoryUrl: repositoryUrl + "?ref=master" },
     { repositoryUrl: repositoryUrl + "/tree/../../different" },
     { repositoryUrl: repositoryUrl + "/tree/%2e%2e/other" },
+    { repositoryUrl: repositoryUrl + "/tree/main/%2e%2e/other" },
+    { repositoryUrl: repositoryUrl + "/tree/" + commit + "/plugin", commit: "2b".repeat(20) },
     { repositoryUrl: repositoryUrl + "/blob/main/README.md" },
     { repositoryUrl: repositoryUrl + "/tree/main", ref: "other" },
     { repositoryUrl: repositoryUrl + "/tree/" + commit, commit: "2b".repeat(20) },
@@ -135,10 +138,14 @@ test("GitHub marketplace resolves once and verifies the archive on anonymous pin
     [repositoryUrl + ".git", undefined, "HEAD"],
     [repositoryUrl, "v1.2.0", "v1.2.0"],
     [repositoryUrl + "/tree/feature/catalog", undefined, "feature%2Fcatalog"],
+    [repositoryUrl + "/tree/feature/catalog", "feature/catalog", "feature%2Fcatalog"],
   ] as const) {
     const preview = await fetchGithubMarketplace({ repositoryUrl: url, ...(ref && { ref }) });
     assert.deepEqual(requests.splice(0), [codeload + expected]);
     assert.equal(preview.commit, commit);
+    if (url.includes("/tree/")) {
+      assert.equal(preview.repositoryUrl, repositoryUrl + "/tree/" + commit);
+    }
     assert.equal(
       (await inspectPluginPackage(await preview.archive())).skills[0]?.name,
       "import-probe",
@@ -166,6 +173,19 @@ test("GitHub marketplace resolves once and verifies the archive on anonymous pin
   await assert.rejects(
     listPluginMarketplaceEntries(await nestedList.archive(), "github"),
     PluginPackageInspectionError,
+  );
+  // A branch containing '/' can also have a directory below it. The ref field
+  // identifies the boundary without probing every possible prefix.
+  const folder = await createPluginMarketplace().list({
+    repositoryUrl: repositoryUrl + "/tree/release/v2/nested",
+    ref: "release/v2",
+  });
+  assert.equal(folder.standalone, true);
+  assert.ok("repositoryUrl" in folder);
+  assert.equal(folder.repositoryUrl, repositoryUrl + "/tree/" + commit + "/nested");
+  await assert.rejects(
+    fetchGithubMarketplace({ repositoryUrl: repositoryUrl + "/tree/" + commit + "/absent" }),
+    /directory is missing/,
   );
 });
 

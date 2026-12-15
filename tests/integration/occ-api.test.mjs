@@ -1153,7 +1153,7 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
         name: "nested",
         source: {
           source: "git-subdir",
-          url: "https://github.com/example/tools.git",
+          url: "example/tools",
           path: "plugins/nested",
           ref: "main",
           sha: childSha,
@@ -1443,6 +1443,37 @@ test("GitHub marketplace publication pins the selected entry to the reviewed com
   });
   assert.deepEqual(childrenPublish.data.results[0], reviewedNested);
   assert.match(childrenPublish.data.results[1].error, /differs from the preview/);
+
+  // Pasting a plugin folder bypasses the surrounding marketplace. Publish the
+  // same folder at the pinned commit even when the branch is no longer available.
+  const folder = await gitSnapshotArchive(
+    [
+      [".agents/plugins/marketplace.json", JSON.stringify(codexIndex)],
+      ["plugins/docs/.codex-plugin/plugin.json", JSON.stringify({ name: "docs" })],
+      ["plugins/docs/skills/help/SKILL.md", "---\ndescription: Read docs.\n---\nHelp.\n"],
+      ["plugins/docs/.mcp.json", JSON.stringify({ docs: { url: "https://docs.example.org/mcp" } })],
+      ["plugins/docs-other/link", "", { type: "symlink", linkname: "../README.md" }],
+    ],
+    "team-plugins",
+    commit,
+  );
+  reply = (req, res) => (req.url.endsWith("/main") ? res.end(folder) : res.writeHead(404).end());
+  const tree = "https://github.com/example/team-plugins/tree/";
+  const preview = await post("/preview", { repositoryUrl: tree + "main/plugins/docs" });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.equal(preview.data.repositoryUrl, tree + commit + "/plugins/docs");
+  assert.deepEqual(preview.data.skills, ["help"]);
+  assert.equal(preview.data.mcpServers[0].name, "docs");
+  reply = (req, res) =>
+    req.url.endsWith("/" + commit) ? res.end(folder) : res.writeHead(404).end();
+  const publishedDocs = await post("", {
+    repositoryUrl: preview.data.repositoryUrl,
+    commit: preview.data.commit,
+    digest: preview.data.digest,
+    archiveSha256: preview.data.archiveSha256,
+  });
+  assert.equal(publishedDocs.status, 200, JSON.stringify(publishedDocs.body));
+  assert.deepEqual(publishedDocs.data, preview.data);
 
   // Agent selection and deployment must use only the retained release without contacting GitHub.
   const readsAtPublish = reads.length;

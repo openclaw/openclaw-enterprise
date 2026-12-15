@@ -36,7 +36,7 @@ Use `POST` with the chosen base path. OCC checks publication permission before r
 
 All sources accept optional `displayName` (up to 128 characters) and `description` (up to 4,096). Both affect the reviewed digest. Neither changes the manifest name, catalog ID, skill names or MCP endpoints. Direct MCP imports default to the hostname for display.
 
-1. Send the repository URL and optional `ref` to `/marketplace`. A GitHub tree or `marketplace.json` link can supply the ref. File links select a single index. Choose entries and save the returned commit. For a root package, skip listing and omit `marketplaceEntry`.
+1. Send the repository URL and optional `ref` to `/marketplace`. A folder link such as `https://github.com/openai/plugins/tree/main/plugins/linear` selects one package. Specify `ref` for branch names containing slashes. A `marketplace.json` link selects one index. Reuse the returned `commit` and, when present, `repositoryUrl` for subsequent requests. Omit `marketplaceEntry` for a standalone package.
 2. Send the selection to `/preview`. Review skills, endpoints and omissions. Save the returned `id`, `digest`, `archiveSha256` and GitHub `commit` when present. Direct MCP IDs combine the hostname and an endpoint hash. Their archive hash covers the normalized URL and display name. Preview neither contacts MCP servers nor configures authentication.
 3. Publish at the base path with the reviewed input and both hashes. For GitHub, send the commit instead of a branch or tag. OCC retrieves the pinned archive again and verifies the reviewed bytes and content. A mismatch requires a new preview. Deployment reads the retained release without contacting GitHub.
 

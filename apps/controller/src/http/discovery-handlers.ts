@@ -241,7 +241,10 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       "digest" in input ? input : undefined,
       "commit" in source ? source.commit : undefined,
     );
-    reply.send({ data, meta: { requestId: request.id } });
+    reply.send({
+      data: "repositoryUrl" in source ? { ...data, repositoryUrl: source.repositoryUrl } : data,
+      meta: { requestId: request.id },
+    });
   }
 
   async function handle({

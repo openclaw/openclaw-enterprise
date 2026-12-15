@@ -61,7 +61,7 @@ export function pluginImportControl(
     field({
       label: "GitHub repository URL",
       control: repository,
-      help: "Use a public repository or a link to its marketplace.json file.",
+      help: "Use a public repository, plugin folder or marketplace.json link.",
     }),
     field({ label: "Branch, tag or commit (optional)", control: ref }),
   );
@@ -244,7 +244,10 @@ export function pluginImportControl(
       if (!listing.commit) {
         throw new Error("Missing marketplace commit");
       }
-      loaded = { repositoryUrl: input.repositoryUrl, commit: listing.commit };
+      loaded = {
+        repositoryUrl: listing.repositoryUrl ?? input.repositoryUrl,
+        commit: listing.commit,
+      };
     }
     standalone = !!listing.standalone;
     if (listing.entries.length) {

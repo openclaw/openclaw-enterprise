@@ -256,8 +256,13 @@ export interface GithubEntry {
 
 function githubEntry(descriptor: Fields, entry: Fields, indexPath: string): GithubEntry {
   const { source, path, ref, sha, repo, url } = descriptor;
+  const location = source === "github" ? repo : url;
   const repositoryUrl =
-    source === "github" && typeof repo === "string" ? "https://github.com/" + repo : url;
+    (source === "github" || source === "git-subdir") &&
+    typeof location === "string" &&
+    /^[^/]+\/[^/]+$/.test(location)
+      ? "https://github.com/" + location
+      : location;
   if (
     (source !== "url" && source !== "git-subdir" && source !== "github") ||
     (source === "github" && typeof repo !== "string") ||

@@ -56648,7 +56648,7 @@
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -56714,7 +56714,7 @@
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -56826,6 +56826,12 @@
                               "type": "array"
                             },
                             "name": { "type": "string" },
+                            "repositoryUrl": {
+                              "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
                             "skills": { "items": { "type": "string" }, "type": "array" },
                             "unsupported": {
                               "items": {
@@ -56899,6 +56905,12 @@
                                         "type": "array"
                                       },
                                       "name": { "type": "string" },
+                                      "repositoryUrl": {
+                                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                                        "maxLength": 1024,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
                                       "skills": { "items": { "type": "string" }, "type": "array" },
                                       "unsupported": {
                                         "items": {
@@ -57330,7 +57342,7 @@
                     "properties": {
                       "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -57394,6 +57406,12 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "repositoryUrl": {
+                          "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                          "maxLength": 1024,
+                          "minLength": 1,
+                          "type": "string"
                         },
                         "standalone": { "const": true, "type": "boolean" }
                       },
@@ -57639,7 +57657,7 @@
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -57674,7 +57692,7 @@
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -57738,7 +57756,7 @@
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -57848,6 +57866,12 @@
                               "type": "array"
                             },
                             "name": { "type": "string" },
+                            "repositoryUrl": {
+                              "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
                             "skills": { "items": { "type": "string" }, "type": "array" },
                             "unsupported": {
                               "items": {
@@ -57921,6 +57945,12 @@
                                         "type": "array"
                                       },
                                       "name": { "type": "string" },
+                                      "repositoryUrl": {
+                                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                                        "maxLength": 1024,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
                                       "skills": { "items": { "type": "string" }, "type": "array" },
                                       "unsupported": {
                                         "items": {
@@ -61665,7 +61695,7 @@
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -61731,7 +61761,7 @@
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -61843,6 +61873,12 @@
                               "type": "array"
                             },
                             "name": { "type": "string" },
+                            "repositoryUrl": {
+                              "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
                             "skills": { "items": { "type": "string" }, "type": "array" },
                             "unsupported": {
                               "items": {
@@ -61916,6 +61952,12 @@
                                         "type": "array"
                                       },
                                       "name": { "type": "string" },
+                                      "repositoryUrl": {
+                                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                                        "maxLength": 1024,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
                                       "skills": { "items": { "type": "string" }, "type": "array" },
                                       "unsupported": {
                                         "items": {
@@ -62310,7 +62352,7 @@
                     "properties": {
                       "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -62374,6 +62416,12 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "repositoryUrl": {
+                          "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                          "maxLength": 1024,
+                          "minLength": 1,
+                          "type": "string"
                         },
                         "standalone": { "const": true, "type": "boolean" }
                       },
@@ -62602,7 +62650,7 @@
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "ref": { "maxLength": 255, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -62637,7 +62685,7 @@
                       "displayName": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "marketplaceEntry": { "maxLength": 128, "minLength": 1, "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -62701,7 +62749,7 @@
                     "properties": {
                       "commit": { "pattern": "^[0-9a-f]{40}$", "type": "string" },
                       "repositoryUrl": {
-                        "description": "Public GitHub repository or marketplace file URL.",
+                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
                         "maxLength": 1024,
                         "minLength": 1,
                         "type": "string"
@@ -62811,6 +62859,12 @@
                               "type": "array"
                             },
                             "name": { "type": "string" },
+                            "repositoryUrl": {
+                              "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "type": "string"
+                            },
                             "skills": { "items": { "type": "string" }, "type": "array" },
                             "unsupported": {
                               "items": {
@@ -62884,6 +62938,12 @@
                                         "type": "array"
                                       },
                                       "name": { "type": "string" },
+                                      "repositoryUrl": {
+                                        "description": "Public GitHub repository, plugin folder or marketplace file URL.",
+                                        "maxLength": 1024,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
                                       "skills": { "items": { "type": "string" }, "type": "array" },
                                       "unsupported": {
                                         "items": {

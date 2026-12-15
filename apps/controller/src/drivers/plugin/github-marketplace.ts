@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { get } from "node:https";
 import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import { repositorySource, commitPattern } from "./github-source.ts";
-import { MARKETPLACE_INDEX_PATHS } from "./import-package.ts";
+import { MARKETPLACE_INDEX_PATHS, safePath } from "./import-package.ts";
 import { readGithubSnapshot, maxDownloadBytes, maxInflatedBytes } from "./github-snapshot.ts";
 
 interface GithubMarketplaceSource {
@@ -17,7 +17,7 @@ function invalid(reason: string): never {
   throw new PluginPackageInspectionError(reason);
 }
 
-async function download(slug: string, ref: string, signal: AbortSignal) {
+async function tryDownload(slug: string, ref: string, signal: AbortSignal) {
   // No credentials, shared agent, or redirects. The origin is never supplied by the caller.
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     get(
@@ -37,6 +37,9 @@ async function download(slug: string, ref: string, signal: AbortSignal) {
   });
   if (response.statusCode !== 200) {
     response.destroy();
+    if (response.statusCode === 404) {
+      return undefined;
+    }
     if (
       response.statusCode === 429 ||
       (response.statusCode === 403 && response.headers["x-ratelimit-remaining"] === "0")
@@ -52,17 +55,30 @@ async function download(slug: string, ref: string, signal: AbortSignal) {
   return response;
 }
 
+async function download(slug: string, ref: string, signal: AbortSignal) {
+  return (
+    (await tryDownload(slug, ref, signal)) ??
+    invalid("GitHub could not serve the public repository at this ref. Check the URL and ref.")
+  );
+}
+
 /** Read one pinned snapshot and materialize only the requested packages. */
 export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
-  const { slug, ref, indexPath } = repositorySource(input, MARKETPLACE_INDEX_PATHS);
+  const { slug, ref, indexPath, folder, fullRef, treeLink } = repositorySource(
+    input,
+    MARKETPLACE_INDEX_PATHS,
+  );
+  const path = folder !== undefined ? safePath(folder) : "";
 
   const timeout = AbortSignal.timeout(45_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const selection = { ...input, ...(indexPath && { indexPath }) };
   try {
+    const exact = fullRef && (await tryDownload(slug, fullRef, deadline));
+    const root = exact || !path ? "" : path + "/";
+    const selection = { ...input, root, ...(indexPath && { indexPath }) };
     const target = input.commit ?? ref;
     const first = await readGithubSnapshot(
-      await download(slug, target, deadline),
+      exact || (await download(slug, target, deadline)),
       selection,
       commitPattern.test(target) ? target : undefined,
     );
@@ -82,7 +98,8 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
       invalid("The GitHub marketplace changed while reading the selected entry.");
     }
     deadline.throwIfAborted();
-    const sourceUrl = `https://github.com/${slug}/tree/${commit}`;
+    const suffix = root ? "/" + path.split("/").map(encodeURIComponent).join("/") : "";
+    const sourceUrl = `https://github.com/${slug}/tree/${commit}${suffix}`;
     const budget = { remaining: maxInflatedBytes };
     // Listing does not fetch child repositories. Selected entries share the request deadline
     // and one expanded-byte allowance, even when a marketplace points to many repositories.
@@ -108,7 +125,13 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
         return failed(error, deadline);
       }
     };
-    return { archive: resolve, commit, sourceUrl };
+    // Reuse this unambiguous URL for later requests, including slash-containing branches.
+    return {
+      archive: resolve,
+      commit,
+      sourceUrl,
+      ...(treeLink && { repositoryUrl: sourceUrl }),
+    };
   } catch (error) {
     return failed(error, deadline);
   }
