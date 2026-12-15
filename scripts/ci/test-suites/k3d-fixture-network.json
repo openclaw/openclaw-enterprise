@@ -15,7 +15,10 @@
   "files": [
     {
       "path": "tests/integration/production-network-access.test.ts",
-      "expectedTests": ["production Helm policies enforce workload network access levels"]
+      "expectedTests": [
+        "saved cluster sessions check the Gateway before preparing network policies",
+        "production Helm policies enforce workload network access levels"
+      ]
     }
   ]
 }
