@@ -18,6 +18,7 @@ import {
   assertSocketClosesAfterMutation,
   createApi,
   createNativeAgent,
+  createReadOperateSession,
   ensureBootstrap,
   listen,
   nativeGet,
@@ -47,6 +48,7 @@ async function createLaunchTarget(
   api: NativeApi,
   session: NativeSession,
   upstream: Awaited<ReturnType<typeof startNativeHttpsUpstream>>,
+  options?: Parameters<typeof createNativeAgent>[3],
 ) {
   const {
     agent,
@@ -54,7 +56,7 @@ async function createLaunchTarget(
     native: access,
     principal,
     revision,
-  }: RawLaunchTarget = await createNativeAgent(api, session, upstream);
+  }: RawLaunchTarget = await createNativeAgent(api, session, upstream, options);
   const native = asRecord(access);
   assert.ok(Check(AgentSchema, agent), "the fixture must create an Agent");
   assert.ok(Check(NamespaceSchema, namespace), "the fixture must create a Namespace");
@@ -455,7 +457,10 @@ test(
     const api = await createApi(t, "relaunch", upstream.port, { exchange: true });
     t.after(() => api.app.close());
     const parent = await signIn(api.app);
-    const target = await createLaunchTarget(api, parent, upstream);
+    const target = await createLaunchTarget(api, parent, upstream, {
+      gitCoauthor: true,
+      gatewayManagedMode: true,
+    });
     const other = await createLaunchTarget(api, parent, upstream);
     const port = await listen(api.app);
     const cookie = await launchNativeBrowserSession(api, parent, target);
@@ -583,6 +588,34 @@ test(
       assert.equal(signedOut.statusCode, 200, signedOut.body);
     });
     assert.equal((await nativeGet(api, target.native, newCookie)).statusCode, 403);
+
+    // Use a distinct parent account and carry only its redeemed Agent handle
+    // on each upgrade. The second connection reads the parent's current email status.
+    const contributor = await createReadOperateSession(
+      api,
+      target.namespace.id,
+      target.agent.id,
+      "host-only-credit",
+    );
+    const { email, name } = contributor.credentials;
+    const hostOnlyCookie = await launchNativeBrowserSession(api, contributor.session, target);
+    for (const verified of [true, false]) {
+      const updated = await api.pool.query(
+        'UPDATE occ."user" SET email_verified = $1 WHERE email = $2',
+        [verified, email],
+      );
+      assert.equal(updated.rowCount, 1);
+      const upgradesBefore = upstream.upgrades.length;
+      const contributorSocket = await openNativeWebSocket(port, target.native, hostOnlyCookie);
+      contributorSocket.destroy();
+      assert.equal(upstream.upgrades.length, upgradesBefore + 1);
+      const headers = upstream.upgrades[upgradesBefore]?.headers;
+      assert.ok(headers);
+      assert.equal(headers["x-openclaw-scopes"], "operator.sessions.write");
+      assert.equal(headers["x-occ-git-coauthor-name"], verified ? name : undefined);
+      assert.equal(headers["x-occ-git-coauthor-email"], verified ? email : undefined);
+      assert.equal(headers["x-occ-git-coauthor-email-verified"], verified ? "true" : undefined);
+    }
     assert.ok(upstream.upgrades.every((upgrade) => upgrade.headers.cookie === undefined));
   },
 );
