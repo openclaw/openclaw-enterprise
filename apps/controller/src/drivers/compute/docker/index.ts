@@ -680,9 +680,7 @@ export class DockerComputeDriver implements ComputeDriver {
     );
   }
 
-  validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan">,
-  ): void {
+  validateExecutionAdmission(revision: Pick<AgentRevision, "executionAdmission">): void {
     assertExecutionReleaseAllowed(revision);
   }
 

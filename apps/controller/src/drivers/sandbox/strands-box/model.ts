@@ -651,7 +651,6 @@ export function validateStockRevision(
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
     (hasRepository && !isNativeStagedRepositoryRevision(revision)) ||
-    revision.egressPlan !== undefined ||
     revision.networkProxy !== undefined ||
     Object.keys(revision.plugins?.plugins ?? {}).length !== 0 ||
     auth.method !== "credential_source" ||
@@ -791,8 +790,7 @@ export function stockModelDelivery(
     revision.harnessAuth.tokenServiceInstanceId === undefined ||
     revision.harnessAuth.startup?.delivery !== "interceptor" ||
     revision.harnessAuth.startup.loginMode !== "api_key" ||
-    revision.executionAdmission.mode !== "unprotected" ||
-    revision.egressPlan !== undefined
+    revision.executionAdmission.mode !== "unprotected"
   ) {
     refuse();
   }

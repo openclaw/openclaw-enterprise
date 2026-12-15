@@ -1,4 +1,5 @@
 import {
+  assertExecutionAdmission,
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
   startupModelSourceAuth,
@@ -50,9 +51,7 @@ export function validateExecutionAdmission(
   revision: AgentRevision,
   credentialDeliveryRef?: NonNullable<AgentRevision["credentialDeployment"]>["driver"],
 ): void {
-  if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-    throw new DependencyUnavailableError("This revision uses retired protected egress.");
-  }
+  assertExecutionAdmission(revision);
   if (
     revision.executionAdmission.mode === "standalone" &&
     (credentialDeliveryRef === undefined ||

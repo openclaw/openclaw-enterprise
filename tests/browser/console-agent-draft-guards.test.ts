@@ -1250,7 +1250,7 @@ async function openRepositoryCreate(
 }
 
 const firstRepositoryDeploymentWarning =
-  /Deploying without a repository policy can require a new Agent to add per-repository access later\./;
+  /To use per-repository access for this deployment, select repositories in the Agent draft before deploying\./;
 
 test("Create Agent keeps the Runtime details focus ring above the deployment warning", async (t) => {
   // Service Accounts use a stored Source in this installation. With no repository selected,
@@ -1755,9 +1755,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const assignment = await saved;
   assert.equal(assignment.status(), 200, await assignment.text());
   await memberPage.getByText("Repository access saved.").waitFor();
-  // Live selection already fixes the Git grant. A second network editor would
-  // offer conflicting permissions the deployment cannot accept.
-  assert.equal(await memberPage.getByRole("button", { name: "Manage permissions" }).count(), 0);
   const selections = (await assignment.json()).data.repositoryAccess.repositories;
   assert.equal(selections.length, 1);
   const selected = selections[0];
@@ -2770,7 +2767,9 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   await repositoryCheckbox(page, "example/limited").uncheck();
   assert.equal(await repositoryCheckbox(page, "example/outside").isDisabled(), true);
   await mode.selectOption("profiles");
-  await page.getByText(/After deploying with access profiles, you need a new Agent/).waitFor();
+  await page
+    .getByText(/Access profiles set default permissions for the repositories you select/)
+    .waitFor();
   await mode.selectOption("scoped");
   assert.equal(await access.inputValue(), "read");
 

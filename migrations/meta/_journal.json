@@ -1014,7 +1014,14 @@
       "idx": 147,
       "version": "7",
       "when": 1787000000147,
-      "tag": "0147_model_providers",
+      "tag": "0147_retire_protected_revision_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1787000000148,
+      "tag": "0148_model_providers",
       "breakpoints": true
     }
   ]

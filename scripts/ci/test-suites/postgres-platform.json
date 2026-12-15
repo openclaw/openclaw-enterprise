@@ -148,12 +148,18 @@
     },
     {
       "path": "tests/integration/postgres-platform-state.test.ts",
+      "ownership": {
+        "cases": {
+          "memory State enforces repository policy scope and current execution admission": "agent/deploy",
+          "PostgreSQL binds repository policy markers on current and historical revisions": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "PostgreSQL rejects platform writes until the singleton Installation is bootstrapped",
         "real OCC Namespace lifecycle persists provisioning, readiness, deletion, and its tombstone",
         "PostgreSQL platform state satisfies memory adapter ownership, immutability, and atomicity",
-        "memory State admits both execution modes with repository network policy",
-        "PostgreSQL saves repository network policy and binds reader markers for both execution modes",
+        "memory State enforces repository policy scope and current execution admission",
+        "PostgreSQL binds repository policy markers on current and historical revisions",
         "the PostgreSQL worker reloads exact Namespace restrictions and never dispatches revoked provisioning",
         "API SIGTERM finishes an in-flight keep-alive request and exits within the Pod grace",
         "PostgreSQL guarded first deployment persists one private receipt and one reconcile work"
@@ -215,6 +221,11 @@
     },
     {
       "path": "tests/integration/postgres-staged-agent-credential-binding.test.ts",
+      "ownership": {
+        "cases": {
+          "named providers resolve a Namespace key into a frozen model route": "agent/switch-model"
+        }
+      },
       "expectedTests": [
         "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
         "public managed Source enrollment and active staged Agent withdrawal preserve custody",
@@ -255,6 +266,11 @@
     },
     {
       "path": "tests/integration/postgres-connection-templates.test.ts",
+      "ownership": {
+        "cases": {
+          "Agent creators see shared model providers only while the current static template approves the route": "agent/switch-model"
+        }
+      },
       "expectedTests": [
         "GitHub discovery publishes only reviewed accounts and enforces shared limits across Clients",
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
@@ -569,9 +585,7 @@
         "prepared standing Git retirement preserves the response lost boundary",
         "prepared standing Git retirement preserves the other issuer boundary",
         "prepared standing Git retirement preserves the finite boundary",
-        "a lost standing Git issuance remains unresolved without a verified expiry",
-        "a protected successor binds the released Git recipient and preserves draft custody, limit one per grant",
-        "a protected successor binds the released Git recipient and preserves draft custody, limit none"
+        "a lost standing Git issuance remains unresolved without a verified expiry"
       ]
     },
     {
@@ -584,9 +598,14 @@
     },
     {
       "path": "tests/integration/postgres-prepared-github-git-use.test.mjs",
+      "ownership": {
+        "cases": {
+          "prepared Git waits for unsettled tokens from an earlier sender before issuing or authorizing use": "drivers/repo/git-access"
+        }
+      },
       "expectedTests": [
+        "prepared Git waits for unsettled tokens from an earlier sender before issuing or authorizing use",
         "prepared Git use binds durable admission, exact ref, session and one exchange before retirement",
-        "a new protected version gets Git material once its predecessor's unconfirmed revocation has settled",
         "a native revision's token state stays pending until GitHub issues it and quarantined after a refusal"
       ]
     },
@@ -598,11 +617,17 @@
     },
     {
       "path": "tests/integration/postgres-agent-sandbox-policy.test.mjs",
+      "ownership": {
+        "cases": {
+          "a saved empty repository policy cannot deploy without a native Repository Source": "agent/deploy",
+          "Agent policy HTTP preserves stored repository grants and rejects retired edits": "agent/deploy"
+        }
+      },
       "expectedTests": [
-        "PostgreSQL rejects scoped SandboxPolicy saves after IAM revocation during an advisory lock wait",
+        "a saved empty repository policy cannot deploy without a native Repository Source",
         "policy admission cannot acquire grants from a Driver snapshot",
         "deployment cannot acquire grants from an empty Driver request",
-        "Agent policy HTTP preserves and withdraws stored repository grants",
+        "Agent policy HTTP preserves stored repository grants and rejects retired edits",
         "Channel credential handoff respects a concurrent Source permission revocation",
         "scoped deployment channel observes IAM revocation after the writer lock",
         "scoped deployment admission observes IAM revocation after the writer lock",

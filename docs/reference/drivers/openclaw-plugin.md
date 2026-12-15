@@ -110,15 +110,16 @@ supplied plugin map. Preserve other selections. See [HTTP operations](../agent-p
 
 Managed package settings use a separate scope:
 
-| Setting                                             | Type         | Requirement | Value, default, and constraints                                                                                               |
-| --------------------------------------------------- | ------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `plugins.<id>.enabled`                              | boolean      | Required    | Enables or disables the selected package.                                                                                     |
-| `driverPolicy.servers.<slot>.toolNames`             | string array | Required    | For each connected MCP server, list exact upstream tool names. Globs are rejected.                                            |
-| `plugins.<id>.driverPolicy`                         | object       | Optional    | Omit to install without an account. Include the current `releaseSha256` when binding a credential or server.                  |
-| `driverPolicy.credentials.account`                  | string       | Optional    | The Source ID for a skill that calls an API directly or through a CLI.                                                        |
-| `driverPolicy.servers.<slot>`                       | object       | Optional    | Each connected MCP server has a `sourceId` or, where supported, `public: true`. Slack uses the `account` slot.                |
-| `driverPolicy.servers.<slot>.tools.<name>.approval` | string       | Optional    | On OpenClaw, `all_actions` requests approval on each Gateway call. Use `none` or omit it to skip approval.                    |
-| `pluginApprovers`                                   | array        | Optional    | Agent-wide Slack reviewers for plugin approval prompts; see [Slack approver users](../agent-plugins.md#slack-approver-users). |
+| Setting                                             | Type    | Requirement | Value, default, and constraints                                                                                               |
+| --------------------------------------------------- | ------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `plugins.<id>.enabled`                              | boolean | Required    | Enables or disables the selected package.                                                                                     |
+| `driverPolicy.servers.<slot>.tools`                 | object  | Required    | Include an exact upstream name to enable a tool. Use `{}` for its default policy. Omit the name to disable it.                |
+| `plugins.<id>.releaseSha256`                        | string  | Optional    | Required for an enabled release. Copy its digest from the catalog.                                                            |
+| `plugins.<id>.driverPolicy`                         | object  | Optional    | Omit to install without an account or MCP connection.                                                                         |
+| `driverPolicy.credentials.account`                  | string  | Optional    | The Source ID for a skill that calls an API directly or through a CLI.                                                        |
+| `driverPolicy.servers.<slot>`                       | object  | Optional    | Each connected MCP server requires `sourceId`. Use null for public access where supported. Slack uses the `account` slot.     |
+| `driverPolicy.servers.<slot>.tools.<name>.approval` | string  | Optional    | On OpenClaw, `all_actions` requests approval on each Gateway call. Use `none` or omit it to skip approval.                    |
+| `pluginApprovers`                                   | array   | Optional    | Agent-wide Slack reviewers for plugin approval prompts; see [Slack approver users](../agent-plugins.md#slack-approver-users). |
 
 See an [example of per-server selection](../namespace-plugin-releases.md#hosted-mcp-servers).
 Select the release digest and eligible Source from Agent plugin capabilities.
@@ -210,11 +211,14 @@ account disconnected if you need stricter controls. See
 - Google Workspace uses a CLI, not MCP, and supports package enablement and an
   optional credential slot. It has no per-operation approval policy.
 - You can save a Slack account before selecting tools. To deploy, select at least one tool or disable Slack.
-  Codex rejects per-tool approval overrides. The OpenClaw worker limit is 128 MCP tools.
-  A generated alias must fit within 64 characters. An approval prompt identifies
-  the server and tool but omits arguments. A script with the credential can
-  directly call an enabled tool without Gateway approval; the Sandbox separately
-  denies unselected tool names.
+  OCE applies your tool selection on both Harnesses. Only the OpenClaw integration
+  routes per-tool approval requests to OCE approvers. The prompt names the server
+  and tool but omits arguments. Scripts with the credential can call enabled tools
+  directly without Gateway approval. The Sandbox denies unselected tools.
+- Select tools by their exact MCP names (1–128 letters, digits, dots, underscores or hyphens).
+  `Read`, `read` and `read.note` are independent selections. Codex receives these names in
+  `enabled_tools`. OpenClaw shortens its model-facing aliases to 64 characters and adds
+  suffixes to resolve collisions. Approval rules and credential routes use the original names.
 - On OpenClaw, managed MCP accepts `pluginApprovers` at Agent level only. With the Slack channel enabled, native
   `approvals.plugin.slack.plugins` overrides conflict with managed MCP approval
   and prevent startup. Plugin-wide approval defaults, write-only review, and
@@ -231,7 +235,7 @@ account disconnected if you need stricter controls. See
 | Account slot is empty or save rejects the source          | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                |
 | Saved Google or Graph selection fails after a new release | Check the saved plugin ID against the offered catalog.                                                  | Select the current versioned package, attach the eligible Source again, and save; the selection deploys with the current release. |
 | Slack **Load tools** fails                                | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                       |
-| Slack tool is absent                                      | Check `driverPolicy.servers.account.toolNames` and the deployed revision.                               | Select the exact upstream name and deploy; the worker advertises it.                                                              |
+| Slack tool is absent                                      | Check `driverPolicy.servers.account.tools` and the deployed revision.                                   | Select the exact upstream name and deploy; the worker advertises it.                                                              |
 | An approval-required deployment fails                     | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                     |
 | Diffs save or startup fails                               | Check `plugins.enabled`, `plugins.allow`, `plugins.deny`, `plugins.entries.diffs`, and tool deny rules. | Remove the conflicting setting or deselect Diffs; admission and startup accept the configuration.                                 |
 

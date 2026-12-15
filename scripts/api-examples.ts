@@ -428,6 +428,9 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  ids: role.id,
+  resourceKind: binding.resourceKind,
+  resourceId: binding.resourceId,
   digest: publishedPluginRelease.digest,
   scope: "installation",
   pluginId: "occ-plugin:microsoft-graph@1.0.1",
@@ -1149,7 +1152,6 @@ export const responseExamples = {
     protectedExecution: false,
     ceiling: [],
     repositoryNetworkPolicyCeiling: [],
-    repositoryNetworkPolicySaveSupported: false,
     defaults: null,
     capability: null,
   },

@@ -232,7 +232,7 @@ OCC can supply verified integration grants in `scope.deploymentGrants`. Each
 constraint and names its credential `bindingRef`. A whole-Agent grant also sets
 `subject: "agent"` and `binary: "/**"`. This separate input permits at most 256
 grants to Driver-supported hostname patterns. Ordinary Agent additions retain their 16,384-grant limit and
-protected execution restrictions.
+[restrictions on managed credentials](../sandbox-policies.md#authority-and-admission).
 
 A supporting Driver validates the complete input and returns it unchanged in
 `snapshot.deploymentGrants`. OCC refuses omitted or expanded results. The Agent

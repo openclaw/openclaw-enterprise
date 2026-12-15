@@ -475,7 +475,12 @@
       "path": "tests/integration/migration-source-refusal.test.ts"
     },
     {
-      "path": "tests/integration/ci-prepare.test.ts"
+      "path": "tests/integration/ci-prepare.test.ts",
+      "ownership": {
+        "cases": {
+          "CI requires registered scenarios and reuse of existing test fixtures": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-prepare-lane-action.test.ts",
@@ -742,7 +747,12 @@
       "expectedTests": ["a broker restart cannot accept bound admissions without durable fencing"]
     },
     {
-      "path": "tests/conformance/repository-credentials-registry.test.ts"
+      "path": "tests/conformance/repository-credentials-registry.test.ts",
+      "ownership": {
+        "cases": {
+          "selected repository standing approval binds permissions and rechecks the registry": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/conformance/repository-material-store.test.ts",
@@ -818,7 +828,8 @@
       "path": "tests/conformance/module-policy.test.ts",
       "expectedTests": [
         "repository source obeys its dependency policy with exact current exceptions",
-        "repository policy allows a public root and rejects a new HTTP Driver import"
+        "repository policy allows a public root and rejects a new HTTP Driver import",
+        "repository policy keeps Gateway client imports in the controller gateway directory"
       ]
     },
     {

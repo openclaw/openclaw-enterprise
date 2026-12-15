@@ -178,6 +178,5 @@ export function composeLiveRepositoryPolicy(
     repositoryPolicy: policy,
     repositoryAdmission: Object.freeze({ policy, backendId: owner.backendId, live }),
     authorityIdentity: undefined,
-    resolveRepositoryDelivery: undefined,
   });
 }
