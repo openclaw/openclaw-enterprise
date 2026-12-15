@@ -21,6 +21,7 @@ before choosing an OpenShell installation path.
 | Try OpenShell locally                                    | [Local k3d setup](deploy/local-setup.md)                             | [Deploy your first Agent](deploy/deploy-first-agent.md)                                                             |
 | Install on an existing Kubernetes cluster with OpenShell | [Kubernetes setup](deploy/kubernetes-setup.md)                       | [Deploy your first Agent](deploy/deploy-first-agent.md)                                                             |
 | Install on Amazon EKS with OpenShell                     | [EKS setup](deploy/eks-openshell-setup.md)                           | [Install OCE](deploy/eks-openshell-installation.md)                                                                 |
+| Install on Amazon EKS with released Strands Box          | [Strands Box installation](deploy/strands-box-installation.md)       | Verify a saved Agent and rehearse recovery before opening enrollment                                                |
 | Configure a custom Helm installation                     | [Standard Kubernetes](deploy/kubernetes.md)                          | [Production installation](deploy/production-installation.md), then [production Agents](deploy/production-agents.md) |
 | Upgrade an existing Helm installation                    | [Upgrade checklist](deploy/upgrade-checklist.md)                     | [Production image upgrades](deploy/production-upgrade.md)                                                           |
 | Recover an interrupted image upgrade                     | [Production upgrade recovery](deploy/production-upgrade-recovery.md) | Reconcile the original run before any retry                                                                         |
@@ -75,8 +76,8 @@ For a custom Helm installation, follow these pages in order:
    with `occ installation install`. Keep the bootstrap key in the installation shell.
    Use it there to authenticate to the production API.
 2. [Prepare Namespaces and deploy Agents](deploy/production-agents.md).
-   Grant tenant RoleBindings, choose embedded OpenClaw or dedicated Codex,
-   and grant access to the model Secret. Switch to the [Namespace service key in a separate shell](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
+   Grant tenant RoleBindings, choose the Harness, and authorize the model Source.
+   Switch to the [Namespace service key in a separate shell](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
    before deploying the reviewed Configuration with `occ agent deploy-first`.
 3. [Verify the production workload](deploy/production-agents.md#verify-production-workloads).
    Confirm the selected version and require a real model response. The guide
@@ -107,16 +108,25 @@ For first-time setup, use [Local Setup](quickstart.md).
 
 ### Stop or remove a production deployment
 
-Inventory tenant workloads before uninstalling the control plane:
-
-```bash
-helm uninstall oce --namespace openclaw-system \
-  --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT"
-```
+Inventory tenant workloads before uninstalling the control plane.
 
 Helm does not own external PostgreSQL, operator-created Secrets,
 or tenant workloads created by Compute. Retain database, bootstrap storage, and
 tenant resources until recovery and retention requirements are satisfied.
+
+Unset `HELM_KUBE*` overrides, including `HELM_KUBEAPISERVER`. Use the original
+Helm release storage. For `occ installation install`, unset `HELM_DRIVER` to
+use Secret storage.
+
+Set `KUBECONFIG_FILE` and `CONTEXT` to the installation's kubeconfig file and
+context. Verify the intended cluster, kubeconfig file, context, Helm release
+name, and namespace. Replace `oce` and `openclaw-system` if your values differ.
+After inventory, this command uninstalls the selected control-plane release.
+
+```bash
+helm uninstall oce --namespace openclaw-system \
+  --kubeconfig "${KUBECONFIG_FILE:?}" --kube-context "${CONTEXT:?}"
+```
 
 For startup diagnosis, see the [production startup flow](../flows/production-startup.md).
 For runtime proof, see the [production TUI flow](../flows/production-tui.md).

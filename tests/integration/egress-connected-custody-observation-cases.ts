@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { OpenShellSandboxLogLine } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import type { OpenShellSandboxLogLine } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   rememberCustodyContext,
   safeConnectedFailure,

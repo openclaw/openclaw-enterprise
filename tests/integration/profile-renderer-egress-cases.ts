@@ -17,6 +17,7 @@ import {
   propertyAt,
   objectAt,
   computeConfiguration,
+  profileDriverConfiguration,
 } from "./profile-renderer-fixture.ts";
 
 export function registerEgressCases(): void {
@@ -134,7 +135,7 @@ export function registerEgressCases(): void {
     const output = await render("codex", managedCodexInput());
     t.after(() => rmSync(output.directory, { recursive: true, force: true }));
     assert.equal(output.summary.ok, true, output.preflight.errors.join("\n"));
-    const compute = computeConfiguration(output.installation);
+    const compute = profileDriverConfiguration(computeConfiguration(output.installation));
     const runtime = objectAt(compute, "runtime");
     const egress = objectAt(runtime, "channelEgress");
     assert.equal(egress.listenerPortStart, 10001);
@@ -193,7 +194,6 @@ export function registerEgressCases(): void {
       workspaceId: "11111111-1111-4111-8111-111111111111",
       adminSecretName: "occ-chatgpt-admin",
       adminSecretKey: "admin-key",
-      providerCidr: "192.0.2.21/32",
     };
     const accepted = await render(
       "codex",

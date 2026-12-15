@@ -6,7 +6,7 @@ import type {
   PluginDesiredSelection,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.mjs";
+import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
 
 export const OCC_DIFFS_DIGEST =
   "sha512-5VTDNEo7D3iOgRoL5C31JPTbA/EXQEFRuxOvLy67IMFmOajwroGsUMWeuKkmqzFbPNQxvn7GACDSr/5Vmpx3/g==";
@@ -172,6 +172,7 @@ interface InstallOptions extends RuntimeOptions {
 
 export interface GatewayOptions extends RuntimeOptions {
   launcher?: "docker" | undefined;
+  gatewayEntrypoint?: string;
   workspaceNodeId?: string | undefined;
   workspaceNodeBindingPath?: true;
   intervals?: RuntimeInterval[];
@@ -179,6 +180,10 @@ export interface GatewayOptions extends RuntimeOptions {
   gatewayCall?: (
     method: string,
     signal: AbortSignal,
+    transport: {
+      rpcOptions: Readonly<Record<string, unknown>>;
+      extra: Readonly<Record<string, unknown>>;
+    },
   ) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
   setTimeout?: (callback: () => void, ms: number) => { unref(): void };
   Date?: Pick<DateConstructor, "now">;

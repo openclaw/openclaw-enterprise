@@ -16,14 +16,14 @@ import {
   IAMAccessBindingListResponse,
   InstallationResponse,
   NamespaceAgentCapabilitiesResponse,
-  SecretListResponse,
+  CredentialSourceListResponse,
   WORKSPACE_DEFAULTS_ID,
   type ConfigurationValues,
   type CreateAgentBody,
   type CreateConfigurationBody,
   type PluginDesiredState,
   type ResourceRef,
-  type SecretReference,
+  type CredentialSourceReference,
   type ValidateAgentCreateBody,
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
@@ -34,6 +34,7 @@ import { consoleFixtureClient } from "../helpers/console-fixture-client.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { assertWriteAuthorizationDenial } from "../helpers/partial-write-authorization.ts";
 import { createDenied } from "../helpers/refusal-access.ts";
+import { knowledge, KNOWLEDGE, nested, pointer, TOO_DEEP } from "./json-body-depth-http-cases.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 type Session = Awaited<ReturnType<ConsoleFixture["signIn"]>>;
@@ -66,7 +67,10 @@ const roster = {
 
 async function setup(
   t: TestContext,
-  options: { configurationDriver?: FilesystemConfigurationDriver } = {},
+  options: {
+    configurationDriver?: FilesystemConfigurationDriver;
+    filesystemConfiguration?: boolean;
+  } = {},
 ) {
   let platformState: PlatformStateStore | undefined;
   const fixture = consoleFixtureClient(
@@ -126,12 +130,12 @@ async function setup(
       AgentListResponse,
       "list Agents",
     ).data;
-  const listSecrets = async () =>
+  const listSources = async () =>
     fixture.fixtureResponse(
-      await fixture.request("GET", `/namespaces/${namespace.id}/secrets`),
+      await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`),
       200,
-      SecretListResponse,
-      "list Secrets",
+      CredentialSourceListResponse,
+      "list Sources",
     ).data;
   const mutationCount = () =>
     fixture.auditSink.events.filter((event) => event.kind === "mutation").length;
@@ -144,7 +148,7 @@ async function setup(
     create,
     configurationIds,
     listAgents,
-    listSecrets,
+    listSources,
     mutationCount,
   };
 }
@@ -186,10 +190,10 @@ test("Agent create preflight refuses what Agent create refuses, with its message
     workspaceError.message,
     "Configuration setting agents.entries must hold only main, or be omitted, for initial workspace files: only the main Agent reads them.",
   );
-  // The preflight wrote nothing: no Secret, Configuration or Agent, and no mutation audit row.
+  // The preflight wrote nothing: no Source, Configuration or Agent, and no mutation audit row.
   assert.deepEqual(await f.configurationIds(), configurationsBefore);
   assert.deepEqual(await f.listAgents(), []);
-  assert.deepEqual(await f.listSecrets(), []);
+  assert.deepEqual(await f.listSources(), []);
   assert.equal(f.mutationCount(), mutationsBefore);
   // Agent create gives each pair the same answer once its Configuration is saved.
   for (const [index, { values, fields }] of refusals.entries()) {
@@ -247,6 +251,136 @@ test("Agent create preflight accepts what Agent create accepts", async (t) => {
   );
 });
 
+test("Agent create preflight accepts the same depth as a saved Configuration", async (t) => {
+  const f = await setup(t, { filesystemConfiguration: true });
+  const session = await f.signIn();
+  const configurations = `/namespaces/${f.namespace.id}/configurations`;
+  const preflight = `${f.agents}/validate`;
+  // Send the wire text intact so key escapes, duplicates and the byte boundary reach the parser.
+  const send = async (path: string, body: string): Promise<HttpResult> => {
+    const response = await f.fetch(
+      new Request(new URL(path, f.origin), {
+        method: "POST",
+        headers: authenticatedHeaders(session, {
+          origin: f.origin,
+          "content-type": "application/json",
+        }),
+        body,
+        signal: AbortSignal.timeout(15_000),
+      }),
+    );
+    return {
+      status: response.status,
+      body: response.status === 204 ? null : await response.json(),
+    };
+  };
+
+  const configuration = { kind: "agent", values: knowledge(nested(19, "leaf")) };
+  const text = JSON.stringify({ configuration });
+  const escaped = text
+    .replace('"configuration"', String.raw`"confi\u0067uration"`)
+    .replace('"values"', String.raw`"val\u0075es"`);
+  await t.test("228-byte preflight matches its Configuration write", async () => {
+    const write = JSON.stringify(configuration);
+    assert.equal(Buffer.byteLength(text), 228);
+    assert.equal(Buffer.byteLength(write), 210);
+    const saved = await send(configurations, write);
+    assert.deepEqual(
+      f.fixtureResponse(saved, 201, ConfigurationResponse, "save matching Configuration").data
+        .values,
+      configuration.values,
+    );
+    const accepted = await send(preflight, text);
+    assert.equal(accepted.status, 204, JSON.stringify(accepted.body));
+  });
+  await t.test("escaped ancestor keys and arrays under values retain the allowance", async () => {
+    assert.equal(Buffer.byteLength(escaped), 238);
+    const withArray = { kind: "agent", values: knowledge(nested(18, ["leaf"])) };
+    for (const body of [escaped, JSON.stringify({ configuration: withArray })]) {
+      const accepted = await send(preflight, body);
+      assert.equal(accepted.status, 204, JSON.stringify(accepted.body));
+    }
+  });
+
+  const tooDeepConfiguration = { kind: "agent", values: knowledge(nested(20, "leaf")) };
+  const tooDeepPath = pointer(`/configuration/values${KNOWLEDGE}`, 20);
+  const overwrittenConfiguration = `{"configuration":${JSON.stringify(tooDeepConfiguration)},${escaped.slice(1)}`;
+  const overwrittenValues =
+    `{"configuration":{"kind":"agent","values":${JSON.stringify(tooDeepConfiguration.values)},` +
+    String.raw`"val\u0075es":` +
+    `${JSON.stringify(configuration.values)}}}`;
+  // The ordinary parser keeps the last key. Refusing either overwritten value needs the raw check.
+  for (const duplicate of [overwrittenConfiguration, overwrittenValues]) {
+    assert.deepEqual(JSON.parse(duplicate), { configuration });
+  }
+  const plugins = nested(24, "leaf");
+  for (const [name, path, body, offendingPath] of [
+    [
+      "one level beyond the inline allowance",
+      preflight,
+      JSON.stringify({ configuration: tooDeepConfiguration }),
+      tooDeepPath,
+    ],
+    ["overwritten Configuration", preflight, overwrittenConfiguration, tooDeepPath],
+    ["overwritten values", preflight, overwrittenValues, tooDeepPath],
+    [
+      "sibling after Configuration",
+      preflight,
+      JSON.stringify({ configuration, plugins }),
+      pointer("/plugins", 24),
+    ],
+    [
+      "sibling before Configuration",
+      preflight,
+      JSON.stringify({ plugins, configuration }),
+      pointer("/plugins", 24),
+    ],
+    [
+      "sibling inside Configuration",
+      preflight,
+      JSON.stringify({ configuration: { ...configuration, extra: nested(23, "leaf") } }),
+      pointer("/configuration/extra", 23),
+    ],
+    [
+      "array in place of the Configuration object",
+      preflight,
+      JSON.stringify({ configuration: [{ values: nested(22, "leaf") }] }),
+      pointer("/configuration/0/values", 22),
+    ],
+    [
+      "same keys on Namespace create",
+      "/namespaces",
+      JSON.stringify({ name: "Depth limit", configuration }),
+      pointer(`/configuration/values${KNOWLEDGE}`, 19),
+    ],
+  ] as const) {
+    await t.test(name, async () => {
+      const refused = await send(path, body);
+      const { error } = f.fixtureResponse(refused, 400, ErrorResponse, name);
+      assert.deepEqual(error, TOO_DEEP(offendingPath));
+    });
+  }
+
+  await t.test("malformed JSON still reaches the syntax check", async () => {
+    const refused = await send(preflight, `${escaped.slice(0, -1)},}`);
+    const { error } = f.fixtureResponse(refused, 400, ErrorResponse, "trailing comma");
+    assert.deepEqual(error, {
+      code: "INVALID_REQUEST",
+      message: "The request body is not valid JSON.",
+    });
+  });
+
+  await t.test("the 448 KiB byte limit still applies", async () => {
+    const plain = JSON.stringify({ configuration: { kind: "agent", values: knowledge("é") } });
+    const atLimit = plain + " ".repeat(448 * 1024 - Buffer.byteLength(plain));
+    const accepted = await send(preflight, atLimit);
+    assert.equal(accepted.status, 204, JSON.stringify(accepted.body));
+    const refused = await send(preflight, `${atLimit} `);
+    const { error } = f.fixtureResponse(refused, 413, ErrorResponse, "one byte above limit");
+    assert.equal(error.code, "PAYLOAD_TOO_LARGE");
+  });
+});
+
 async function setupConfigurationAdmission(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "occ-preflight-configuration-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -298,7 +432,7 @@ async function setupConfigurationAdmission(t: TestContext) {
     configurations: await f.configurationIds(),
     nativeDocuments: await nativeDocuments(),
     agents: await f.listAgents(),
-    secrets: await f.listSecrets(),
+    sources: await f.listSources(),
     accessBindings: f.fixtureResponse(
       await f.request("GET", `/namespaces/${f.namespace.id}/iam/access-bindings`),
       200,
@@ -387,32 +521,34 @@ test("Agent create preflight applies the required Configuration Driver admission
   });
 });
 
-test("Agent create preflight checks Configuration Secret Namespace scope without reading saved Secrets", async (t) => {
+test("Agent create preflight checks Configuration Source scope without reading saved Sources", async (t) => {
   const f = await setupConfigurationAdmission(t);
-  const secret = await f.createSecret(
+  const { ref: own } = await f.createStaticSource(
     f.namespace.id,
     "preflight-webhook-token",
     "synthetic-preflight-webhook-token",
   );
-  const own: SecretReference = { kind: "secret", namespaceId: f.namespace.id, id: secret.id };
   const foreign = { ...own, namespaceId: `ns_${randomUUID()}` };
-  const missing = { ...own, id: `sec_${randomUUID()}` };
-  const configurationFor = (source: SecretReference): CreateConfigurationBody => ({
+  const missing = { ...own, id: `cs_${randomUUID()}` };
+  const configurationFor = (source: CredentialSourceReference): CreateConfigurationBody => ({
     kind: "agent",
     values: { cron: { webhookToken: "${PREFLIGHT_WEBHOOK_TOKEN}" } },
     secretBindings: {
       PREFLIGHT_WEBHOOK_TOKEN: { source, delivery: { type: "env" } },
     },
   });
-  await f.expectRefused(configurationFor(foreign), "Secret references cannot cross Namespaces.");
+  await f.expectRefused(
+    configurationFor(foreign),
+    "Credential Source references cannot cross Namespaces.",
+  );
 
   // A missing same-Namespace source passes the request-only check. Only the actual write
-  // reads the saved Secret and returns 404; preflight must not reveal whether it exists.
+  // reads the saved Source and returns 404; preflight must not reveal whether it exists.
   const unsavedSource = configurationFor(missing);
   await f.acceptWithoutWrites(unsavedSource);
   const missingSave = await f.withoutWrites(() => f.save(unsavedSource));
   assert.equal(
-    f.fixtureResponse(missingSave, 404, ErrorResponse, "save missing Secret reference").error.code,
+    f.fixtureResponse(missingSave, 404, ErrorResponse, "save missing Source reference").error.code,
     "NOT_FOUND",
   );
   await f.expectAccepted(configurationFor(own));

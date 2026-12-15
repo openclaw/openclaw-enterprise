@@ -56,8 +56,8 @@ the source commit before dispatch and confirm the run's `headSha` matches it.
 `dev-up-k3d` and `skipper-prepared-git-installed` need no credential environment,
 but manual runs still require `main` and the dispatcher's team approval. The Skipper job uses synthetic, job-local model and Git credentials for the
 [installed private Git fixture](../repository-credentials.md#verify-prepared-native-git)
-and a GitHub Actions cache token to build images. `helper-timeout` and standalone
-`logging-collector` also need no environment, but both require `main`.
+and a GitHub Actions cache token to build images. `helper-timeout`, `keycloak-oidc-k3d`, and standalone
+`logging-collector` also need no environment, but require `main`.
 
 The table distinguishes secret names from variable names. The common runtime
 image variables are optional `OCC_TEST_KUBERNETES_GATEWAY_IMAGE` and
@@ -71,7 +71,7 @@ image variables are optional `OCC_TEST_KUBERNETES_GATEWAY_IMAGE` and
 | `integration-main`  | Full Integration: k3d OTEL                                                                   | `OPENAI_API_KEY`                                                             | `OCC_TEST_OPENAI_MODEL`, `NODE_BASE_IMAGE`, common runtime images.                                                                                                                                                                                                    |
 | `integration-main`  | Full Integration: Slack Live                                                                 | `OPENAI_API_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_SENDER_TOKEN` | `OCC_TEST_OPENAI_MODEL`, common runtime images, `OCC_TEST_QA_SLACK_CHANNEL_ID`.                                                                                                                                                                                       |
 | `integration-main`  | Full Integration: OpenShell                                                                  | `OPENAI_API_KEY`, `CODEX_ACCESS_TOKEN`                                       | `OCC_TEST_OPENAI_MODEL`, common runtime images, `OCC_TEST_OPENSHELL_GATEWAY_IMAGE`, `OCC_TEST_OPENSHELL_SANDBOX_IMAGE`, `OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE`, `OCC_TEST_OPENSHELL_SECRET_PROJECTION` (default `1`).                                                  |
-| `integration-qa-pr` | QA Matrix Advisory: QA advisory (compose), QA advisory (kubernetes), QA advisory (OpenShell) | `CODEX_ACCESS_TOKEN`, `OPENAI_API_KEY`                                       | `OCC_TEST_QA_CODEX_MODEL` and `OCC_TEST_OPENAI_MODEL`. Code on `main` and selected trusted PRs receives these credentials.                                                                                                                                            |
+| `integration-qa-pr` | QA Matrix Advisory test jobs for Compose, Kubernetes, Podman, gateway routing, and OpenShell | `CODEX_ACCESS_TOKEN`, `OPENAI_API_KEY`                                       | `OCC_TEST_QA_CODEX_MODEL` and `OCC_TEST_OPENAI_MODEL`. Code on `main` and selected trusted PRs receives these credentials.                                                                                                                                            |
 | `integration-main`  | Full Integration: Shipped Installation QA Matrix                                             | `OPENAI_API_KEY`, `CODEX_ACCESS_TOKEN`                                       | `OCC_TEST_QA_OPENAI_MODEL`, `OCC_TEST_QA_CODEX_MODEL`.                                                                                                                                                                                                                |
 
 `NODE_BASE_IMAGE` is a separate variable consumed by selected Full Integration
@@ -91,6 +91,32 @@ For hosted QA scenario exclusions, see [Full Integration](full-integration.md#sc
 Every `integration-main` job can reference its combined secret set. Workflow
 steps pass only their selected inputs to tests. Preserve the old environments
 until credential migration and hosted verification are complete.
+
+### Verify PR source before labeling
+
+For a focused [QA Advisory run](qa-advisory.md#trigger), read the PR's base
+and head SHAs and GitHub's generated merge commit before adding the label.
+Replace `OWNER`, `REPO`, and `NUMBER` with the PR's repository and number.
+Use the reported base branch for `BASE` and the SHA of
+`refs/pull/NUMBER/merge` for `MERGE_SHA`.
+
+```sh
+gh api repos/OWNER/REPO/pulls/NUMBER --jq '{base: .base.ref, baseSha: .base.sha, headSha: .head.sha}'
+git ls-remote https://github.com/OWNER/REPO.git refs/heads/BASE refs/pull/NUMBER/merge
+gh api repos/OWNER/REPO/git/commits/MERGE_SHA --jq '.parents[].sha'
+```
+
+The merge commit must have two parents. Its first parent must match both
+the base branch SHA and the PR's base SHA. Its second parent must match both
+the PR's head SHA and the reviewed head. Add the label only when the checks
+agree.
+
+If **Select advisory QA** reports a parent mismatch, no runtime jobs start.
+Remove the focused label. If the PR still reports an older base than the merge
+commit, update the branch through the normal non-force workflow. Reapply the
+label only after the source checks agree. This creates a new label event.
+Check the parents and selected files or scenarios in **Advisory selection and
+source**, then confirm the expected jobs in the job list.
 
 <a id="cleanup-command-deadlines"></a>
 <a id="select-immutable-images-for-local-preparation"></a>
@@ -123,6 +149,11 @@ These process environment variables are optional. First Agent Smoke has its own
 | `OPENCLAW_CI_IMAGE_CACHE_EXPORT_TIMEOUT_MS` | `1200000`                                | Maximum time for a hosted BuildKit cache export.                                   |
 | `OPENCLAW_CI_BROWSER_FAILURE_DIR`           | Unset                                    | Retain browser failure evidence locally.                                           |
 | `OPENCLAW_CI_BROWSER_FAILURE_TRACE`         | Unset                                    | Set `1` to include Playwright traces.                                              |
+
+When a k3d lane declares `prepare.kubernetesMinor: "1.36"` and a fixed
+`OPENCLAW_CI_K3S_IMAGE` (as `k3d-fixture-plugins` does for the guarded stock
+tenant test), its fixed image takes precedence over an inherited
+`OPENCLAW_CI_K3S_IMAGE` and preparation requires a Kubernetes 1.36.x server.
 
 Cleanup timeout/grace overrides that are not positive numbers use defaults.
 Deadlines include pipe drain; a wait timeout does not prove deletion. Preparation

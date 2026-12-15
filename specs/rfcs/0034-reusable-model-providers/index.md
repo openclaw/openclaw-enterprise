@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
@@ -12,7 +12,7 @@ An admin should be able to set up an inference endpoint once and give several te
 
 The admin enters the base URL, selects the API format, and lists the model IDs to offer. They can choose a default model and supply any metadata the Harness needs, such as context and output limits. In this example both models use OpenAI Responses.
 
-The admin selects a compatible Connection Template or creates one inline. Today [Connection Templates](../../../docs/reference/connection-templates.md) support OAuth. We propose a **static API key (Bearer)** template. The Console uses the URL and format to show which request the admin is approving. A team saves its key once as a Namespace credential created from that template. The provider stores the template reference.
+For an API key, the admin selects or creates a [static Bearer Connection Template](../../../docs/reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints). The Console uses the URL and format to show which request the admin is approving. A team saves its key once as a Namespace credential created from that template. The provider stores the template reference.
 
 ![Proposed provider setup with a default model and static API key template](provider-setup.png)
 
@@ -24,20 +24,22 @@ The admin selects a compatible Connection Template or creates one inline. Today 
 
 ## Data model
 
-The Installation can offer several providers. One Agent selects **Internal vLLM** and another selects **OpenAI**. Each Agent stores a provider reference. The Harness gets its routing configuration from the selected provider. The credential gets its allowed request from the approved template version, so **Create Agent** can drop the **Authorized base URL** field.
+The Installation can offer several providers. One Agent selects **Internal vLLM** and another selects **OpenAI**. Each Agent stores a provider reference. The Harness gets its routing configuration from the selected provider. At deployment, OCE checks the selected request against the current Connection Template. **Create Agent** can drop the **Authorized base URL** field.
 
-| Record               | What it owns                                                                                                                                                                                                                                  |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model Provider (new) | Stable ID, display name, inference base URL, API format, supported models, optional default model ID, and a Connection Template reference. Model IDs are local to the provider. Each entry owns its model metadata.                           |
-| Connection Template  | A new static-key variant specifies bearer authentication and the allowed destinations and operations. Saving the template creates a version the credential owner can approve.                                                                 |
-| Namespace credential | A Credential Source references the Secret that holds the key and the template version approved for that key. Multiple credentials can use the same template.                                                                                  |
-| Agent draft          | A new provider reference selects the route. Agent Configuration selects the model ID, and the existing `harnessAuth` binding selects the Credential Source the Agent may use.                                                                 |
-| Agent revision       | Records the selected provider ID and the admitted credential binding. Its Harness settings snapshot holds the resolved URL and protocol. Its Configuration snapshot holds the selected model and metadata. Recovery reads these saved values. |
+| Record               | What it owns                                                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model Provider (new) | Stable ID, display name, inference base URL, API format, supported models, optional default model ID, and a Connection Template reference. Model IDs are local to the provider. Each entry owns its model metadata. |
+| Connection Template  | An Installation administrator defines which destinations and operations may receive the key. Changing the allowed requests creates a new version.                                                                   |
+| Namespace credential | A static Credential Source references the Template by ID. TokenService holds the key. Multiple Sources can use the same Template.                                                                                   |
+| Agent draft          | A new provider reference selects the route. Agent Configuration selects the model ID, and the existing `harnessAuth` binding selects the Credential Source the Agent may use.                                       |
+| Agent revision       | Records the admitted Template version and exact inference request. The proposed provider reference identifies the catalog entry. Recovery uses the saved revision.                                                  |
 
 ## Deploy through the existing revision flow
 
 OpenClaw Control Plane resolves the provider reference into the existing [Harness provider settings](../../../docs/reference/drivers/kubernetes-compute/model-provider.md). Compute translates those settings into the native Codex or OpenClaw configuration. Admission checks the selected model against the provider catalog and the resolved route against the [credential binding](../../../docs/reference/credential-sources.md). For example, if an Agent switches from an internal endpoint to OpenAI but keeps a key approved only for the internal endpoint, admission refuses the deployment before either endpoint receives the key.
 
-For a private endpoint, Compute also configures the network access the trusted sender needs, within Installation policy. The sender checks the actual destination and operation before adding the key. Editing the provider or template cannot authorize an existing key for a new destination or operation. A running revision keeps its original settings.
+Enrolling a key delegates destination approval to the Installation administrator. If the admin adds a second inference host to the Template, an authorized deployer can select that host and reuse the key without enrolling it again. The Installation network ceiling must also permit the request. A running Agent keeps its saved route. To remove access, stop the Agent or withdraw the Source.
 
-Verify the proposal by deploying two Agents with the same provider. Each should complete a turn in which the private model requests a tool, the Harness executes it, and the model responds to the result. Deploying with a key authorized for a different destination should fail before the endpoint receives the key.
+OpenShell 0.1.9 can inject the key into a matching plaintext request even when the configured URL uses HTTPS. This is a temporary transport limitation for custom endpoints. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) proposes requiring TLS by default on credentialed HTTP routes. The exception remains until OCE ships and verifies that enforcement.
+
+Verify the proposal by deploying two Agents with the same provider. Each should complete a turn in which the private model requests a tool, the Harness executes it, and the model responds to the result. Confirm that deployment to an unapproved host fails before it receives a key. Approve that host in the Template, check that the running Agent still uses its original route, then stop it and deploy to the new host with the same key.

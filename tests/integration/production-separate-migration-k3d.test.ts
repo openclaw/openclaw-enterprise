@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { createServer } from "node:tls";
-import test from "node:test";
+import test, { after } from "node:test";
 import { promisify } from "node:util";
 import { Check } from "typebox/value";
 import { AgentId, NamespaceId } from "../../packages/contracts/src/index.ts";
@@ -17,6 +17,7 @@ import { canonicalizeDumpRows } from "../helpers/postgres-dump.ts";
 import {
   installObservabilityControlPlane,
   observabilitySelection,
+  waitForObservabilityNamespaces,
 } from "../helpers/production-observability-k3d.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -59,13 +60,37 @@ function deployment(value: unknown) {
   };
 }
 
+// The test's Namespaces, including the two OCC created, must be gone before the file passes.
+after(waitForObservabilityNamespaces);
+
 test(
   "separate migration Helm upgrades keep writers stopped until the database passes verification",
   observabilitySelection,
   async (t) => {
+    const recordPhaseTiming = (
+      stage:
+        | "fixture-bootstrap"
+        | "initial-apply-writer-pause"
+        | "migration-apply-verify"
+        | "attested-resume",
+      startedAt: number,
+    ) => {
+      const timing = {
+        kind: "production-migration-phase",
+        stage,
+        outcome: "passed",
+        elapsedMs: Math.round(performance.now() - startedAt),
+      };
+      t.diagnostic(`openclaw-ci-measurement ${JSON.stringify(timing)}`);
+    };
+
     // Use the same approved manifest in both runtime slots. The explicit incumbent
     // tag makes the dedicated slot a distinct reference for the image upgrade.
-    const f = await installObservabilityControlPlane(t, { initialAgentImageTag: "incumbent" });
+    const bootstrapStarted = performance.now();
+    const f = await installObservabilityControlPlane(t, {
+      initialAgentImageTag: "incumbent",
+      monitoring: "none",
+    });
     const installation = record(await f.api("GET", "/installation"));
     const installationId = string(installation.id);
     const { kubeconfigPath, kubernetesContext } = f.selection;
@@ -109,6 +134,8 @@ test(
           await sql("SELECT count(*) FROM occ.controller_work WHERE state IN ('queued', 'claimed')")
         ).trim() === "0",
     );
+    recordPhaseTiming("fixture-bootstrap", bootstrapStarted);
+
     // The upgrade workflow requires the same Installation binding as prepare.
     await f.kubectl(
       "-n",
@@ -121,8 +148,8 @@ test(
     // Exercise the ordinary helper against this installed API and database. A
     // runtime-only plan selects the incumbent controller for compatibility checks;
     // no Agent is admitted until these checks finish.
+    // Reuse the fixture-local CLI that bootstrap built and ran.
     const occ = join(f.directory, "occ");
-    await f.run("go", ["build", "-trimpath", "-o", occ, "./cmd/occ"]);
     const source = (await f.run("git", ["rev-parse", "HEAD"])).trim();
     const keyPath = join(f.directory, "service-key.json");
     // The fixture has already removed the fresh-install credential Secret.
@@ -257,11 +284,11 @@ test(
         ],
         upgradeExecution,
       );
-    // Keep full dumps private. Authenticating the real CLI updates exactly this
+    // Keep full dumps in memory. Authenticating the real CLI updates exactly this
     // key's last_request and updated_at. Ignore COPY row order, but retain every
     // value, duplicate and non-COPY byte, including all other keys' timestamps.
     // Verify the two expected timestamps independently.
-    const databaseSnapshot = async (name: string) => {
+    const databaseSnapshot = async () => {
       // Decode only after complete byte capture: pipe chunks can split UTF-8 characters.
       // Keep command failures generic because both streams may contain private data.
       const { stdout: bytes } = await promisify(execFile)(
@@ -282,7 +309,6 @@ test(
       ).catch(() => {
         throw new Error("database snapshot capture failed");
       });
-      await writeFile(join(f.directory, `${name}.sql`), bytes, { mode: 0o600 });
       const dump = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
       const captured: { timestamps?: number[] } = {};
       const timestampNormalized = dump.replace(
@@ -319,11 +345,8 @@ test(
         timestamps: captured.timestamps,
       };
     };
-    const assertDatabase = async (
-      before: Awaited<ReturnType<typeof databaseSnapshot>>,
-      name: string,
-    ) => {
-      const after = await databaseSnapshot(name);
+    const assertDatabase = async (before: Awaited<ReturnType<typeof databaseSnapshot>>) => {
+      const after = await databaseSnapshot();
       // Report table names and ordering only; snapshot values remain private.
       const sections = (dump: string) =>
         new Map(
@@ -366,28 +389,46 @@ test(
         assert.ok(actual.spec.replicas > 0);
       }
     };
-    const assertPreflightClean = async () => {
-      const remaining = record(
-        JSON.parse(
-          await f.kubectl(
-            "-n",
-            f.system,
-            "get",
-            "jobs,pods,secrets,networkpolicies",
-            "-l",
-            `app.kubernetes.io/instance=${f.release}`,
-            "-o",
-            "json",
-          ),
-        ),
-      );
-      assert.deepEqual(
-        array(remaining.items).filter((item) =>
-          string(record(record(item).metadata).name).includes("-upgrade-preflight-"),
-        ),
-        [],
-        "preflight resources must be removed before return",
-      );
+    const assertPreflightClean = async ({ writersStopped = false } = {}) => {
+      const output = await f
+        .kubectl(
+          "-n",
+          f.system,
+          "get",
+          "jobs,pods,secrets,networkpolicies",
+          "-l",
+          `app.kubernetes.io/instance=${f.release}`,
+          "-o",
+          "json",
+        )
+        .catch(() => {
+          throw new Error("Could not list release resources");
+        });
+      // The list can contain Secrets. Keep resource bodies out of parse and assertion errors.
+      let remaining: unknown;
+      try {
+        remaining = JSON.parse(output);
+      } catch {
+        throw new Error("Expected a JSON release resource list");
+      }
+      for (const item of array(record(remaining).items)) {
+        const resource = record(item);
+        const metadata = record(resource.metadata);
+        assert.ok(
+          !string(metadata.name).includes("-upgrade-preflight-"),
+          "preflight resources must be removed before return",
+        );
+        if (writersStopped && string(resource.kind) === "Pod") {
+          const labels = record(metadata.labels);
+          assert.ok(labels["app.kubernetes.io/instance"] === f.release);
+          const component = labels["app.kubernetes.io/component"];
+          assert.ok(component === undefined || typeof component === "string");
+          assert.ok(
+            component !== "api" && component !== "worker",
+            "API and worker Pods must be gone",
+          );
+        }
+      }
     };
 
     // The production CLI checks the same retained database while both writers
@@ -496,7 +537,7 @@ test(
     assert.match(interiorHash, /^[a-f0-9]{64}$/);
     assert.ok(Number.isSafeInteger(interiorId));
     await sql(`UPDATE drizzle.__drizzle_migrations SET hash=repeat('0',64) WHERE id=${interiorId}`);
-    const corruptSnapshot = await databaseSnapshot("corrupt-before");
+    const corruptSnapshot = await databaseSnapshot();
     // The earlier migration check runs without installation.yaml. Stage
     // the same Installation bytes and runtime image as standalone preflight for apply.
     await writeFile(join(profileDirectory, "installation.yaml"), await readFile(installationPath), {
@@ -532,7 +573,7 @@ test(
       await assert.rejects(run(name), /migration.*preflight|migration history/i);
       const log = await readFile(join(f.directory, name, "preflight-migration.log"), "utf8");
       assert.match(log, /MIGRATION_HISTORY_UNSUPPORTED/);
-      await assertDatabase(corruptSnapshot, `${name}-after`);
+      await assertDatabase(corruptSnapshot);
       assert.equal(await helmRevision(), revision);
       await assertIncumbent();
       await assertPreflightClean();
@@ -542,13 +583,13 @@ test(
     await sql(
       `UPDATE drizzle.__drizzle_migrations SET hash='${interiorHash}' WHERE id=${interiorId}`,
     );
-    const repairedSnapshot = await databaseSnapshot("repaired-before");
+    const repairedSnapshot = await databaseSnapshot();
     await preflight("compatible-preflight");
     assert.match(
       await readFile(join(f.directory, "compatible-preflight", "preflight-migration.log"), "utf8"),
       /"event":"migration.checked","history":"completed"/,
     );
-    await assertDatabase(repairedSnapshot, "compatible-after");
+    await assertDatabase(repairedSnapshot);
     await assertIncumbent();
 
     // Retain a provisioned, undeployed Agent through the handoff. The fixture
@@ -586,6 +627,7 @@ test(
     const runUpgrade = (operation: string[], attestations: string[] = []) =>
       runCommand(occ, upgradeArguments(operation, attestations, true), {
         ...upgradeExecution,
+        env: { ...cliEnvironment, TZ: "UTC+11" },
         timeout: 360_000,
         allowFailure: true,
       });
@@ -596,9 +638,40 @@ test(
         "the native process must identify the stopped-writer handoff",
       );
     };
+    const assertProgressTimestamp = (
+      stderr: string,
+      phase: string,
+      startedAt: number,
+      finishedAt: number,
+    ) => {
+      const prefix = `Upgrade: ${phase}`;
+      const lines = stderr.split("\n").filter((line) => line.startsWith(prefix));
+      assert.equal(lines.length, 1, `expected one progress line for "${phase}"`);
+      const timestamp = lines[0]
+        ?.slice(prefix.length)
+        .match(/^ \[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\]$/u)?.[1];
+      assert.ok(timestamp, `expected a UTC timestamp for "${phase}"`);
+      const emittedAt = Date.parse(timestamp);
+      // Phase timestamps have whole-second precision.
+      assert.ok(
+        emittedAt >= Math.floor(startedAt / 1_000) * 1_000 && emittedAt <= finishedAt,
+        `expected "${phase}" to be timestamped during this invocation`,
+      );
+      t.diagnostic(`${prefix} [${timestamp}]`);
+    };
+
     // The real CLI stops the writers and records their identity before submitting Helm.
+    const initialApplyStarted = performance.now();
+    const pauseStartedAt = Date.now();
     const paused = await runUpgrade(["apply", "--evidence-dir", upgradeRun]);
+    const pauseFinishedAt = Date.now();
     assertMigrationPause(paused);
+    assertProgressTimestamp(
+      paused.stderr,
+      "Checking and stopping OCC writers.",
+      pauseStartedAt,
+      pauseFinishedAt,
+    );
     assert.match(
       await readFile(join(upgradeRun, "preflight-migration.log"), "utf8"),
       /"event":"migration.checked-for-installation","history":"completed"/,
@@ -631,11 +704,11 @@ test(
         assert.ok(current.metadata.generation > previous.metadata.generation);
         assert.deepEqual(current.metadata, handoff[component]);
         assert.equal(current.spec.replicas, 0);
-        assert.equal((await f.pods(component)).length, 0);
       }
-      await assertPreflightClean();
+      await assertPreflightClean({ writersStopped: true });
     };
     await assertWriterFence();
+    recordPhaseTiming("initial-apply-writer-pause", initialApplyStarted);
 
     const attempt = record(
       JSON.parse(await readFile(join(upgradeRun, "prepared-helm-attempt.json"), "utf8")),
@@ -660,7 +733,7 @@ test(
     // PostgreSQL compatibility tests cover applying pending SQL from a canonical
     // predecessor. Here the installed release starts current, so applying and
     // verifying through the real Jobs must preserve its schema, data and receipts.
-    const fencedDatabase = await databaseSnapshot("migration-fenced-before");
+    const fencedDatabase = await databaseSnapshot();
 
     // Declining approval must leave the original run untouched while Helm and
     // both writers stay fenced.
@@ -680,10 +753,11 @@ test(
     assert.match(declined.stdout, /cancelled; no command dispatched/);
     assert.deepEqual((await readdir(upgradeRun)).sort(), beforeDecline);
     await assert.rejects(stat(`${upgradeRun}.migration-state.json`), { code: "ENOENT" });
-    await assertDatabase(fencedDatabase, "migration-declined-after");
+    await assertDatabase(fencedDatabase);
     await assertWriterFence();
 
     // Both Jobs must complete and clean up before the explicit resume.
+    const migrationApplyStarted = performance.now();
     const applied = await runUpgrade(migrationApply);
     assert.equal(applied.code, 0, applied.stdout + applied.stderr);
     assert.match(applied.stdout, /Database migration verified and its Jobs and Pods are gone/);
@@ -708,16 +782,26 @@ test(
       ),
       /"event":"migration.checked","history":"completed"/,
     );
-    await assertDatabase(fencedDatabase, "migration-verified-after");
+    await assertDatabase(fencedDatabase);
     await assertWriterFence();
+    recordPhaseTiming("migration-apply-verify", migrationApplyStarted);
 
     // The original run also needs the explicit resume attestation.
     const resume = ["resume", upgradeRun];
     assertMigrationPause(await runUpgrade(resume));
     await assertWriterFence();
 
+    const attestedResumeStarted = performance.now();
+    const resumeStartedAt = Date.now();
     const resumed = await runUpgrade(resume, ["--migration-history-checked"]);
+    const resumeFinishedAt = Date.now();
     assert.equal(resumed.code, 0, "verified history must allow the original CLI run to finish");
+    assertProgressTimestamp(
+      resumed.stderr,
+      "Verifying upgrade completion.",
+      resumeStartedAt,
+      resumeFinishedAt,
+    );
     assert.equal(await helmRevision(), revision + 1);
     const submittedHook = record(await f.get("job", hookName));
     assert.equal(
@@ -747,6 +831,7 @@ test(
     const admission = await agent.deploy();
     assert.equal(admission.agentId, agentId);
     assert.deepEqual(await revisionIds(), [admission.id]);
+    recordPhaseTiming("attested-resume", attestedResumeStarted);
     await agent.stop();
 
     // Separately submit a real chart upgrade to exercise Helm's own safety gate

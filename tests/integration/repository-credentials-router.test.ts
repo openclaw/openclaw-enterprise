@@ -27,7 +27,6 @@ import {
   writeManifest,
 } from "./repository-credentials-router-fixture.ts";
 import { registerLocalGitCases } from "./repository-credentials-router-local-git-cases.ts";
-import { registerGhCases } from "./repository-credentials-router-gh-cases.ts";
 
 describe("repository credential router", { concurrency: true }, () => {
   test("manifest requires canonical reference order and its exact generation digest", async (t) => {
@@ -559,5 +558,4 @@ describe("repository credential router", { concurrency: true }, () => {
   });
 
   registerLocalGitCases();
-  registerGhCases();
 });

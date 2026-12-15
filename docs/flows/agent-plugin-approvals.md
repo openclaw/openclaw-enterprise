@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-11-18
-last_updated_session: 01a13641-ad1f-7e93-a453-f1fd8c3ad711
+updated: "2026-12-14"
+last_updated_session: "authoring-run/a654006c-0361-44bd-be3b-5d78428fb5f6"
 ---
 
 # Agent Plugin Approvals Flow
@@ -21,7 +21,7 @@ dispatching an Ask tool to the Harness. Name lookup is described in the
 - Assumptions: the actor has Agent create or exact Agent update permission, and
   the selected PluginDriver supports approvers.
 - Source: `apps/controller/src/console/agents/slack-approvers.mts:createSlackApproverField`,
-  `packages/occ/src/index.ts:OpenClawController.updateAgent`, and
+  `packages/occ/src/agent-drafts.ts:updateAgent`, and
   `apps/controller/src/drivers/plugin/runtime-translator.ts:pluginApprovalOverlay`.
 
 ## Flow
@@ -52,7 +52,7 @@ graph TD
 
 ### 1. Save and freeze approver policy
 
-`packages/occ/src/index.ts:OpenClawController.updateAgent`
+`packages/occ/src/agent-drafts.ts:updateAgent`
 
 Agent `pluginApprovers` supplies the default. A plugin's `approvers` replaces
 the default; a tool's `approvers` replaces the plugin list. Omission inherits
@@ -103,18 +103,37 @@ owns each subsequent request-time approval decision.
 
 ### 4. Execute a managed MCP tool
 
-`apps/controller/src/drivers/plugin/managed-catalog.ts:managedMcpCredentialBinding`
+`apps/controller/src/drivers/plugin/managed-catalog.ts:mcpToolSelection`
 
-The selected upstream names remain in `driverPolicy.toolNames`.
-`tools[name].approval: all_actions` adds human review for that enabled tool;
-omitting approval or selecting `none` adds no review. Compute gives the Gateway
+Each key in `driverPolicy.servers[slot].tools` enables one upstream tool. Removing the key also removes its policy.
+The Driver checks host and port conflicts only for servers with selected tools.
+A saved account with no tools keeps its discovery permissions and gets no runtime route.
+On that server, `tools[name].approval: all_actions` adds human review for the enabled tool.
+Omitting approval or selecting `none` adds no review. Compute gives the Gateway
 the selected names and review requirements for the saved revision. The worker
 keeps the MCP client and credential placeholder.
 
-When at least one selected tool requires review, the Gateway launcher verifies
+OpenClaw assigns model-facing aliases to the selected tools. The [Gateway allowlist
+and audit hooks](../../apps/controller/src/drivers/compute/openclaw-mcp-tools.ts)
+use the same aliases. The worker filter, approval policy and OpenShell rules use
+the original server and tool names. Managed audit events record `server:tool`
+so underscores in either name stay unambiguous. Codex receives the raw names in its native
+`enabled_tools` list and assigns its own aliases.
+
+`apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:configureManagedMcpPolicy`
+
+When a public server is selected or a tool requires review, the Gateway launcher verifies
 the image-packaged policy files, adds the extension to `plugins.load.paths`,
 and writes each selected server and tool as `allow` or `ask` in its configuration.
 When the worker pairs, the launcher adds its node ID to that configuration.
+
+The native plugin registry persists across revisions of the same Agent. When
+all selected servers use credentials and no tool requires review, the dedicated OpenClaw launcher sets
+`plugins.entries["oce-managed-mcp-policy"]` to `{ "enabled": false }` unless
+the operator supplied that entry. This keeps the Gateway from activating a
+previously registered extension without its required `config.servers` map.
+If a later revision requests review again, the launcher builds a new map
+from that revision's selections.
 
 `deploy/runtime/managed-mcp-policy/index.mjs:register`
 
@@ -139,11 +158,20 @@ credentialed MCP request policy.
 - Selecting a directory result displays its name and handle immediately. The Console
   saves the workspace-qualified user ID and resolves its current name when reopened.
   If lookup is unavailable, the selection stays in place and exact IDs can still be pasted.
-- The channel directory flow describes Secret permissions and lookup failures.
-  Approval enforcement needs a compatible runtime and an authorized test bot.
+- Approver name lookup uses the shared channel directory caller with `sourceId`
+  and requires `operate` on that exact Credential Source. Saved approver IDs and
+  runtime approval enforcement are unchanged.
+  Testing Slack delivery also requires an authorized Slack bot. A Gateway
+  operator with approval permission can resolve a request directly. That
+  decision does not verify Slack delivery.
 - For a gateway that remains unready, check its runtime startup evidence and
   logs for `plugin-approvers`. A capability failure leaves the native
   configuration unchanged and does not launch an invalid gateway.
+- To check the last Ask rule, keep the tool selected and change its approval
+  from `all_actions` to `none`. Deploy the same Agent, wait for the new revision
+  to serve, and call the tool. Verify that it runs without a plugin approval
+  request. A fresh Agent has a separate registry and cannot verify this
+  transition.
 
 ## Related docs
 
@@ -156,6 +184,15 @@ credentialed MCP request policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 19:11: Trace selected tool policies and idle server routes. (authoring-run/a654006c-0361-44bd-be3b-5d78428fb5f6 - c19c8918caf8f374755b7abe5e182072cc64b5fa)
+- 2026-12-11 22:23: Document raw tool names and OpenClaw alias handling. (authoring-run/92c2d98b-fac2-486e-9a59-c9ed882df0da - a9fe0df6693cb35d4027087f0229dafb38cee4be)
+
+- 2026-11-30 13:34: Trace how the dedicated OpenClaw Gateway disables its managed MCP policy when the last Ask rule is removed. (authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a - 996b0ccebc669205e57d91e999c4587fd20ee7a5)
+
+- 2026-11-26 09:34: Clarify the accompanying local directory Source cutover required for approver name lookup. (authoring-run/97afbc63-ab09-45c6-bf75-044b4068cfef - efc73b7aad6a82bdcdd5a54975a0852488a6edde)
+
+- 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)
 
 - 2026-11-18 05:23: Document managed MCP human approval and its direct-script boundary. (01a13641-ad1f-7e93-a453-f1fd8c3ad711 - c8c1fb2d1)
 

@@ -8,7 +8,12 @@ import type { LoadedConfiguration } from "./contracts.ts";
 import { record } from "../../drivers/repo/access/configuration.ts";
 import { createSystemClock } from "../../drivers/repo/access/clock.ts";
 import { GITHUB_REPOSITORY_REGISTRY_MAX_BYTES } from "../../drivers/repo/github/access/registry.ts";
-import { inputLimits, loadConfiguration, RetiredGitHubAuthorityError } from "./config.ts";
+import {
+  inputLimits,
+  loadConfiguration,
+  requirePreparedBackend,
+  RetiredGitHubAuthorityError,
+} from "./config.ts";
 import { runService } from "./service.ts";
 import { readStableDescriptor } from "./stable-file-descriptor.ts";
 
@@ -139,7 +144,7 @@ export async function prepareProjectedInputs(
   const contents = new Map<string, Buffer>();
   try {
     if (options.authority !== "prepared-git") {
-      throw new RetiredGitHubAuthorityError();
+      throw new RetiredGitHubAuthorityError("github-app");
     }
     const generation = await projectionGeneration(options.inputsDirectory);
     for (const [name, maximum] of Object.entries(inputLimits)) {
@@ -156,9 +161,7 @@ export async function prepareProjectedInputs(
     const root = record(JSON.parse(contents.get("config.json")!.toString("utf8")));
     const gateway = record(root.gateway);
     const backend = record(root.backend);
-    if (backend.kind === "github-app" || backend.kind === "github-app-registry") {
-      throw new RetiredGitHubAuthorityError();
-    }
+    requirePreparedBackend(backend.kind);
     if (gateway.publicOrigin === undefined) {
       gateway.publicOrigin = options.expectedOrigin;
     }
@@ -166,7 +169,6 @@ export async function prepareProjectedInputs(
       gateway.publicOrigin !== options.expectedOrigin ||
       gateway.listen !== "0.0.0.0:8443" ||
       gateway.controlSocket !== options.controlSocket ||
-      backend.kind !== "github-prepared-git-registry" ||
       backend.backendId !== options.backendId
     ) {
       throw new Error("invalid-projected-inputs");
@@ -208,7 +210,7 @@ async function main(args: readonly string[]): Promise<void> {
   const check = args.includes("--check-config");
   const values = check ? args.filter((arg) => arg !== "--check-config") : args;
   if (values.length === 4 && values[0] === "--public-origin" && values[2] === "--backend-id") {
-    throw new RetiredGitHubAuthorityError();
+    throw new RetiredGitHubAuthorityError("github-app");
   }
   if (
     args.length !== values.length + (check ? 1 : 0) ||

@@ -13,7 +13,7 @@ import {
   startSyntheticEgressProvider,
   syntheticResponsesEvents,
   type SyntheticEvent,
-} from "../fixtures/synthetic-egress-provider.mjs";
+} from "../fixtures/synthetic-egress-provider.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
@@ -22,11 +22,9 @@ import {
   assertConnectedResponse,
   assertConnectedCheckout,
   assertNoConnectedAssistantOutput,
-  assertSecretReference,
   connectedReceiptRevision,
   protectedAgentBody,
   protectedConfigurationBody,
-  protectedSourceBody,
   sendConnectedRequest,
   serializeConnectedRequest,
   sourceAccessBindingBody,
@@ -48,14 +46,13 @@ import {
 import type { ConnectedApiOperation } from "../helpers/egress-upgrade-contracts.ts";
 import { listen } from "../helpers/listen.ts";
 import {
-  assertOpenShellHarnessBinding,
-  openShellAgentName,
-  openShellRevisionName,
+  assertManagedHarnessBinding,
+  openshellHash,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import { waitForResult } from "../helpers/wait-for.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
-type WorkloadPod = Parameters<typeof assertOpenShellHarnessBinding>[3];
+type WorkloadPod = Parameters<typeof assertManagedHarnessBinding>[3];
 type SyntheticUrlOptions = Parameters<typeof syntheticCredentialUrl>[0];
 
 function isApiOperation(value: unknown): value is ConnectedApiOperation {
@@ -81,17 +78,17 @@ function readApiObservations(raw: string) {
 export function registerConnectedEgressInputPreflightCases(): void {
   // These are oracle inputs, not simulated evidence of a running supplier. The
   // selected account comes from the maintained launcher, independently of the Pod.
-  test("connected workload binding accepts only the maintained launcher identity and isolation", async (t) => {
+  test("connected workload binding requires managed Sandbox identity and isolation", async (t) => {
     const revision = {
       namespaceId: "ns_fixture",
       agentId: "agent_fixture",
       id: "revision_fixture",
     };
     const sandbox = {
-      apiVersion: "agents.x-k8s.io/v1alpha1",
+      apiVersion: "agents.x-k8s.io/v1beta1",
       metadata: {
         namespace: "workspace",
-        name: "sandbox-fixture",
+        name: `oc-${openshellHash(revision.agentId, 16)}`,
         uid: "sandbox-uid",
         labels: { "openshell.ai/sandbox-id": "sandbox-id" },
       },
@@ -105,10 +102,6 @@ export function registerConnectedEgressInputPreflightCases(): void {
         labels: {
           "openclaw.dev/namespace": revision.namespaceId,
           "openclaw.dev/agent": revision.agentId,
-          "openclaw.dev/revision": revision.id,
-          "openclaw.dev/workload-role": "agent",
-          "openclaw.dev/network-profile": "provider-fenced-v1",
-          "app.kubernetes.io/name": openShellRevisionName(revision),
           "openshell.ai/boundary-pair": "sandbox-id",
           "openshell.ai/boundary-role": "workload",
         },
@@ -136,80 +129,9 @@ export function registerConnectedEgressInputPreflightCases(): void {
         ],
       },
     };
-    const check = (pod: WorkloadPod, profile = "maintainedLauncher") =>
-      assertOpenShellHarnessBinding("workspace", revision, sandbox, pod, profile);
+    const check = (pod: WorkloadPod) =>
+      assertManagedHarnessBinding("workspace", revision, sandbox, pod);
     check(valid);
-    // The shared helper must still reject the launcher account for per-Agent callers.
-    assert.throws(() => assertOpenShellHarnessBinding("workspace", revision, sandbox, valid), {
-      code: "ERR_ASSERTION",
-    });
-    const perAgent = structuredClone(valid);
-    perAgent.spec.serviceAccountName = openShellAgentName(revision.agentId);
-    assertOpenShellHarnessBinding("workspace", revision, sandbox, perAgent);
-    assert.throws(() => check(valid, "unknown"), { code: "ERR_ASSERTION" });
-
-    await t.test(
-      "namespace-shared account preserves exact workload ownership without a token",
-      () => {
-        const configuredAccount = openShellAgentName("first_agent");
-        const shared = structuredClone(valid);
-        shared.spec.serviceAccountName = configuredAccount;
-        const checkShared = (pod: WorkloadPod, expected = configuredAccount) =>
-          assertOpenShellHarnessBinding(
-            "workspace",
-            revision,
-            sandbox,
-            pod,
-            "namespaceShared",
-            expected,
-          );
-        checkShared(shared);
-        assert.throws(() => checkShared(shared, ""), { code: "ERR_ASSERTION" });
-        assert.throws(
-          () =>
-            assertOpenShellHarnessBinding(
-              "workspace",
-              revision,
-              sandbox,
-              shared,
-              "namespaceShared",
-            ),
-          { code: "ERR_ASSERTION" },
-        );
-        assert.throws(() => checkShared(shared, "wrong-account"), { code: "ERR_ASSERTION" });
-        assert.throws(() => assertOpenShellHarnessBinding("workspace", revision, sandbox, shared), {
-          code: "ERR_ASSERTION",
-        });
-        const mutations: ((pod: typeof shared) => void)[] = [
-          (pod) => {
-            pod.metadata.labels["openclaw.dev/agent"] = "first_agent";
-          },
-          (pod) => {
-            pod.metadata.labels["openclaw.dev/revision"] = "other_revision";
-          },
-          (pod) => {
-            pod.metadata.ownerReferences[0].uid = "replaced-sandbox";
-          },
-          (pod) => {
-            pod.spec.automountServiceAccountToken = true;
-          },
-          (pod) => {
-            delete pod.spec.automountServiceAccountToken;
-          },
-          (pod) => {
-            pod.spec.volumes.push({
-              name: "unexpected-token",
-              projected: { sources: [{ serviceAccountToken: { path: "token" } }] },
-            });
-          },
-        ];
-        for (const mutate of mutations) {
-          const changed = structuredClone(shared);
-          mutate(changed);
-          assert.throws(() => checkShared(changed), { code: "ERR_ASSERTION" });
-        }
-      },
-    );
 
     const rejects = (name: string, overrides: Partial<WorkloadPod>) =>
       t.test(name, () => {
@@ -220,9 +142,6 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const token = { audience: "openshell-gateway", path: "token", expirationSeconds: 600 };
     for (const [name, change] of Object.entries({
       "wrong account": { serviceAccountName: "default" },
-      "per-Agent account in launcher profile": {
-        serviceAccountName: perAgent.spec.serviceAccountName,
-      },
       "automount enabled": { automountServiceAccountToken: true },
       "token projection even without a workload mount": {
         volumes: [
@@ -262,14 +181,15 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const directory = await temporaryDirectory(t, "connected-source-");
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: "pipe" }).trim();
-    const driverPath = "apps/controller/src/drivers/sandbox/openshell.ts";
+    const sandbox = "apps/controller/src/drivers/sandbox";
+    const driverPath = `${sandbox}/openshell.ts`;
     const commit = (name: string) => {
-      git("add", "source.txt", driverPath);
+      git("add", "source.txt", sandbox);
       git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", name);
       return git("rev-parse", "HEAD");
     };
     git("init", "--quiet");
-    await mkdir(`${directory}/apps/controller/src/drivers/sandbox`, { recursive: true });
+    await mkdir(`${directory}/${sandbox}`, { recursive: true });
     // These Git blobs model the removed and current configuration contracts.
     // No historical controller is executed by this checkout-preflight test.
     await writeFile(`${directory}/${driverPath}`, "interface Options { runtimeClassName: string }");
@@ -278,6 +198,9 @@ export function registerConnectedEgressInputPreflightCases(): void {
     await writeFile(`${directory}/${driverPath}`, "interface Options {}");
     await writeFile(`${directory}/source.txt`, "initial");
     const initial = commit("initial");
+    // The two compatible controllers can keep the Driver in different locations.
+    await mkdir(`${directory}/${sandbox}/openshell`);
+    git("mv", driverPath, `${sandbox}/openshell/driver.ts`);
     await writeFile(`${directory}/source.txt`, "product");
     const product = commit("product");
     await writeFile(`${directory}/source.txt`, "harness");
@@ -668,7 +591,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
       // A real HTTP rejection is recorded before the caller's expected-status assertion.
       // Later cleanup must not erase its correlation ID or retain arbitrary response material.
       progress.stage = "deploy-request";
-      await assert.rejects(evidence.api("POST", route + "/deploy", {}, 202), {
+      await assert.rejects(evidence.api("POST", route + "/deploy", { development: true }, 202), {
         code: "ERR_ASSERTION",
       });
       assert.ok(pending);
@@ -751,7 +674,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const route = `/namespaces/ns_${randomUUID()}/agents/agt_${randomUUID()}`;
     for (fault of faults.slice(0, 2)) {
       await assert.rejects(
-        evidence.request("POST", route + "/deploy", {}),
+        evidence.request("POST", route + "/deploy", { development: true }),
         fault === "malformed" ? SyntaxError : TypeError,
       );
       await evidence.request("DELETE", route, undefined, true);
@@ -769,7 +692,10 @@ export function registerConnectedEgressInputPreflightCases(): void {
     // A second failure while saving diagnostics must not replace the original
     // decoder error or imply that the already-dispatched write can be replayed.
     fault = "malformed-with-ledger-failure";
-    await assert.rejects(evidence.request("POST", route + "/deploy", {}), SyntaxError);
+    await assert.rejects(
+      evidence.request("POST", route + "/deploy", { development: true }),
+      SyntaxError,
+    );
     const saved = readApiObservations(
       await readFile(evidence.directory + "/observations.json", "utf8"),
     );
@@ -1011,16 +937,12 @@ export function registerConnectedEgressInputPreflightCases(): void {
   test("connected request bytes pass the real Fastify parser and preserve missing-capability refusals", async (t) => {
     // This is offline HTTP admission proof only. In-memory storage/Compute keep
     // the parser test source-only; no installed receipt or provider is substituted.
-    const { app, bootstrap, createNamespace, createSecret, signIn } = await createConsoleAppFixture(
-      t,
-      {
-        backends: [],
-        computeDriver: createReadyComputeDriver("egress-preflight-compute"),
-      },
-    );
+    const { app, bootstrap, createNamespace, signIn } = await createConsoleAppFixture(t, {
+      backends: [],
+      computeDriver: createReadyComputeDriver("egress-preflight-compute"),
+    });
     await bootstrap("Connected wire preflight");
     const namespace = await createNamespace("egress-preflight", { ready: true });
-    const secret = await createSecret(namespace.id, "synthetic", "SYNTHETIC-preflight-only");
     const session = await signIn();
     const prefix = "/namespaces/" + namespace.id;
     const post = async (route: string, body: object, expectedStatus = 201) => {
@@ -1041,28 +963,22 @@ export function registerConnectedEgressInputPreflightCases(): void {
       assert.ok(isRecord(result), "expected a resource or error response");
       return result;
     };
-    assertSecretReference(secret);
-    const sourceBody = protectedSourceBody(
-      "synthetic",
-      secret.ref,
-      "https://provider.test:9443/v1",
-    );
-    const unknownField = await post("/credential-sources", { ...sourceBody, invented: true }, 400);
-    assert.equal(unknownField.code, "INVALID_REQUEST");
-    // A valid body must reach the missing real counterpart guard, rather than a generic 400.
-    for (const origin of [
-      "https://provider.test:9443/v1",
-      "https://host.openshell.internal:9443/v1",
-    ]) {
-      const source = protectedSourceBody("synthetic", secret.ref, origin);
-      const error = await post("/credential-sources", source, 409);
-      assert.equal(error.code, "CREDENTIAL_GATEWAY_NOT_CONFIGURED");
-    }
     const configuration = await post("/configurations", protectedConfigurationBody("gpt-6"));
     assert.ok(hasResourceId(configuration));
+    const sourceError = await post(
+      "/credential-sources",
+      {
+        name: "Connected model Source",
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: randomUUID(),
+      },
+      503,
+    );
+    assert.equal(sourceError.code, "DEPENDENCY_UNAVAILABLE");
     const agentBody = protectedAgentBody("synthetic", configuration.id, `cs_${randomUUID()}`);
-    const agentError = await post("/agents", agentBody, 409);
-    assert.equal(agentError.code, "CREDENTIAL_GATEWAY_NOT_CONFIGURED");
+    const agentError = await post("/agents", agentBody, 404);
+    assert.equal(agentError.code, "NOT_FOUND");
     const role = await post("/iam/roles", {
       name: "exact source only",
       permissions: [{ action: "operate", resourceKind: "credential_source" }],

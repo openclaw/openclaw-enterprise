@@ -1,13 +1,6 @@
-export const HARNESS_EGRESS_ENROLLMENT_PATH = "/openclaw/runtime/egress-enrollment";
-// Reserve the whole probe subtree for denials. Only the exact discovery path may leave the launcher.
-export const HARNESS_GIT_PROBE_PREFIX =
-  /^\/(?:[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.git\/)?oce-observe-request\//;
-const gitProbePath = new RegExp(
-  HARNESS_GIT_PROBE_PREFIX.source + /[0-9a-f]{32}\.git\/info\/refs$/.source,
-);
-
-// This runs in the generated Harness, before Codex, login or its first model probe. The transport
-// bearer may read this challenge; only Compute can sign its release.
+// Existing provider Sandbox commands and repository runtime snapshots hash these exact
+// bytes. This fragment is inert. Compute refuses legacy revisions and no longer issues
+// enrollment inputs or signs releases. Keep the fragment until those admissions expire.
 export const HARNESS_EGRESS_ENROLLMENT_HELPER = String.raw`
 function waitForHarnessEgressEnrollment(enrollment) {
   const { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } = require("node:crypto");
@@ -83,7 +76,7 @@ function waitForHarnessEgressEnrollment(enrollment) {
         answer(410, { error: "expired" });
         return;
       }
-      if (request.url !== ${JSON.stringify(HARNESS_EGRESS_ENROLLMENT_PATH)}) {
+      if (request.url !== "/openclaw/runtime/egress-enrollment") {
         answer(404, { error: "not_found" });
         return;
       }
@@ -110,7 +103,7 @@ function waitForHarnessEgressEnrollment(enrollment) {
         if (online && Object.hasOwn(release, "probePath")) {
           const {probePath, startupId} = release;
           if (probeSent || startupId !== challenge.startupId ||
-              typeof probePath !== "string" || !${gitProbePath}.test(probePath)) {
+              typeof probePath !== "string" || !/^\/(?:[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.git\/)?oce-observe-request\/[0-9a-f]{32}\.git\/info\/refs$/.test(probePath)) {
             answer(409, {error: "stale_probe"});
             return;
           }

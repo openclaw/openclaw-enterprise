@@ -1,21 +1,66 @@
 import type { PluginDesiredState } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
-import { supportsManagedPluginRuntime } from "../sandbox/openshell-plugin-runtime.ts";
-import { managedCliCredentialBindings, managedMcpCredentialBindings } from "./managed-catalog.ts";
+import { type ResolvedPlugin, selectedBindings } from "./managed-catalog.ts";
 
-/** A package describes its tools; the selected runtime must implement their credential policy.
- * OpenShell is the currently qualified adapter pair. Generic network flags do not establish
- * request-level MCP or CLI authorization for another implementation. */
+/** Managed Plugin bindings must be admitted into the staged deployment. */
 export function requireManagedCredentialRuntime(
   selections: PluginDesiredState | undefined,
-  sandbox?: string,
-  gateway?: string,
+  stagedPluginIds?: ReadonlySet<string>,
 ): void {
-  const cli = managedCliCredentialBindings(selections);
-  const mcp = managedMcpCredentialBindings(selections);
-  if ((cli.length > 0 || mcp.length > 0) && !supportsManagedPluginRuntime(sandbox, gateway)) {
+  for (const [pluginId, selection] of Object.entries(selections ?? {})) {
+    if (stagedPluginIds?.has(pluginId) || !Object.keys(selectedBindings({ selection })).length) {
+      continue;
+    }
     throw new ConfigurationHarnessError(
-      "Bound plugin credentials require a runtime that implements credential injection and managed request policies. The currently supported pair is the OpenShell Sandbox and Credential Gateway.",
+      "Bound Plugin credentials require TokenService Sources and staged credential delivery.",
     );
   }
+}
+
+// Gateway and Harness derive the same MCP endpoint, alias and selected tools from the
+// immutable revision. Credential values and Source IDs never enter this environment.
+export function managedRuntimePackages(
+  plugins: readonly ResolvedPlugin[],
+  role: "gateway" | "harness",
+) {
+  const gateway = role === "gateway";
+  const packages = [];
+  for (const { image: install, enabled, servers } of plugins) {
+    if (!install) {
+      for (const binding of servers) {
+        const { install, toolNames, approvalToolNames } = binding;
+        packages.push({
+          kind: "imported-mcp",
+          id: install.id,
+          releaseSha256: install.digest,
+          server: install.server,
+          manifestName: install.slotId,
+          url: install.url,
+          ...(binding.sourceId ? { environment: install.credentialEnvironment } : { public: true }),
+          toolNames,
+          ...(gateway && approvalToolNames.length && { approvalToolNames }),
+        });
+      }
+      continue;
+    }
+    if (!gateway && !enabled) {
+      continue;
+    }
+    // A bundled MCP package supplies one manifest entry per connected server.
+    // Skills and disabled packages still need a package record on the Gateway.
+    for (const binding of servers.length ? servers : [undefined]) {
+      packages.push({
+        packageName: install.packageName,
+        slotId: binding?.slot ?? Object.keys(install.credentials)[0],
+        ...(gateway && { id: install.id }),
+        ...(enabled && { releaseSha256: install.digest }),
+        ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
+        ...(gateway &&
+          binding?.approvalToolNames.length && {
+            approvalToolNames: binding.approvalToolNames,
+          }),
+      });
+    }
+  }
+  return packages;
 }

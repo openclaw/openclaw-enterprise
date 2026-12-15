@@ -18,7 +18,7 @@ const md = createDocsParser();
 const githubAnchors = createGithubAnchorReader(md);
 const statuses = new Set(["Proposed", "Accepted", "Rejected", "Superseded", "Unspecified"]);
 const implementationStatuses = new Set(["Not implemented", "Partially implemented", "Implemented"]);
-const errors = [];
+const errors: string[] = [];
 let links = 0;
 let historicalLinks = 0;
 
@@ -220,7 +220,11 @@ for (const file of files) {
       links++;
     }
   } catch (error) {
-    errors.push(`${source}: ${error instanceof Error ? error.message : String(error)}`);
+    const message =
+      error !== null && typeof error === "object" && "message" in error
+        ? error.message
+        : String(error);
+    errors.push(`${source}: ${message}`);
   }
 }
 

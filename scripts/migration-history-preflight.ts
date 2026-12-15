@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { UUID_V4 } from "../packages/contracts/src/api/plain-text.ts";
 import { catalogDigest, initialSchemaState, migrationCatalog } from "./migration-catalog.ts";
 
 type MigrationSession = Parameters<typeof migrationCatalog>[0];
@@ -273,7 +274,7 @@ export async function preflight(
   client: MigrationSession,
   manifest: MigrationManifest,
   classifyReceipts: (receipts: MigrationReceipt[], manifest: MigrationManifest) => MigrationHistory,
-): Promise<MigrationHistory> {
+): Promise<{ history: MigrationHistory; installedCount: number }> {
   await requireMigrationRoles(client);
   const ledger = catalogDigest(await migrationCatalog(client, "drizzle"));
   let receipts: MigrationReceipt[] = [];
@@ -303,5 +304,98 @@ export async function preflight(
   if (shape === "providerCompleted" || shape === "backendCompleted") {
     await requireUnambiguousTerminologyData(client);
   }
-  return shape;
+  return { history: shape, installedCount: receipts.length };
+}
+
+const namespace = new RegExp(`^(?:ns_${UUID_V4}|-)$`, "u");
+const agent = new RegExp(`^(?:agt_${UUID_V4}|-)$`, "u");
+// Report each affected Agent once, even if a different Agent blocks the upgrade.
+export async function reportProtectedCleanup(
+  client: MigrationSession,
+  report: (line: string) => void,
+): Promise<void> {
+  const { rows } = await client.query<{ namespace_id: string; agent_id: string }>(
+    `SELECT DISTINCT namespace_id, agent_id FROM occ.agent_revisions
+     WHERE admitted_spec #>> '{execution_admission,mode}' = 'protected'
+     ORDER BY namespace_id, agent_id`,
+  );
+  for (const { namespace_id: ns, agent_id: id } of rows) {
+    if (ns !== "-" && namespace.test(ns) && id !== "-" && agent.test(id)) {
+      report(`Legacy Proxy cleanup: ${ns} ${id} Remove retired settings automatically`);
+    }
+  }
+}
+
+const retirementActions = new Map([
+  ["stop", "Stop Agent"],
+  ["clear", "Clear saved repository selections"],
+  ["work", "Settle pending work"],
+  ["withdrawal", "Settle credential withdrawal"],
+  ["delivery", "Settle credential delivery"],
+  ["git", "Retire Git credentials with original issuer"],
+]);
+
+// Never forward database error text or arbitrary saved settings to the operator log.
+// Older guards have no detail. Keep the same refusal if no safe rows are available.
+function retirementReport(detail: unknown): string {
+  if (typeof detail !== "string") {
+    return "";
+  }
+  let blockers: unknown;
+  try {
+    blockers = JSON.parse(detail);
+  } catch {
+    return "";
+  }
+  if (!Array.isArray(blockers)) {
+    return "";
+  }
+  let report = "";
+  for (const row of blockers) {
+    if (!Array.isArray(row) || row.length !== 3) {
+      continue;
+    }
+    const [namespaceId, agentId, reason]: unknown[] = row;
+    const action = typeof reason === "string" ? retirementActions.get(reason) : undefined;
+    if (
+      typeof namespaceId === "string" &&
+      namespace.test(namespaceId) &&
+      typeof agentId === "string" &&
+      agent.test(agentId) &&
+      action !== undefined
+    ) {
+      report += `\nLegacy Proxy blocker: ${namespaceId} ${agentId} ${action}`;
+    }
+  }
+  return report;
+}
+
+export const legacyProxyRetirement = {
+  code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
+  message:
+    "Legacy Proxy retirement requires settlement. " +
+    "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade. " +
+    "If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. " +
+    "If either is unavailable, preserve the database and defer the upgrade.",
+  report: retirementReport,
+};
+
+export async function requireMigrationReady(
+  client: MigrationSession,
+  guard: string,
+  refusal: { code: string; message: string; report?: (detail: unknown) => string },
+): Promise<void> {
+  // Run the same verified guard as the migration, with writes disabled.
+  await client.query("BEGIN READ ONLY");
+  try {
+    await client.query(guard);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "55000") {
+      const report = refusal.report?.("detail" in error ? error.detail : undefined) ?? "";
+      throw Object.assign(new Error(refusal.message + report), { code: refusal.code });
+    }
+    throw error;
+  } finally {
+    await client.query("ROLLBACK");
+  }
 }

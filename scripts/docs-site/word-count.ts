@@ -20,6 +20,29 @@ export const DEFAULT_MAX_WORDS = 2500;
 const __filename = fileURLToPath(import.meta.url);
 const markdownWord = /[\p{L}\p{N}]/u;
 
+type FileSelection = { root?: string; files?: readonly string[] };
+
+type MarkdownFile = {
+  path: string;
+  absolutePath: string;
+  realPath: string;
+  aliases: string[];
+};
+
+type MarkdownOptions = {
+  markdown?: unknown;
+  sourceFile?: string;
+  root?: string;
+};
+
+type WordCountSection = {
+  heading: string;
+  level?: string;
+  line: number;
+  proseWords: number;
+  codeWords: number;
+};
+
 function countWords(text: string) {
   return String(text)
     .split(/\s+/u)
@@ -35,42 +58,54 @@ function htmlText(html: string) {
       onopentagname: separate,
       onclosetag: separate,
     },
-    { decodeEntities: false },
+    { decodeEntities: true },
   );
   parser.end(html);
   return parts.join("");
 }
 
-function inlineText(token: Record<string, unknown>): string {
+function inlineText(
+  token: Record<string, unknown>,
+  imageLabel = false,
+): { text: string; hasComment: boolean } {
   const children = token.children == null ? [] : array(token.children);
   const parts: string[] = [];
+  let hasComment = false;
   let previousText = false;
   let interrupted = false;
   for (const value of children) {
     const child = record(value);
-    const type = child.type;
+    const type = string(child.type);
     if (type === "html_inline" && string(child.content).startsWith("<!--")) {
+      hasComment = true;
       interrupted = previousText;
       continue;
     }
     if (type === "text" || type === "image" || type === "code_inline" || type === "html_inline") {
       const content = string(child.content);
       // A comment may interrupt a word. Join its text only after Markdown parsing.
-      if (!interrupted || type !== "text") {
+      if (!imageLabel && (!interrupted || type !== "text")) {
         parts.push(" ");
       }
-      if (type === "html_inline") {
+      // Markdown-it renders inline HTML literally inside image descriptions.
+      if (type === "html_inline" && !imageLabel) {
         parts.push(htmlText(content));
-      } else if (type === "image" && content.includes("<!--") && child.children != null) {
-        parts.push(inlineText(child));
+      } else if (type === "image" && child.children != null) {
+        // Image descriptions contain parsed text, not link destinations or titles.
+        // Adjacent formatted parts form one label, even inside a nested image.
+        const label = inlineText(child, true);
+        hasComment ||= label.hasComment;
+        parts.push(label.text);
       } else {
         parts.push(content);
       }
+    } else if (imageLabel && (type === "softbreak" || type === "hardbreak")) {
+      parts.push(" ");
     }
     previousText = type === "text";
     interrupted = false;
   }
-  return parts.join("");
+  return { text: parts.join(""), hasComment };
 }
 
 function gitMarkdownFiles(root: string) {
@@ -84,19 +119,9 @@ function gitMarkdownFiles(root: string) {
     .sort((left, right) => left.localeCompare(right));
 }
 
-type FileOptions = { root?: string | undefined; files?: string[] | undefined };
-type MarkdownFile = { path: string; absolutePath: string; realPath: string; aliases: string[] };
-type Section = {
-  heading: string;
-  level?: string;
-  line: number;
-  proseWords: number;
-  codeWords: number;
-};
-
-export function collectMarkdownFiles({ root = process.cwd(), files }: FileOptions = {}) {
+export function collectMarkdownFiles({ root = process.cwd(), files }: FileSelection = {}) {
   const absoluteRoot = fs.realpathSync.native(path.resolve(root));
-  const seenPaths = new Set();
+  const seenPaths = new Set<string>();
   const byRealPath = new Map<string, MarkdownFile>();
   for (const file of files ?? gitMarkdownFiles(absoluteRoot)) {
     const relativePath = file.split(path.sep).join("/");
@@ -128,12 +153,7 @@ export function collectMarkdownFiles({ root = process.cwd(), files }: FileOption
   return [...byRealPath.values()].sort((left, right) => left.path.localeCompare(right.path));
 }
 
-type MarkdownWordCountOptions = { sourceFile?: string; root?: string };
-
-export function countMarkdownWords(
-  markdown: string,
-  options: MarkdownWordCountOptions & { markdown?: unknown } = {},
-) {
+export function countMarkdownWords(markdown: string, options: MarkdownOptions = {}) {
   const md = docsParser(options.markdown);
   return countContentWords(frontmatter(markdown).content, md, options);
 }
@@ -141,14 +161,14 @@ export function countMarkdownWords(
 function countContentWords(
   body: string,
   md: ReturnType<typeof createDocsParser>,
-  options: MarkdownWordCountOptions,
+  options: MarkdownOptions,
 ) {
   const parsed: unknown = parseDocsDocument(body, md, options);
   const tokens = array(record(parsed).tokens);
-  const sections = [];
+  const sections: WordCountSection[] = [];
   let proseWords = 0;
   let codeWords = 0;
-  let current: Section = { heading: "Introduction", line: 1, proseWords: 0, codeWords: 0 };
+  let current: WordCountSection = { heading: "Introduction", line: 1, proseWords: 0, codeWords: 0 };
 
   const addProse = (text: string) => {
     const words = countWords(text);
@@ -163,7 +183,7 @@ function countContentWords(
 
   for (let index = 0; index < tokens.length; index++) {
     const token = record(tokens[index]);
-    const type = token.type;
+    const type = string(token.type);
     if (type === "heading_open") {
       const tag = string(token.tag);
       if (["h1", "h2", "h3"].includes(tag)) {
@@ -174,9 +194,10 @@ function countContentWords(
         if (typeof line !== "number") {
           throw new TypeError("Unsupported docs parser contract: expected line number");
         }
+        const label = heading.includes("<!--") ? inlineText(record(next)) : undefined;
         sections.push(current);
         current = {
-          heading: heading.includes("<!--") ? inlineText(record(next)).trim() : heading,
+          heading: label?.hasComment ? label.text.trim() : heading,
           level: tag,
           line: line + 1,
           proseWords: 0,
@@ -186,7 +207,7 @@ function countContentWords(
       }
     }
     if (type === "inline") {
-      addProse(inlineText(token));
+      addProse(inlineText(token).text);
     } else if (type === "fence" || type === "code_block") {
       addCode(string(token.content));
     } else if (type === "html_block") {
@@ -207,9 +228,9 @@ export function checkMarkdownWordCounts({
   maxWords = DEFAULT_MAX_WORDS,
   reviewWords = DEFAULT_REVIEW_WORDS,
   files,
-}: FileOptions & { maxWords?: number; reviewWords?: number } = {}) {
+}: FileSelection & { maxWords?: number; reviewWords?: number } = {}) {
   const md = createDocsParser();
-  const markdownFiles = collectMarkdownFiles({ root, files });
+  const markdownFiles = collectMarkdownFiles(files === undefined ? { root } : { root, files });
   const absoluteRoot = fs.realpathSync.native(path.resolve(root));
   const rows = markdownFiles.map((file) => {
     const markdown = fs.readFileSync(file.absolutePath, "utf8");
@@ -217,7 +238,7 @@ export function checkMarkdownWordCounts({
     const tags = isRecord(data) ? data.tags : undefined;
     if (
       tags !== undefined &&
-      (!Array.isArray(tags) || tags.some((tag: unknown) => typeof tag !== "string" || !tag.trim()))
+      (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string" || !tag.trim()))
     ) {
       throw new Error(`${file.path}: tags frontmatter must be a list of nonempty strings`);
     }
@@ -228,7 +249,7 @@ export function checkMarkdownWordCounts({
         : path.dirname(file.absolutePath),
     });
     // Exceptions belong to the resolved file, not aliases pointing elsewhere.
-    let lengthException;
+    let lengthException: string | undefined;
     if (tags?.includes("nolimit")) {
       lengthException = "nolimit tag";
     } else if (path.basename(file.realPath) === "AGENTS.md") {
@@ -325,13 +346,8 @@ export function formatWordCountReport(result: ReturnType<typeof checkMarkdownWor
   return lines.join("\n");
 }
 
-function parseCliArgs(argv: string[]) {
-  const options: {
-    root: string | undefined;
-    maxWords: number;
-    reviewWords: number;
-    json: boolean;
-  } = {
+function parseCliArgs(argv: readonly string[]) {
+  const options = {
     root: process.cwd(),
     maxWords: DEFAULT_MAX_WORDS,
     reviewWords: DEFAULT_REVIEW_WORDS,
@@ -342,7 +358,11 @@ function parseCliArgs(argv: string[]) {
     if (arg === "--json") {
       options.json = true;
     } else if (arg === "--root") {
-      options.root = argv[++index];
+      const root = argv[++index];
+      if (root === undefined) {
+        throw new Error("--root requires a path");
+      }
+      options.root = root;
     } else if (arg === "--max") {
       options.maxWords = Number(argv[++index]);
     } else {
@@ -387,15 +407,11 @@ export function runWordCountCli(argv = process.argv.slice(2)) {
   return result.ok ? 0 : 1;
 }
 
-export function runWordCountMain() {
+if (process.argv[1] === __filename) {
   try {
     process.exitCode = runWordCountCli();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
-}
-
-if (process.argv[1] === __filename) {
-  runWordCountMain();
 }

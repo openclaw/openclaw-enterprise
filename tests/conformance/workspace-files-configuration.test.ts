@@ -13,7 +13,7 @@ import {
 import type { ControllerWorkspaceFileReadRequest } from "../../apps/controller/src/gateway/contracts.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
-import { compileCacheEnvironment } from "../helpers/compile-cache.mjs";
+import { compileCacheEnvironment } from "../helpers/compile-cache.ts";
 import { jsonEvent, requireLogRecord } from "../helpers/json-lines.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -58,6 +58,7 @@ const revision: AgentRevision = {
   id: "rev_00000000-0000-4000-8000-000000000001",
   namespaceId,
   agentId,
+  development: true,
   revision: 1,
   backendId: "provider-test",
   configurationId: "cfg_00000000-0000-4000-8000-000000000001",

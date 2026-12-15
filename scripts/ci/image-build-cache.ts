@@ -155,16 +155,23 @@ export function imageBuildBudgetMs() {
   return deadline === undefined ? undefined : deadline - Date.now();
 }
 
+type LaneImageOperation = "current-build" | "cache-probe";
+
 // The lane cannot pass once its image build has used the time its tests need, so it stops
 // with this instead of building on and cutting every test file at the deadline.
-function imageBuildOutOfTime(role: ImageRole, limitMs: number) {
+function imageBuildOutOfTime(role: ImageRole, limitMs: number, operation: LaneImageOperation) {
+  const action = operation === "cache-probe" ? "cache probe" : "build";
+  const title =
+    limitMs > 0
+      ? `Current ${role} image ${action} timed out`
+      : `Insufficient lane time to start the current ${role} image ${action}`;
   const message =
     `The ${role} image did not finish building within this lane's time` +
     (limitMs > 0 ? ` (stopped after ${Math.round(limitMs / 1000)} s)` : "") +
     `; the lane keeps ${Math.round(imageBuildTestReserveMs / 1000)} s before its deadline ` +
     "for the rest of preparation and its tests, so it stops here. A build that misses the " +
     "image cache, for example after a change to the image inputs, can take about 20 min.";
-  process.stdout.write(`::error title=Image build out of lane time::${message}\n`);
+  process.stdout.write(`::error title=${title}::${message}\n`);
   return Object.assign(new Error(message), { imageBuildOutOfTime: true });
 }
 
@@ -180,23 +187,27 @@ export async function laneImageCommand(
   role: ImageRole,
   args: string[],
   budgetMs = imageBuildBudgetMs(),
+  operation: LaneImageOperation = "current-build",
 ) {
   if (budgetMs !== undefined && budgetMs < 1_000) {
-    throw imageBuildOutOfTime(role, 0);
+    throw imageBuildOutOfTime(role, 0, operation);
   }
   try {
-    return await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, { timeoutMs: budgetMs });
+    return await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, {
+      timeoutMs: budgetMs,
+    });
   } catch (error) {
     if (budgetMs !== undefined && asRecord(error)?.timedOut === true) {
+      const stderr = commandStderr(error);
       // The build's progress names the step that was running (finding 2710: a cold
       // build stopped after 1305 s with no clue which step stalled).
-      const tail = commandStderr(error).trimEnd().split("\n").slice(-imageBuildTailLines);
+      const tail = stderr.trimEnd().split("\n").slice(-imageBuildTailLines);
       if (tail.join("").trim()) {
         process.stderr.write(
           `[image-build] the ${role} image build's last output:\n${tail.join("\n")}\n`,
         );
       }
-      throw imageBuildOutOfTime(role, budgetMs);
+      throw imageBuildOutOfTime(role, budgetMs, operation);
     }
     throw error;
   }
@@ -289,7 +300,7 @@ export async function reuseEngineImage(
       probeResult = await execFile(docker, probeArgs, { timeoutMs: 20 * 60_000 });
     } else {
       try {
-        probeResult = await laneImageCommand(role, probeArgs, budgetMs);
+        probeResult = await laneImageCommand(role, probeArgs, budgetMs, "cache-probe");
       } catch (error) {
         if (asRecord(error)?.imageBuildOutOfTime === true) {
           outcome = "out-of-time";

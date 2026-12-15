@@ -28,6 +28,10 @@ const legacyNATModule = "iptable_nat"
 
 const legacyIPTablesModule = "ip_tables"
 
+const bridgeNetfilterModule = "br_netfilter"
+
+const bridgeNetfilterRemedy = "sudo modprobe br_netfilter"
+
 const legacyNATRemedy = "sudo modprobe --all iptable_nat iptable_filter iptable_mangle br_netfilter"
 
 const legacyNATTroubleshooting = `See "Local K3s cannot load the legacy iptables nat table" in docs/guides/operate/troubleshooting.md.`
@@ -47,6 +51,16 @@ const (
 	legacyNATUnknown
 )
 
+func kernelModuleLoaded(fsys fs.FS, modules []byte, module string) bool {
+	if _, err := fs.Stat(fsys, "sys/module/"+module); err == nil {
+		return true
+	}
+	return anyLine(modules, func(line string) bool {
+		name, _, _ := strings.Cut(line, " ")
+		return name == module
+	})
+}
+
 // legacyNATTableState reads kernel state an ordinary user can see. A loaded
 // module appears in /sys/module and /proc/modules; a built-in one appears in
 // neither /proc/modules nor, without parameters, /sys/module, so
@@ -55,16 +69,7 @@ const (
 // existence is relied on.
 func legacyNATTableState(fsys fs.FS, release string) legacyNATState {
 	modules, _ := fs.ReadFile(fsys, "proc/modules")
-	loaded := func(module string) bool {
-		if _, err := fs.Stat(fsys, "sys/module/"+module); err == nil {
-			return true
-		}
-		return anyLine(modules, func(line string) bool {
-			name, _, _ := strings.Cut(line, " ")
-			return name == module
-		})
-	}
-	if loaded(legacyNATModule) {
+	if kernelModuleLoaded(fsys, modules, legacyNATModule) {
 		return legacyNATAvailable
 	}
 	if tables, err := fs.ReadFile(fsys, "proc/net/ip_tables_names"); err == nil && anyLine(tables, func(line string) bool {
@@ -93,10 +98,46 @@ func legacyNATTableState(fsys fs.FS, release string) legacyNATState {
 	if disabled, err := fs.ReadFile(fsys, "proc/sys/kernel/modules_disabled"); err == nil && strings.TrimSpace(string(disabled)) == "1" {
 		return legacyNATUnloadable
 	}
-	if _, err := fs.Stat(fsys, "proc/net/ip_tables_names"); err == nil || loaded(legacyIPTablesModule) || (builtinErr == nil && listsKernelModule(builtin, legacyIPTablesModule)) {
+	if _, err := fs.Stat(fsys, "proc/net/ip_tables_names"); err == nil || kernelModuleLoaded(fsys, modules, legacyIPTablesModule) || (builtinErr == nil && listsKernelModule(builtin, legacyIPTablesModule)) {
 		return legacyNATAvailable
 	}
 	// Without modules.builtin, a built-in ip_tables cannot be ruled out.
+	if builtinErr != nil {
+		return legacyNATUnknown
+	}
+	return legacyNATUnloadable
+}
+
+// bridgeNetfilterState checks whether br_netfilter is loaded or built in on the
+// host kernel. Unlike iptable_nat, the k3d node cannot trigger on-demand loading
+// of br_netfilter, so an unloaded module fails fast only when the host exposes
+// enough module metadata to confirm it is neither loaded nor built in.
+func bridgeNetfilterState(fsys fs.FS, release string) legacyNATState {
+	modules, _ := fs.ReadFile(fsys, "proc/modules")
+	if kernelModuleLoaded(fsys, modules, bridgeNetfilterModule) {
+		return legacyNATAvailable
+	}
+	if _, err := fs.Stat(fsys, "proc/sys/net/bridge/bridge-nf-call-iptables"); err == nil {
+		return legacyNATAvailable
+	}
+	if release == "" || strings.Contains(release, "/") || !fs.ValidPath(release) {
+		return legacyNATUnknown
+	}
+	directory := path.Join("lib/modules", release)
+	builtin, builtinErr := fs.ReadFile(fsys, path.Join(directory, "modules.builtin"))
+	if builtinErr == nil && listsKernelModule(builtin, bridgeNetfilterModule) {
+		return legacyNATAvailable
+	}
+	dependencies, err := fs.ReadFile(fsys, path.Join(directory, "modules.dep"))
+	if err != nil {
+		return legacyNATUnknown
+	}
+	if !listsKernelModule(dependencies, bridgeNetfilterModule) {
+		if builtinErr != nil {
+			return legacyNATUnknown
+		}
+		return legacyNATMissing
+	}
 	if builtinErr != nil {
 		return legacyNATUnknown
 	}
@@ -154,6 +195,12 @@ func (r *runner) checkLegacyNATTable(ctx context.Context) error {
 	case legacyNATUnknown:
 		r.legacyNATUnconfirmed = true
 		fmt.Fprintf(r.opts.Err, "Warning: could not confirm that the host kernel provides the legacy iptables nat table (%s) that the k3d node uses; continuing. If cluster creation stalls, run `%s` on the host. %s\n", legacyNATModule, legacyNATRemedy, legacyNATTroubleshooting)
+	}
+	switch bridgeNetfilterState(hostFilesystem, release) {
+	case legacyNATUnloadable:
+		return fmt.Errorf("the host kernel has not loaded the bridge netfilter module (%s) that the local k3d node needs for Kubernetes networking. The node cannot load it itself. Load the module on the host, then start again:\n  %s\n%s", bridgeNetfilterModule, bridgeNetfilterRemedy, legacyNATTroubleshooting)
+	case legacyNATMissing:
+		return fmt.Errorf("the host kernel %s provides no bridge netfilter module (%s), which the local k3d node needs for Kubernetes networking. Use a kernel that ships the module. %s", release, bridgeNetfilterModule, legacyNATTroubleshooting)
 	}
 	return nil
 }

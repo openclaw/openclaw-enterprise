@@ -44,6 +44,30 @@ export const DriverConfigurationsResponse = Type.Object(
   { additionalProperties: false },
 );
 
+const InstallationDriverConfigurationDescriptor = Type.Object(
+  {
+    ...DriverConfigurationDescriptorSchema.properties,
+    configuredDriverId: Type.Optional(
+      Type.String({
+        description:
+          "Installation selector ID when it differs from the ID saved in Agent revisions.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export const InstallationDriverConfigurationsResponse = Type.Object(
+  {
+    data: Type.Object(
+      { configurations: Type.Array(InstallationDriverConfigurationDescriptor) },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 export const ConfigurationValidationResponse = Type.Object(
   {
     data: Type.Union([

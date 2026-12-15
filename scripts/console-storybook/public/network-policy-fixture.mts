@@ -1,6 +1,7 @@
 import type {
   SandboxNetworkGrant,
   ConfigurationResult,
+  RepositoryNetworkGrant,
   SandboxPolicy,
   SandboxPolicyApplication,
   OpenClawConfigurationValue,
@@ -10,6 +11,7 @@ import networkPolicySchema from "./network-policy-schema.mts";
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
 
 type NetworkPolicyScenario = {
+  deployed?: boolean;
   policyState?: string;
   policyRuleCount?: number;
   policyDenialCount?: number;
@@ -151,9 +153,17 @@ export function createNetworkPolicyFixture(
     host: "example.org",
     ports: [{ from: 443, to: 443 }],
   };
-  let policyEditing = scenario.policyState !== "disabled";
   let policyPolls = 0;
   let policyReads = 0;
+  let policyEditing = scenario.policyState !== "disabled";
+  const repositoryLimits = scenario.policyState === "repositoryLimits";
+  const protectedExecution = scenario.policyState === "protected" || repositoryLimits;
+  const repositoryCeiling: readonly RepositoryNetworkGrant[] = repositoryLimits
+    ? [
+        { repository: "example/application", access: "read" },
+        { repository: "example/tooling", access: "write" },
+      ]
+    : [];
   const initialAdditions =
     scenario.policyState === "protected"
       ? [policyGrant]
@@ -347,7 +357,8 @@ export function createNetworkPolicyFixture(
         policy: sandboxPolicy,
         configuration: policyDescriptor,
         editingEnabled: policyEditing,
-        protectedExecution: scenario.policyState === "protected",
+        protectedExecution,
+        repositoryNetworkPolicyCeiling: repositoryCeiling,
         ceiling: policyCeiling,
         defaults:
           scenario.policyState === "unsupported"
@@ -365,7 +376,10 @@ export function createNetworkPolicyFixture(
         // (D773).
         ...(scenario.policyState === "unsupported" || scenario.policyState === "protected"
           ? {}
-          : { defaultsRevisionId: candidateRevisionId, deployedPolicyVersion: 1 }),
+          : {
+              defaultsRevisionId: candidateRevisionId,
+              deployedPolicyVersion: 1,
+            }),
         capability:
           scenario.policyState === "unsupported"
             ? null
@@ -423,11 +437,18 @@ export function createNetworkPolicyFixture(
           "The preview requires network additions with string identities and numeric port ranges.",
         );
       }
-      if (scenario.policyState === "protected" && body.additions.length > 0) {
+      if (Object.keys(body).some((key) => key !== "additions" && key !== "expectedVersion")) {
+        return error(
+          400,
+          "INVALID_REQUEST",
+          "Only network additions and the expected version are accepted.",
+        );
+      }
+      if (protectedExecution && body.additions.length > 0) {
         return error(
           409,
           "SANDBOX_POLICY_PROTECTED_EXECUTION",
-          "Protected execution applies to this Agent: the Credential Proxy routes alone govern its egress, so network policy additions are refused; only an empty policy can be saved.",
+          "This version uses a fixed credential delivery policy. You can remove saved network rules, but cannot add new ones.",
         );
       }
       if (!("expectedVersion" in body) || body.expectedVersion !== sandboxPolicy.version) {

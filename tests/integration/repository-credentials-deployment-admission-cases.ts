@@ -1,3 +1,4 @@
+import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -5,7 +6,7 @@ import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import type { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import type { GitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { type GitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import {
   AgentListResponse,
   AgentReadResponse,
@@ -26,7 +27,7 @@ import {
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
   RepositoryOptionListResponse,
-  SecretResponse,
+  CredentialSourceResponse,
   type AgentWire,
   type ComputeDriver,
   type ConfigurationDriver,
@@ -37,9 +38,12 @@ import {
   type RepositoryBindingSelection,
   type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
-import type { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
+import {
+  type InMemoryPlatformState,
+  type OpenClawController,
+} from "../../packages/occ/src/index.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import {
   BROKER_PROXY_DISABLED,
@@ -48,7 +52,6 @@ import {
   BROKER_PROXY_EMPTY_HOST,
   BROKER_PROXY_LOCAL_BINDING,
   BROKER_PROXY_MODE,
-  CODEX_NEEDS_DEDICATED,
   COMPUTE_REPOSITORY_UNSUPPORTED,
   COMPUTE_TOPOLOGY_REPOSITORY_UNSUPPORTED,
   REPOSITORY_SELECTION_NOT_APPROVED,
@@ -56,12 +59,14 @@ import {
   runtimeIdUnsupported,
   SAVED_REPOSITORY_SELECTION_NOT_APPROVED,
 } from "../helpers/refusal-text.mjs";
+import { CODEX_NEEDS_DEDICATED } from "../helpers/refusal-configuration-runtime.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 
 type App = ReturnType<typeof createFastifyApp>;
 interface FixtureOptions {
   readonly compute?: ComputeDriver;
   readonly configurationDriver?: ConfigurationDriver;
+  configureRegistry?(registry: GitHubRepositoryRegistry): GitHubRepositoryRegistry;
   readonly harness?: string;
   readonly repositories?: boolean;
 }
@@ -72,7 +77,7 @@ interface HttpResponse {
 }
 
 type Request = (
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "PUT",
   path: string,
   payload?: unknown,
 ) => Promise<HttpResponse>;
@@ -234,11 +239,16 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
 
   test("Deploy freezes public repository selection without exposing provider grants", async (t) => {
     const f = await fixture(t);
-    const agent = await f.createAgent({ repositoryBindings: [{ repositoryRef: "project" }] });
+    const agent = await f.createAgent({
+      repositoryAccess: {
+        defaultProfile: "git-write",
+        repositories: [{ repositoryRef: "project" }],
+      },
+    });
     await f.prepareDeployment(agent);
     const path = `${f.collection}/${agent.id}`;
     const { data: deployed } = checkedEnvelope(
-      await f.request("POST", `${path}/deploy`),
+      await f.request("POST", `${path}/deploy`, { development: true }),
       AgentRevisionResponse,
       202,
     );
@@ -259,7 +269,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
 
     const cleared = await f.request("PATCH", path, {
       configurationId: f.configuration.id,
-      repositoryBindings: [],
+      repositoryAccess: { defaultProfile: "git-write", repositories: [] },
     });
     assert.equal(cleared.status, 200);
     const { data: historical } = checkedEnvelope(
@@ -281,7 +291,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     assert.equal(listed.id, deployed.id);
     assert.equal(Object.hasOwn(listed, "repositoryCredentials"), false);
     const { data: independent } = checkedEnvelope(
-      await f.request("POST", `${path}/deploy`),
+      await f.request("POST", `${path}/deploy`, { development: true }),
       AgentRevisionResponse,
       202,
     );
@@ -290,7 +300,9 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
 
   test("Deploy rechecks repository policy after a draft was accepted", async (t) => {
     const f = await fixture(t);
-    const agent = await f.createAgent({ repositoryBindings: selection });
+    const agent = await f.createAgent({
+      repositoryAccess: { defaultProfile: "git-write", repositories: selection },
+    });
     await f.prepareDeployment(agent);
     // Recomposition replaces operator policy; an accepted draft is not a permanent grant.
     const reconfigured = await f.compose(narrowRepositoryPolicy(f.registry, f.namespace.id));
@@ -302,7 +314,11 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       { method: "GET", suffix: "/repository-approval-scopes" },
     ] as const) {
       const { error } = checkedEnvelope(
-        await reconfigured.request(method, `${path}${suffix}`),
+        await reconfigured.request(
+          method,
+          `${path}${suffix}`,
+          method === "POST" ? { development: true } : undefined,
+        ),
         ErrorResponse,
         409,
         suffix,
@@ -322,7 +338,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       200,
     );
     assert.ok(!("configurationReadError" in unchanged));
-    assert.deepEqual(unchanged.repositoryBindings, selection);
+    assert.deepEqual(repositoryAccessSelections(unchanged.repositoryAccess), selection);
     assert.equal(unchanged.desiredRuntimeState, "stopped");
   });
 
@@ -331,14 +347,19 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     // grant on the Agent, so a caller without it learns nothing from them: the same request gets
     // the same answer for an Agent that exists and one that does not, each request's ID hidden.
     const f = await fixture(t);
-    const agent = await f.createAgent({ repositoryBindings: selection });
+    const agent = await f.createAgent({
+      repositoryAccess: { defaultProfile: "git-write", repositories: selection },
+    });
     await f.prepareDeployment(agent);
     const reconfigured = await f.compose(narrowRepositoryPolicy(f.registry, f.namespace.id));
     const outsider = await f.requestWithoutGrants(reconfigured.app);
     const missing = `agt_${randomUUID()}`;
     const refusedSave = {
       configurationId: f.configuration.id,
-      repositoryBindings: [{ repositoryRef: "missing" }],
+      repositoryAccess: {
+        defaultProfile: "git-write",
+        repositories: [{ repositoryRef: "missing" }],
+      },
     };
     for (const { method, suffix, body, status, message } of [
       {
@@ -351,7 +372,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       {
         method: "POST",
         suffix: "/deploy",
-        body: undefined,
+        body: { development: true },
         status: 409,
         message: SAVED_REPOSITORY_SELECTION_NOT_APPROVED,
       },
@@ -394,14 +415,14 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     );
     assert.equal(options.error.code, "REPOSITORY_OPTIONS_UNAVAILABLE");
     const agent = await f.createAgent({
-      repositoryBindings: selection,
+      repositoryAccess: { defaultProfile: "git-write", repositories: selection },
       harnessAuth: { method: "runtime" },
       gatewayManagedMode: false,
     });
     await f.prepareDeployment(agent);
     const path = `${f.collection}/${agent.id}`;
     // A permanent Installation property, not an outage to retry (finding 2536).
-    const denied = await f.request("POST", `${path}/deploy`);
+    const denied = await f.request("POST", `${path}/deploy`, { development: true });
     const { error } = checkedEnvelope(denied, ErrorResponse, 409);
     assert.equal(error.code, "RESOURCE_CONFLICT");
     assert.equal(error.message, COMPUTE_REPOSITORY_UNSUPPORTED);
@@ -412,11 +433,11 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     );
     const cleared = await f.request("PATCH", path, {
       configurationId: f.configuration.id,
-      repositoryBindings: [],
+      repositoryAccess: { defaultProfile: "git-write", repositories: [] },
     });
     assert.equal(cleared.status, 200);
     const { data: ordinary } = checkedEnvelope(
-      await f.request("POST", `${path}/deploy`),
+      await f.request("POST", `${path}/deploy`, { development: true }),
       AgentRevisionResponse,
       202,
     );
@@ -468,7 +489,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
             name: `Repository Agent ${randomUUID()}`,
             configurationId: f.configuration.id,
             executionMode,
-            repositoryBindings: selection,
+            repositoryAccess: { defaultProfile: "git-write", repositories: selection },
           });
           const { error } = checkedEnvelope(refused, ErrorResponse, status);
           assert.equal(error.code, code);
@@ -479,7 +500,10 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
           );
           return;
         }
-        const agent = await f.createAgent({ executionMode, repositoryBindings: selection });
+        const agent = await f.createAgent({
+          executionMode,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
+        });
         await f.prepareDeployment(agent);
         // Written past OCC, as an older release's Configuration save stored it.
         const { gateway, ...native } = createHarnessConfiguration(harness, "gpt-5.1");
@@ -493,7 +517,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
         assert.ok(Check(schemaContext, ConfigurationSchema.properties.values, values));
         await configurationDriver.update({ ...stored, values });
         const path = `${f.collection}/${agent.id}`;
-        const denied = await f.request("POST", `${path}/deploy`);
+        const denied = await f.request("POST", `${path}/deploy`, { development: true });
         const { error } = checkedEnvelope(denied, ErrorResponse, status);
         assert.equal(error.code, code);
         assert.equal(error.message, message);
@@ -511,7 +535,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     const invalidMode = await f.request("POST", f.collection, {
       name: "Unknown mode",
       configurationId: f.configuration.id,
-      repositoryBindings: selection,
+      repositoryAccess: { defaultProfile: "git-write", repositories: selection },
       executionMode: "unknown",
     });
     const { error } = checkedEnvelope(invalidMode, ErrorResponse, 400);
@@ -526,7 +550,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     const f = await fixture(t, { harness: "codex" });
     const agent = await f.createAgent({
       executionMode: "dedicated",
-      repositoryBindings: selection,
+      repositoryAccess: { defaultProfile: "git-write", repositories: selection },
     });
     await f.prepareDeployment(agent);
     // Selecting Sandbox changes the admitted topology; no Sandbox runtime is invoked.
@@ -541,7 +565,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     f.controller.registerDriver(sandbox);
     f.controller.selectDriver("sandbox", sandbox.id);
     const path = `${f.collection}/${agent.id}`;
-    const denied = await f.request("POST", `${path}/deploy`);
+    const denied = await f.request("POST", `${path}/deploy`, { development: true });
     const { error } = checkedEnvelope(denied, ErrorResponse, 409);
     assert.equal(error.code, "RESOURCE_CONFLICT");
     assert.deepEqual(
@@ -558,13 +582,13 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
         const bindings = [{ repositoryRef: "project", profile }];
         const agent = await f.createAgent({
           executionMode: "dedicated",
-          repositoryBindings: bindings,
+          repositoryAccess: { defaultProfile: "git-write", repositories: bindings },
         });
-        assert.deepEqual(agent.repositoryBindings, bindings);
+        assert.deepEqual(repositoryAccessSelections(agent.repositoryAccess), bindings);
         await f.prepareDeployment(agent);
         const path = `${f.collection}/${agent.id}`;
         const { data: deployed } = checkedEnvelope(
-          await f.request("POST", `${path}/deploy`),
+          await f.request("POST", `${path}/deploy`, { development: true }),
           AgentRevisionResponse,
           202,
         );
@@ -608,12 +632,12 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     assert.equal(allowing.status, 200, JSON.stringify(allowing));
     const agent = await f.createAgent({
       executionMode: "dedicated",
-      repositoryBindings: selection,
+      repositoryAccess: { defaultProfile: "git-write", repositories: selection },
     });
     await f.prepareDeployment(agent);
     const path = `${f.collection}/${agent.id}`;
     const { data: savedRevision } = checkedEnvelope(
-      await f.request("POST", `${path}/deploy`),
+      await f.request("POST", `${path}/deploy`, { development: true }),
       AgentRevisionResponse,
       202,
     );
@@ -629,7 +653,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
           name: `Repository Agent ${randomUUID()}`,
           configurationId: f.configuration.id,
           executionMode: "dedicated",
-          repositoryBindings: selection,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
         }),
         message,
         `${label} create`,
@@ -637,14 +661,14 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       assertBrokerProxyRefused(
         await f.request("PATCH", path, {
           configurationId: f.configuration.id,
-          repositoryBindings: selection,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
         }),
         message,
         `${label} update`,
       );
       const pendingWork = f.state.pendingOperations();
       assertBrokerProxyRefused(
-        await f.request("POST", `${path}/deploy`),
+        await f.request("POST", `${path}/deploy`, { development: true }),
         message,
         `${label} deploy`,
       );
@@ -674,10 +698,10 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     // and deploys: the refusal's other remedy works.
     const cleared = await f.request("PATCH", path, {
       configurationId: f.configuration.id,
-      repositoryBindings: [],
+      repositoryAccess: { defaultProfile: "git-write", repositories: [] },
     });
     assert.equal(cleared.status, 200, JSON.stringify(cleared));
-    const unbound = await f.request("POST", `${path}/deploy`);
+    const unbound = await f.request("POST", `${path}/deploy`, { development: true });
     assert.equal(unbound.status, 202, JSON.stringify(unbound));
   });
 
@@ -692,7 +716,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       f.request("POST", f.collection, {
         name: `Repository Agent ${randomUUID()}`,
         configurationId: savedConfiguration.id,
-        repositoryBindings: selection,
+        repositoryAccess: { defaultProfile: "git-write", repositories: selection },
         ...(plugins === undefined ? {} : { plugins }),
       });
     // Without plugins no Plugin Driver runs Codex in the Gateway, so nothing reads the proxy.
@@ -719,20 +743,22 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     await f.state.transact((unit) =>
       unit.namespaces.transitionNamespaceStatus(f.namespace.id, "provisioning", "ready"),
     );
-    const secret = await f.request("POST", `/namespaces/${f.namespace.id}/secrets`, {
+    const source = await f.request("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
       name: "Provisioning model",
-      value: "synthetic-model-key",
+      type: "static",
+      secret: "synthetic-model-key",
     });
-    const { data: modelSecret } = checkedEnvelope(secret, SecretResponse, 201);
+    const { data: modelSource } = checkedEnvelope(source, CredentialSourceResponse, 201);
     for (const { label, networkProxy, message } of brokerProxyRefusals) {
       assertBrokerProxyRefused(
         await f.request("POST", `${f.collection}/provision`, {
           requestId: `req_${randomUUID()}`,
+          development: true,
           name: `Provisioned ${label}`,
           executionMode: "dedicated",
           configuration: { kind: "agent", values: codexProxyValues("codex", networkProxy) },
-          harnessAuth: { method: "api_key", source: modelSecret.ref },
-          repositoryBindings: selection,
+          harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
         }),
         message,
         `${label} provision`,
@@ -752,7 +778,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     });
     await f.prepareDeployment(agent);
     const { data: deployed } = checkedEnvelope(
-      await f.request("POST", `${f.collection}/${agent.id}/deploy`),
+      await f.request("POST", `${f.collection}/${agent.id}/deploy`, { development: true }),
       AgentRevisionResponse,
       202,
     );
@@ -763,7 +789,10 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       {
         method: "PATCH",
         path: `${f.collection}/${agent.id}`,
-        body: { configurationId: f.configuration.id, repositoryBindings: selection },
+        body: {
+          configurationId: f.configuration.id,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
+        },
       },
       {
         method: "POST",
@@ -771,7 +800,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
         body: {
           name: `Repository Agent ${randomUUID()}`,
           configurationId: f.configuration.id,
-          repositoryBindings: selection,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
         },
       },
     ] as const) {
@@ -816,7 +845,8 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
         undefined,
         undefined,
         undefined,
-        selection,
+        undefined,
+        { defaultProfile: "git-write", repositories: selection ?? [] },
       ),
     );
     const scopes = checkedEnvelope(
@@ -838,7 +868,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       200,
     );
     assert.ok(!("configurationReadError" in cleared));
-    assert.deepEqual(cleared.repositoryBindings ?? [], []);
+    assert.deepEqual(repositoryAccessSelections(cleared.repositoryAccess) ?? [], []);
   });
 
   test("Provisioning rejects a forbidden repository profile before queueing or creating resources", async (t) => {
@@ -856,18 +886,23 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     await f.state.transact((unit) =>
       unit.namespaces.transitionNamespaceStatus(f.namespace.id, "provisioning", "ready"),
     );
-    const secret = await f.request("POST", `/namespaces/${f.namespace.id}/secrets`, {
+    const source = await f.request("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
       name: "Provisioning model",
-      value: "synthetic-model-key",
+      type: "static",
+      secret: "synthetic-model-key",
     });
-    const { data: modelSecret } = checkedEnvelope(secret, SecretResponse, 201);
+    const { data: modelSource } = checkedEnvelope(source, CredentialSourceResponse, 201);
     const body = {
       requestId: `req_${randomUUID()}`,
+      development: true,
       name: "Rejected provisioning",
       executionMode: "dedicated",
       configuration: { kind: "agent", values: f.configuration.values },
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
-      repositoryBindings: [{ repositoryRef: "foreign-project", profile: "git-write" }],
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      repositoryAccess: {
+        defaultProfile: "git-write",
+        repositories: [{ repositoryRef: "foreign-project", profile: "git-write" }],
+      },
     } satisfies ProvisionAgentBody;
     const response = await f.request("POST", `${f.collection}/provision`, body);
     const { error } = checkedEnvelope(response, ErrorResponse, 400);
@@ -885,5 +920,29 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
       [f.namespace.id, `ns_${randomUUID()}`],
       { label: "POST agents/provision" },
     );
+  });
+}
+
+export function selectedRepositoryRegistry(
+  contents: "read" | "write",
+  {
+    nativeGit,
+    overrides = {},
+  }: {
+    nativeGit?: "v1" | undefined;
+    overrides?: Readonly<Record<string, "read" | "write">>;
+  } = {},
+) {
+  return (registry: GitHubRepositoryRegistry): GitHubRepositoryRegistry => ({
+    ...registry,
+    repositories: registry.repositories.map((repo) => ({
+      ...repo,
+      namespaces: repo.namespaces.map(({ namespaceId }) => ({
+        namespaceId,
+        profiles: ["github-repository"],
+        permissions: { contents: overrides[repo.repositoryRef] ?? contents, metadata: "read" },
+        ...(nativeGit && { nativeGit }),
+      })),
+    })),
   });
 }

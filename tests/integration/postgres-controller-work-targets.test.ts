@@ -37,11 +37,7 @@ test(
     const agentId = `agt_${randomUUID()}`;
     const configurationId = `cfg_${randomUUID()}`;
     const revisionId = `rev_${randomUUID()}`;
-    const secretId = `sec_${randomUUID()}`;
-    const harnessAuth = {
-      method: "api_key",
-      source: { kind: "secret", namespaceId, id: secretId },
-    };
+    const harnessAuth = { method: "runtime" };
     // Real resource owners and an admitted revision isolate the target CHECK.
     // All fixtures roll back.
     await client.query<Record<string, never>, [string]>(
@@ -58,13 +54,6 @@ test(
       `INSERT INTO occ.configurations (id, namespace_id, kind, generation, created_at)
        VALUES ($1, $2, 'agent', 1, now())`,
       [configurationId, namespaceId],
-    );
-    await client.query<Record<string, never>, [string, string, string]>(
-      `INSERT INTO occ.secrets
-         (id, namespace_id, name, driver_id, backend_namespace_name, backend_name,
-          backend_key, backend_uid, created_at)
-       VALUES ($1, $2, $1, 'secret-queue', 'queue-target', 'harness-key', 'value', $3, now())`,
-      [secretId, namespaceId, randomUUID()],
     );
     await client.query<Record<string, never>, [string, string, string, string, string]>(
       `INSERT INTO occ.agents
@@ -91,7 +80,7 @@ test(
           configuration_kind: "agent",
           configuration_generation: 1,
           draft_spec: {},
-          harness_auth: { ...harnessAuth, secretDriverId: "secret-queue" },
+          harness_auth: harnessAuth,
           execution_admission: { version: 2, mode: "unprotected" },
           harness: {
             id: "openclaw",

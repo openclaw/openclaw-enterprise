@@ -3,6 +3,9 @@ import type {
   AgentRuntimeLogPageWire,
   DriverConfigurationDescriptor,
   JSONSchema,
+  RepositoryApiLevel,
+  RepositoryApiLimits,
+  RepositoryNetworkGrant,
   RuntimeLogRecord,
   SandboxNetworkGrant,
   SandboxPolicyRecommendations,
@@ -28,6 +31,130 @@ import { namespacePath, rejectionMessage } from "./list.mjs";
 import { recordRow, visibleText } from "./logs-view.mjs";
 
 type Policy = SandboxPolicyViewWire["policy"];
+
+type RepositoryGrants = readonly RepositoryNetworkGrant[];
+
+export function readableRepositoryGrants(value: unknown): value is RepositoryGrants {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  const repositories = new Set<string>();
+  return value.every((grant: unknown) => {
+    const fields = responseFields(grant);
+    const { repository, access, apiLimits } = fields;
+    const hasLimits = Object.hasOwn(fields, "apiLimits");
+    if (
+      Object.keys(fields).length !== (hasLimits ? 3 : 2) ||
+      typeof repository !== "string" ||
+      (access !== "read" && access !== "write") ||
+      (hasLimits && !readableRepositoryApiLimits(apiLimits))
+    ) {
+      return false;
+    }
+    if (repositories.has(repository)) {
+      return false;
+    }
+    repositories.add(repository);
+    return true;
+  });
+}
+
+const API_RESOURCES = [
+  { key: "issues", label: "Issues" },
+  { key: "pull_requests", label: "Pull requests" },
+] as const;
+
+function repositoryAccessLabel(access: RepositoryNetworkGrant["access"]) {
+  return access === "write" ? "Contributor" : "Read-only";
+}
+
+function isApiLevel(value: unknown): value is RepositoryApiLevel {
+  return value === "none" || value === "read" || value === "write";
+}
+
+function readableRepositoryApiLimits(value: unknown): value is RepositoryApiLimits {
+  const entries = Object.entries(responseFields(value));
+  return (
+    entries.length > 0 &&
+    entries.every(([key, level]) =>
+      key === "default"
+        ? level === "none"
+        : API_RESOURCES.some((resource) => resource.key === key) && isApiLevel(level),
+    )
+  );
+}
+
+function readableRepositoryCeiling(value: unknown): value is RepositoryGrants {
+  return readableRepositoryGrants(value) && value.every(({ apiLimits }) => apiLimits === undefined);
+}
+
+function sameRepositoryGrants(expected: RepositoryGrants | undefined, actual: unknown) {
+  if (expected === undefined) {
+    return actual === undefined;
+  }
+  if (!readableRepositoryGrants(actual) || expected.length !== actual.length) {
+    return false;
+  }
+  const byRepository = new Map(actual.map((grant) => [grant.repository, grant]));
+  return expected.every(({ repository, access, apiLimits }) => {
+    const grant = byRepository.get(repository);
+    return grant?.access === access && sameValue(apiLimits, grant.apiLimits);
+  });
+}
+
+export function repositoryRestrictionText({ apiLimits }: RepositoryNetworkGrant) {
+  if (!apiLimits) {
+    return "";
+  }
+  const limits: string[] = [];
+  for (const { key, label } of API_RESOURCES) {
+    const level = apiLimits[key] ?? apiLimits.default;
+    if (level) {
+      const limit = { none: "blocked", read: "read-only", write: "follow role" }[level];
+      limits.push(`${label} ${limit}`);
+    }
+  }
+  if (apiLimits.default) {
+    limits.push("Unlisted API resources blocked");
+  }
+  return limits.join(" · ");
+}
+
+function hasRepositoryDetails({ policy, repositoryNetworkPolicyCeiling }: SandboxPolicyViewWire) {
+  return (
+    policy.repositoryNetworkPolicy !== undefined ||
+    (readableRepositoryCeiling(repositoryNetworkPolicyCeiling) &&
+      repositoryNetworkPolicyCeiling.length > 0)
+  );
+}
+
+function repositoryPolicySummary({ repositoryNetworkPolicy: grants }: Policy) {
+  if (grants === undefined) {
+    return undefined;
+  }
+  return grants.length
+    ? "Saved repository policy: Restrict repository access"
+    : "Saved repository policy: No grants";
+}
+
+const REPOSITORY_POLICY_DEPLOY_GUIDANCE = "Deploying this policy requires supporting Drivers.";
+
+function repositoryGrantList(grants: RepositoryGrants, scope: "agent" | "namespace" = "agent") {
+  return element(
+    "ul",
+    {},
+    ...grants.map((grant) => {
+      const restrictions = repositoryRestrictionText(grant);
+      const access = scope === "namespace" ? grant.access : repositoryAccessLabel(grant.access);
+      return element(
+        "li",
+        {},
+        element("span", { className: "resource-id" }, grant.repository),
+        ` · ${access}${restrictions ? ` · ${restrictions}` : ""}`,
+      );
+    }),
+  );
+}
 
 const POLICY_READ_DENIED = SANDBOX_POLICY_READ_DENIED;
 // What each refused request checks: Sandbox log text needs Agent read_logs (or administer) plus
@@ -103,7 +230,7 @@ const APPLICATION_FAILURES: Readonly<Record<string, string>> = {
   AUTHORIZATION_DENIED: `The account that applied the policy no longer has Agent manage_policy and SandboxPolicy update. ${NOT_SENT_AGAIN} ${askForGrant("that access")} Then apply again.`,
   SANDBOX_POLICY_CEILING_CHANGED: `The Installation delegation ceiling changed and no longer covers every saved rule. ${NOT_SENT_AGAIN} Remove the rules outside the ceiling, save, then apply again.`,
   SANDBOX_POLICY_UNSUPPORTED: `The Sandbox Driver running this version cannot apply Agent network policy, or refused these rules. ${NOT_SENT_AGAIN} Check the rules with Review changes; if they pass, deploy a new version to put the saved policy into effect.`,
-  SANDBOX_POLICY_PROTECTED_EXECUTION: `This version runs under protected execution, whose egress policy an Agent network policy cannot replace. ${NOT_SENT_AGAIN} Remove the saved rules so that they do not block the next deploy.`,
+  SANDBOX_POLICY_PROTECTED_EXECUTION: `This version uses a fixed credential delivery policy that Agent network rules cannot replace. ${NOT_SENT_AGAIN} Remove the saved rules so that they do not block the next deploy.`,
   SANDBOX_POLICY_VALIDATION_FAILED: `The Sandbox Driver’s settings refused the saved rules. ${NOT_SENT_AGAIN} Review changes shows each problem: correct the rules, save, then apply again.`,
   SANDBOX_POLICY_PLACEMENT_UNAVAILABLE:
     "The Installation’s Compute Driver changed since this version was deployed, so the controller cannot reach its Sandbox to apply or check the policy. Deploy a new version to put the saved policy into effect.",
@@ -219,7 +346,7 @@ function pagination(total: number, page: number, size: number, change: (page: nu
   );
 }
 
-function ruleList(rules: readonly unknown[], actions?: (index: number) => Node) {
+export function ruleList(rules: readonly unknown[], actions?: (index: number) => Node) {
   const root = element("div", { className: "sandbox-rule-collection" });
   let page = 1;
   const search = element("input", {
@@ -299,7 +426,10 @@ function ruleList(rules: readonly unknown[], actions?: (index: number) => Node) 
 
 /** Logs, recommendations, and policy editing keep independent permissions and availability. */
 export function renderAgentSandboxPolicy(
-  context: Pick<NamespacePageContext, "request" | "isCurrent">,
+  context: Pick<NamespacePageContext, "request" | "isCurrent"> & {
+    installationAdmin?: boolean | null;
+    onAdministrationEnded?: (handler: () => void) => void;
+  },
   {
     agent,
     revisionId,
@@ -345,7 +475,10 @@ export function renderAgentSandboxPolicy(
       "div",
       { className: "dialog-header" },
       dialogTitle,
-      button("×", closeDialog, { tone: "ghost", "aria-label": "Close network rules" }),
+      button("×", closeDialog, {
+        tone: "ghost",
+        "aria-label": "Close network rules",
+      }),
     ),
     dialogBody,
     dialogActions,
@@ -397,6 +530,11 @@ export function renderAgentSandboxPolicy(
     "aria-labelledby": limitsTitle.id,
   });
   let limitsInvoker: Element | null;
+  let installationAdmin = context.installationAdmin === true;
+  context.onAdministrationEnded?.(() => {
+    installationAdmin = false;
+    limitsBody.querySelector(".ceiling-settings-link")?.remove();
+  });
   limitsDialog.append(
     element(
       "div",
@@ -429,6 +567,7 @@ export function renderAgentSandboxPolicy(
     if (!view) {
       return;
     }
+    const repositoryCeiling = view.repositoryNetworkPolicyCeiling;
     limitsInvoker = document.activeElement;
     limitsBody.replaceChildren(
       element(
@@ -445,7 +584,7 @@ export function renderAgentSandboxPolicy(
       element(
         "p",
         { className: "hint" },
-        "These limits are set by Installation configuration. Turning policy editing on or off does not change them.",
+        "Installation administrators manage these limits in Settings. Turning policy editing on or off does not change them.",
       ),
       ...(view.ceiling.length
         ? [
@@ -460,15 +599,36 @@ export function renderAgentSandboxPolicy(
             element(
               "p",
               { className: "notice" },
-              "No additional network access is delegated. Agent-specific network rules cannot be added. Installation defaults still apply.",
+              "No ordinary network rules are delegated. Installation defaults still apply.",
             ),
           ]),
+      ...(readableRepositoryCeiling(repositoryCeiling)
+        ? [
+            element("h4", {}, "Repository limits for this Namespace"),
+            repositoryCeiling.length
+              ? repositoryGrantList(repositoryCeiling, "namespace")
+              : element(
+                  "p",
+                  { className: "notice" },
+                  "No repository access is delegated to this Namespace.",
+                ),
+          ]
+        : []),
       element(
         "p",
         { className: "hint" },
         "Policy changes must also meet Agent permissions and execution restrictions.",
       ),
     );
+    if (installationAdmin) {
+      limitsBody.append(
+        element(
+          "a",
+          { className: "ceiling-settings-link", href: "/console/settings#network-policy-ceiling" },
+          "Manage network policy ceiling in Settings",
+        ),
+      );
+    }
     limitsDialog.showModal();
   }
   const suggestions = element("section", { className: "agent-card" });
@@ -635,6 +795,11 @@ export function renderAgentSandboxPolicy(
       return false;
     }
     if (view?.capability === null) {
+      if (hasRepositoryDetails(view)) {
+        showNoSandboxDenials();
+        logStatus.textContent = "Policy denials are unavailable.";
+        return false;
+      }
       section.replaceChildren(
         element("h2", {}, "Policy denials"),
         element(
@@ -655,19 +820,21 @@ export function renderAgentSandboxPolicy(
   const current = () => context.isCurrent();
   const protectedExecution = () => view?.protectedExecution === true;
   const hasEditAuthority = () =>
-    view?.configuration?.actions?.save?.available &&
     view?.editingEnabled &&
     view.capability &&
+    view.protectedExecution !== null &&
+    view.configuration?.actions.save?.available &&
     view.policy.application?.state !== "pending" &&
     !editDenied &&
     !policyReadUnavailable &&
     !unknownOutcome;
   const canEdit = () => !mutation && hasEditAuthority();
-  const editable = () => canEdit() && !protectedExecution();
+  const editable = () => canEdit() && view?.protectedExecution === false;
   const canApplySavedPolicy = () =>
     current() &&
     hasEditAuthority() &&
-    !protectedExecution() &&
+    view?.protectedExecution === false &&
+    view.policy.repositoryNetworkPolicy === undefined &&
     view?.configuration?.actions.apply?.available &&
     view.capability?.live &&
     agent.activeRevisionId === revisionId &&
@@ -1073,8 +1240,7 @@ export function renderAgentSandboxPolicy(
     } else if (view.policy.application?.state === "pending" || mutation) {
       suggestionHelp = "Inspect potential fixes while the current update completes.";
     } else if (protectedExecution()) {
-      suggestionHelp =
-        "Inspect observed requests. Protected execution restricts network additions.";
+      suggestionHelp = "Inspect observed requests. This version uses a fixed network policy.";
     } else if (canReview) {
       suggestionHelp = "Review observed requests before adding network access.";
     }
@@ -1350,7 +1516,8 @@ export function renderAgentSandboxPolicy(
   }
 
   function renderEditor() {
-    dialogTitle.textContent = view?.editingEnabled ? "Manage network rules" : "View network rules";
+    dialogTitle.textContent =
+      view?.editingEnabled && view.capability ? "Manage network rules" : "View network rules";
     if (editingRules) {
       dialogTitle.textContent = "Edit network rule";
     }
@@ -1417,7 +1584,11 @@ export function renderAgentSandboxPolicy(
         footerStatus.textContent = "Applying…";
       } else if (failed) {
         footerStatus.textContent = "Application unconfirmed";
-      } else if (unapplied) {
+      } else if (
+        unapplied &&
+        !protectedExecution() &&
+        policy.repositoryNetworkPolicy === undefined
+      ) {
         footerStatus.textContent = "Saved rules awaiting application";
       }
       const canReview =
@@ -1449,6 +1620,20 @@ export function renderAgentSandboxPolicy(
         "button--primary",
         !dirty && !(unapplied && !pending && (!failed || failedApplicationInspected) && canApply),
       );
+    }
+    const grants = policy.repositoryNetworkPolicy;
+    const repositoryPanel =
+      !editingRules && grants !== undefined
+        ? element(
+            "section",
+            { "aria-labelledby": "sandbox-repository-policy-title" },
+            element("h3", { id: "sandbox-repository-policy-title" }, "Repository network policy"),
+            element("p", {}, repositoryPolicySummary(policy)),
+            grants.length ? repositoryGrantList(grants) : null,
+          )
+        : null;
+    if (repositoryPanel) {
+      policyPanel.append(repositoryPanel);
     }
     if (!configuration) {
       return;
@@ -1604,7 +1789,12 @@ export function renderAgentSandboxPolicy(
             if (!view?.configuration) {
               return;
             }
-            const saved = await writePolicy(view.configuration, policy, apply, reviewedRules);
+            const saved = await writePolicy(
+              view.configuration,
+              policy,
+              apply ? "apply" : "save",
+              reviewedRules,
+            );
             if (!current()) {
               return;
             }
@@ -1617,9 +1807,15 @@ export function renderAgentSandboxPolicy(
             editingRules = false;
             dialog.close();
             if (!apply) {
-              feedback.textContent = protectedExecution()
-                ? `Policy v${saved.version} saved without network rules. The current revision is unchanged. Deploy a new version when ready.`
-                : `Policy v${saved.version} saved. The current revision is unchanged. Apply the saved policy or deploy a new version when ready.`;
+              const savedText = protectedExecution()
+                ? `Policy v${saved.version} saved without network rules. The current revision is unchanged.`
+                : `Policy v${saved.version} saved. The current revision is unchanged.`;
+              feedback.textContent =
+                saved.repositoryNetworkPolicy !== undefined
+                  ? savedText
+                  : protectedExecution()
+                    ? `${savedText} Deploy a new version when ready.`
+                    : `${savedText} Apply the saved policy or deploy a new version when ready.`;
             }
           },
           true,
@@ -1672,6 +1868,7 @@ export function renderAgentSandboxPolicy(
       dialogTitle.textContent = "Review policy changes";
       rulesOverview.hidden = true;
       form.replaceWith(review);
+      repositoryPanel?.remove();
     });
     const rulesOverview = element(
       "section",
@@ -1792,14 +1989,14 @@ export function renderAgentSandboxPolicy(
             element(
               "p",
               { role: "status", className: "sandbox-policy-protected" },
-              "Protected execution uses Credential Proxy routes. You can remove saved network rules, but cannot add new ones. Saving does not change the running revision.",
+              "This version uses a fixed credential delivery policy. You can remove saved network rules, but cannot add new ones. Saving does not change the running revision.",
             ),
             ...(policy.additions.length > 0 && !editingEnabled
               ? [
                   element(
                     "p",
                     { className: "hint" },
-                    "Saved network rules block protected deploys. Enable policy editing to remove them.",
+                    "Saved network rules block deployment with this credential policy. Enable policy editing to remove them.",
                   ),
                 ]
               : []),
@@ -1807,7 +2004,7 @@ export function renderAgentSandboxPolicy(
         : []),
       rulesOverview,
       form,
-      ...(!view.capability?.live
+      ...(!view.capability?.live && policy.repositoryNetworkPolicy === undefined
         ? [
             element(
               "p",
@@ -1846,25 +2043,32 @@ export function renderAgentSandboxPolicy(
   async function writePolicy(
     descriptor: Pick<DriverConfigurationDescriptor, "actions">,
     policy: Policy,
-    apply: boolean,
-    reviewedRules?: SandboxNetworkGrant[],
+    mode: "save" | "apply",
+    rules?: SandboxNetworkGrant[],
   ) {
-    const action = configurationAction(descriptor, apply ? "apply" : "save");
+    const apply = mode === "apply";
+    const action = configurationAction(descriptor, mode);
     const saved = (await context.request(action.href, {
       method: action.method,
       expectedStatus: apply ? 202 : 200,
       body: {
         expectedVersion: policy.version,
         ...(apply ? { revisionId } : {}),
-        ...(reviewedRules === undefined ? {} : { additions: reviewedRules }),
+        ...(rules === undefined ? {} : { additions: rules }),
       },
     })) as Policy | null;
+    // Saving ordinary rules can omit the unchanged repository grants from the response.
+    const savedGrants =
+      saved?.repositoryNetworkPolicy === undefined
+        ? policy.repositoryNetworkPolicy
+        : saved.repositoryNetworkPolicy;
     if (
       saved?.id !== policy.id ||
       saved.agentId !== agent.id ||
       saved.namespaceId !== agent.namespaceId ||
-      saved.version !== policy.version + (reviewedRules === undefined ? 0 : 1) ||
-      !sameValue(saved.additions, reviewedRules ?? policy.additions) ||
+      saved.version !== policy.version + (rules === undefined ? 0 : 1) ||
+      !sameValue(saved.additions, rules ?? policy.additions) ||
+      !sameRepositoryGrants(policy.repositoryNetworkPolicy, savedGrants) ||
       (apply &&
         (saved.application?.state !== "pending" ||
           typeof saved.application.id !== "string" ||
@@ -1878,7 +2082,7 @@ export function renderAgentSandboxPolicy(
     if (apply && current()) {
       feedback.textContent = `Policy v${saved.version} saved. Application to the current revision is pending. Enforcement is confirmed only after the provider loads this policy.`;
     }
-    return saved;
+    return savedGrants === undefined ? saved : { ...saved, repositoryNetworkPolicy: savedGrants };
   }
 
   function applySavedPolicy() {
@@ -1888,7 +2092,7 @@ export function renderAgentSandboxPolicy(
     const { configuration, policy } = view;
     void mutate(
       async () => {
-        const applied = await writePolicy(configuration, policy, true);
+        const applied = await writePolicy(configuration, policy, "apply");
         if (current() && view) {
           view.policy = applied;
           outcomeRequested = true;
@@ -1924,10 +2128,16 @@ export function renderAgentSandboxPolicy(
       if (!current() || sequence !== policyReadSequence || generation !== draftGeneration) {
         return;
       }
+      if (
+        loaded.policy.repositoryNetworkPolicy !== undefined &&
+        !readableRepositoryGrants(loaded.policy.repositoryNetworkPolicy)
+      ) {
+        throw new Error("The Console could not read the saved repository policy.");
+      }
       const wasPending = view?.policy.application?.state === "pending";
       view = loaded;
       failedApplicationInspected = inspectFailure && loaded.policy.application?.state === "failed";
-      if (view.capability === null) {
+      if (view.capability === null && !hasRepositoryDetails(view)) {
         // The draft tab reads no logs or suggestions, so the unsupported state is shown from here too.
         void policySupported();
         return;
@@ -2051,9 +2261,10 @@ export function renderAgentSandboxPolicy(
       return;
     }
     manageButton.disabled = mutation || !view;
-    manageButton.textContent = view?.editingEnabled ? "Manage rules" : "View rules";
+    manageButton.textContent =
+      view?.editingEnabled && view.capability ? "Manage rules" : "View rules";
     const controls = element("div", { className: "sandbox-policy-controls" });
-    if (view) {
+    if (view?.capability) {
       const enabled = view.editingEnabled;
       const editing = button(enabled ? "On" : "Off", () => void setPolicyEditing(enabled), {
         className: "sandbox-editing-switch",
@@ -2071,7 +2282,9 @@ export function renderAgentSandboxPolicy(
         ),
       );
     }
-    controls.append(manageButton);
+    if (view?.capability || view?.policy.repositoryNetworkPolicy !== undefined) {
+      controls.append(manageButton);
+    }
     policySummary.replaceChildren(
       element(
         "div",
@@ -2085,8 +2298,14 @@ export function renderAgentSandboxPolicy(
     }
     if (view) {
       const { policy } = view;
-      const applied = policy.applied?.revisionId === revisionId ? policy.applied : undefined;
+      const applied =
+        policy.repositoryNetworkPolicy === undefined && policy.applied?.revisionId === revisionId
+          ? policy.applied
+          : undefined;
       function policyStatus() {
+        if (view?.protectedExecution === null) {
+          return { label: "Active policy unavailable", tone: "warning" };
+        }
         if (policy.application?.state === "pending") {
           return { label: "Applying…", tone: "info" };
         }
@@ -2105,6 +2324,7 @@ export function renderAgentSandboxPolicy(
         };
       }
       const presentation = policyStatus();
+      const repositorySummary = repositoryPolicySummary(policy);
       policySummary.append(
         ...(hasProposedChanges()
           ? [
@@ -2150,9 +2370,11 @@ export function renderAgentSandboxPolicy(
               element(
                 "p",
                 { className: "hint" },
-                view.defaultsRevisionId
-                  ? `Admitted for running revision ${view.defaultsRevisionId}. Generated transport access is managed separately.`
-                  : "Defaults from the selected Sandbox Driver. Generated transport access is managed separately.",
+                view.protectedExecution === null
+                  ? "Defaults are unavailable for the active revision."
+                  : view.defaultsRevisionId
+                    ? `Admitted for running revision ${view.defaultsRevisionId}. Generated transport access is managed separately.`
+                    : "Defaults from the selected Sandbox Driver. Generated transport access is managed separately.",
               ),
               element(
                 "pre",
@@ -2172,15 +2394,24 @@ export function renderAgentSandboxPolicy(
             element(
               "p",
               { className: "hint" },
-              applied
-                ? `Last confirmed live version: v${applied.policyVersion}`
-                : deployedWithSavedPolicy(view, revisionId)
-                  ? `Deployed with policy v${policy.version}; no live change requested.`
-                  : "Live version unconfirmed",
+              view.protectedExecution === null
+                ? "The active policy version is unavailable."
+                : applied
+                  ? `Last confirmed live version: v${applied.policyVersion}`
+                  : deployedWithSavedPolicy(view, revisionId) ||
+                      (policy.repositoryNetworkPolicy !== undefined &&
+                        view.defaultsRevisionId === revisionId &&
+                        view.deployedPolicyVersion !== undefined)
+                    ? `Deployed with policy v${view.deployedPolicyVersion}; no live change requested.`
+                    : "Live version unconfirmed",
             ),
           ),
         ),
-        ...policyEditingExplanation(),
+        ...(repositorySummary ? [element("p", { className: "hint" }, repositorySummary)] : []),
+        ...(view.capability === null && view.unavailableReason
+          ? [element("p", { role: "status" }, view.unavailableReason)]
+          : []),
+        ...(view.capability ? policyEditingExplanation() : []),
         ...(unknownOutcome
           ? [
               element(
@@ -2195,6 +2426,8 @@ export function renderAgentSandboxPolicy(
     const currentPolicy = view?.policy;
     const application = currentPolicy?.application;
     const confirmed =
+      currentPolicy?.repositoryNetworkPolicy === undefined &&
+      view?.protectedExecution !== null &&
       currentPolicy?.applied?.revisionId === revisionId &&
       currentPolicy.applied.policyVersion === currentPolicy.version;
     let outcome;
@@ -2221,20 +2454,30 @@ export function renderAgentSandboxPolicy(
       };
     } else if (
       currentPolicy &&
+      view?.protectedExecution !== null &&
       !confirmed &&
       !deployedWithSavedPolicy(view, revisionId) &&
       (currentPolicy.applied?.revisionId === revisionId ||
         currentPolicy.version > 1 ||
         outcomeRequested)
     ) {
-      outcome = {
-        tone: "info",
-        title: "Saved for later",
-        text:
+      let text: string;
+      if (currentPolicy.repositoryNetworkPolicy !== undefined) {
+        text =
+          agent.desiredRuntimeState === "running"
+            ? `${REPOSITORY_POLICY_DEPLOY_GUIDANCE} To end current access, stop the Agent and confirm its workload has stopped.`
+            : REPOSITORY_POLICY_DEPLOY_GUIDANCE;
+      } else if (protectedExecution()) {
+        text = currentPolicy.additions.length
+          ? "Remove the saved network rules before deploying a new version."
+          : "The running version keeps its fixed network policy until the next deployment.";
+      } else {
+        text =
           currentPolicy.applied?.revisionId === revisionId
             ? "Your rules are saved. The running Agent still uses its previously applied rules."
-            : "Your rules are saved. Apply them explicitly or deploy a new version when ready.",
-      };
+            : "Your rules are saved. Apply them explicitly or deploy a new version when ready.";
+      }
+      outcome = { tone: "info", title: "Saved for later", text };
     } else if (confirmed && (outcomeRequested || application?.state === "applied")) {
       outcome = {
         tone: "success",

@@ -19,13 +19,16 @@ Deleting an empty Namespace saves `deleting` and queues a distinct teardown
 operation. The worker rechecks the original actor's permission, asks the same
 Compute Driver to delete the Namespace and its owned Agent gateways, and records
 a tombstone after Namespace deletion. Tombstoned Namespaces disappear from public reads.
+A failed delete pass reports its bounded `reason` on `worker.completed` and in
+the lifecycle audit, beside any participant-cleanup skip source. A Namespace
+recorded as never having run participants skips participant cleanup;
+participants that ran, or unknown history, keep it
+([deletion semantics](../namespaces.md#deletion-and-tombstones)).
 
 Selected non-Compute Drivers may run hooks after Namespace infrastructure
 readiness, before workload start, before workload retirement, and before
 Namespace removal. Compute owns every transition; revocation failures block
-teardown, launch values are restricted to `opaque-` placeholders, and production
-workers process Namespace operations plus embedded OpenClaw and dedicated Codex
-Agent revisions. See
+teardown, and launch values are restricted to `opaque-` placeholders. See
 [ComputeDriver lifecycle hooks](../drivers/compute.md#optional-selected-driver-hooks).
 
 Backing infrastructure behavior is defined by the selected
@@ -50,39 +53,30 @@ version, and removes runtime credentials before a claim-protected database
 finalizer removes the Agent, Agent revisions, service principal, API keys, exact IAM
 references, and Agent work rows. The function records durable success evidence;
 an expired claim or failed external cleanup leaves the rows intact for safe
-retry. Namespace-owned Configurations and Secrets are not Agent teardown state.
+retry. Deleting the Agent leaves its Namespace Configurations and Credential Sources intact.
 
 ## AgentRevision lifecycle
 
-An authorized bodyless Agent deployment reads its exact Namespace-owned native
-Configuration and permits the selected SandboxDriver to transform a copy before
-validation. It snapshots the admitted document, including unresolved inline
-SecretRefs, alongside the native-selected Harness identity,
-server-approved version, explicit Agent execution mode, and Compute
-implementation. The required Agent `harnessAuth` selects either an OCC Secret
-API-key source or an issued managed ChatGPT account. The version freezes the
-Secret reference and selected Driver, or the account's exact access-token
-reference and verified private Backend binding. OCC separately authorizes the
-Configuration and harness source before queueing one version operation in the
-same transaction. The source Configuration identity and generation remain pinned even when the
-admitted copy differs. Later Configuration, account, or Agent placement changes
-never mutate a saved version; see [Agent references and deployment](../agents/deployment.md#versions-and-deployment).
-PostgreSQL enforces the exact admitted snapshot shape, so the worker trusts
-persisted structure instead of revalidating it.
+OCC reads the selected Configuration. The Sandbox Driver can transform a copy
+before validation. Each [revision](../agents/deployment.md#versions-and-deployment)
+records the Configuration ID and generation, the admitted copy, its credential
+bindings, the Harness and version, the execution mode and the selected Drivers.
+OCC checks [development mode](../agents/deployment.md#development-mode) for
+this deployment and saves the choice. It authorizes the Configuration and
+Sources before queuing the operation in the same transaction. PostgreSQL
+enforces the revision structure. Later draft edits cannot change it.
 
-Before processing that operation, the worker reloads current IAM policy,
-reauthorizes the original actor for the exact Agent and Configuration, and
-checks the frozen harness source. API-key delivery requires exact Secret
-`operate` for both actor and Agent service principal; managed ChatGPT delivery
-requires actor `read` on the exact account and matching credential/Backend
-ownership. It also checks the owning ready Namespace, stable Agent service
-principal, and approved Harness, version, mode, and Compute implementation.
-These checks use the immutable version, not a later Agent draft. Revoked source
-access fails permanently with `AUTHORIZATION_DENIED`, records attributable
-deployment-denial audit evidence, and prevents Compute calls and activation.
-The [harness credential flow](../../flows/native-service-account-credential-delivery.md)
-owns the complete source-resolution sequence. Production accepts dedicated
-Codex and embedded OpenClaw. Dedicated Codex prepares the workload for its
+Before launch or recovery, the Worker checks the saved revision against the
+current placement and IAM policy. It reauthorizes the deployer for the Agent
+and Configuration. Both the deployer and the Agent service principal need
+`operate` on each bound Source. The Worker checks the Source owner, Namespace
+readiness, Agent identity, Harness version, execution mode and Compute Driver.
+If IAM revokes access, the Worker refuses activation with
+`AUTHORIZATION_DENIED` and records the denial in the audit log.
+See [Harness credential delivery](../../flows/native-service-account-credential-delivery.md)
+for the checks on each recipient.
+
+Dedicated Codex prepares the workload for its
 version before the Agent Service selects it. Embedded OpenClaw replaces and
 checks the shared Agent gateway during activation. The worker records the exact
 selected version, activates the Kubernetes route when applicable, and retires the
@@ -232,15 +226,19 @@ have applied the policy. Follow [SandboxPolicy recovery](../sandbox-policies.md#
 for an unconfirmed outcome. The setting cannot reopen terminal operations.
 Restore the normal limit after affected work finishes.
 
-A runtime reporting a deterministic credential rejection fails deployment earlier with
-`RUNTIME_AUTHENTICATION_FAILED`, and one whose startup model probe ran out of
-CPU at its limit with `RUNTIME_CPU_STARVED`. Other failures that need a new
+If the runtime reports a startup authentication failure, deployment ends early with
+`RUNTIME_AUTHENTICATION_FAILED`. If the startup model probe runs out of CPU at
+its limit, deployment ends with `RUNTIME_CPU_STARVED`. Other failures that need a new
 version fail it early too: `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED`, and a workspace setup refusal (`WORKSPACE_SETUP_REFUSED`). A dedicated gateway that refuses its own in-Pod CLI as
 unauthorized fails activation at once with `AGENT_GATEWAY_UNAUTHORIZED`, and a `403` on a
 private Secret write fails preparation or activation at once with
-[`KUBERNETES_SECRET_WRITE_FORBIDDEN`](../../guides/operate/troubleshooting.md#a-deployment-fails-because-kubernetes-refused-a-secret). A Sandbox Driver that cannot run
+[`KUBERNETES_SECRET_WRITE_FORBIDDEN`](../../guides/operate/troubleshooting.md#a-deployment-fails-because-kubernetes-refused-a-secret).
+A new version's immutable ConfigMap that differs from what Compute renders for it
+fails preparation or activation at once with
+[`REVISION_SNAPSHOT_CONFLICT`](../../guides/topics/agent-troubleshoot.md#deployment-is-blocked-or-has-no-selected-version).
+A Sandbox Driver that cannot run
 the version fails it on the first attempt with its
 [closed code](../drivers/sandbox.md), such as
 `SANDBOX_SECRET_ENVIRONMENT_UNSUPPORTED`, and two credential sources that share
@@ -250,15 +248,11 @@ the Harness credential source was withdrawn from the version
 (`CREDENTIAL_WITHDRAWN`), when the Harness authentication Secret or source, or a
 listed credential source, is missing or changed since admission
 (`HARNESS_AUTH_SOURCE_UNAVAILABLE`, `CREDENTIAL_SOURCE_UNAVAILABLE`), when the
-protected egress provider the Harness source was admitted with is no longer
-available (`EGRESS_PROVIDER_UNAVAILABLE`), or when the
-Installation no longer selects the version's Credential Gateway
-(`CREDENTIAL_GATEWAY_MISMATCH`) or Secret Driver (`SECRET_DRIVER_MISMATCH`). A
-version pinned to a Compute Driver the controller no longer selects, or to a
-Harness version it no longer approves, fails with `COMPUTE_DRIVER_MISMATCH` or
-`HARNESS_DESCRIPTOR_MISMATCH`. A version whose ServiceAccount Backend binding
-no longer matches the Agent's Backend, or whose credential is no longer issued,
-fails with `SERVICE_ACCOUNT_BACKEND_MISMATCH`. Each status message names the fix. See the
+selected credential delivery owner no longer matches the revision
+(`CREDENTIAL_SOURCE_UNAVAILABLE`), or when the selected Secret Driver does not
+match (`SECRET_DRIVER_MISMATCH`). A version pinned to a Compute Driver the
+controller no longer selects, or to a Harness version it no longer approves,
+fails with `COMPUTE_DRIVER_MISMATCH` or `HARNESS_DESCRIPTOR_MISMATCH`. Each status message names the fix. See the
 [worker configuration reference](../settings/operations.md#controller-worker-environment) for
 defaults and supported overrides.
 
@@ -300,8 +294,9 @@ do not change Namespace status through this recovery path.
   path with pinned Harness and Compute metadata, then processed asynchronously.
 - Work is isolated by `namespaceId`. Namespace lifecycle operations serialize
   per Namespace, while the underlying queue preserves independent Agent lanes.
-- Current IAM policy is reloaded before each effect. Revoked access fails
-  permanently without calling Compute; temporary dependency failures retry.
+- Current IAM policy is reloaded before each effect. Denial can require
+  Compute to stop a serving candidate before permanent failure. Temporary
+  dependency failures retry.
 - Expiring claim leases recover interrupted work. A stale worker cannot commit
   Namespace changes, version activation, audit evidence, or completion after
   losing its claim.

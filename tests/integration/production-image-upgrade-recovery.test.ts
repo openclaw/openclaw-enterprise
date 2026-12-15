@@ -14,11 +14,7 @@ import {
   spawnResult,
 } from "../helpers/production-upgrade-recovery-tools.ts";
 import { registerRetainedFleetPreflightTests } from "../helpers/production-upgrade-retained-fleet-preflight.ts";
-import { registerFleetAdmissionCases } from "./production-upgrade-fleet-admission-cases.ts";
-import { registerHelmRollbackCases } from "./production-upgrade-helm-rollback-cases.ts";
 import { registerInstallationRecoveryCases } from "./production-upgrade-installation-recovery-cases.ts";
-import { registerStartupPreflightCases } from "./production-upgrade-startup-preflight-cases.ts";
-import { registerWriterHandoffCases } from "./production-upgrade-writer-handoff-cases.ts";
 
 // Every case owns its command server, state, and evidence directory. Three sibling
 // cases can overlap while the existing nested groups keep their own limits.
@@ -79,8 +75,4 @@ await describe("production image upgrade recovery", { concurrency: 3 }, async ()
     assertPrivateReceipt,
   });
   registerInstallationRecoveryCases({ fixture });
-  registerWriterHandoffCases({ fixture, realHelm: tools.realHelm, repository });
-  registerFleetAdmissionCases({ fixture });
-  registerStartupPreflightCases({ fixture, realHelm: tools.realHelm, repository });
-  registerHelmRollbackCases({ fixture });
 });

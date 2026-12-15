@@ -14,7 +14,7 @@ import {
 } from "./private-files.ts";
 
 export const repositoryMaterialRoot = "/run/oce/repository-credentials";
-export const repositorySelectionVariable = "OCE_REPOSITORY_SELECTION";
+const repositorySelectionVariable = "OCE_REPOSITORY_SELECTION";
 
 export interface RuntimeRepositoryBinding {
   readonly repositoryRef: string;
@@ -307,11 +307,4 @@ export function inheritedRepositoryBinding(
     requireCurrentBinding(pinned);
   }
   return pinned;
-}
-
-export function repositorySelection(
-  manifest: RuntimeRepositoryManifest,
-  binding: RuntimeRepositoryBinding,
-): string {
-  return JSON.stringify([manifest.generation, binding.repositoryRef, binding.sessionId]);
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import type { OpenShellSandboxCreateRequest } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxCreateRequest } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   HarnessWorkloadRequirements,
   SandboxHarnessContext,

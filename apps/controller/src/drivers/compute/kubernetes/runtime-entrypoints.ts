@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import {
-  MANAGED_PLUGIN_CREDENTIAL_HELPER,
-  managedCredentialEnvironment,
-} from "../../sandbox/openshell-plugin-runtime.ts";
+import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
+import { CODEX_IMPORTED_PLUGINS_RUNTIME } from "./codex-imported-plugins-runtime.ts";
 import { PLUGIN_RUNTIME_TRANSLATOR_SOURCE } from "../../plugin/runtime-translator.ts";
+import { isManagedMcpToolName } from "../../plugin/mcp-tool-name.ts";
+import { openClawMcpToolNames } from "../openclaw-mcp-tools.ts";
 import { GATEWAY_TOOL_POLICY_RUNTIME } from "../gateway-tool-policy.ts";
 import {
   EXITED_OPENCLAW_STATE_RELEASE,
@@ -13,11 +13,16 @@ import {
   unverifiableStateLockLine,
 } from "../embedded-gateway-owner.ts";
 import { OPENCLAW_CONFIG_ISSUE_HELPER } from "../openclaw-config-issues.ts";
-import { compactNodeChildArguments, nodeProgramArguments } from "../node-program.ts";
+import {
+  compactNodeChildArguments,
+  nodeProgramArguments,
+  withoutLineComments,
+} from "../node-program.ts";
 import { HARNESS_EGRESS_ENROLLMENT_HELPER } from "../harness-egress-enrollment.ts";
 import {
   DELIBERATE_RESTART_EXIT_STATUS,
   DELIBERATE_RESTART_MESSAGE,
+  OPENCLAW_WORKSPACE_SEED_ARGUMENTS,
   UNEXPLAINED_EXITS_MESSAGE,
   gatewayManagedModeEnvironment,
   gatewayNodeOptionsEnvironment,
@@ -308,8 +313,7 @@ function serveHeldRuntimeFailureToTransportPeer(check, code, cause) {
 }
 `;
 
-// Reserve every bundled credential alias even when no package is selected. Independent
-// attachments may supply an issued placeholder; ordinary environment values must not.
+// Reserve bundled credential names even when no package is selected.
 const managedPluginCredentialEnvironments = JSON.parse(
   readFileSync(new URL("../../../../plugins/marketplace.json", import.meta.url), "utf8"),
 ).plugins.flatMap(({ name }: { name: string }) => {
@@ -319,15 +323,33 @@ const managedPluginCredentialEnvironments = JSON.parse(
       "utf8",
     ),
   );
-  return Object.values(release.credentials).map((slot) => ({
-    env: (slot as { delivery: { env: string } }).delivery.env,
-    kind: release.capabilities.harness.includes("mcp") ? "mcp" : "cli",
-  }));
+  return Object.values(release.credentials).map(
+    (slot) => (slot as { delivery: { env: string } }).delivery.env,
+  );
 });
 
 export const MANAGED_PLUGIN_ENVIRONMENT = "OPENCLAW_MANAGED_PLUGIN_JSON";
 
-const MANAGED_INSTALL_HELPERS = String.raw`
+function managedInstallHelpers(role: "gateway" | "harness", inlineMcp: boolean): string {
+  // OpenShell compares the entire worker command on adoption. Leave workers
+  // without inline MCP unchanged when the inline descriptor changes.
+  const invalidId = inlineMcp
+    ? 'typeof id !== "string"'
+    : 'id !== undefined && id !== "occ-import:" + releaseSha256';
+  const invalidName = inlineMcp
+    ? "!manifestName.trim() || manifestName.length > 128"
+    : "!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName)";
+  const bindingUrl = inlineMcp ? 'url.split("?", 1)[0]' : "url";
+  const credential = '"PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN"';
+  const invalidAccess = inlineMcp
+    ? `(anonymous === true
+          ? environment !== undefined || !Array.isArray(toolNames) || !toolNames.length
+          : anonymous !== undefined || environment !== ${credential})`
+    : `environment !== ${credential}`;
+  const delivery = inlineMcp
+    ? `...(anonymous ? { public: true, clearEnv: ${credential} } : { delivery: { env: environment } })`
+    : "delivery: { env: environment }";
+  return String.raw`
 function verifiedPluginFile(path, expected) {
   const bytes = require("node:fs").readFileSync(path);
   if (require("node:crypto").createHash("sha256").update(bytes).digest("hex") !== expected) {
@@ -343,51 +365,63 @@ function managedPluginInstallations() {
   return (Array.isArray(settings) ? settings : [settings]).map(readManagedPluginInstallation);
 }
 
-function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [] }) {
-  if ((kind !== "cli" && kind !== "mcp") || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
-    throw new Error("The managed plugin package type or name is invalid.");
-  }
-  const root = "/usr/local/lib/oce/plugin-catalog/" + packageName;
-  const release = releaseSha256 === undefined ? undefined
-    : JSON.parse(verifiedPluginFile(root + "/ai.openclaw.oce/release.json", releaseSha256));
-  if (release && !release.capabilities?.harness?.includes(kind)) {
-    throw new Error("The managed plugin type differs from its reviewed release.");
-  }
-  const credential = release?.credentials?.[slotId];
-  const skills = root + "/skills";
-  let skill;
-  if (release?.capabilities.gateway.includes("skill")) {
-    const directory = skills + "/" + release.skill;
-    skill = { directory, instructions: directory + "/SKILL.md" };
-  }
-  if (kind === "cli") {
-    if (release && (
-      typeof release.runtimeDirectory !== "string" || !/^\/usr\/local\/lib\/oce\/plugins\/[a-z][a-z0-9-]*$/.test(release.runtimeDirectory) ||
-      typeof release.executable !== "string" || !/^[a-z][a-z0-9-]*$/.test(release.executable)
-    )) throw new Error("The managed CLI installation paths are invalid.");
-    return { id, kind, root, release, skills, skill, credential };
-  }
-  if (!Array.isArray(toolNames) || (release ? !credential?.mcp?.server : toolNames.length > 0) ||
-      !toolNames.every((name) => typeof name === "string" &&
-        /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
-        ("oce_mcp_" + credential?.mcp?.server + "_" + name).length <= 64) ||
-      new Set(toolNames.map((name) => name.toLowerCase())).size !== toolNames.length) {
-    throw new Error("The selected MCP tools must have distinct literal names and OpenClaw aliases within 64 characters.");
+const isManagedMcpToolName = ${isManagedMcpToolName.toString()};
+function validateManagedMcpTools(toolNames, approvalToolNames) {
+  if (!Array.isArray(toolNames) || !toolNames.every(isManagedMcpToolName) ||
+      new Set(toolNames).size !== toolNames.length) {
+    throw new Error("The selected MCP tools must have distinct literal names.");
   }
   if (!Array.isArray(approvalToolNames) || !approvalToolNames.every((name) => toolNames.includes(name)) ||
       new Set(approvalToolNames).size !== approvalToolNames.length) {
     throw new Error("MCP human approval is limited to selected upstream tools.");
   }
-  const mcp = credential && {
+}
+
+function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [], manifestName, server, url, environment${inlineMcp ? ", public: anonymous" : ""} }) {
+  if (kind === "imported-mcp") {
+    const suffix = require("node:crypto").createHash("sha256").update(${inlineMcp ? "id" : "releaseSha256"} + ":" + manifestName + ":" + ${bindingUrl}).digest("hex").slice(0, 24);
+    const endpoint = require("node:url").URL.parse(url);
+    if (typeof releaseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(releaseSha256) ||
+        (${invalidId}) ||
+        typeof manifestName !== "string" || ${invalidName} || Object.hasOwn(Object.prototype, manifestName) ||
+        server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
+        ${invalidAccess} ||
+        !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
+        ${inlineMcp ? "" : "endpoint.search || "}endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
+    validateManagedMcpTools(toolNames, approvalToolNames);
+    return { id, imported: true,${role === "gateway" ? " releaseSha256," : ""}
+      mcp: { server, localServer: "oce_mcp_" + server, url, ${delivery}, toolNames, approvalToolNames } };
+  }
+  if (kind !== undefined || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
+    throw new Error("The managed plugin package type or name is invalid.");
+  }
+  const root = "/usr/local/lib/oce/plugin-catalog/" + packageName;
+  const release = releaseSha256 === undefined ? undefined
+    : JSON.parse(verifiedPluginFile(root + "/ai.openclaw.oce/release.json", releaseSha256));
+  const credential = release?.credentials?.[slotId];
+  const skills = root + "/skills";
+  let skill;
+  if (release?.skill !== undefined) {
+    const directory = skills + "/" + release.skill;
+    skill = { directory, instructions: directory + "/SKILL.md" };
+  }
+  const mcpServer = credential?.mcp?.server;
+  if (release?.mcpServersSha256 !== undefined && !mcpServer) {
+    throw new Error("The managed MCP package has no credential for these tools.");
+  }
+  validateManagedMcpTools(toolNames, approvalToolNames);
+  if (!mcpServer && toolNames.length) throw new Error("The selected package has no MCP server.");
+  const mcp = mcpServer && {
     delivery: credential.delivery,
-    server: credential.mcp.server,
-    localServer: "oce_mcp_" + credential.mcp.server,
+    server: mcpServer,
+    localServer: "oce_mcp_" + mcpServer,
     toolNames,
     approvalToolNames,
   };
-  return { id, kind, root, release, skills, skill, credential, mcp };
+  return { id, root, release, skills, skill, mcp };
 }
 `;
+}
 
 // The Harness supervisor (Codex with its workspace node) and the dedicated OpenClaw worker
 // can hold a startup failure before the child that would report it starts: a failed state
@@ -689,9 +723,33 @@ function mergeOpenClawPluginConfiguration(base, overlay, options = {}) {
 
 `;
 
-function pluginRuntimeHelpers(includeOpenClawInstaller: boolean): string {
+function pluginRuntimeHelpers(
+  includeOpenClawInstaller: boolean,
+  includeWorkspaceProbeTransport = false,
+  inspectedWorkspace = false,
+  immutableProviderCommand = false,
+  localCodexPlugins = false,
+): string {
+  // Provider-owned commands must match the stored admission byte for byte. Managed
+  // PAT launches already skip disabled-only preparation with the transport verifier.
+  const skipDisabledCatalog = immutableProviderCommand
+    ? ""
+    : " || !hasEnabledPluginSelections(runtime)";
+  // Keep the shared OpenShell launcher within its command size limit.
+  const transport = includeWorkspaceProbeTransport
+    ? {
+        parameter: ", transport",
+        options: "...transport?.options, ",
+        client: "...transport?.client,\n        ",
+      }
+    : { parameter: "", options: "", client: "" };
+  // Local Codex installs use the pinned marketplace. Only include the hosted
+  // translator, configuration and install helpers for launches that use them.
+  const translator = localCodexPlugins
+    ? ""
+    : `const pluginRuntimeTranslator = (${PLUGIN_RUNTIME_TRANSLATOR_SOURCE})();`;
   return String.raw`
-const pluginRuntimeTranslator = (${PLUGIN_RUNTIME_TRANSLATOR_SOURCE})();
+${translator}
 const {
   dirname: pluginDirname,
   resolve: pluginResolve,
@@ -844,7 +902,9 @@ let runtimeStartupFailure;
 // The workspace node OpenClaw itself reports applied (its file-transfer plugin
 // loaded from a config with the node), and the current reason it is not.
 let runtimeWorkspaceNodeId;
-let runtimeWorkspaceNodeFailure;
+let runtimeWorkspaceNodeFailure;${
+    inspectedWorkspace ? "\nlet refreshRuntimeWorkspaceNodeBinding;" : ""
+  }
 
 function publishPluginRuntimeStatus(report) {
   if (pluginRuntimeStatusPort() === undefined) return;
@@ -904,7 +964,9 @@ function runtimeDiagnosticCheck(check, state, checkedAt, code) {
   };
 }
 
-function runtimeStatusReport() {
+function runtimeStatusReport() {${
+    inspectedWorkspace ? "\n  refreshRuntimeWorkspaceNodeBinding?.();" : ""
+  }
   return {
     revisionId: requireNonEmptyString(process.env.OPENCLAW_AGENT_REVISION_ID, "Runtime status revision ID"),
     container: runtimeStatusContainer(),
@@ -989,7 +1051,7 @@ function gatewayRefusedUnknownChannel(gatewayRuntime, error, channel) {
 // Query the running Gateway through OpenClaw's public SDK. Starting a CLI here
 // also starts its launcher/respawn lifecycle; killing that launcher cannot bound
 // a probe whose descendant still owns stdout.
-function callNativeGateway(method, params, timeoutMs, abortSignal, maxBytes = 65536) {
+function callNativeGateway(method, params, timeoutMs, abortSignal, maxBytes = 65536${transport.parameter}) {
   return new Promise((resolve) => {
     const controller = new AbortController();
     let settled = false;
@@ -1015,8 +1077,8 @@ function callNativeGateway(method, params, timeoutMs, abortSignal, maxBytes = 65
     Promise.resolve().then(async () => {
       if (settled) return;
       gatewayRuntime = require("openclaw/plugin-sdk/gateway-runtime");
-      const value = await gatewayRuntime.callGatewayFromCli(method, { json: true, timeout: String(timeoutMs) }, params, {
-        progress: false,
+      const value = await gatewayRuntime.callGatewayFromCli(method, { ${transport.options}json: true, timeout: String(timeoutMs) }, params, {
+        ${transport.client}progress: false,
         // Status probes must not initialize shared state alongside Gateway startup.
         sharedStateMode: "read-only",
         signal: controller.signal,
@@ -1781,7 +1843,10 @@ async function codexAppServerRequest(method, params) {
   return responses[1];
 }
 
-function codexConfigPathSegment(segment) {
+${
+  localCodexPlugins
+    ? ""
+    : String.raw`function codexConfigPathSegment(segment) {
   requireNonEmptyString(segment, "Codex config path segment");
   return /^[A-Za-z0-9_-]+$/.test(segment) ? segment : JSON.stringify(segment);
 }
@@ -1991,6 +2056,7 @@ function enabledCodexSelectionIds(selections) {
       .filter(([, selection]) => isPlainObject(selection) && selection.enabled === true)
       .map(([pluginId]) => pluginId),
   );
+}`
 }
 
 async function readCodexToolStatuses(request = codexAppServerRequest) {
@@ -2021,7 +2087,10 @@ async function readCodexToolStatuses(request = codexAppServerRequest) {
   throw new Error("Codex tool discovery exceeded its page limit.");
 }
 
-async function readCodexPluginDetails(readParamsList, read = (params) => codexAppServerRequest("plugin/read", params)) {
+${
+  localCodexPlugins
+    ? ""
+    : String.raw`async function readCodexPluginDetails(readParamsList, read = (params) => codexAppServerRequest("plugin/read", params)) {
   const details = [];
   // Bound concurrent authenticated requests and drain each batch before a
   // retry or any installation/configuration write can start.
@@ -2252,7 +2321,7 @@ async function installCodexPlugins(runtime, failures = [], request) {
   if (Object.keys(selections).length > 0 && typeof request !== "function") {
     throw new Error("Codex plugin preparation requires a native request caller.");
   }
-  if (process.env.CODEX_LOGIN_MODE === "api_key") {
+  if (process.env.CODEX_LOGIN_MODE === "api_key"${skipDisabledCatalog}) {
     return disableCodexSelectionsWithoutChatGptLogin(selections, failures, request);
   }
   const deadline = Date.now() + CODEX_PLUGIN_RUNTIME_INSTALL_DEADLINE_MS;
@@ -2274,6 +2343,7 @@ async function installCodexPlugins(runtime, failures = [], request) {
     throw failure;
   }
   return result;
+}`
 }
 
 // A fixed cause code for remote logs; the message, which can carry native
@@ -2364,7 +2434,10 @@ function probeExitFailure({ error, status, signal }) {
 // retries briefly, then the event reports only the error code as cleanupError
 // and the probe result stands: a failed cleanup must not lose it (finding 2610).
 // Generated code stays compact: the Gateway program is near the exec limit.
-const OPENCLAW_AUTH_PROBE_HELPERS = String.raw`
+// Only embedded Gateways probe the model in the Gateway process. Keep the exact
+// program used by dedicated Gateway fingerprints and provider-owned workers.
+const createProbeDirectory = 'fs.mkdtempSync(temporary + "/openclaw-auth-probe-")';
+const openClawAuthProbeHelpers = (embedded: boolean) => String.raw`
 ${AUTH_PROBE_FAILURE_HELPER}
 function probeOpenClawAuthenticationFailure() {
   const fs = require("node:fs");
@@ -2484,7 +2557,16 @@ function runOpenClawAuthenticationProbe(fs, capMs, cleanup) {
   stage("prepare");
   const { spawnSync } = require("node:child_process");
   const temporary = (process.env.TMPDIR || "/tmp").replace(/\/+$/, "");
-  const directory = fs.mkdtempSync(temporary + "/openclaw-auth-probe-");
+  ${
+    embedded
+      ? `let directory;
+  try {
+    directory = ${createProbeDirectory};
+  } catch {
+    return probeFailure("WRAPPER_ERROR");
+  }`
+      : `const directory = ${createProbeDirectory};`
+  }
   try {
     const model = process.env.OPENCLAW_HARNESS_MODEL;
     const provider = process.env.OPENCLAW_HARNESS_PROVIDER;
@@ -2604,9 +2686,122 @@ function publishAgentPluginSkillPath() {
 
 `;
 
-export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false);
+export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false, "embedded");
 
-export function gatewayRuntimeEntrypoint(managedMode: boolean): string {
+type GatewayWorkspaceNodeProfile =
+  | {
+      readonly kind: "inspected-dedicated-codex";
+      readonly revisionId: string;
+      readonly bindingPath: string;
+    }
+  | { readonly kind: "inspected-dedicated-openclaw"; readonly revisionId: string };
+
+function inspectedWorkspaceNodeRuntime(profile: GatewayWorkspaceNodeProfile): string {
+  const nativeWorker = profile.kind === "inspected-dedicated-openclaw";
+  return String.raw`
+const inspectedWorkspaceNode = ${JSON.stringify(profile)};
+
+function requireInspectedWorkspaceNodeLaunch(initialConfigPath) {
+  if (
+    ${
+      nativeWorker
+        ? 'process.env.APP_SERVER_URL !== undefined || process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== "dedicated-native" || workspaceNodeBindingPath !== undefined || (process.env.OPENCLAW_WORKSPACE_NODE_ID !== undefined && !/^[a-f0-9]{64}$/u.test(process.env.OPENCLAW_WORKSPACE_NODE_ID)) ||'
+        : "!process.env.APP_SERVER_URL || process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined || process.env.OPENCLAW_WORKSPACE_NODE_ID !== undefined || workspaceNodeBindingPath !== inspectedWorkspaceNode.bindingPath ||"
+    }
+    process.env.OPENCLAW_AGENT_REVISION_ID !== inspectedWorkspaceNode.revisionId ||
+    initialConfigPath !== "/etc/openclaw/openclaw.json"
+  ) {
+    throw new Error("Inspected workspace replies require the admitted dedicated Harness launch and revision-owned node binding.");
+  }
+}
+
+function configureInspectedWorkspacePairing(config) {
+  const gateway = config.gateway ??= {};
+  const nodes = gateway.nodes ??= {};
+  const pairing = nodes.pairing === undefined ? (nodes.pairing = {}) : nodes.pairing;
+  if (
+    !isPlainObject(pairing) ||
+    (pairing.autoApproveLocal !== undefined && pairing.autoApproveLocal !== false) ||
+    (pairing.sshVerify !== undefined && pairing.sshVerify !== false) ||
+    (pairing.autoApproveCidrs !== undefined &&
+      (!Array.isArray(pairing.autoApproveCidrs) || pairing.autoApproveCidrs.length > 0))
+  ) {
+    throw new Error("Inspected workspace node pairing requires explicit approval or a node-only setup code.");
+  }
+  // Both implicit approval paths default on in OpenClaw. Setup-code pairing
+  // and saved device-token authentication have independent admission paths.
+  pairing.autoApproveLocal = false;
+  pairing.sshVerify = false;
+}
+
+function requireInspectedFileTransferPolicy(fileConfig, workspaceNodeId, remoteRoot) {
+  if (fileConfig === undefined) return;
+  const nodes = fileConfig?.nodes;
+  const workspaces = fileConfig?.workspaces;
+  if (
+    !isPlainObject(fileConfig) ||
+    (nodes !== undefined && (!isPlainObject(nodes) || hasOwn(nodes, "*"))) ||
+    (workspaces !== undefined && !isPlainObject(workspaces))
+  ) {
+    throw new Error("Inspected workspace replies require an exact File Transfer node policy.");
+  }
+  // Before the controller supplies the authenticated binding, only a new
+  // workspace may bootstrap. Existing rights could otherwise dispatch on the
+  // inspected connection before its reply bounds are configured.
+  if (!workspaceNodeId &&
+      (Object.keys(nodes ?? {}).length > 0 || Object.keys(workspaces ?? {}).length > 0)) {
+    throw new Error("Existing File Transfer policies require the enrolled inspected node binding before startup.");
+  }
+  if (workspaces && hasOwn(workspaces, "main")) {
+    const main = workspaces.main;
+    if (!workspaceNodeId || !isPlainObject(main) ||
+        main.nodeId !== workspaceNodeId || main.remoteRoot !== remoteRoot) {
+      throw new Error("The configured workspace conflicts with the enrolled inspected node.");
+    }
+  }
+  for (const [nodeId, policy] of Object.entries(nodes ?? {})) {
+    if (!isPlainObject(policy) ||
+        (policy.boundedReplies !== undefined && typeof policy.boundedReplies !== "boolean") ||
+        (nodeId !== workspaceNodeId && policy.boundedReplies === true) ||
+        (nodeId === workspaceNodeId && policy.boundedReplies === false)) {
+      throw new Error("The File Transfer reply profile conflicts with the enrolled inspected node.");
+    }
+  }
+  if (workspaceNodeId && (!nodes || !hasOwn(nodes, workspaceNodeId))) {
+    // Bootstrap defaults are for a new policy only. A new exact entry could
+    // shadow a display-name rule or override previously configured denials.
+    if (nodes !== undefined || workspaces !== undefined ||
+        fileConfig.literalGrants !== undefined || fileConfig.pendingReapprovals !== undefined) {
+      throw new Error("The enrolled inspected node has no exact File Transfer policy in the configured node map.");
+    }
+  }
+  if (fileConfig.policyVersion !== 2 &&
+      (fileConfig.policyVersion !== undefined || nodes !== undefined ||
+       fileConfig.literalGrants !== undefined || fileConfig.pendingReapprovals !== undefined)) {
+    throw new Error("Review existing File Transfer approvals before selecting inspected workspace replies.");
+  }
+}
+`;
+}
+
+export function gatewayRuntimeEntrypoint(
+  managedMode: boolean,
+  profile?: GatewayWorkspaceNodeProfile | "embedded",
+): string {
+  const workspaceNodeProfile = profile === "embedded" ? undefined : profile;
+  if (
+    workspaceNodeProfile !== undefined &&
+    (!managedMode ||
+      (workspaceNodeProfile.kind !== "inspected-dedicated-codex" &&
+        workspaceNodeProfile.kind !== "inspected-dedicated-openclaw") ||
+      !workspaceNodeProfile.revisionId ||
+      (workspaceNodeProfile.kind === "inspected-dedicated-codex" &&
+        !workspaceNodeProfile.bindingPath.startsWith("/")))
+  ) {
+    throw new Error("Invalid inspected workspace node launch profile.");
+  }
+  // Stored revisions replay the exact legacy program, including its status and binding poll.
+  const inspected = workspaceNodeProfile !== undefined;
   return String.raw`
 const { accessSync, constants: fsConstants, mkdirSync, rmSync } = require("node:fs");
 const { dirname, join } = require("node:path");
@@ -2667,11 +2862,11 @@ if (countsUnexplainedExits) {
   countUnexplainedExits(previous + 1);
 }
 
-${PLUGIN_RUNTIME_HELPERS}
-${MANAGED_INSTALL_HELPERS}
+${pluginRuntimeHelpers(true, true, inspected)}
+${managedInstallHelpers("gateway", true)}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
-${OPENCLAW_AUTH_PROBE_HELPERS}
+${openClawAuthProbeHelpers(profile === "embedded")}
 ${startupPhaseHelper("gateway")}
 ${openClawStateMigrationHelper("Gateway", "restart the Pod", { releaseExitedState: true })}
 ${OPENCLAW_CONFIG_ISSUE_HELPER}
@@ -2842,11 +3037,23 @@ function requireWorkspaceNodePlugins(config) {
 const MANAGED_MCP_POLICY_ID = "oce-managed-mcp-policy";
 const MANAGED_MCP_POLICY_PATH = "/usr/local/lib/oce/platform-plugins/" + MANAGED_MCP_POLICY_ID;
 
-// This platform extension is shipped in the selected immutable runtime image,
-// outside the operator-selectable catalog. Only a selection containing Ask needs it.
+// OpenClaw can match an alias after the selected upstream name disappears.
+// Public tools have no credential proxy to enforce the raw server/tool pair,
+// so always register the platform policy for them, even without Ask.
 function configureManagedMcpPolicy(config, installs) {
   const mcp = installs.flatMap(({ mcp }) => mcp ? [mcp] : []);
-  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) return;
+  const needsApproval = mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0);
+  if (!needsApproval && !mcp.some((server) => server.public === true)) {
+    // The Agent's registry can still discover the extension after the last
+    // rule is removed. Disable it without config so native startup does not
+    // validate a missing servers map. Preserve an explicit operator entry.
+    if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined) {
+      const plugins = config.plugins ??= {};
+      const entries = plugins.entries ??= {};
+      entries[MANAGED_MCP_POLICY_ID] ??= { enabled: false };
+    }
+    return;
+  }
   const manifest = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/openclaw.plugin.json", "utf8"));
   const pkg = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/package.json", "utf8"));
   if (manifest.id !== MANAGED_MCP_POLICY_ID || pkg.name !== MANAGED_MCP_POLICY_ID ||
@@ -2860,7 +3067,7 @@ function configureManagedMcpPolicy(config, installs) {
   }
   // TODO(OpenClaw policySubject): native Slack plugin approver overrides reject
   // subject-less node-policy prompts, so Agent-wide reviewers cannot approve them.
-  if (config.channels?.slack && config.channels.slack.enabled !== false &&
+  if (needsApproval && config.channels?.slack && config.channels.slack.enabled !== false &&
       Object.keys(config.approvals?.plugin?.slack?.plugins ?? {}).length > 0) {
     throw new Error("Managed MCP approval cannot use native Slack per-plugin approver overrides.");
   }
@@ -2882,23 +3089,47 @@ function configureManagedMcpPolicy(config, installs) {
   if (Array.isArray(plugins.allow)) {
     plugins.allow = [...new Set([...plugins.allow, MANAGED_MCP_POLICY_ID])];
   }
-  // TODO(OpenClaw mandatory policy): reject MCP execution if native registration
-  // fails after these image and configuration checks. Gateway readiness does not attest it.
+  // TODO(OpenClaw mandatory policy): require this policy for both local and
+  // Gateway MCP calls once OpenClaw supports it. The Gateway can become ready
+  // without registering the policy. An Ask tool can then run without approval,
+  // and a public tool filter can match an alias if the selected name disappears.
 }
 
 function installGatewayPlugins(runtime, failures, installs) {
-  if (installs.length === 0) return installOpenClawPlugins(runtime, failures);
-
-  // Only native packages go through OpenClaw's installer. Managed releases are in the image.
   const selections = { ...runtime.manifest.selections };
-  for (const { id, release, skill } of installs) {
-    if (skill) verifiedPluginFile(skill.instructions, release.skillSha256);
-    if (selections[id]?.enabled !== Boolean(release)) throw new Error("The managed plugin selection differs from the runtime release.");
-    delete selections[id];
+  const pins = runtime.manifest.importedReleases ?? {};
+  const selectedImports = Object.keys(pins).sort();
+  const managed = Object.keys(selections).filter((id) => id.startsWith("occ-plugin:") && id.includes("@"));
+  // Codex installs the native plugin in the Harness. Only its skills are projected here.
+  const codexSkills = runtime.manifest.nativePlugins?.length && pluginExistsSync("/run/oce/imported-plugins/release.json");
+  if (!managed.length && !installs.length && !codexSkills) return installOpenClawPlugins(runtime, failures);
+
+  // The init container verified these release bytes and mounted the output read-only.
+  let hasImportedSkills = codexSkills;
+  if (selectedImports.length) {
+    const material = JSON.parse(pluginReadFileSync("/run/oce/imported-plugins/release.json", "utf8"));
+    const expected = selectedImports.map((id) => [id, pins[id].digest]);
+    if (JSON.stringify(material.pins) !== JSON.stringify(expected)) throw new Error("The imported plugin material does not match this Agent revision.");
+    if (typeof material.hasSkills !== "boolean") throw new Error("Invalid imported plugin material.");
+    hasImportedSkills = material.hasSkills;
   }
+  // Only native packages go through OpenClaw's installer. Managed releases are in the image.
+  for (const { id, release, skill, imported, releaseSha256 } of installs) {
+    if (imported && pins[id]?.digest !== releaseSha256) throw new Error("The MCP server must match its admitted release.");
+    if (skill) verifiedPluginFile(skill.instructions, release.skillSha256);
+    if (selections[id]?.enabled !== Boolean(release || imported)) throw new Error("The managed plugin selection differs from the runtime release.");
+  }
+  for (const id of managed) delete selections[id];
   const native = { ...runtime, manifest: { ...runtime.manifest, selections } };
   const result = installOpenClawPlugins(native, failures);
   const config = readOpenClawConfig();
+  if (hasImportedSkills) {
+    // Use native extra-directory discovery. Workspace skills keep their normal precedence.
+    const load = (config.skills ??= {}).load ??= {};
+    load.extraDirs = [...new Set([...(load.extraDirs ?? []), "/run/oce/imported-plugins/skills"])];
+    writeOpenClawConfig(config);
+  }
+  result.successfulPluginIds.push(...selectedImports);
   for (const { id, release, skills: skillsDirectory, skill } of installs) {
     if (skill || (skillsDirectory && config.skills?.load?.extraDirs?.includes(skillsDirectory))) {
       const skills = config.skills ??= {};
@@ -2907,7 +3138,7 @@ function installGatewayPlugins(runtime, failures, installs) {
       load.extraDirs = skill ? [...directories, skillsDirectory] : directories;
       writeOpenClawConfig(config);
     }
-    if (release) result.successfulPluginIds.push(id);
+    if (release && !result.successfulPluginIds.includes(id)) result.successfulPluginIds.push(id);
   }
   return result;
 }
@@ -2929,7 +3160,12 @@ function configureWorkspaceNodePlugins(config, workspaceNodeId) {
     appServer.remoteWorkspaceRoot ??= remoteRoot;
   }
   // The path is known at startup. Pairing supplies only the node identity, so
-  // loading file-transfer should not also replace the Codex plugin.
+  // loading file-transfer should not also replace the Codex plugin.${
+    inspected
+      ? String.raw`
+  requireInspectedFileTransferPolicy(entries["file-transfer"]?.config, workspaceNodeId, remoteRoot);`
+      : ""
+  }
   if (workspaceNodeId === undefined) return;
   const managedMcp = entries[MANAGED_MCP_POLICY_ID];
   if (managedMcp?.enabled === true) managedMcp.config.nodeId = workspaceNodeId;
@@ -2978,6 +3214,11 @@ function configureWorkspaceNodePlugins(config, workspaceNodeId) {
       ],
       followSymlinks: false,
     };
+  }${
+    inspected
+      ? String.raw`
+  nodes[workspaceNodeId].boundedReplies = true;`
+      : ""
   }
   fileConfig.policyVersion ??= 2;
   (fileConfig.workspaces ??= {}).main = { nodeId: workspaceNodeId, remoteRoot };
@@ -3051,9 +3292,12 @@ function logOverriddenSettings(settings) {
 // model itself, so here those rows only name models: fields that override the
 // transport, start a local service, or make Codex declare that fallback are
 // dropped, and an authored transport becomes the unreachable stub. A built-in
-// run then has no model to call.
+// run then has no model to call. nativeCodexRouting is not a transport
+// override but the migration marker that keeps this explicit catalog and its
+// codex/<model> refs through OpenClaw's first-start config migrations, so it
+// survives the pin.
 const CODEX_PROVIDER_STUB_URL = "http://127.0.0.1:9";
-const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime"]);
+const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime", "nativeCodexRouting"]);
 const CODEX_MODEL_KEPT_KEYS = new Set([
   "id", "name", "reasoning", "input", "cost", "contextWindow", "contextTokens",
   "maxTokens", "thinkingLevelMap", "agentRuntime", "mediaInput", "metadataSource",
@@ -3126,7 +3370,7 @@ function pinCodexProviderTransport(config) {
 }
 
 const WORKSPACE_NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const workspaceNodeBindingPath = process.env.OPENCLAW_WORKSPACE_NODE_PATH;
+const workspaceNodeBindingPath = process.env.OPENCLAW_WORKSPACE_NODE_PATH;${workspaceNodeProfile ? inspectedWorkspaceNodeRuntime(workspaceNodeProfile) : ""}
 
 // The controller writes {revisionId, deviceId} to an optional ConfigMap volume.
 // A missing, partial or foreign file (another revision of this Agent) is absent.
@@ -3142,7 +3386,12 @@ function readWorkspaceNodeBinding() {
     !isPlainObject(binding) ||
     binding.revisionId !== process.env.OPENCLAW_AGENT_REVISION_ID ||
     typeof binding.deviceId !== "string" ||
-    !WORKSPACE_NODE_ID_PATTERN.test(binding.deviceId)
+    !WORKSPACE_NODE_ID_PATTERN.test(binding.deviceId)${
+      inspected
+        ? String.raw` ||
+    !/^[a-f0-9]{64}$/u.test(binding.deviceId)`
+        : ""
+    }
   ) {
     return undefined;
   }
@@ -3192,14 +3441,29 @@ function replaceOpenClawConfig(config) {
 // The running Gateway's own view of file-transfer: its runtime state in the
 // live plugin registry ("active", "service-failed", "disabled", "unloaded")
 // and that registry's generation, which every plugin reload replaces. A Gateway
-// that refused this CLI's credentials answers { refused: true, reason }.
+// that refused its local probe's credentials answers { refused: true, reason }.
 async function openClawFileTransferState() {
+  const port = process.env.OPENCLAW_GATEWAY_PORT;
+  const password = process.env.OPENCLAW_GATEWAY_PASSWORD;
+  // The SDK's port option targets the child Gateway and ignores URL overrides.
+  // Trusted-proxy Gateway auth accepts its provisioned password on loopback.
+  // Without this managed connection, keep the SDK's existing paired-client path.
+  const transport = port?.trim() && password?.trim() ? {
+    options: { port, password },
+    client: {
+      clientName: "gateway-client",
+      mode: "backend",
+      deviceIdentity: null,
+      scopes: ["operator.read"],
+    },
+  } : undefined;
   const result = await callNativeGateway(
     "plugins.list",
     {},
     8000,
     undefined,
     4 * 1024 * 1024,
+    transport,
   );
   if (result.authenticationRefused === true) {
     return { refused: true, reason: result.authenticationRefusalReason };
@@ -3253,7 +3517,12 @@ const followsPeerStatus =
   pluginRuntime?.manifest?.kind === "codex" && hasEnabledPluginSelections(pluginRuntime) &&
   process.env.OPENCLAW_CODEX_PLUGINS_PREPARED !== "true";
 // A respawn configures from the file a container restart would start from.
-const initialConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+const initialConfigPath = process.env.OPENCLAW_CONFIG_PATH;${
+    inspected
+      ? String.raw`
+requireInspectedWorkspaceNodeLaunch(initialConfigPath);`
+      : ""
+  }
 const appliesGatewayToolPolicy = Boolean(process.env.APP_SERVER_URL || process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
 // Native human administration can use a writable config, but it is not the
 // authority for OCE-approved model tools. Keep the admitted revision snapshot.
@@ -3360,8 +3629,9 @@ function configureGateway(peerStatus) {
     pluginRuntime === undefined
       ? { successfulPluginIds: [], failures: peerFailures }
       : installGatewayPlugins(pluginRuntime, peerFailures, installs);
-  // Reviewed MCP names fit OpenClaw's node-host descriptor limits without normalization.
-  const managedMcpGatewayTools = installs.flatMap(({ mcp }) => mcp?.toolNames.map((name) => mcp.localServer + "_" + name) ?? []);
+  const openClawMcpToolNames = ${openClawMcpToolNames.toString()};
+  const managedMcpGatewayTools = openClawMcpToolNames(installs.flatMap(({ mcp }) =>
+    mcp ? [{ server: mcp.localServer, tools: mcp.toolNames }] : []));
   if (pluginRuntime !== undefined) {
     logStartupPhase("plugin-install", pluginInstallStartedAt);
   }
@@ -3382,7 +3652,12 @@ function configureGateway(peerStatus) {
     process.env.APP_SERVER_URL !== undefined ||
     process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined
   ) {
-    const config = readOpenClawConfig();
+    const config = readOpenClawConfig();${
+      inspected
+        ? String.raw`
+    configureInspectedWorkspacePairing(config);`
+        : ""
+    }
     configureManagedMcpPolicy(config, installs);
     // The first pairing records its command grant before a node ID is available.
     // gateway.* changes restart OpenClaw, so this is written only before a spawn.
@@ -3392,6 +3667,16 @@ function configureGateway(peerStatus) {
       "dir.list", "workspace.memory", "workspace.skills",
       ...(managedMcpGatewayTools.length ? ["mcp.tools.call.v1"] : []),
     ])];
+    if (isPlainObject(config.models) && isPlainObject(config.models.providers) &&
+        isPlainObject(config.models.providers.codex) && Array.isArray(config.models.providers.codex.models)) {
+      // A Dedicated Codex Gateway's codex catalog is always the projection OCE composed:
+      // a fresh rendering sets nativeCodexRouting itself, but a retained revision's
+      // immutable document was rendered before the marker existed. The pinned OpenClaw's
+      // first-start migrations move an unmarked catalog to models.providers.openai and
+      // leave its codex/<model> refs unresolved (openclaw/openclaw#216474), so the
+      // launcher marks the catalog before any startup or Doctor pass can see it.
+      config.models.providers.codex.nativeCodexRouting = true;
+    }
     if (environmentWorkspaceNodeId !== undefined || workspaceNodeBindingPath !== undefined) {
       // Refuse a revision that cannot host its node now, not when the node arrives.
       workspaceNodeId = environmentWorkspaceNodeId ?? readWorkspaceNodeBinding();
@@ -3419,7 +3704,13 @@ let gatewayGeneration = 0;
 // OpenClaw backs up a config file it can write. One OCC mounted read-only is
 // externally managed: say so, so OpenClaw skips that backup instead of logging
 // EROFS on every start.
-function gatewayEnvironment() {
+function gatewayEnvironment() {${
+    inspected
+      ? String.raw`
+  // Only the wrapper composes the revision-owned policy. The native Gateway
+  // still persists paired devices in its normal state directory.
+  return { ...process.env, OPENCLAW_CONFIG_READONLY: "1" };`
+      : String.raw`
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   if (configPath === undefined) return process.env;
   try {
@@ -3427,6 +3718,7 @@ function gatewayEnvironment() {
     return process.env;
   } catch {
     return { ...process.env, OPENCLAW_CONFIG_READONLY: "1" };
+  }`
   }
 }
 
@@ -3633,7 +3925,39 @@ if (workspaceNodeBindingPath !== undefined) {
       code,
       ...(reason === undefined ? {} : { reason }),
     }));
+  };${
+    inspected
+      ? String.raw`
+  const retireChangedWorkspaceNode = (deviceId) => {
+    if (written === undefined || written.deviceId === deviceId) {
+      return false;
+    }
+    if (!stoppingForChangedWorkspaceNode) {
+      stoppingForChangedWorkspaceNode = true;
+      // Drop the ack before retiring the process that holds the old File Transfer policy.
+      runtimeWorkspaceNodeId = undefined;
+      runtimeWorkspaceNodeFailure = undefined;
+      clearInterval(workspaceNodePoll);
+      logStartupPhase("workspace-node-changed", startupPhaseOrigin);
+      stopContainer("WORKSPACE_NODE_CHANGED");
+    }
+    return true;
   };
+  const pollWorkspaceNode = async () => {
+    const deviceId = readWorkspaceNodeBinding();
+    if (retireChangedWorkspaceNode(deviceId) || deviceId === undefined || deviceId === runtimeWorkspaceNodeId) {
+      return;
+    }
+    firstSeenAt ??= Date.now();
+    const generation = gatewayGeneration;
+    const superseded = () => {
+      if (respawning || stoppingForChangedWorkspaceNode || generation !== gatewayGeneration) return true;
+      // A probe result only applies to the binding that launched it.
+      const current = readWorkspaceNodeBinding();
+      return retireChangedWorkspaceNode(current) || current !== deviceId;
+    };
+`
+      : String.raw`
   const pollWorkspaceNode = async () => {
     const deviceId = readWorkspaceNodeBinding();
     if (deviceId === undefined || deviceId === runtimeWorkspaceNodeId) return;
@@ -3650,7 +3974,8 @@ if (workspaceNodeBindingPath !== undefined) {
     const generation = gatewayGeneration;
     // A respawn replaced the process this poll was talking to: start over.
     const superseded = () => respawning || generation !== gatewayGeneration;
-    if (written === undefined) {
+`
+  }    if (written === undefined) {
       const before = await openClawFileTransferState();
       if (superseded()) return;
       if (before?.refused) {
@@ -3677,7 +4002,7 @@ if (workspaceNodeBindingPath !== undefined) {
     const after = await openClawFileTransferState();
     if (superseded()) return;
     if (after?.refused) {
-      // The Gateway refuses its own CLI: it cannot confirm this node, now or later.
+      // The Gateway refuses its local probe: it cannot confirm this node, now or later.
       reportFailure("GATEWAY_UNAUTHORIZED", after.reason);
       return;
     }
@@ -3697,7 +4022,7 @@ if (workspaceNodeBindingPath !== undefined) {
     }
   };
   const workspaceNodePoll = setInterval(async () => {
-    if (pollInFlight || respawning || gatewayStartupHeld) return;
+    if (pollInFlight || respawning || gatewayStartupHeld${inspected ? " || stoppingForChangedWorkspaceNode" : ""}) return;
     pollInFlight = true;
     try {
       await pollWorkspaceNode();
@@ -3708,7 +4033,15 @@ if (workspaceNodeBindingPath !== undefined) {
       pollInFlight = false;
     }
   }, 1_000);
-  workspaceNodePoll.unref?.();
+  workspaceNodePoll.unref?.();${
+    inspected
+      ? String.raw`
+  // A status read between polls may see a retired or replaced binding.
+  refreshRuntimeWorkspaceNodeBinding = () => {
+    if (written !== undefined) retireChangedWorkspaceNode(readWorkspaceNodeBinding());
+  };`
+      : ""
+  }
 }
 if (followsPeerStatus) {
   let pollInFlight = false;
@@ -4179,9 +4512,13 @@ function codexReadinessFailure(url, token) {
 }
 `;
 
-const BOX_HTTPS_PROVIDER_ARGUMENTS = String.raw`// Box's HTTP egress proxy strips Upgrade. An OpenAI provider with native HTTPS
-// retains the account-selected backend URL and PAT authentication.
-const httpsProviderArguments = loginMode === "codex_pat" && pluginRuntime?.manifest.modelEndpoint === undefined ? [
+function nativeHttpsProviderArguments(loginMode: "codex_pat" | "chatgptAuthTokens"): string {
+  const comment =
+    loginMode === "codex_pat"
+      ? "// Box's HTTP egress proxy strips Upgrade. An OpenAI provider with native HTTPS\n// retains the account-selected backend URL and PAT authentication."
+      : "// The account provider uses native HTTPS with the account-selected backend URL.";
+  return String.raw`${comment}
+const httpsProviderArguments = loginMode === ${JSON.stringify(loginMode)} && pluginRuntime?.manifest.modelEndpoint === undefined ? [
   "-c", 'model_provider="oce-openai-https"',
   "-c", 'model_providers.oce-openai-https.name="OpenAI"',
   "-c", 'model_providers.oce-openai-https.wire_api="responses"',
@@ -4190,6 +4527,7 @@ const httpsProviderArguments = loginMode === "codex_pat" && pluginRuntime?.manif
   "-c", 'model_providers.oce-openai-https.supports_standalone_web_search=true',
 ] : [];
 `;
+}
 
 // Only newly admitted OpenShell PAT launches carry this transcript rule.
 const OPENSHELL_PAT_RECOVERY = String.raw`
@@ -4240,33 +4578,59 @@ const OPENSHELL_PAT_RECOVERY = String.raw`
 const EXPLICIT_PROXY_PROBE_ENVIRONMENT =
   ', "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"';
 
+export const CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT = "OPENCLAW_SHELL_DIRECT_PLACEHOLDERS";
+
+// Sandbox adoption compares the entire launch command, including the dormant enrollment
+// branch. Only current execution admissions reach this program. Never supply enrollment
+// inputs or a release key when building a Harness.
 // Nested Codex children use their own plugin lifecycle. Keep standalone commands
 // stable while omitting the unused native installer from the bounded supervisor.
-// Zero provider retry budgets do not disable native connection waiting. Protected
-// launches turn that feature off explicitly in both native CLI invocations.
 // explicitProxy also carries the standard proxy settings into the authentication probe
 // (see EXPLICIT_PROXY_PROBE_ENVIRONMENT); without it the program renders its existing bytes.
 function agentRuntimeEntrypoint({
-  protected: disableUnboundedConnectionRetries = false,
+  nativePlugins = false,
   computeOwned = false,
   withNode = false,
   patRecovery = false,
   boxHttps = false,
+  accountHttps = false,
   explicitProxy = false,
+  directCredentialShellEnv = false,
+  holdProbeDirectoryFailure = false,
 } = {}): string {
   const processFailed = patRecovery ? "!cleanExit" : "result.status !== 0 || result.error";
+  let httpsArguments = "";
+  if (boxHttps) {
+    httpsArguments = nativeHttpsProviderArguments("codex_pat");
+  } else if (accountHttps) {
+    httpsArguments = nativeHttpsProviderArguments("chatgptAuthTokens");
+  }
+  // Provider-owned Sandbox commands and saved repository comparison inputs retain their bytes.
+  const allocateDirectory = String.raw`mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-")`;
+  const removeDirectory = "rmSync(directory, { recursive: true, force: true });";
+  const probeDirectoryAllocation = holdProbeDirectoryFailure
+    ? `  let directory;
+  try {
+    directory = ${allocateDirectory};`
+    : `  const directory = ${allocateDirectory};
+  try {`;
+  const probeDirectoryCleanup = holdProbeDirectoryFailure
+    ? `    if (directory !== undefined) {
+      ${removeDirectory}
+    }`
+    : `    ${removeDirectory}`;
   return String.raw`
 const { createHash } = require("node:crypto");
 const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 
-${pluginRuntimeHelpers(!withNode)}
+${pluginRuntimeHelpers(!withNode && !nativePlugins, false, false, !computeOwned, nativePlugins)}
 ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
 ${CODEX_PLUGIN_STDIO_HELPER}
-${HARNESS_EGRESS_ENROLLMENT_HELPER}
+${nativePlugins ? MANAGED_PLUGIN_CREDENTIAL_HELPER + CODEX_IMPORTED_PLUGINS_RUNTIME : ""}${HARNESS_EGRESS_ENROLLMENT_HELPER}
 ${startupPhaseHelper("agent")}
 ${computeOwned ? CODEX_READINESS_HELPER + "\n" : ""}
 // codex is the npm launcher: a timeout's SIGKILL ended only it and left its native child
@@ -4380,7 +4744,7 @@ if (pluginRuntime !== undefined) {
   assertCodexPluginRuntime(pluginRuntime);
   writeCodexConfigToml(pluginRuntime);
 }
-${boxHttps ? BOX_HTTPS_PROVIDER_ARGUMENTS : ""}// A Credential Gateway supplies an opaque token, so native CLI prefix detection cannot
+${httpsArguments}// A Credential Gateway supplies an opaque token, so native CLI prefix detection cannot
 // classify it. The native PAT auth-file contract still hydrates and validates account metadata.
 const providerManagedPat = loginMode === "codex_pat" && process.env.OCE_CODEX_CREDENTIAL_SOURCE === "1";
 if (providerManagedPat) {
@@ -4405,7 +4769,11 @@ function codexChildEnvironment() {
   if (providerManagedPat) {
     delete environment.CODEX_ACCESS_TOKEN;
   }
-  delete environment.OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS;
+  delete environment.OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS;${
+    directCredentialShellEnv
+      ? `\n  delete environment.${CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT};`
+      : ""
+  }
   return environment;
 }
 // Codex gives hook commands its own environment; shell_environment_policy shapes only
@@ -4416,7 +4784,55 @@ function shellNodeCaArguments() {
   return ca
     ? ["-c", "shell_environment_policy.set.NODE_EXTRA_CA_CERTS=" + JSON.stringify(ca)]
     : ["-c", 'shell_environment_policy.exclude=["NODE_EXTRA_CA_CERTS"]'];
-}
+}${
+    directCredentialShellEnv
+      ? String.raw`
+// Codex 0.164.0 strips KEY, SECRET, and TOKEN names from shell tools only when
+// shell_environment_policy.ignore_default_excludes=false is set, which this launch does not set.
+// Explicitly set the admitted direct credential placeholders validated by the supervisor so
+// shell tools receive them under either default.
+function shellDirectPlaceholderArguments() {
+  const raw = process.env.${CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT};
+  if (raw === undefined) return [];
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid direct credential shell environment configuration.");
+  }
+  const args = [];
+  for (const name of Object.keys(parsed).sort()) {
+    const value = parsed[name];
+    if (
+      !/^[A-Z][A-Z0-9_]{0,127}$/.test(name) ||
+      name === "OPENAI_API_KEY" ||
+      name === "CODEX_ACCESS_TOKEN" ||
+      name === "GITHUB_TOKEN" ||
+      name === "PATH" ||
+      name === "HTTP_PROXY" ||
+      name === "HTTPS_PROXY" ||
+      name === "ALL_PROXY" ||
+      name === "NO_PROXY" ||
+      name === "HOME" ||
+      name === "SHELL" ||
+      name === "ENV" ||
+      name === "BASH_ENV" ||
+      name === "IFS" ||
+      name === "APP_TOKEN_SHA" ||
+      name === "EXPERIMENTAL_LINUX_SUPPORT" ||
+      /^(?:OPENCLAW_|CODEX_|OCE_|CREDSD_|GIT_|GH_|LD_|DYLD_|NODE_|OCC_|KUBERNETES_|OPENAI_|PYTHON|SSL_|TLS_|NPM_|PNPM_|OTEL_)/.test(
+        name,
+      ) ||
+      typeof value !== "string" ||
+      !/^openshell:resolve:env:(?:v[0-9]+|s[0-9a-f]{64})_[A-Z][A-Z0-9_]*$/.test(value) ||
+      process.env[name] !== value
+    ) {
+      throw new Error("Invalid direct credential shell environment entry.");
+    }
+    args.push("-c", "shell_environment_policy.set." + name + "=" + JSON.stringify(value));
+  }
+  return args;
+}`
+      : ""
+  }
 // Codex reports provider HTTP rejections as "status 401 Unauthorized" or
 // "unexpected status 403 Forbidden"; transport failures carry no status.
 function codexAuthenticationRejected(message) {
@@ -4617,8 +5033,7 @@ function probeCodexAuthentication(timeout) {
     signal: ["SIGKILL", "SIGTERM", "SIGINT"].includes(result?.signal) ? result.signal : null,
   });
   const temporaryDirectory = process.env.TMPDIR || "/tmp";
-  const directory = mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-");
-  try {
+${probeDirectoryAllocation}
     const selectedModel = process.env.OPENCLAW_HARNESS_MODEL;
     if (typeof selectedModel !== "string" || !/^(openai|codex)\/.+/.test(selectedModel)) return finish("UNAVAILABLE");
     const modelId = selectedModel.slice(selectedModel.indexOf("/") + 1);
@@ -4635,7 +5050,7 @@ function probeCodexAuthentication(timeout) {
     ];
     result = spawnSync(codexExecutable(), [
       ...nativeTelemetryArguments,
-${boxHttps ? "      ...httpsProviderArguments,\n" : ""}${disableUnboundedConnectionRetries ? '      "--disable", "unbounded_connection_retries",\n' : ""}      ...disabled.flatMap((feature) => ["--disable", feature]),
+${boxHttps || accountHttps ? "      ...httpsProviderArguments,\n" : ""}      ...disabled.flatMap((feature) => ["--disable", feature]),
       "-a", "never", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
       "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--cd", directory,
       "--model", modelId,
@@ -4761,7 +5176,7 @@ ${
   } catch {
     return finish(probeFailure("WRAPPER_ERROR"));
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+${probeDirectoryCleanup}
   }
 }
 
@@ -4858,7 +5273,7 @@ if (digest === undefined) {
 }
 const nativeArguments = [
     ...nativeTelemetryArguments,
-${boxHttps ? "    ...httpsProviderArguments,\n" : ""}    // Preserve the admitted model selection for native policy readback.
+${nativePlugins ? "    ...importedCodexAuthArguments(pluginRuntime.manifest, process.env.CODEX_HOME),\n" : ""}${boxHttps || accountHttps ? "    ...httpsProviderArguments,\n" : ""}    // Preserve the admitted model selection for native policy readback.
     "-c",
     "model=" + JSON.stringify(process.env.OPENCLAW_HARNESS_MODEL.slice(process.env.OPENCLAW_HARNESS_MODEL.indexOf("/") + 1)),
     // Managed container tools must retain the runtime PATH, including Skill dependencies.
@@ -4869,17 +5284,22 @@ ${boxHttps ? "    ...httpsProviderArguments,\n" : ""}    // Preserve the admitte
     "shell_environment_policy.experimental_use_profile=false",
     "-c",
     "shell_environment_policy.set.PATH=" + JSON.stringify(process.env.PATH ?? ""),
-    ...shellNodeCaArguments(),
+    ...shellNodeCaArguments(),${directCredentialShellEnv ? "\n    ...shellDirectPlaceholderArguments()," : ""}
     ...(loginMode === "chatgptAuthTokens" || providerManagedPat ? ["-c", "cli_auth_credentials_store=file"] : []),
-${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_retries",\n' : ""}    "app-server",
+    "app-server",
 ];
 (async () => {
-  if (configuredTokenSha !== undefined && hasEnabledPluginSelections(pluginRuntime)) {
+  ${nativePlugins ? "" : "if (configuredTokenSha !== undefined && hasEnabledPluginSelections(pluginRuntime)) "}{
     const preparationStartedAt = Date.now();
     try {
-      await withCodexPluginStdio(codexExecutable(), nativeArguments,
+      ${
+        nativePlugins
+          ? `await prepareImportedCodexPlugins(pluginRuntime.manifest, codexExecutable(), nativeArguments,
+        { cwd: workspaceDirectory, env: codexChildEnvironment() });`
+          : `await withCodexPluginStdio(codexExecutable(), nativeArguments,
         { cwd: workspaceDirectory, env: codexChildEnvironment() }, (request) =>
-          installCodexSelectionSet(pluginRuntime.manifest.selections, [], request));
+          installCodexSelectionSet(pluginRuntime.manifest.selections, [], request));`
+      }
       logStartupPhase("plugin-install", preparationStartedAt);
     } catch (error) {
       logStartupPhase("plugin-install", preparationStartedAt, "failed", codexPluginStartupFailureCode(error));
@@ -4910,7 +5330,10 @@ ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_re
   const pluginInstallStartedAt = Date.now();
   let pluginInstallLogged = false;
   try {
-    if (pluginRuntime !== undefined && configuredTokenSha === undefined) {
+    ${
+      nativePlugins
+        ? ""
+        : `if (pluginRuntime !== undefined && configuredTokenSha === undefined) {
       const result = await installCodexPlugins(pluginRuntime, [], codexAppServerRequest);
       logStartupPhase("plugin-install", pluginInstallStartedAt);
       pluginInstallLogged = true;
@@ -4920,6 +5343,7 @@ ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_re
         logStartupPhase("plugin-install", pluginInstallStartedAt);
       }
       publishPluginRuntimeStatus({ phase: "ready", successfulPluginIds: [], failures: [] });
+    }`
     }
     pluginRuntimeReady();
   } catch (error) {
@@ -4957,15 +5381,10 @@ if (!protectedStartup) {
 }
 
 export const AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint();
-export const PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ protected: true });
-// Compute owns these mutable Pod/process launches. Provider-owned immutable
-// Sandbox commands keep their existing bytes and provider readiness contract.
-export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ computeOwned: true });
-export const COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
+export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
   computeOwned: true,
-  protected: true,
+  holdProbeDirectoryFailure: true,
 });
-
 const WORKSPACE_NODE_SETUP_CODE_HELPER = String.raw`
 // Match OpenShell's provider-file limit and the native connect target-file limit.
 // Bound both delivered bytes and the resulting base64url code before retirement.
@@ -5085,6 +5504,7 @@ function agentWithNodeEntrypoint(
   childArguments: readonly string[],
   mountedHookDirectory = false,
   role: "combined" | "file-node" | "codex" = "combined",
+  seedWorkspace = false,
 ): string {
   const hookStorageImport = mountedHookDirectory
     ? '\nconst hookStorageFs = require("node:fs");'
@@ -5175,6 +5595,7 @@ ${
   PATH: harnessPath,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: configPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
   OPENCLAW_NO_AUTO_UPDATE: "1",
 };
 if (process.env.OPENCLAW_NODE_CA_PEM) {
@@ -5244,7 +5665,7 @@ function holdUnverifiableStateLock(check) {
     console.error(${JSON.stringify(unverifiableStateLockLine("Harness"))} + holders.join(" "));
     check = "gateway-state-lock";
   }
-  holdStartupFailure(check, "UNAVAILABLE");
+  ${role === "file-node" ? "publishWorkspaceOutcome(check);\n  " : ""}holdStartupFailure(check, "UNAVAILABLE");
 }
 // The node state on the Agent's workspace claim outlives runtime image upgrades.
 // Native setup and both children open it, so Doctor migrates it first, with the
@@ -5253,7 +5674,7 @@ function holdUnverifiableStateLock(check) {
 (async () => {
 const outdatedDatabases = outdatedOpenClawDatabases(state);
 if ((outdatedDatabases.length > 0 || openClawMaintenancePending(state)) && !(await migrateOpenClawState(state, outdatedDatabases, nodeEnv))) {
-  ${role === "file-node" ? 'publishWorkspaceOutcome("state-migration");\n  ' : ""}holdUnverifiableStateLock("state-migration");
+  holdUnverifiableStateLock("state-migration");
   return;
 }
 // The workspace belongs to the Harness. Native setup creates missing defaults
@@ -5286,8 +5707,46 @@ try {
   closeSync(baselineOutput);
 }
 // A setup that started and did not exit 0, such as one killed, may leave its records.
-if (!baseline.error && baseline.status !== 0) releaseExitedOpenClawState(nodeEnv);
-if (baseline.terminating) process.exit(0);
+if (!baseline.error && baseline.status !== 0) releaseExitedOpenClawState(nodeEnv);${
+        seedWorkspace
+          ? String.raw`
+let workspaceSetupCommand = "openclaw setup --baseline";
+const workspaceBootstrap = JSON.parse(process.env.OPENCLAW_WORKSPACE_BOOTSTRAP || "{}");
+if (!baseline.error && baseline.status === 0 && !baseline.terminating && workspaceBootstrap.skipBootstrap !== true) {
+  workspaceSetupCommand = "openclaw setup --non-interactive";
+  const scratch = require("node:fs").mkdtempSync(join(require("node:os").tmpdir(), "oce-workspace-seed-"));
+  const seedConfig = join(scratch, "openclaw.json");
+  try {
+    writeFileSync(seedConfig, JSON.stringify({
+      agents: { defaults: workspaceBootstrap, entries: { main: { workspace: workspaceDirectory } } },
+      gateway: { mode: "local" },
+    }), { mode: 0o600 });
+    const seedResult = openSync(baselineResultPath, "w", 0o600);
+    try {
+      const seedOutput = openSync(baselineOutputPath, "a", 0o600);
+      try {
+        baseline = await runOpenClawStateOwner(
+          [...${JSON.stringify(OPENCLAW_WORKSPACE_SEED_ARGUMENTS)}, workspaceDirectory],
+          {
+            env: { ...nodeEnv, OPENCLAW_STATE_DIR: scratch, OPENCLAW_CONFIG_PATH: seedConfig },
+            stdio: ["inherit", seedResult, seedOutput],
+          },
+          { forwardStop: false },
+        );
+      } finally {
+        closeSync(seedOutput);
+      }
+    } finally {
+      closeSync(seedResult);
+    }
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); }
+    catch (error) { if (!baseline.error && baseline.status === 0) throw error; }
+  }
+}
+`
+          : "\n"
+      }if (baseline.terminating) process.exit(0);
 try {
   for (const line of workspaceBaselineOutput(baselineOutputPath, true).split("\n")) {
     const kept = withoutOpenClawCommandHints(line);
@@ -5297,14 +5756,14 @@ try {
 if (baseline.error || baseline.status !== 0) {
   logStartupPhase("workspace-baseline", baselineStartedAt, "failed");
   console.error(
-    "Workspace initialization failed: openclaw setup --baseline (" +
+    "Workspace initialization failed: ${seedWorkspace ? '" + workspaceSetupCommand + "' : "openclaw setup --baseline"} (" +
       (baseline.error
         ? "error-" + (/^E[A-Z0-9]{1,15}$/.test(baseline.error.code) ? baseline.error.code : "spawn")
         : baseline.signal ?? "exit-" + baseline.status) +
       ") " + workspaceBaselineReport(baselineResultPath) +
       " Codex was not started. Fix the cause, then deploy the Agent again.",
   );
-  ${role === "file-node" ? 'publishWorkspaceOutcome("workspace-baseline");\n  ' : ""}holdUnverifiableStateLock("workspace-baseline");
+  holdUnverifiableStateLock("workspace-baseline");
   return;
 }
 logStartupPhase("workspace-baseline", baselineStartedAt);
@@ -5598,9 +6057,7 @@ for (const slot of [...processes].reverse()) start(slot);${role === "file-node" 
 }
 
 const providerCodexChild = agentRuntimeEntrypoint({ withNode: true });
-const protectedProviderCodexChild = agentRuntimeEntrypoint({ withNode: true, protected: true });
 const providerCodexArguments = nodeProgramArguments(providerCodexChild);
-const protectedProviderCodexArguments = nodeProgramArguments(protectedProviderCodexChild);
 // Only split the exact provider launcher Compute rendered. An unknown or customized
 // command must never silently lose its initialization or gain a companion process.
 export function splitBoxWorkspaceLaunch(command: readonly string[], setupVerifier: string) {
@@ -5637,32 +6094,45 @@ export function splitBoxWorkspaceLaunch(command: readonly string[], setupVerifie
 }
 
 export const AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(providerCodexArguments);
-export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  protectedProviderCodexArguments,
-);
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
-);
-export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(
-    agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
+  compactNodeChildArguments(
+    agentRuntimeEntrypoint({ withNode: true, computeOwned: true, holdProbeDirectoryFailure: true }),
   ),
+  false,
+  "combined",
+  true,
 );
+export const LEGACY_COMPUTE_CODEX_ENTRYPOINTS = Object.freeze({
+  harnessEntrypoint: agentRuntimeEntrypoint({ computeOwned: true }),
+  harnessWithNodeEntrypoint: agentWithNodeEntrypoint(
+    nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
+  ),
+});
 
 let patEntrypoint: string | undefined;
 const explicitProxyLaunches = new Map<string, string>();
-let compactPatLaunch: string | undefined;
-let compactProviderLaunch: string | undefined;
-let compactProtectedLaunch: string | undefined;
+// The child programs vary only by fixed launch options. Reuse their compressed
+// arguments across both supervisor versions without caching any Agent data.
+const compactWorkspaceChildren = new Map<string, string[]>();
 
-function compactWorkspaceNodeLaunch(child: string): string {
-  return agentWithNodeEntrypoint(compactNodeChildArguments(child));
+function compactWorkspaceNodeLaunch(child: string, seedWorkspace = false): string {
+  // The staged OpenShell supervisor embeds the managed bootstrap twice. Only
+  // compact new launches further, since existing Sandboxes retain the old bytes.
+  const program = seedWorkspace ? withoutLineComments(child, true) : child;
+  let args = compactWorkspaceChildren.get(program);
+  if (!args) {
+    args = compactNodeChildArguments(program);
+    compactWorkspaceChildren.set(program, args);
+  }
+  return agentWithNodeEntrypoint(args, false, "combined", seedWorkspace);
 }
 
 export interface CodexLaunch {
+  /** Install only the revision's local marketplace before starting the serving app-server. */
+  readonly nativePlugins?: boolean;
   readonly providerOwned: boolean;
-  readonly protected: boolean;
-  readonly openShellProgram?: "pat" | "ordinary";
+  readonly openShellProgram?: "pat" | "ordinary" | "account";
+  readonly seedWorkspace?: boolean;
   readonly withNode?: boolean;
   readonly workspaceSetup?: boolean;
   readonly strandsBox?: boolean;
@@ -5672,35 +6142,56 @@ export interface CodexLaunch {
    * egress is transparent, and its admitted commands keep their bytes.
    */
   readonly explicitProxy?: boolean;
+  /**
+   * Forward supervisor-validated direct credential placeholders through Codex's
+   * shell_environment_policy.set so KEY, SECRET, and TOKEN placeholders reach shell tools.
+   */
+  readonly directCredentialShellEnv?: boolean;
 }
 
 export function codexLaunchEntrypoint(
   {
+    nativePlugins,
     providerOwned,
-    protected: protectedLaunch,
     openShellProgram,
+    seedWorkspace,
     withNode,
     workspaceSetup,
     strandsBox,
     explicitProxy,
-  }: CodexLaunch = { providerOwned: false, protected: false },
+    directCredentialShellEnv,
+  }: CodexLaunch = { providerOwned: false },
 ): string {
-  if (!providerOwned) {
-    if (protectedLaunch) {
-      return withNode
-        ? COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT
-        : COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT;
+  const directShell = Boolean(directCredentialShellEnv);
+  // Initial files already passed the native initializer before this supervisor starts.
+  const seed = Boolean(seedWorkspace && !workspaceSetup);
+  if (nativePlugins) {
+    const child = agentRuntimeEntrypoint({
+      nativePlugins: true,
+      computeOwned: !providerOwned,
+      holdProbeDirectoryFailure: !providerOwned,
+      withNode: Boolean(withNode),
+      explicitProxy: Boolean(explicitProxy && !openShellProgram),
+      patRecovery: openShellProgram === "pat",
+      accountHttps: openShellProgram === "account",
+      boxHttps: Boolean(strandsBox && !withNode),
+      directCredentialShellEnv: directShell,
+    });
+    if (!withNode) {
+      return child;
     }
+    return compactWorkspaceNodeLaunch(child, !providerOwned || seed);
+  }
+  if (!providerOwned) {
     return withNode ? COMPUTE_AGENT_WITH_NODE_ENTRYPOINT : COMPUTE_AGENT_RUNTIME_ENTRYPOINT;
   }
   if (explicitProxy && openShellProgram === undefined) {
-    const key = `${protectedLaunch}:${Boolean(withNode)}:${Boolean(strandsBox)}`;
+    const key = `${Boolean(withNode)}:${Boolean(strandsBox)}`;
     const cached = explicitProxyLaunches.get(key);
     if (cached !== undefined) {
       return cached;
     }
     const child = agentRuntimeEntrypoint({
-      protected: protectedLaunch,
       withNode: Boolean(withNode),
       explicitProxy: true,
       boxHttps: Boolean(strandsBox && !withNode),
@@ -5711,39 +6202,70 @@ export function codexLaunchEntrypoint(
     explicitProxyLaunches.set(key, program);
     return program;
   }
-  if (!protectedLaunch && openShellProgram === "pat") {
-    if (withNode) {
-      return (compactPatLaunch ??= compactWorkspaceNodeLaunch(
-        agentRuntimeEntrypoint({ withNode: true, patRecovery: true }),
-      ));
+  if (openShellProgram === "pat") {
+    if (directShell || withNode) {
+      const child = agentRuntimeEntrypoint({
+        withNode: Boolean(withNode),
+        patRecovery: true,
+        directCredentialShellEnv: directShell,
+      });
+      return withNode ? compactWorkspaceNodeLaunch(child, seed) : child;
     }
     return (patEntrypoint ??= agentRuntimeEntrypoint({ patRecovery: true }));
   }
+  if (openShellProgram === "account") {
+    const child = agentRuntimeEntrypoint({
+      withNode: Boolean(withNode),
+      accountHttps: true,
+      directCredentialShellEnv: directShell,
+    });
+    if (!withNode) {
+      return child;
+    }
+    return compactWorkspaceNodeLaunch(child, seed);
+  }
   if (!withNode) {
-    if (strandsBox && !protectedLaunch) {
+    if (strandsBox) {
       return agentRuntimeEntrypoint({ boxHttps: true });
     }
-    return protectedLaunch ? PROTECTED_CODEX_RUNTIME_ENTRYPOINT : AGENT_RUNTIME_ENTRYPOINT;
-  }
-  if (workspaceSetup && openShellProgram !== undefined) {
-    if (protectedLaunch) {
-      return (compactProtectedLaunch ??= compactWorkspaceNodeLaunch(protectedProviderCodexChild));
+    if (directShell) {
+      return agentRuntimeEntrypoint({
+        directCredentialShellEnv: true,
+      });
     }
-    return (compactProviderLaunch ??= compactWorkspaceNodeLaunch(providerCodexChild));
+    return AGENT_RUNTIME_ENTRYPOINT;
+  }
+  if ((workspaceSetup || seed) && openShellProgram !== undefined) {
+    return compactWorkspaceNodeLaunch(
+      agentRuntimeEntrypoint({
+        withNode: true,
+        directCredentialShellEnv: directShell,
+      }),
+      seed,
+    );
   }
   if (strandsBox) {
-    const args = protectedLaunch ? protectedProviderCodexArguments : providerCodexArguments;
-    return agentWithNodeEntrypoint(args, true);
+    return agentWithNodeEntrypoint(providerCodexArguments, true);
   }
-  return protectedLaunch ? PROTECTED_CODEX_WITH_NODE_ENTRYPOINT : AGENT_WITH_NODE_ENTRYPOINT;
+  if (directShell) {
+    return compactWorkspaceNodeLaunch(
+      agentRuntimeEntrypoint({
+        withNode: true,
+        directCredentialShellEnv: true,
+      }),
+    );
+  }
+  return AGENT_WITH_NODE_ENTRYPOINT;
 }
 
-export const NATIVE_WORKER_ENTRYPOINT = String.raw`
+export function nativeWorkerEntrypoint(inlineMcp: boolean): string {
+  const authorization = 'headers: { Authorization: "Bearer " + placeholder }';
+  return String.raw`
 const { join } = require("node:path");
 const { chmodSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } = require("node:fs");
 const { execFile, spawn } = require("node:child_process");
 const { createServer: readinessCreateServer } = require("node:http");
-${MANAGED_INSTALL_HELPERS}
+${managedInstallHelpers("harness", inlineMcp)}
 ${MANAGED_PLUGIN_CREDENTIAL_HELPER}
 ${WORKSPACE_ASSET_HELPERS}
 ${startupPhaseHelper("agent")}
@@ -5756,7 +6278,7 @@ ${EXITED_OPENCLAW_STATE_RELEASE}
 // Codex Harness does, so the revision fails with that code instead of waiting for a
 // node that never connects.
 ${SUPERVISOR_HELD_FAILURE_HELPER}
-${OPENCLAW_AUTH_PROBE_HELPERS}
+${openClawAuthProbeHelpers(false)}
 
 const inferenceConfig = process.env.OPENCLAW_NATIVE_INFERENCE_CONFIG;
 const state = process.env.OPENCLAW_NODE_STATE_DIR;
@@ -5783,55 +6305,48 @@ const outdatedNodeDatabases = outdatedOpenClawDatabases(state);
 let nodeStateCurrent = outdatedNodeDatabases.length === 0 && !openClawMaintenancePending(state);
 
 const installs = managedPluginInstallations();
-const boundCredentialEnv = process.env[${JSON.stringify(managedCredentialEnvironment)}];
-const boundMarker = boundCredentialEnv === undefined ? undefined : process.env[boundCredentialEnv];
-if (boundCredentialEnv !== undefined && (
-  !installs.some(({ kind, credential }) => kind === "cli" && credential?.delivery?.env === boundCredentialEnv) ||
-  (boundMarker !== undefined && !isManagedPluginPlaceholder(boundCredentialEnv, boundMarker, "cli"))
-)) throw new Error("The selected account requires its issued credential placeholder.");
-// The credential adapter recognizes issued markers. A withdrawn attachment supplies no
-// marker after restart; unrelated raw environment values are never treated as credentials.
-const credentialEnvironments = [
+// Never inherit tool credentials or placeholders from an earlier worker launch.
+delete process.env.OPENCLAW_WORKER_TOOL_DATA;
+const execution = JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
+delete process.env.OPENCLAW_NODE_WORKER_EXECUTION;
+if (execution.toolData) delete execution.toolData.cliCredentialPlaceholders;
+const credentialEnvironments = new Set([
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
-  ...installs.flatMap(({ kind, release }) => Object.values(release?.credentials ?? {}).map((slot) => ({ env: slot.delivery.env, kind }))),
-];
-for (const { env, kind } of credentialEnvironments) {
-  if (!isManagedPluginPlaceholder(env, process.env[env], kind)) delete process.env[env];
-}
-
-const pluginBins = [];
+  ...installs.flatMap(({ release, imported, mcp }) => imported
+    ? [${inlineMcp ? "mcp.public ? mcp.clearEnv : " : ""}mcp.delivery.env]
+    : Object.values(release?.credentials ?? {}).map((slot) => slot.delivery.env)),
+]);
 const mcpServers = {};
 for (const install of installs) {
-  const { kind, release } = install;
-  if (kind === "cli" && release) {
-    const pluginBin = join(release.runtimeDirectory, "bin");
-    const architecture = { x64: "linux-amd64", arm64: "linux-arm64" }[process.arch];
-    verifiedPluginFile(join(pluginBin, release.executable), release.artifacts[architecture]?.binarySha256);
-    pluginBins.push(pluginBin);
-  }
+  const { release, skill } = install;
+  if (skill) verifiedPluginFile(skill.instructions, release.skillSha256);
   // A withdrawn account leaves only its own MCP definition staged with discovery disabled.
   if (!install.mcp) continue;
-  const bytes = verifiedPluginFile(join(install.root, "mcp.json"), release.mcpServersSha256);
-  const manifest = JSON.parse(bytes);
   const { delivery, server, localServer, toolNames } = install.mcp;
-  const endpoint = manifest.mcpServers[server];
+  const endpoint = install.imported
+    ? { type: "streamable-http", url: install.mcp.url }
+    : JSON.parse(verifiedPluginFile(join(install.root, "mcp.json"), release.mcpServersSha256)).mcpServers[server];
   if (endpoint?.type !== "streamable-http" || new URL(endpoint.url).protocol !== "https:") {
     throw new Error("The managed MCP server declaration is invalid.");
   }
-  const placeholder = process.env[delivery.env];
-  const matchingPlaceholder = isManagedPluginPlaceholder(delivery.env, placeholder, "mcp");
-  const enabled = toolNames.length > 0 && matchingPlaceholder;
-  if (!matchingPlaceholder) delete process.env[delivery.env];
+  const placeholder = ${inlineMcp ? "install.mcp.public ? undefined : " : ""}process.env[delivery.env];
+  const matchingPlaceholder = ${inlineMcp ? "!install.mcp.public && " : ""}isManagedPluginPlaceholder(delivery.env, placeholder);
+  const enabled = toolNames.length > 0 && ${inlineMcp ? "(install.mcp.public || matchingPlaceholder)" : "matchingPlaceholder"};
+  if (matchingPlaceholder) credentialEnvironments.delete(delivery.env);
+  if (Object.hasOwn(mcpServers, localServer)) throw new Error("Managed MCP server identities must be distinct.");
   mcpServers[localServer] = {
     enabled,
     transport: endpoint.type,
     url: endpoint.url,
     ...(enabled && {
-      headers: { Authorization: "Bearer " + placeholder },
+      ${inlineMcp ? `...(placeholder !== undefined && { ${authorization} })` : authorization},
       toolFilter: { include: toolNames },
     }),
   };
 }
+
+// Only a selected MCP server keeps its verified placeholder in the worker environment.
+for (const env of credentialEnvironments) delete process.env[env];
 
 function nativeWorkerReady() {
   return new Promise((resolve) => {
@@ -5908,10 +6423,13 @@ delete process.env.OPENCLAW_HARNESS_PROBE_CONFIG;
 const nodeEnv = {
   ...process.env,
   XDG_CACHE_HOME: "/tmp",
-  ...(pluginBins.length > 0 && { PATH: [...pluginBins, process.env.PATH].filter(Boolean).join(require("node:path").delimiter) }),
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
 };
+if (Object.keys(execution).length > 0) {
+  nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(execution);
+}
 const gatewayCa = process.env.OPENCLAW_NODE_CA_PEM || (
   process.env.OPENCLAW_NODE_CA_PATH
     ? readFileSync(process.env.OPENCLAW_NODE_CA_PATH, "utf8")
@@ -5937,6 +6455,7 @@ const doctorEnv = {
   TMPDIR: temporary,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: nodeEnv.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF,
   OPENCLAW_NO_AUTO_UPDATE: "1",
   ...(nodeEnv.NODE_EXTRA_CA_CERTS === undefined ? {} : { NODE_EXTRA_CA_CERTS: nodeEnv.NODE_EXTRA_CA_CERTS }),
 };
@@ -6058,6 +6577,9 @@ if (initialSetupCode !== undefined) startWorker(initialSetupCode);
 });
 }
 `;
+}
+
+export const NATIVE_WORKER_ENTRYPOINT = nativeWorkerEntrypoint(false);
 
 // Docker Compute runs the remaining Codex readiness program as a healthcheck.
 // It emits only a fixed-vocabulary reason when the container is unready.

@@ -1,85 +1,46 @@
 # Protected static inference
 
-New local development launches of this profile are retired. The launcher rejects
-`OCC_DEVELOPMENT_PROTECTED_EGRESS=1` and any presence of
-`OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` before effects, with no fallback.
-Unset, empty or `0` protected-egress selections retain ordinary authenticated
-OpenShell startup. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile).
+The legacy credential-egress Driver and its protected static inference profile
+are retired. Use a [managed model Source](managed-static.md) for model access.
+This page records the request and response policy of earlier releases.
 
-The controller contracts below remain for existing installations, source owners
-and historical specifications. Launcher retirement does not remove their admission,
-withdrawal or cleanup responsibilities.
-
-Select the Credential Proxy Driver only with a Kubernetes Compute and OpenShell pair that
-enforces the whole-execution profile below. The security principal is one freshly
-admitted Agent execution. Its parent, a sibling and an ordinary client can use the
-same allowed operation. A different execution, even of the same Agent, cannot
-inherit that authority. The generated model routes use OpenShell's `/**` binary
-matcher to accept any verified absolute executable path in that execution.
-OpenShell still checks process identity, and credential middleware checks the
-admitted operation. Clients need no hook.
-
-The bundled legacy OpenShell release cannot enforce this profile. Before using a
-candidate pair, [qualify its installed dispatch and response custody](../../testing/protected-repository-custody.md)
-and test the actual static inference path. A repository metadata read exercises the
-shared exchange but does not establish static inference or Git transport support.
+The local launcher rejects `OCC_DEVELOPMENT_PROTECTED_EGRESS=1` and any presence
+of `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` before preparing workloads.
+Unset, empty, or `0` protected-egress settings retain ordinary OpenShell startup.
+See the [local profile settings](../../guides/deploy/local-openshell-images.md#select-the-protected-profile).
 
 ## Bundled OpenShell admission
 
-The bundled OpenShell Credential Proxy Driver refuses new protected static
-OpenAI sources, live adoption or re-admission of a saved source, and new
-protected revisions using one. OCC returns `409 RESOURCE_CONFLICT`. Source
-admission is refused before reading its Secret material. Deployment retirement
-is checked before contacting the counterpart, so an unavailable Gateway cannot
-turn the refusal into a retryable error. Ask an Installation administrator to
-configure a supported model access path.
+Current releases refuse the legacy profile, including revisions with no
+credential routes. The sections on enforcement and response policy below
+describe earlier releases.
 
-Existing revisions keep the recorded provider for request authorization and recovery
-under the current Sandbox contract. Adoption still requires the exact current spec,
-including the inference `/**` matcher; older Sandboxes without it are unsupported.
-Withdrawal and cleanup still go to their original owners.
-This restriction does not change ordinary Gateway-only OpenAI sources.
+In this profile, authority belongs to one admitted Agent execution. A
+parent, sibling, or ordinary client in that execution can use the allowed
+operation. A different execution of the same Agent needs its own admission. The
+profile uses the OpenShell `/**` matcher for verified absolute executable
+paths. The supervisor checks process identity, and the middleware checks each
+credentialed operation.
+
+The [historical custody checks](../../testing/protected-repository-custody.md#qualify-installed-custody)
+used a credential-free metadata request to exercise the shared exchange.
 
 ## Execution admission cutoff
 
-New protected revisions record version 3 admission, including the Driver identity and
-configuration shared by Sandbox and Credential Proxy. Upgrade the API and workers
-before creating one: an older worker refuses this revision. Version 2 represents
-unprotected admission only. Protected versions 4, 5 and 6 carry the distinct
-[repository authorization contracts](../repository-credentials/protected-openshell-git.md).
-Version 7 requires exact-dispatch Git and authenticated reduction v2 support.
-Advertising v2 does not replace v4, v5 or v6 admission or imply v1 support.
-Ordinary v3 can omit reduction for one source; multiple static sources require
-explicit reduction v1 support. Production uses the selected Driver registration
-for these checks, including dedicated-only and static-only configurations.
-A pending reduction retains its original operation and installation receipt.
-Missing or inconclusive policy evidence keeps the credential denied and the
-original execution under reconciliation. Only positive recipient replacement or
-an explicitly unsupported legacy policy permits terminal retirement.
+OCC records one of two execution decisions for a new Agent revision.
 
-A protected plan with no bindings means deny all, including direct networking.
-Readers that cannot interpret the decision refuse the revision. Other Compute
-implementations refuse protected admission. A protected revision keeps only its
-Credential Proxy egress policy: per-Agent network policy additions are refused at
-save, live application and deploy with `409 SANDBOX_POLICY_PROTECTED_EXECUTION`. See the
-[developer upgrade and withdrawal procedure](../../guides/deploy/protected-egress-development.md)
-before migrating an installation with running Agents.
+- `unprotected` (version 2) has no staged credential deployment.
+- `standalone` (version 8) requires a matching
+  [staged credential deployment](../../flows/credential-source-lifecycle.md#3-prepare-credential-delivery).
 
-Kubernetes Compute waits for the authenticated current installation, records it and
-rechecks it before signing a fresh startup challenge with its control-plane Ed25519
-key. The workload gets only the verifier. If startup or the serving check cannot
-establish the admitted installation, the execution stays unavailable. For a prepared
-credential, the source can be configured and a revision requested while the source's
-`status.state` is `pending`. Compute waits for the exact family to be warm before
-releasing the workload, then for the Harness to report `serving` before reporting ready.
-If the revision never becomes ready, deployment status reports the convergence timeout.
-Only the preparation worker can warm the family; startup, readiness and requests cannot.
+Neither accepts a legacy egress plan. The upgrade removes the settings of
+retired `protected` revisions (versions 3–7 and 9). OCC returns
+[revision metadata only](../agents.md#unreadable-saved-settings).
+It cannot convert or run these revisions.
+A saved receipt cannot authorize a new request or release an execution.
 
-Enrollment receipts belong to individual revisions. A confirmed runtime stop retires
-that revision's enrollment without deleting its receipt. Only one enrollment per
-sender and Sandbox can be current; a successor reusing the Sandbox must enroll
-after retirement. Separate Sandboxes can have independent current enrollments.
-Retired receipts cannot authorize requests or become current again.
+For an existing installation, [settle outstanding delivery](../../guides/deploy/production-upgrade-credentials.md)
+on the original release. Deploy a new revision with current credentials.
 
 ## Loaded enforcement
 
@@ -105,7 +66,7 @@ retry follows. Retain that uncertain receipt.
 
 ## Static source and response policy
 
-Fresh static sources select the first provider for their type in catalog order.
+A qualifying installed sender selects the first provider for a Source type in catalog order.
 The selected provider ID and generation must identify one registration; duplicates
 return `409` before credential material is read. Multiple distinct providers for
 the same type remain supported. Reordering distinct providers does not change the
@@ -153,11 +114,9 @@ the same type and local-tool restrictions. Namespace descriptions remain text. T
 the effective policy reported by the provider. Missing or unknown members and other
 values are refused; the request-only `"auto"` value is not an effective response policy.
 
-Static provider generation two identifies whole-execution authority. A generation-one
-grant remains narrower. Adopting live material and authorizing the broader execution
-are explicit, separate decisions; a Secret edit grants neither. The first cutover
-requires an unbound source and an explicitly admitted new binding. Leave an existing
-approved copy available until its owner can make that transition safely.
+Static provider generation two records whole-execution authority. A recorded
+generation-one grant keeps its narrower authority. A Secret update does not
+change the admitted scope.
 
 The supervisor withholds the complete bounded response, including the last trailer,
 until Credential Proxy permits its release. The 30-second operation deadline bounds
@@ -201,22 +160,6 @@ client transformations; they do not reinterpret function-call argument data.
 
 ## Installation configuration
 
-For retained controller installations, consult the
-[OpenShell Backend and Sandbox configuration](../drivers/openshell-credential-gateway.md).
-These settings describe the existing installation and do not enable new bundled
-protected static inference admission.
-The retired local launcher cannot prepare this configuration.
-Select the same Driver ID in `backend[].drivers.credential_proxy` and the
-Installation's `drivers.credential_proxy` selection. Configuring only one is an
-error, not a request to disable protection. Startup also rejects the retired
-`drivers.conduit` key at either boundary, including when both keys are present;
-use `drivers.credential_proxy` instead.
-Set its middleware name and `authorityScope: execution`. Provide an authenticated
-HTTPS Gateway, the authority's TLS identity and trusted Gateway issuer public key.
-Keep the single authority process reachable for the whole exchange.
-
-Prepared GitHub metadata is a separate, bodyless GET grant isolated to the named
-Agent. Deleting that Agent stops renewal and use at once; the worker then revokes the
-source's token. Delete the source afterwards. The grant's optional custody and trusted
-issuer settings belong to the Installation operator, not the credential source. [Credential preparation](../../flows/credential-source-refresh.md)
-describes the worker, cold behavior and recovery.
+The [earlier configuration](https://github.com/openclaw/openclaw-enterprise/blob/691409b2130052b4403d396dd91c7f20b468cd47/docs/reference/credential-sources/protected-inference.md#installation-configuration)
+records release-specific settings. Use a [managed Source](managed-static.md) for
+new model credentials.

@@ -22,8 +22,10 @@ func TestPublishesLoopbackPortMatchesHostBindings(t *testing.T) {
 		{"127.0.0.1:4000->3000/tcp", 3000, false},
 		// Exposed, not published.
 		{"3000/tcp", 3000, false},
-		// Another specific address does not hold the loopback port.
+		// Another specific address does not hold 127.0.0.1's loopback port.
 		{"192.0.2.10:3000->3000/tcp", 3000, false},
+		{"127.0.0.2:3000->3000/tcp", 3000, false},
+		{"127.255.255.254:3000->3000/tcp", 3000, false},
 		// A UDP or SCTP publication does not hold the TCP port.
 		{"0.0.0.0:3000->3000/udp", 3000, false},
 		{"127.0.0.1:2999-3001->2999-3001/udp, [::]:3000->3000/sctp", 3000, false},
@@ -94,6 +96,39 @@ func TestDevelopmentHostPortPreflightNamesTheLikelyHolder(t *testing.T) {
 			absent:   []string{"another", "to a free port"},
 		},
 		{
+			name:    "default Docker-compatible stack via Podman compose label",
+			listing: `printf 'openclaw-enterprise-development_controller_1\t127.0.0.1:3000->3000/tcp\tmap[io.podman.compose.project:openclaw-enterprise-development io.podman.compose.service:controller]\n'`,
+			want: []string{
+				"host port 127.0.0.1:3000 (OPENCLAW_DEV_PORT) is already published by container openclaw-enterprise-development_controller_1",
+				"a Docker-compatible development stack (Compose project openclaw-enterprise-development) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=docker occ dev down",
+				"or set OPENCLAW_DEV_PORT to a free port",
+			},
+		},
+		{
+			name:    "Compose control plane via Podman compose label",
+			listing: `printf 'openclaw-enterprise-development-kubernetes_browser-proxy_1\t127.0.0.1:8443->8443/tcp\tmap[io.podman.compose.project:openclaw-enterprise-development-kubernetes]\n'`,
+			want:    []string{"(OCC_DEVELOPMENT_BROWSER_PORT)", "stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down"},
+		},
+		{
+			name:     "starting Compose control plane via Podman compose label",
+			listing:  `printf 'custom-plane_controller_1\t127.0.0.1:3000->3000/tcp\tmap[io.podman.compose.project:custom-plane]\n'`,
+			starting: developmentStack{composeProject: "custom-plane", cluster: "occ-dev-new"},
+			want:     []string{"the Compose control plane being started (Compose project custom-plane) is already running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down, then start it again"},
+			absent:   []string{"may be running", "to a free port"},
+		},
+		{
+			name:    "unrelated third-party Docker Compose project",
+			listing: `printf 'myapp-web-1\t127.0.0.1:3000->3000/tcp\tcom.docker.compose.project=myapp,com.docker.compose.service=web\n'`,
+			want:    []string{"container myapp-web-1 (Compose project myapp); stop that container, or set OPENCLAW_DEV_PORT to a free port"},
+			absent:  []string{"Docker-compatible development stack", "occ dev down"},
+		},
+		{
+			name:    "unrelated third-party Podman Compose project",
+			listing: `printf 'otherapp_web_1\t127.0.0.1:8443->8443/tcp\tmap[io.podman.compose.project:otherapp]\n'`,
+			want:    []string{"container otherapp_web_1 (Compose project otherapp); stop that container, or set OCC_DEVELOPMENT_BROWSER_PORT to a free port"},
+			absent:  []string{"Docker-compatible development stack", "occ dev down"},
+		},
+		{
 			name:    "unrelated container",
 			listing: `printf 'web\t[::]:6443->443/tcp\t\n'`,
 			want:    []string{"(OCC_DEVELOPMENT_KUBERNETES_API_PORT) is already published by container web; stop that container"},
@@ -145,18 +180,22 @@ func TestK3dRolledBackCleanlyNeedsK3dRollbackAndNoLeftovers(t *testing.T) {
 		err        error
 		clusters   string
 		containers string
+		volumes    string
 		want       bool
 	}{
-		{"k3d rolled back and nothing remains", rolledBack, "[]", "", true},
-		{"k3d did not roll back", notRolledBack, "[]", "", false},
-		{"not a k3d create failure", errors.New("cancelled"), "[]", "", false},
-		{"cluster still listed", rolledBack, `[{"name":"occ-dev-test"}]`, "", false},
-		{"node container remains", rolledBack, "[]", "echo 0123456789ab", false},
+		{"k3d rolled back and nothing remains", rolledBack, "[]", "", "", true},
+		{"k3d did not roll back", notRolledBack, "[]", "", "", false},
+		{"not a k3d create failure", errors.New("cancelled"), "[]", "", "", false},
+		{"cluster still listed", rolledBack, `[{"name":"occ-dev-test"}]`, "", "", false},
+		{"node container remains", rolledBack, "[]", "echo 0123456789ab", "", false},
+		{"image volume remains", rolledBack, "[]", "", "echo k3d-occ-dev-test-images", false},
+		{"volume listing fails", rolledBack, "[]", "", "exit 1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeProfileCommands(t, map[string]string{
-				"k3d":    `"cluster list -o json") echo '` + tc.clusters + `' ;;`,
-				"docker": `"ps --all --quiet --filter label=k3d.cluster=occ-dev-test") ` + tc.containers + ` ;;`,
+				"k3d": `"cluster list -o json") echo '` + tc.clusters + `' ;;`,
+				"docker": `"ps --all --quiet --filter label=k3d.cluster=occ-dev-test") ` + tc.containers + ` ;;
+"volume ls --quiet --filter label=k3d.cluster=occ-dev-test") ` + tc.volumes + ` ;;`,
 			})
 			r := &runner{engine: "docker", env: newRunner(Options{}).env}
 			if got := r.k3dRolledBackCleanly(context.Background(), tc.err, "occ-dev-test"); got != tc.want {

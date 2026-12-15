@@ -1,2 +1,2 @@
-export class OwnershipFailure extends Error {}
-export class ConfigurationFailure extends Error {}
+export { ConfigurationFailure } from "../configuration-failure.ts";
+export { OwnershipFailure, RevisionSnapshotConflict } from "../ownership-failure.ts";

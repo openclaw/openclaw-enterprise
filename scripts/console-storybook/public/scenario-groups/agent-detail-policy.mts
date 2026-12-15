@@ -36,6 +36,7 @@ type PolicyState =
   | "readDenied"
   | "loading"
   | "noCredential"
+  | "repositoryLimits"
   | "protected"
   | "withheldOne"
   | "withheldMany";
@@ -46,8 +47,8 @@ type AgentDetailPolicyScenario = {
   group: "Pages/Agent detail";
   name: string;
   path: string;
-  deployed: true;
-  candidateDeploymentStatus: "succeeded";
+  deployed: boolean;
+  candidateDeploymentStatus?: "succeeded";
   policyState: PolicyState;
   description: string;
   steps: string[];
@@ -76,6 +77,7 @@ export function createAgentDetailPolicyScenarios({
   const variants = [
     ["policyDenials", "ready", "Policy denials and reviewed network additions"],
     ["policyUnicodeExecutable", "unicode", "Unicode executable path remains complete"],
+    ["policyRepositoryLimits", "repositoryLimits", "Inspect Namespace repository limits"],
     ["policyDenialsMany", "many", "Two hundred denials with batch approval"],
     ["policyRulesPopulated", "populated", "Manage ten applied network rules"],
     [
@@ -136,7 +138,7 @@ export function createAgentDetailPolicyScenarios({
       "noCredential",
       "Policy logs unavailable without runtime credentials",
     ],
-    ["policyDenialsProtected", "protected", "Protected execution refuses network policy additions"],
+    ["policyDenialsProtected", "protected", "Standalone credentials block new network rules"],
     [
       "policyDenialsWithheldOne",
       "withheldOne",
@@ -236,11 +238,25 @@ export function createAgentDetailPolicyScenarios({
                 ],
               }
             : {}),
+          ...(state === "repositoryLimits"
+            ? {
+                policyCeiling: [],
+                description:
+                  "The Namespace permits read access to one repository and write access to another. These limits do not grant the Agent access.",
+                steps: [
+                  "Open View network limits. Check for example/application · read and example/tooling · write.",
+                  "Choose Done, then Manage rules. Check that the dialog shows network rules without repository controls.",
+                ],
+              }
+            : {}),
           ...(state === "protected"
             ? {
+                description:
+                  "Standalone credentials require a fixed network policy. An operator can remove saved network rules before the next deployment.",
                 steps: [
-                  "Open Manage rules. The protected execution notice is visible, adding and editing are disabled, and live application is unavailable.",
-                  "A rule saved before protected execution applied blocks every protected deploy. Choose Remove saved network rules, review the removal, then Save for later and confirm the saved policy is empty.",
+                  "Open Manage rules. Check that you cannot add rules or edit the saved rule.",
+                  "Choose Remove saved network rules. Review the removal and choose Save for later.",
+                  "Reopen Manage rules. Check that no rules remain and that live application is unavailable.",
                 ],
               }
             : {}),

@@ -27,7 +27,7 @@ export async function checkCallerSelectedHookRefusal() {
     configuration: { ...fixture.revision.configuration, plugins },
   };
   await assert.rejects(
-    fixture.driver.prepareRevision(revision, { ...fixture.context, secretEnvironment: [] }),
+    fixture.driver.prepareRevision(revision, fixture.context),
     /owned by the Compute Driver/,
   );
   assert.equal(fixture.records.length, 0);
@@ -61,7 +61,6 @@ export async function checkWorkspaceSetupInputRefusals() {
         { ...revision, configuration: { ...revision.configuration, agents } },
         {
           ...context,
-          secretEnvironment: [],
           workspaceSetup: {
             ...context.workspaceSetup,
             agentId: input.agentId ?? context.workspaceSetup.agentId,
@@ -76,7 +75,7 @@ export async function checkWorkspaceSetupInputRefusals() {
 
 export async function checkPrivateWorkspaceDeliveryRefusals() {
   const fixture = workspaceSetupFixture(true);
-  const context = { ...fixture.context, secretEnvironment: [] };
+  const context = fixture.context;
   fixture.state.secretFailure = true;
   // The fixture's refusal is a 403, which no retry clears (finding 1770).
   await assert.rejects(fixture.driver.prepareRevision(fixture.revision, context), {
@@ -99,7 +98,7 @@ export async function checkPrivateWorkspaceDeliveryRefusals() {
 
 export async function checkWorkspaceInitializerRetryEvidence(embedded: boolean) {
   const fixture = workspaceSetupFixture(embedded);
-  const context = { ...fixture.context, secretEnvironment: [] };
+  const context = fixture.context;
   fixture.state.failedInitializer = true;
   const result = await fixture.driver.prepareRevision(fixture.revision, context);
   assert.equal(result.ready, false);
@@ -178,7 +177,6 @@ export async function checkWorkspaceInitializerTimestamps(embedded: boolean) {
     const before = Date.now();
     const result = await fixture.driver.prepareRevision(fixture.revision, {
       ...fixture.context,
-      secretEnvironment: [],
     });
     const after = Date.now();
     assert.equal(result.ready, false);
@@ -205,7 +203,7 @@ export function checkSandboxWorkspaceSetupRefusals() {
   const fixture = workspaceSetupFixture(false);
   const { revision } = fixture;
   const driver = new KubernetesComputeDriver(fixture.driver.options);
-  const context = { ...fixture.context, secretEnvironment: [] };
+  const context = fixture.context;
   const forced = {
     ...revision.configuration,
     agents: {

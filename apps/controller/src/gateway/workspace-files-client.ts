@@ -165,35 +165,32 @@ function waitForHello(
   request: ControllerWorkspaceFileReadRequest | ControllerWorkspaceFileWriteRequest,
   timeoutMs: number,
 ): Promise<GatewayHello> {
+  if (request.signal.aborted) {
+    connected.catch(() => undefined);
+    return Promise.reject(new Error("workspace file request aborted"));
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
-    let timeout: NodeJS.Timeout | undefined;
     const finish = <T>(callback: (value: T) => void, value: T) => {
       if (settled) {
         return;
       }
       settled = true;
-      if (timeout !== undefined) {
-        clearTimeout(timeout);
-      }
+      clearTimeout(timeout);
       request.signal.removeEventListener("abort", abort);
       callback(value);
     };
     const abort = () => finish(reject, new Error("workspace file request aborted"));
-    connected.then(
-      (hello) => finish(resolve, hello),
-      (error) => finish(reject, error),
-    );
-    if (request.signal.aborted) {
-      abort();
-      return;
-    }
-    timeout = setTimeout(
+    const timeout = setTimeout(
       () => finish(reject, new Error("workspace file gateway connect timed out")),
       timeoutMs,
     );
     timeout.unref?.();
     request.signal.addEventListener("abort", abort, { once: true });
+    connected.then(
+      (hello) => finish(resolve, hello),
+      (error) => finish(reject, error),
+    );
   });
 }
 
@@ -233,12 +230,15 @@ function normalizeReadResponse(
   filename: WorkspaceFileName,
   payload: unknown,
 ): ControllerWorkspaceFileReadResult {
-  const file = asRecord(payload);
-  if (file?.missing === true) {
-    return { status: "missing" };
-  }
-  const nativeFile = asRecord(file?.file);
-  if (nativeFile?.missing === true) {
+  const envelope = asRecord(payload);
+  const nativeFile = asRecord(envelope?.file);
+  if (envelope?.missing === true || nativeFile?.missing === true) {
+    if (
+      (envelope?.name !== undefined && envelope.name !== filename) ||
+      (nativeFile?.name !== undefined && nativeFile.name !== filename)
+    ) {
+      return { status: "unavailable" };
+    }
     return { status: "missing" };
   }
   if (nativeFile?.name !== filename || typeof nativeFile.content !== "string") {

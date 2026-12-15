@@ -8,14 +8,16 @@ import {
   mayReturnFocus,
   replaceChildrenIfChanged,
   requestIdLine,
+  setText,
   statusBlock,
 } from "./dom.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import { resourceActionIcon } from "./resource-actions.mjs";
 import { describeFailure } from "./agents/list.mjs";
-import { NAMESPACE_DELETE_DENIED, namespaceDeleteDenied } from "./agents/access-reasons.mjs";
+import { NAMESPACE_DELETE_REFUSED, namespaceDeleteDenied } from "./agents/access-reasons.mjs";
 
 interface DeletionContext extends NamespacePageContext {
+  readPermissions(): Promise<Record<string, unknown>>;
   /** `refocus`: a requested check found it removed while its Refresh held focus. */
   onRemoved(namespace: Namespace, refocus: boolean): void;
   onResume?(handler: () => void): void;
@@ -46,9 +48,8 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
   // Set when a requested check disables the focused Refresh status, so focus returns to the row.
   let refocus = false;
   let denied = false;
-  // Why delete is refused, from the last permission answer: an Installation administrator is
-  // refused only by a Restriction (finding 2861).
-  let deniedReason = NAMESPACE_DELETE_DENIED;
+  // The last advisory answer can report that deletion is unavailable without giving its cause.
+  let deniedReason = namespaceDeleteDenied();
   let accessEnded = false;
   let removed = false;
   let poll: ReturnType<typeof setTimeout> | undefined;
@@ -56,28 +57,75 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
   let invalidateConfirmation: (() => void) | undefined;
   let message = "";
   let requestId: string | undefined;
-  const remove = button(resourceActionIcon("delete"), () => openConfirmation(), {
-    className: "icon-button",
-    title: "Delete Namespace",
-    "aria-label": `Delete ${namespace.name}`,
+  const remove = button(
+    resourceActionIcon("delete"),
+    (event) => {
+      if (event instanceof PointerEvent && event.pointerType === "touch" && showDeleteHelp()) {
+        return;
+      }
+      openConfirmation();
+    },
+    {
+      className: "icon-button",
+      "data-refocus-key": `${namespace.id} namespace-delete`,
+      "data-refocus-fallback": `${namespace.id} namespace-name`,
+      "aria-label": `Delete ${namespace.name}`,
+    },
+  );
+  const deleteHelp = element("div", {
+    id: `namespace-delete-help-${namespace.id}`,
+    className: "namespace-delete-help",
+    popover: "auto",
+    role: "tooltip",
+  });
+  const deleteAction = element("div", {}, remove, deleteHelp);
+  remove.addEventListener("mouseenter", showDeleteHelp);
+  remove.addEventListener("focus", () => {
+    if (remove.matches(":focus-visible")) {
+      showDeleteHelp();
+    }
+  });
+  remove.addEventListener("blur", () => {
+    if (!deleteAction.matches(":hover")) {
+      deleteHelp.hidePopover();
+    }
+  });
+  deleteAction.addEventListener("mouseleave", () => {
+    if (!remove.matches(":focus-visible")) {
+      deleteHelp.hidePopover();
+    }
   });
   const refresh = button("Refresh status", () => void readStatus(), {
     tone: "ghost",
     size: "sm",
+    "data-refocus-key": `${namespace.id} namespace-delete-refresh`,
+    "data-refocus-fallback": `${namespace.id} namespace-name`,
     "aria-label": `Refresh ${namespace.name} deletion status`,
   });
   const retry = button("Request deletion again", () => openConfirmation(), {
+    "data-refocus-key": `${namespace.id} namespace-delete-retry`,
+    "data-refocus-fallback": `${namespace.id} namespace-name`,
     tone: "link",
     size: "sm",
   });
-  actions.append(remove, refresh, retry);
+  actions.append(deleteAction, refresh, retry);
 
   function current() {
     return !removed && context.isCurrent() && context.view.isConnected;
   }
 
+  function showDeleteHelp() {
+    if (!deleteHelp.textContent || !deleteHelp.isConnected) {
+      return false;
+    }
+    if (!deleteHelp.matches(":popover-open")) {
+      deleteHelp.showPopover({ source: remove });
+    }
+    return true;
+  }
+
   function render() {
-    remove.hidden = deleting || unknown;
+    deleteAction.hidden = deleting || unknown;
     refresh.hidden = !deleting && !unknown;
     retry.hidden = !deleting || unknown;
     const checking = reading && !quiet;
@@ -94,19 +142,26 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
     }
     refresh.disabled = pending || checking;
     let text = message;
-    if (!text && denied) {
-      text = deniedReason;
-    } else if (!text && deleting) {
-      text =
-        "Deletion started. Cleanup runs in the background. If it does not finish, ask an operator to check teardown before requesting deletion again.";
+    if (!text && deleting) {
+      text = denied
+        ? deniedReason
+        : "Deletion started. Cleanup runs in the background. If it does not finish, ask an operator to check teardown before requesting deletion again.";
     }
     const support = requestId ? requestIdLine(requestId) : null;
     replaceChildrenIfChanged(feedback, [
       ...(text ? [statusBlock(unknown || accessEnded ? "warning" : "info", null, text)] : []),
       ...(support ? [support] : []),
     ]);
-    // Each links the reason only while it is unavailable, disabled or aria-disabled.
-    describeDisabled(remove, feedback);
+    const showHelp = denied && !message && !deleteAction.hidden && !busy;
+    const hadHelp = Boolean(deleteHelp.textContent);
+    setText(deleteHelp, showHelp ? deniedReason : "");
+    remove.title = showHelp ? "" : "Delete Namespace";
+    describeDisabled(remove, showHelp ? deleteHelp.id : feedback);
+    if (!showHelp) {
+      deleteHelp.hidePopover();
+    } else if (!hadHelp && remove.matches(":hover, :focus-visible")) {
+      showDeleteHelp();
+    }
     describeDisabled(retry, feedback);
   }
 
@@ -119,7 +174,7 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
 
   async function readPermissions() {
     try {
-      const answer = responseFields(await context.request(`${path}/permissions`));
+      const answer = await context.readPermissions();
       if (!current()) {
         return;
       }
@@ -244,11 +299,11 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
           resource.count ? `${resource.kind} (${resource.count})` : resource.kind,
         ),
       );
-      let page: "agents" | "secrets" | null = null;
+      let page: "agents" | "credentials" | null = null;
       if (resource.kind === "Agents") {
         page = "agents";
-      } else if (resource.kind === "Secrets") {
-        page = "secrets";
+      } else if (resource.kind === "credential sources") {
+        page = "credentials";
       }
       if (page) {
         const destination = page;
@@ -508,7 +563,8 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
         requestId = error.requestId;
         if (error.status === 403) {
           denied = true;
-          message = error.serverMessage ?? deniedReason;
+          // A delete can check more than Namespace delete, such as Preset delete during cleanup.
+          message = error.serverMessage ?? NAMESPACE_DELETE_REFUSED;
         } else if (error.status === 400 || error.status === 409 || error.status === 429) {
           message = describeFailure(cause, { mutation: true });
         } else {

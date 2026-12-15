@@ -98,8 +98,6 @@ test("spacing and radius use the design-language scale (UX plan B3, spec P12)", 
     [".checklist-mark margin-top", "1px"],
     // The check glyph inside the 20px mark.
     ['.checklist > li[data-state="done"] .checklist-mark::after margin', "2px auto 0"],
-    // Aligns under the name: the 32px logo plus the identity gap.
-    [".plugin-list-item .badge margin-left", "calc(32px + var(--space-3))"],
     // Overlaps the 1px row border.
     [".repository-result-row + .repository-result-row margin-top", "-1px"],
     // 1px block padding keeps the 10px caps chip one line high.
@@ -147,8 +145,6 @@ test("type uses the design-language scale (UX plan B3, spec P12)", () => {
     ["input, select, textarea font-size", phoneInputMinimum],
     [".log-picker select, .log-search input font-size", phoneInputMinimum],
     [".channel-field input, .channel-field select font-size", phoneInputMinimum],
-    // The nav glyphs are fixed at 16px to match their 16px box (spec 6.1), not a type step.
-    [".nav-icon font-size", "16px"],
     // UNKNOWN fits the 78px level column the log grid reserves (6.5em); on the scale it is 83px.
     [".log-level font-size", "10px"],
     [".log-level letter-spacing", "0.03em"],
