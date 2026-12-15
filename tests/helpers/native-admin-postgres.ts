@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import { createConnection, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -79,7 +79,7 @@ const authBaseURL = publicOrigin;
 const cookieDomain = "example.test";
 export const nativeDomain = `native-pg.${cookieDomain}`;
 export const nativeGatewayApiKey = `native-postgres-gateway-key-${randomUUID()}`;
-export const nativeBrowserCredential = randomBytes(32).toString("hex");
+const nativeBrowserCredential = randomBytes(32).toString("hex");
 // Production renews every 25 s and bounds each renewal at 5 s, which is the documented
 // 30 s revocation bound. A short interval proves the same renewal path without the wait.
 const leaseIntervalMs = 500;
@@ -89,6 +89,35 @@ export const requiresPostgres = {
     ? false
     : "Set OCC_TEST_DATABASE_URL to a migrated disposable PostgreSQL database.",
 };
+
+export function assertNativeGitCoauthorClaim(
+  headers: IncomingHttpHeaders,
+  expected?: { name: string; email: string },
+) {
+  assert.equal(headers["x-occ-git-coauthor-name"], undefined);
+  assert.equal(headers["x-occ-git-coauthor-email"], undefined);
+  assert.equal(headers["x-occ-git-coauthor-email-verified"], undefined);
+  const assertion = headers["x-occ-git-coauthor-assertion"];
+  if (!expected) {
+    assert.equal(assertion, undefined);
+    return;
+  }
+  assert.ok(typeof assertion === "string");
+  const envelope = /^v1\.([\w-]+)\.([0-9a-f]{64})$/u.exec(assertion);
+  assert.ok(envelope);
+  const [, payload, mac] = envelope;
+  assert.ok(payload);
+  assert.deepEqual(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), [
+    expected.name,
+    expected.email,
+  ]);
+  assert.equal(
+    mac,
+    createHmac("sha256", Buffer.from(nativeBrowserCredential, "hex"))
+      .update(JSON.stringify(["oce-git-coauthor:v1", headers["x-occ-identity"], payload]))
+      .digest("hex"),
+  );
+}
 
 function nativeOriginForAgent(
   installationId: string,

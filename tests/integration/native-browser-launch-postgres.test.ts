@@ -15,6 +15,7 @@ import {
 } from "../../packages/utils/src/index.ts";
 import {
   adminEmail,
+  assertNativeGitCoauthorClaim,
   assertSocketClosesAfterMutation,
   createApi,
   createNativeAgent,
@@ -612,9 +613,7 @@ test(
       const headers = upstream.upgrades[upgradesBefore]?.headers;
       assert.ok(headers);
       assert.equal(headers["x-openclaw-scopes"], "operator.sessions.write");
-      assert.equal(headers["x-occ-git-coauthor-name"], verified ? name : undefined);
-      assert.equal(headers["x-occ-git-coauthor-email"], verified ? email : undefined);
-      assert.equal(headers["x-occ-git-coauthor-email-verified"], verified ? "true" : undefined);
+      assertNativeGitCoauthorClaim(headers, verified ? { name, email } : undefined);
     }
     assert.ok(upstream.upgrades.every((upgrade) => upgrade.headers.cookie === undefined));
   },

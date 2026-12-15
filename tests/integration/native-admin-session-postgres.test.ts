@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { Check } from "typebox/value";
 
@@ -10,7 +10,7 @@ import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
 import { injectJson as inject } from "../helpers/inject-json.ts";
 import {
   publicOrigin,
-  nativeBrowserCredential,
+  assertNativeGitCoauthorClaim,
   nativeGatewayApiKey,
   requiresPostgres,
   ensureBootstrap,
@@ -208,29 +208,7 @@ test(
       assert.equal(response.statusCode, 200, response.body);
       const received = upstream.requests.at(-1)?.headers;
       assert.ok(received);
-      assert.equal(received["x-occ-git-coauthor-name"], undefined);
-      assert.equal(received["x-occ-git-coauthor-email"], undefined);
-      assert.equal(received["x-occ-git-coauthor-email-verified"], undefined);
-      const assertion = received["x-occ-git-coauthor-assertion"];
-      if (!expected) {
-        assert.equal(assertion, undefined);
-        return;
-      }
-      assert.ok(typeof assertion === "string");
-      const envelope = /^v1\.([\w-]+)\.([0-9a-f]{64})$/u.exec(assertion);
-      assert.ok(envelope);
-      const [, payload, mac] = envelope;
-      assert.ok(payload);
-      assert.deepEqual(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), [
-        expected.name,
-        expected.email,
-      ]);
-      assert.equal(
-        mac,
-        createHmac("sha256", Buffer.from(nativeBrowserCredential, "hex"))
-          .update(JSON.stringify(["oce-git-coauthor:v1", received["x-occ-identity"], payload]))
-          .digest("hex"),
-      );
+      assertNativeGitCoauthorClaim(received, expected);
     };
 
     // Exercise both states explicitly because the account fixture provisions
