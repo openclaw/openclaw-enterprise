@@ -9,6 +9,7 @@ const verifiedHeader = "x-occ-git-coauthor-email-verified";
 export function nativeAdminGitCoauthor(
   revision: Readonly<AgentRevision>,
   account: AuthenticatedAccountProfile | undefined,
+  managedConfig: boolean,
 ): { headers?: Readonly<Record<string, string>>; strip: readonly string[] } {
   const gateway = asRecord(revision.configuration.gateway);
   const auth = asRecord(gateway?.auth);
@@ -24,7 +25,9 @@ export function nativeAdminGitCoauthor(
       : "";
   // OCE is the browser's trusted proxy even if another ingress uses this Agent.
   const strip = [nameHeader, emailHeader, verifiedHeader, mappedName, mappedEmail, mappedVerified];
+  // Only a read-only managed Gateway necessarily uses the selected revision's mapping.
   if (
+    !managedConfig ||
     mappedName !== nameHeader ||
     mappedEmail !== emailHeader ||
     mappedVerified !== verifiedHeader ||

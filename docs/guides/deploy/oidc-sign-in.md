@@ -112,8 +112,11 @@ route and test the recovery password before restricting password access.
 
 ## Import Git co-author details
 
-To supply organization Git co-author credit, merge this object into the
-Agent Configuration at `gateway.auth.trustedProxy`, then deploy the Agent.
+Enable [Gateway managed mode](../../reference/agents/gateway-managed-mode.md)
+before opting an Agent into organization Git co-author credit. The read-only
+Gateway configuration keeps the import mapping aligned with the selected Agent
+revision. Merge this object into the Agent Configuration at
+`gateway.auth.trustedProxy`, then deploy the Agent.
 Use an OpenClaw runtime that supports
 [organization co-author defaults](https://docs.openclaw.ai/gateway/trusted-proxy-auth#organization-co-author-defaults).
 

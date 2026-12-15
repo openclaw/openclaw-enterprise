@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { Check } from "typebox/value";
 
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { NamespaceSchema } from "../../packages/contracts/src/index.ts";
 import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
 
@@ -60,13 +61,13 @@ async function createSessionTarget(
   api: Awaited<ReturnType<typeof createApi>>,
   session: Awaited<ReturnType<typeof signIn>>,
   upstream: Awaited<ReturnType<typeof startNativeHttpsUpstream>>,
-  gitCoauthor = false,
+  options: Parameters<typeof createNativeAgent>[3] = {},
 ) {
   const { namespace, agent, revision, native, principal }: RawNativeAgent = await createNativeAgent(
     api,
     session,
     upstream,
-    gitCoauthor,
+    options,
   );
   assert.ok(Check(NamespaceSchema, namespace), "the fixture must create a Namespace");
   assert.ok(isNativeAccess(native), "native access must return an origin");
@@ -156,12 +157,13 @@ test(
     ]);
     t.after(() => Promise.allSettled([apiA.app.close(), apiB.app.close()]));
     const session = await signIn(apiA.app);
-    const { namespace, agent, revision, native } = await createSessionTarget(
+    const { namespace, agent, revision, native, principal } = await createSessionTarget(
       apiA,
       session,
       upstream,
-      true,
+      { gitCoauthor: true, gatewayManagedMode: true },
     );
+    assert.equal(revision.gatewayManagedMode, true);
     assert.equal(native.activeRevisionId, revision.id);
     assert.ok(isNonEmptyString(native.url), "native access must return a URL");
     assert.equal(new URL(native.url).origin, native.origin);
@@ -240,6 +242,27 @@ test(
     await assertNativeWebSocketRejected(port, native, nativeCookie, { origin: "null" });
     await assertNativeWebSocketRejected(port, native, nativeCookie, { origin: publicOrigin });
     assert.equal(upstream.upgrades.length, upgradesBeforeOriginChecks);
+
+    // A draft change does not alter the selected Gateway. Once an unmanaged
+    // revision is deployed from that same mapping, OCC omits the account details.
+    const modeChange = await inject(
+      apiA.app,
+      "PATCH",
+      `/namespaces/${namespace.id}/agents/${agent.id}`,
+      { session, body: { gatewayManagedMode: false } },
+    );
+    assert.equal(modeChange.statusCode, 200, modeChange.body);
+    await assertCredit({ name: contributorName, email: contributor.credentials.email });
+    const unmanaged = await apiA.controller.deployAgent(
+      principal.id,
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
+      resolveApprovedHarness,
+    );
+    assert.equal(unmanaged.gatewayManagedMode, false);
+    await apiA.state.transact((unit) =>
+      unit.agents.compareAndSetActiveRevision(namespace.id, agent.id, revision.id, unmanaged.id),
+    );
+    await assertCredit();
 
     const limited: SessionOperator = await createAgentPermissionSession(
       apiA,

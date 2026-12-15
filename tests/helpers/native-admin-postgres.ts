@@ -105,31 +105,24 @@ function nativeOriginForAgent(
 }
 
 function nativeComputeDriver(upstreamPort: number): ComputeDriver {
-  const { supportsGatewayManagedMode: _managedMode, ...driver } = createReadyComputeDriver(
-    "native-admin-postgres-compute",
-    {
-      implementation: "native-admin-postgres-test-upstream",
-      validateHarnessAuth() {},
-      async getGatewayBrowserRequest(revision, { principalId, mode }) {
-        return {
-          endpoint: `wss://localhost:${upstreamPort}/native-browser/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`,
-          subject: `test:${principalId}`,
-          headers: {
-            "x-occ-identity": `test:${principalId}`,
-            "x-occ-browser-key": "server-browser-credential",
-            "x-openclaw-scopes": mode === "admin" ? "operator.admin" : "operator.sessions.write",
-          },
-        };
-      },
-      getGatewayEndpoint(
-        revision: Parameters<NonNullable<ComputeDriver["getGatewayEndpoint"]>>[0],
-      ) {
-        return `wss://localhost:${upstreamPort}/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`;
-      },
+  return createReadyComputeDriver("native-admin-postgres-compute", {
+    implementation: "native-admin-postgres-test-upstream",
+    validateHarnessAuth() {},
+    async getGatewayBrowserRequest(revision, { principalId, mode }) {
+      return {
+        endpoint: `wss://localhost:${upstreamPort}/native-browser/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`,
+        subject: `test:${principalId}`,
+        headers: {
+          "x-occ-identity": `test:${principalId}`,
+          "x-occ-browser-key": "server-browser-credential",
+          "x-openclaw-scopes": mode === "admin" ? "operator.admin" : "operator.sessions.write",
+        },
+      };
     },
-  );
-  // The HTTPS upstream is no OC Gateway, so this Compute applies no managed mode.
-  return driver;
+    getGatewayEndpoint(revision: Parameters<NonNullable<ComputeDriver["getGatewayEndpoint"]>>[0]) {
+      return `wss://localhost:${upstreamPort}/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`;
+    },
+  });
 }
 
 export async function startNativeHttpsUpstream(t: TestContext) {
@@ -345,7 +338,7 @@ export async function createNativeAgent(
   api: NativeApi,
   session: NativeSession,
   upstream: NativeUpstream,
-  gitCoauthor = false,
+  options: { gitCoauthor?: boolean; gatewayManagedMode?: boolean } = {},
 ) {
   const adminAccount = await api.pool.query(`SELECT id FROM occ."user" WHERE email = $1 LIMIT 1`, [
     adminEmail,
@@ -389,7 +382,7 @@ export async function createNativeAgent(
       name: `Native admin Agent ${randomUUID()}`,
       configurationId: configuration.id,
       harnessAuth: { method: "runtime" },
-      gatewayManagedMode: false,
+      gatewayManagedMode: options.gatewayManagedMode ?? false,
     },
   });
   const { data: agent } = fixtureResponse(
@@ -408,7 +401,7 @@ export async function createNativeAgent(
     createHarnessConfiguration("openclaw", "gpt-4.1"),
     nativeOrigin,
   );
-  if (gitCoauthor) {
+  if (options.gitCoauthor) {
     Object.assign(values.gateway.auth.trustedProxy, {
       gitCoauthor: {
         nameHeader: "x-occ-git-coauthor-name",

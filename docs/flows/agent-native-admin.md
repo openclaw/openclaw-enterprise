@@ -258,7 +258,7 @@ requests with inbound framing.
 
 `apps/controller/src/gateway/native-admin-git-coauthor.ts:nativeAdminGitCoauthor`
 
-Both proxy paths discard browser credit headers. For a revision configured for
+Both proxy paths discard browser credit headers. On a managed revision with
 [Git co-author credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details),
 OCC sends the account's name and verified email from the admitted session or
 the host-only handle's parent session.
