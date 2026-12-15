@@ -88,7 +88,7 @@ Apply also requires policy `read`. Admission repeats these checks.
 `packages/contracts/src/sandbox-policy.ts:sandboxNetworkPolicyBinaries`
 expands omitted Installation rule selectors to `/**`.
 `SandboxNetworkAdditionsSchema` permits omission in Agent input.
-`SandboxNetworkGrantsSchema` and [PostgreSQL](../../migrations/0148_shared_sandbox_network_policy.sql)
+`SandboxNetworkGrantsSchema` and [PostgreSQL](../../migrations/0149_shared_sandbox_network_policy.sql)
 require explicit selectors in stored grants. See [limits](../reference/sandbox-policies.md#installation-ceiling).
 
 `internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON and rejects

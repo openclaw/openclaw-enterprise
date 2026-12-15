@@ -32,6 +32,11 @@ execution.
 
 ## Direct grants and removal
 
+On opening or returning to **Access**, the console loads direct bindings for
+this Agent and requests only their distinct Roles. It skips the Role request
+when there are no bindings. Before sharing or removing a binding, it reads the
+full Namespace policy.
+
 **Direct Agent grants** groups explicit bindings to this Agent by subject. The
 console shows the OpenClaw Control Plane (OCC) human account display name when
 available, or the full Principal ID otherwise. Two Principals can have the same
@@ -76,8 +81,9 @@ provide access; accounts, Roles, and Agents are retained.
 ## Failures and uncertain outcomes
 
 Policy mutations run sequentially. Confirmed steps remain visible after a later
-failure. After an uncertain response, **Refresh sharing** reads current Roles
-and bindings before another change is allowed; writes never retry automatically.
+failure. After a failed policy read or an uncertain change, **Retry** checks
+the caller's permissions and loads direct grants before another change is
+allowed. It never repeats a share or removal.
 A matching binding proves present configuration, not the outcome of an earlier
 request. While a share or removal runs, Agent detail stays on its page: other
 versions, ← Agents, the sidebar, the Namespace selector, Back and Refresh wait, and

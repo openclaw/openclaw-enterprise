@@ -1021,7 +1021,14 @@
       "idx": 148,
       "version": "7",
       "when": 1787000000148,
-      "tag": "0148_shared_sandbox_network_policy",
+      "tag": "0148_admin_selected_mcp_recipients",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1787000000149,
+      "tag": "0149_shared_sandbox_network_policy",
       "breakpoints": true
     }
   ]

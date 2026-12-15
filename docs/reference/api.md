@@ -2770,7 +2770,6 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2919,7 +2918,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
 | `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
 | `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
@@ -3000,7 +2999,6 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3127,7 +3125,6 @@ Example request
 | `data.resourceScopes` | `array<string>` | No | — |
 | `data.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.sharedGrantGroup` | `string` | No | — |
 | `data.supportedScopes` | `array<string>` | No | — |
 | `data.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3265,7 +3262,6 @@ Get one connection template
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3414,7 +3410,7 @@ Rename a connection template or create a version with updated settings
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | Yes | minimum: 1 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once. |
+| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
 | `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
 | `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
@@ -3479,7 +3475,6 @@ Example request
 | `data.current.observed.resourceScopes` | `array<string>` | No | — |
 | `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.sharedGrantGroup` | `string` | No | — |
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4466,7 +4461,6 @@ List connection templates available in this Namespace
 | `data[].current.observed.resourceScopes` | `array<string>` | No | — |
 | `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.sharedGrantGroup` | `string` | No | — |
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -16216,11 +16210,11 @@ Example response
 
 | Operation | Summary |
 | --- | --- |
-| [`GET /namespaces/{namespaceId}/iam/access-bindings`](#get-namespacesnamespaceidiamaccessbindings) | List exact Namespace IAM AccessBindings |
+| [`GET /namespaces/{namespaceId}/iam/access-bindings`](#get-namespacesnamespaceidiamaccessbindings) | List Namespace IAM AccessBindings, optionally filtered by resource kind and ID |
 | [`POST /namespaces/{namespaceId}/iam/access-bindings`](#post-namespacesnamespaceidiamaccessbindings) | Create an immutable exact-resource Namespace IAM AccessBinding |
 | [`DELETE /namespaces/{namespaceId}/iam/access-bindings/{bindingId}`](#delete-namespacesnamespaceidiamaccessbindingsbindingid) | Delete one exact Namespace IAM AccessBinding |
 | [`GET /namespaces/{namespaceId}/iam/access-bindings/{bindingId}`](#get-namespacesnamespaceidiamaccessbindingsbindingid) | Get an exact Namespace IAM AccessBinding |
-| [`GET /namespaces/{namespaceId}/iam/roles`](#get-namespacesnamespaceidiamroles) | List exact Namespace IAM Roles |
+| [`GET /namespaces/{namespaceId}/iam/roles`](#get-namespacesnamespaceidiamroles) | List Namespace IAM Roles, optionally filtered by ID |
 | [`POST /namespaces/{namespaceId}/iam/roles`](#post-namespacesnamespaceidiamroles) | Create an immutable Namespace IAM Role |
 | [`DELETE /namespaces/{namespaceId}/iam/roles/{roleId}`](#delete-namespacesnamespaceidiamrolesroleid) | Delete an unreferenced exact Namespace IAM Role |
 | [`GET /namespaces/{namespaceId}/iam/roles/{roleId}`](#get-namespacesnamespaceidiamrolesroleid) | Get an exact Namespace IAM Role |
@@ -16232,7 +16226,7 @@ Example response
 
 <span id="get-namespacesnamespaceidiamaccessbindings"></span>
 
-List exact Namespace IAM AccessBindings
+List Namespace IAM AccessBindings, optionally filtered by resource kind and ID
 
 **Operation ID:** `listIAMAccessBindings`
 
@@ -16247,6 +16241,8 @@ List exact Namespace IAM AccessBindings
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `resourceKind` | query | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "service_account"` | No | — | "credential_source" |
+| `resourceId` | query | `string` | No | max length: 200; pattern: `^[^\s\u0000]+$` | "cs_123e4567-e89b-42d3-a456-426614174000" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses
@@ -16492,7 +16488,7 @@ Example response
 
 <span id="get-namespacesnamespaceidiamroles"></span>
 
-List exact Namespace IAM Roles
+List Namespace IAM Roles, optionally filtered by ID
 
 **Operation ID:** `listIAMRoles`
 
@@ -16507,6 +16503,7 @@ List exact Namespace IAM Roles
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `ids` | query | `string` | No | max length: 4000; pattern: `^[^,\s\u0000]{1,200}(,[^,\s\u0000]{1,200})*$` | "role-source-operator" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses

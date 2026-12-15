@@ -93,7 +93,8 @@ Configuration JSON. See the [Configuration reference](../../reference/configurat
 
 On dedicated OpenClaw or Codex, [select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-agent)
 to add skills, remote MCP servers or both. With a model API key, Codex can use
-bundled and imported plugins through `occ-plugin`. Choose an account or
+bundled and imported plugins through `occ-plugin`. If the plugin lists several
+**MCP servers**, check each server you need. Choose an account or
 **Public (no credentials)** when offered. To deploy an MCP-only release,
 enable at least one tool across its servers. On OpenClaw, check for workspace skills with the
 same name before deploying.

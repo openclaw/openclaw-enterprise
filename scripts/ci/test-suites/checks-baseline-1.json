@@ -396,7 +396,9 @@
         "cases": {
           "shared GitHub admission derives routes without endpoint entries and limits new Actions grants": "drivers/repo/git-access",
           "staged OpenShell Proxy refuses new delivery and detaches a retained authoritative Provider": "drivers/credential-proxy/authorize",
-          "OpenShell Source notification refuses renewal even before first activation": "drivers/sandbox/openshell/rotate-credential"
+          "OpenShell Source notification refuses renewal even before first activation": "drivers/sandbox/openshell/rotate-credential",
+          "native Proxy isolates model and Graph Plugin delivery and rotates only the selected Source": "drivers/sandbox/openshell/rotate-credential",
+          "native Proxy isolates a retained model route on its executable from Graph Plugin delivery and rotates only the selected Source": "drivers/sandbox/openshell/rotate-credential"
         }
       }
     },
@@ -682,7 +684,12 @@
       "path": "tests/integration/git-hooks.test.ts"
     },
     {
-      "path": "tests/integration/occ-api.test.mjs"
+      "path": "tests/integration/occ-api.test.mjs",
+      "ownership": {
+        "cases": {
+          "bundled plugins check Agent mode, MCP tool selection and Compute support before deployment": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/occ-api-first-deployment-guarded.test.ts",

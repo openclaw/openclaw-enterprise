@@ -317,6 +317,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preRetireProtectedRevisionSettings";
   }
   if (count === 145 && completedCount > 145) {
+    return "preAdminSelectedMcpRecipients";
+  }
+  if (count === 146 && completedCount > 146) {
     return "preSharedSandboxNetworkPolicy";
   }
   if (count === completedCount) {

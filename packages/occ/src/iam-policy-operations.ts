@@ -29,6 +29,7 @@ import {
   ResourceConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
@@ -284,13 +285,22 @@ export function createIAMPolicyOperations({
   async function listIAMRoles(
     principalId: string,
     namespaceId: string,
+    roleIds?: readonly string[],
   ): Promise<readonly Readonly<Role>[]> {
     const namespace = await admitIAMPolicyOperation(principalId, namespaceId);
     const driver = iamPolicyDriver("listNamespaceRoles");
+    const ids = roleIds && new Set(roleIds);
+    // Scope the store read, then enforce the same selection for Drivers that supply their own rows.
     return transactions.read((state) =>
-      iamPolicyOperation(() =>
-        driver.listNamespaceRoles!({ policy: state.iamPolicy }, namespace.id),
-      ),
+      iamPolicyOperation(async () => {
+        const policy = ids
+          ? { ...state.iamPolicy, listRoles: (id: string) => state.iamPolicy.listRoles(id, ids) }
+          : state.iamPolicy;
+        const rows = await driver.listNamespaceRoles!({ policy }, namespace.id);
+        return ids
+          ? rows.filter((role) => role.namespaceId === namespace.id && ids.has(role.id))
+          : rows;
+      }),
     );
   }
 
@@ -378,13 +388,28 @@ export function createIAMPolicyOperations({
   async function listIAMAccessBindings(
     principalId: string,
     namespaceId: string,
+    target?: BindingTarget,
   ): Promise<readonly Readonly<AccessBinding>[]> {
     const namespace = await admitIAMPolicyOperation(principalId, namespaceId);
     const driver = iamPolicyDriver("listNamespaceAccessBindings");
     return transactions.read((state) =>
-      iamPolicyOperation(() =>
-        driver.listNamespaceAccessBindings!({ policy: state.iamPolicy }, namespace.id),
-      ),
+      iamPolicyOperation(async () => {
+        const policy = target
+          ? {
+              ...state.iamPolicy,
+              listAccessBindings: (id: string) => state.iamPolicy.listAccessBindings(id, target),
+            }
+          : state.iamPolicy;
+        const rows = await driver.listNamespaceAccessBindings!({ policy }, namespace.id);
+        return target
+          ? rows.filter(
+              (binding) =>
+                binding.namespaceId === namespace.id &&
+                binding.resourceKind === target.resourceKind &&
+                binding.resourceId === target.resourceId,
+            )
+          : rows;
+      }),
     );
   }
 

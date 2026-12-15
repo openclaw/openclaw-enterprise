@@ -3323,8 +3323,6 @@ export const oauthConnectionTemplateVersions = occSchema.table(
       AND ${table.observedMetadata}->>'authorizationUrl' = ${table.authorizationUrl}
       AND ${table.observedMetadata}->>'tokenUrl' = ${table.tokenUrl} AND CASE WHEN ${table.observedMetadata} ? 'mcpServers' THEN
         jsonb_typeof(${table.observedMetadata}->'mcpServers') = 'array'
-        AND jsonb_typeof(${table.observedMetadata}->'sharedGrantGroup') = 'string'
-        AND ${table.observedMetadata} ? 'sharedGrantGroup'
         AND jsonb_array_length(${table.observedMetadata}->'mcpServers') BETWEEN 2 AND 16
         AND jsonb_array_length(${table.observedMetadata}->'mcpServers') = jsonb_array_length(${table.destinations})
       ELSE jsonb_array_length(${table.destinations}) = 1 END)`,

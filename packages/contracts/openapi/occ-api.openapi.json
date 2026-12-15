@@ -1739,7 +1739,6 @@
                 "type": "string"
               },
               "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-              "sharedGrantGroup": { "type": "string" },
               "supportedScopes": {
                 "items": {
                   "maxLength": 512,
@@ -15629,7 +15628,7 @@
                         "type": "string"
                       },
                       "mcpServers": {
-                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
                         "items": {
                           "additionalProperties": false,
                           "properties": {
@@ -15939,7 +15938,6 @@
                           "pattern": "^https://[^\\s/]",
                           "type": "string"
                         },
-                        "sharedGrantGroup": { "type": "string" },
                         "supportedScopes": {
                           "items": {
                             "maxLength": 512,
@@ -16530,7 +16528,7 @@
                         "type": "string"
                       },
                       "mcpServers": {
-                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
                         "items": {
                           "additionalProperties": false,
                           "properties": {
@@ -54029,6 +54027,42 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "credential_source"
+              }
+            },
+            "in": "query",
+            "name": "resourceKind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "const": "namespace", "type": "string" },
+                { "const": "agent", "type": "string" },
+                { "const": "agent_revision", "type": "string" },
+                { "const": "configuration", "type": "string" },
+                { "const": "credential_source", "type": "string" },
+                { "const": "sandbox_policy", "type": "string" },
+                { "const": "preset", "type": "string" },
+                { "const": "service_account", "type": "string" }
+              ]
+            }
+          },
+          {
+            "description": "Exact target ID. Supply both resourceKind and resourceId or neither.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "cs_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "query",
+            "name": "resourceId",
+            "required": false,
+            "schema": { "maxLength": 200, "pattern": "^[^\\s\\u0000]+$", "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
                 "value": "ns_123e4567-e89b-42d3-a456-426614174000"
               }
             },
@@ -54219,7 +54253,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List exact Namespace IAM AccessBindings",
+        "summary": "List Namespace IAM AccessBindings, optionally filtered by resource kind and ID",
         "tags": ["IAM"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" },
@@ -54853,6 +54887,23 @@
         "operationId": "listIAMRoles",
         "parameters": [
           {
+            "description": "Comma-separated Role IDs, each up to 200 characters. Missing IDs are omitted.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "role-source-operator"
+              }
+            },
+            "in": "query",
+            "name": "ids",
+            "required": false,
+            "schema": {
+              "maxLength": 4000,
+              "pattern": "^[^,\\s\\u0000]{1,200}(,[^,\\s\\u0000]{1,200})*$",
+              "type": "string"
+            }
+          },
+          {
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -55039,7 +55090,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List exact Namespace IAM Roles",
+        "summary": "List Namespace IAM Roles, optionally filtered by ID",
         "tags": ["IAM"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" },

@@ -128,6 +128,7 @@ import {
   AgentRevisionListQuery,
   DeploymentParams,
   EmptyQuery,
+  NamespacePolicyResourceKindSchema,
   IAMAccessBindingParams,
   IAMRoleParams,
   IAMServicePrincipalParams,
@@ -1342,10 +1343,22 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "List exact Namespace IAM Roles",
+    summary: "List Namespace IAM Roles, optionally filtered by ID",
     tags: ["IAM"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          ids: Type.Optional(
+            Type.String({
+              description:
+                "Comma-separated Role IDs, each up to 200 characters. Missing IDs are omitted.",
+              maxLength: 4000,
+              pattern: "^[^,\\s\\u0000]{1,200}(,[^,\\s\\u0000]{1,200})*$",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: IAMRoleListResponse, ...readErrors },
     },
@@ -1407,10 +1420,22 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "List exact Namespace IAM AccessBindings",
+    summary: "List Namespace IAM AccessBindings, optionally filtered by resource kind and ID",
     tags: ["IAM"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          resourceKind: Type.Optional(NamespacePolicyResourceKindSchema),
+          resourceId: Type.Optional(
+            Type.String({
+              description: "Exact target ID. Supply both resourceKind and resourceId or neither.",
+              maxLength: 200,
+              pattern: "^[^\\s\\u0000]+$",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: IAMAccessBindingListResponse, ...readErrors },
     },

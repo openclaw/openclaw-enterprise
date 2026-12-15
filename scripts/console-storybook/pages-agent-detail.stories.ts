@@ -403,6 +403,7 @@ export const PluginsRequiredFields = { ...story("agentPluginsRequiredFields") };
 export const AuthenticationRequiredFields = { ...story("agentAuthenticationRequiredFields") };
 export const WorkspaceRequiredFields = { ...story("agentWorkspaceRequiredFields") };
 export const SharingGranted = { ...story("agentSharingGranted") };
+export const SharingReadFailed = story("agentSharingReadFailed");
 export const DirectGrantRoster = story("agentDirectGrantRoster");
 export const DirectGrantNamesDenied = story("agentDirectGrantNamesDenied");
 export const DirectGrantRoleUnavailable = story("agentDirectGrantRoleUnavailable");

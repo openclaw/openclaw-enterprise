@@ -6265,7 +6265,7 @@ export async function renderAgentDetail(
           control.hidden = true;
           leaveDeniedAccess({ refocus: focused });
         },
-        // Refresh sharing rereads the Agent's permission answer, so the page's controls follow
+        // Retry rereads the Agent's permission answer, so the page's controls follow
         // a grant or revoke since it loaded, and asks again whether a caller this tab settled as
         // no administrator administers the Installation (finding 2943). Neither read is audited.
         rereadAccess: () => {
