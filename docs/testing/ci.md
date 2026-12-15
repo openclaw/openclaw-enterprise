@@ -229,9 +229,10 @@ Compare each lane and configuration separately, including its source SHA,
 required cases and cleanup. A passing variant cannot qualify another.
 
 - PostgreSQL, image, Kubernetes, logging, repository credential and Keycloak
-  tests keep their existing jobs. Subtests inherit their parent's owner.
-  Each test in a suite needs its own assignment. An unassigned result fails
-  the file. The [Azure database check](manual-tests.md) still needs a prepared identity.
+  tests keep their existing jobs. A subtest uses its own assignment if present.
+  Otherwise, it inherits its parent's owner. A suite cannot assign one owner
+  to its children. A result without an owner fails the file.
+  The [Azure database check](manual-tests.md) still needs a prepared identity.
 - [First Agent Smoke](ci/first-agent-smoke.md#scenarios) reports three flows in
   one job summary. The job uses one installation and controlled services.
 - The [observability demo](ci/observability-demo.md#results-and-limits) needs the

@@ -47,8 +47,8 @@ export function registerReporterCases() {
     const root = await fixture(t);
     const path = "tests/integration/installed.test.mjs";
     const { statePath, resultsPath } = runnerArtifactPaths(root, "postgres");
-    // Each flow uses the same child title. Its owner must follow the parent,
-    // even when a sibling flow or a suite finishes in the same run.
+    // Publishing runs inside the same setup as issuance but has its own owner.
+    // Each repeated audit must follow the nearest assigned caller.
     await writeFile(
       join(root, path),
       `
@@ -57,6 +57,11 @@ export function registerReporterCases() {
         for (const name of ["issue", "revoke"]) {
           test(name, async (t) => {
             await t.test("audit", () => {});
+            if (name === "issue") {
+              await t.test("publish", async (child) => {
+                await child.test("audit", () => {});
+              });
+            }
           });
         }
       });
@@ -70,6 +75,7 @@ export function registerReporterCases() {
     };
     const cases = {
       issue: "identity/manage-service-key",
+      publish: "drivers/plugin/publish",
       revoke: "drivers/iam/grant-access",
     };
     const result = await run(cases);
@@ -79,13 +85,15 @@ export function registerReporterCases() {
       rows.map(({ name, scenario }) => [name, scenario]),
       [
         ["audit", "identity/manage-service-key"],
+        ["audit", "drivers/plugin/publish"],
+        ["publish", "drivers/plugin/publish"],
         ["issue", "identity/manage-service-key"],
         ["audit", "drivers/iam/grant-access"],
         ["revoke", "drivers/iam/grant-access"],
       ],
     );
     // A missing generated row cannot use the previous sibling's result.
-    const incomplete = await run({ issue: "identity/manage-service-key" });
+    const incomplete = await run({ issue: cases.issue, publish: cases.publish });
     assert.equal(incomplete.status, 1);
     assert.match(await readFile(resultsPath, "utf8"), /missing-scenario-owner/);
 

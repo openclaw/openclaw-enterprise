@@ -324,7 +324,8 @@ function assertionFailures(
 }
 
 // Node reports children before their parent. Walk those same events backwards
-// so a subtest inherits its caller even when peers reuse the same child title.
+// so an unassigned subtest inherits its nearest caller. A named flow can
+// share that setup and still report its own scenario.
 // A describe() suite groups independent tests and cannot supply an owner.
 function installedOwners(
   events: TerminalEvent[],
@@ -342,7 +343,7 @@ function installedOwners(
     const { name, parentId, testId, testType } = event.data;
     const inherited = typeof parentId === "number" ? parents.get(parentId) : undefined;
     const direct = typeof name === "string" && Object.hasOwn(cases, name) ? cases[name] : undefined;
-    const scenario = testType === "suite" ? inherited : (ownership.scenario ?? inherited ?? direct);
+    const scenario = testType === "suite" ? inherited : (ownership.scenario ?? direct ?? inherited);
     if (typeof scenario === "string" && scenario) {
       owners.set(event, scenario);
       if (typeof testId === "number") {
