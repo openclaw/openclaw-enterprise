@@ -223,6 +223,7 @@ export interface CreateAgentDraft {
   modelCredentialSource: CredentialSourceReference | null | undefined;
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
+  sharedGitAccess?: ReturnType<Repositories["sharedGitAccess"]>;
   directCredentialSources?: DirectCredentialSourceRowDraft[];
   savedConfiguration: SavedConfiguration | undefined;
   // The Preset chooser's selection and variables, applied or not.
@@ -2576,6 +2577,7 @@ function renderAgentForm(
       {
         ...agent,
         scopedGrants: draft.scopedGrants,
+        sharedGitAccess: draft.sharedGitAccess,
         ...(draft.repositoryAccess ? { repositoryAccess: draft.repositoryAccess } : {}),
       },
       // New-Agent repository choices authorize Agent create: read them once an answer allows it,
@@ -2789,6 +2791,7 @@ function renderAgentForm(
     oauthLogin: oauthLogin.capture(),
     repositoryAccess: repositories.access(),
     scopedGrants: repositories.scopedGrants(),
+    sharedGitAccess: repositories.sharedGitAccess(),
     directCredentialSources: directCredentialSources.capture(),
     savedConfiguration,
   });

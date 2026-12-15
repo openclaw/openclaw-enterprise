@@ -2001,6 +2001,29 @@ export const createAgentProvisioningScenarios = {
     description:
       "Only Read-only Git is available because the selected repositories have different pull request creation permissions. Removing acme/docs enables Write without selecting it.",
   },
+  createAssignedGitHubRefresh: {
+    group: "Pages/Create Agent",
+    name: "Shared Git access after Refresh",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    oauthCatalog: "discovery-agent",
+    repositoryOptions: ["site", "docs", "tools"].map((name, index) => ({
+      repositoryRef: String(7101 + index),
+      displayName: `acme/${name}`,
+      allowedProfiles: ["github-repository"],
+      githubSelection: {
+        repository: `acme/${name}`,
+        access: "write",
+        issueCreation: true,
+        apiLimits: { pull_requests: "write" },
+        review: "abc"[index]!.repeat(64),
+      },
+    })),
+    actions: [...provisionableForm, ...selectAssignedSite],
+    description:
+      "An explicit Write choice survives Refresh even when a removed repository remembers Read. Rechecking that repository still restores its narrower Read choice.",
+  },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
     name: "GitHub repository access",

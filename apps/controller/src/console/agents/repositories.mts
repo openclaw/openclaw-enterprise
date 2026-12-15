@@ -227,6 +227,7 @@ export function createRepositoryFields(
     agentId?: string;
     repositoryAccess?: RepositoryAccess;
     scopedGrants?: [string, ReviewedGrant][] | undefined;
+    sharedGitAccess?: RepositoryNetworkGrant["access"] | undefined;
   } = {},
   // Read no choices until start(): Create Agent's permission answer is not known yet.
   {
@@ -323,9 +324,12 @@ export function createRepositoryFields(
       });
     }
   }
-  let sharedAccess = [...grants.values()].some((grant) => grant.access === "read")
-    ? "read"
-    : "write";
+  // The active choice and a removed repository's narrower recheck history are distinct.
+  let sharedAccess =
+    initial.sharedGitAccess ??
+    ([...state.selected.keys()].some((ref) => grants.get(ref)?.access === "read")
+      ? "read"
+      : "write");
   const pair = element("select", { id: "github-installation" });
   const savedAssignment = Boolean(initial.agentId && intent?.githubInstallationId);
   const account = element("p", { hidden: true });
@@ -2039,6 +2043,7 @@ export function createRepositoryFields(
               (selectedInstallationId && hasPolicy() && grant.access === "read"),
           )
         : undefined,
+    sharedGitAccess: () => (installations ? sharedAccess : undefined),
     bindings,
     access: accessIntent,
     recordSuccessfulSave,

@@ -1818,22 +1818,29 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await t.test(
     "one Git choice saves all repositories and narrows when a Read-only repository is added",
     async (child) => {
-      async function payrollGrant(access: "read" | "write", pullRequests = false) {
+      async function namespaceGrant(
+        repositoryId: string,
+        repository: string,
+        access?: "read" | "write",
+        pullRequests = false,
+      ) {
         const current = await fixture.request("GET", path + "?savedOnly=true");
         const updated = await fixture.request("PUT", path, {
           body: {
             version: current.data.version,
             changes: [
               {
-                repositoryId: "74",
-                repository: "acme/payroll",
-                namespaces: [
-                  {
-                    namespaceId,
-                    access,
-                    ...(pullRequests && { apiLimits: { pull_requests: "write" } }),
-                  },
-                ],
+                repositoryId,
+                repository,
+                namespaces: access
+                  ? [
+                      {
+                        namespaceId,
+                        access,
+                        ...(pullRequests && { apiLimits: { pull_requests: "write" } }),
+                      },
+                    ]
+                  : [],
               },
             ],
           },
@@ -1842,8 +1849,17 @@ test("Console approves a discovered GitHub account and saves only assigned repos
       }
       // Both repositories allow pushes without PR creation. A shared Write choice
       // must still produce the existing per-repository API fields.
-      await payrollGrant("write");
+      const originalRepositories = [
+        { repositoryId: "73", repository: "acme/site" },
+        { repositoryId: "74", repository: "acme/payroll" },
+      ];
+      github.setRepositories([
+        ...originalRepositories,
+        { repositoryId: "75", repository: "acme/docs" },
+      ]);
       try {
+        await namespaceGrant("74", "acme/payroll", "write");
+        await namespaceGrant("75", "acme/docs", "write");
         const { page: createPage } = await openRepositoryCreate(child, setup, "Shared Git access");
         await createPage.getByLabel("GitHub account and Client").selectOption("0");
         await repositoryCheckbox(createPage, "acme/site").check();
@@ -1859,6 +1875,24 @@ test("Console approves a discovered GitHub account and saves only assigned repos
         await repositoryCheckbox(createPage, "acme/payroll").uncheck();
         await createPage.getByRole("button", { name: "Undo", exact: true }).click();
         assert.equal(await git.inputValue(), "read");
+        await repositoryCheckbox(createPage, "acme/payroll").uncheck();
+        await git.selectOption("write");
+
+        // Refresh must restore the active Write choice separately from the
+        // removed payroll repository's remembered Read grant.
+        const original = await createPage.locator("#create-agent-form").elementHandle();
+        assert.ok(original);
+        await createPage.getByRole("button", { name: "Refresh", exact: true }).click();
+        await createPage.waitForFunction((node) => !node.isConnected, original);
+        await openCreateTab(createPage, "repositories");
+        assert.equal(await git.inputValue(), "write");
+        await repositoryCheckbox(createPage, "acme/docs").check();
+        assert.equal(await git.inputValue(), "write");
+
+        // Choosing payroll again still honors its narrower remembered grant.
+        await repositoryCheckbox(createPage, "acme/payroll").check();
+        assert.equal(await git.inputValue(), "read");
+        await repositoryCheckbox(createPage, "acme/docs").uncheck();
         await git.selectOption("write");
         await openCreateTab(createPage, "basics");
         const creating = responseTo(createPage, "POST", fixture.origin + agents);
@@ -1872,15 +1906,15 @@ test("Console approves a discovered GitHub account and saves only assigned repos
             access,
           })),
           [
-            { repository: "acme/payroll", access: "write" },
             { repository: "acme/site", access: "write" },
+            { repository: "acme/payroll", access: "write" },
           ],
         );
         assert.deepEqual((await created.json()).data.repositoryAccess.repositories, sent);
 
         // A newly selected Read-only repository lowers the whole selection.
         // Removing it must not silently restore Write on the remaining repository.
-        await payrollGrant("read");
+        await namespaceGrant("74", "acme/payroll", "read");
         const { page: limitedPage } = await openRepositoryCreate(
           child,
           setup,
@@ -1915,7 +1949,9 @@ test("Console approves a discovered GitHub account and saves only assigned repos
           ["read", "read"],
         );
       } finally {
-        await payrollGrant("write", true);
+        await namespaceGrant("74", "acme/payroll", "write", true);
+        await namespaceGrant("75", "acme/docs");
+        github.setRepositories(originalRepositories);
       }
     },
   );
@@ -2115,6 +2151,10 @@ test("Console approves a discovered GitHub account and saves only assigned repos
         winner.repositoryAssignmentVersion,
       );
       // Reload keeps the member’s Read choice even though Write is still available.
+      // The Agent response precedes the refreshed repository discovery and render.
+      await repositoryCheckbox(memberPage, "acme/payroll")
+        .and(memberPage.locator(":checked"))
+        .waitFor();
       assert.equal(await siteAccess.inputValue(), "read");
       assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").isChecked(), true);
       assert.equal(

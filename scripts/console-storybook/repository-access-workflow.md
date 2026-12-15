@@ -36,12 +36,24 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    Check that one **Git access for all selected repositories** selector controls
    both rows. Choose **Read-only Git** once. Remove `acme/site` and select **Undo**. Uncheck and
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
+   Remove `acme/docs`, choose **Read/write Git**, then **Refresh** and open
+   **Repositories**. The shared choice should stay Write. Recheck `acme/docs`:
+   its remembered Read choice should narrow the list back to Read.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
 6. In **Assigned GitHub repositories with different PR permissions**, check that
    the shared selector shows Read and disables Write. Its description explains
    the different pull request creation permissions. Remove `acme/docs`: Write
    becomes available but Read stays selected.
+
+## Preserve shared access through Refresh
+
+Open **Pages / Create Agent / Shared Git access after Refresh**
+(`createAssignedGitHubRefresh`). Add `acme/docs` and choose Read-only Git.
+Remove `acme/docs`, then explicitly choose Read/write Git for `acme/site`.
+Select **Refresh** and open **Repositories**. Add `acme/tools`: the shared
+choice must remain Write. Recheck `acme/docs`: its remembered Read choice
+must narrow all three selections to Read.
 
 ## Retry after removing the last GitHub repository
 

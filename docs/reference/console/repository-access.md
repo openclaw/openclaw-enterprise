@@ -25,6 +25,8 @@ choose Write explicitly when it becomes available.
 Client, selecting that repository again in the same picker keeps a narrower
 Read choice. **Create Agent** keeps that choice across **Refresh** while the
 draft retains the account and Client. Changing either clears your choices.
+Refresh also keeps the active shared choice. A removed repository's remembered
+Read choice does not replace an explicit Write choice for the selected list.
 On an existing Agent, **Refresh** reloads saved access and can discard unsaved edits.
 
 See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access)
