@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
 updated: 2026-12-09
-last_updated_session: authoring-run/5855801a-8664-435d-9b8a-8b840c39113f
+last_updated_session: authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f
 ---
 
 # Agent Workspace Files Flow
@@ -107,9 +107,10 @@ acknowledgments. The verifier uses `OPENCLAW_WORKSPACE_DIR` after relocation.
 The runner validates setup identity and paths, rejects symlinks and conflicts, and
 checks the pinned OpenClaw version and template digest in
 `packages/contracts/src/workspace-defaults.ts`. Native setup seeds files and Git
-with a temporary roster and state. Supplied files, including empty
-strings, replace absent, stock, or matching content atomically. The runner repeats
-seeding, verifies the files, and writes `.oce-workspace-setup.json` atomically.
+with a temporary roster and state. Supplied files, including empty strings,
+atomically replace only absent files or byte-identical stock or submitted content.
+The runner repeats seeding, verifies the exact bytes, and writes
+`.oce-workspace-setup.json` atomically.
 
 Matching markers skip replay; incomplete writes revalidate. After recorded
 completion, missing/mismatched markers block startup, preserving edits.
@@ -359,6 +360,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-09 22:00: Compare setup files byte for byte. (authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f - d7937fcee7e6b48fa4df56f792268e79c3415ed2)
 - 2026-12-09 18:06: Explain OpenShell Codex seeding. (authoring-run/5855801a-8664-435d-9b8a-8b840c39113f - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 - 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)
 - 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)

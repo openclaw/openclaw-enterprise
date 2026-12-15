@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-14
-last_updated_session: authoring-run/f647b437-7471-4106-b2f0-5e33b8823187
+updated: 2026-12-15
+last_updated_session: authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588
 ---
 
 # Console Agent creation
@@ -124,13 +124,16 @@ Compute supplies gateway authentication; Presets replace the starter unchanged.
 
 ### 3. Load repository options
 
-`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`,
-authorized by Agent create, after permission allows create or Installation read succeeds
-without an answer. A known refusal prevents the read and retry. Discovery requests optional
-visible-ref descriptions. [Repository admission](../agent-repository-credentials.md) resolves
-`repositoryAccess`. Failed discovery retains selections; retry rechecks policy. Only `503
-REPOSITORY_OPTIONS_UNAVAILABLE` or `meta.notConfigured` (no `repository` settings), with no
-retained selections, allows creation without bindings. Other failures block submission.
+`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`
+after Agent create permission is confirmed or Installation read succeeds without an answer.
+A known refusal blocks discovery and retry. Requests can include visible-ref descriptions.
+[Repository admission](../agent-repository-credentials.md) resolves `repositoryAccess`.
+Discovery failure retains selections; retry rechecks policy. Only `503 REPOSITORY_OPTIONS_UNAVAILABLE`
+or `meta.notConfigured`, with no selections, allows creation without bindings.
+Other failures block submission.
+
+`create.mts:captureDraft` retains the shared Git choice separately from removed
+repositories' Read history. Refresh restores both.
 
 Native Git uses its GitHub App Client and repository grants independently of
 [model Source admission](../credential-source-lifecycle.md).
@@ -255,6 +258,8 @@ Switching methods hides that feedback without changing the lookup or saved choic
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
 
 - 2026-12-14 14:48: Clarify repository selection and the first deployment warning. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)
 - 2026-12-10 16:38: Trace separate Source creation and selection before the Agent save. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)

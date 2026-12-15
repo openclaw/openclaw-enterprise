@@ -857,29 +857,23 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       }
       const sources = new Map<string, StoredCredentialSource>();
       const templates = new Map<string, ConnectionTemplateVersion>();
-      const bindings = release ? [accountsForSlot] : Object.values(selected);
-      for (const accounts of bindings) {
-        for (const sourceId of Object.values(accounts)) {
-          if (sources.has(sourceId)) {
-            continue;
-          }
-          const ref = { kind: "credential_source" as const, namespaceId, id: sourceId };
-          if (
-            !(await authorizationDecision(agent.servicePrincipalId, "operate", ref)).decision
-              .allowed
-          ) {
-            return undefined;
-          }
-          const source = await state.credentialSources.findCredentialSource(namespaceId, sourceId);
-          if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
-            return undefined;
-          }
-          templates.set(
-            sourceId,
-            await dependencies.qualifyPluginCredentialSource(state, namespaceId, source),
-          );
-          sources.set(sourceId, source);
+      // Saved discovery authorizes just this slot. Deployment still checks every account.
+      for (const sourceId of new Set(Object.values(accountsForSlot))) {
+        const ref = { kind: "credential_source" as const, namespaceId, id: sourceId };
+        if (
+          !(await authorizationDecision(agent.servicePrincipalId, "operate", ref)).decision.allowed
+        ) {
+          return undefined;
         }
+        const source = await state.credentialSources.findCredentialSource(namespaceId, sourceId);
+        if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+          return undefined;
+        }
+        templates.set(
+          sourceId,
+          await dependencies.qualifyPluginCredentialSource(state, namespaceId, source),
+        );
+        sources.set(sourceId, source);
       }
       const modelBinding = harnessAuthBinding(agent.harnessAuth);
       await credentials.validate(
@@ -888,7 +882,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         modelBinding?.method === "credential_source" ? modelBinding.sourceId : undefined,
         templates,
         release ? { [pluginId]: release } : undefined,
-        release ? slot : undefined,
+        slot,
       );
       return bound;
     } catch (error) {
@@ -1139,7 +1133,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         : mcpMethods;
     const catalogInput = {
       pluginId,
-      ...(target.release && { release: target.release, slotId: connection.slot }),
+      slotId: connection.slot,
+      ...(target.release && { release: target.release }),
     };
     const selection = { [pluginId]: { enabled: true } };
     const staged = new Set([pluginId]);

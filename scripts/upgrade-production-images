@@ -995,11 +995,15 @@ if ((cleanup_only)); then
   jq --argjson complete "$([[ $cleanup_status == 0 ]] && echo true || echo false)" \
     '{version: 1, complete: $complete, unknown: .unknown}' <<<"$cleanup_state" \
     >"$evidence_dir/preflight-cleanup-result.json"
-  if ((cleanup_status)); then
-    warn "preflight cleanup is incomplete; inspect $evidence_dir/preflight-cleanup-result.json and preflight-cleanup.err. Original upgrade lock and history are unchanged."
-  else
-    warn "recorded preflight Kubernetes resources are gone; result: $evidence_dir/preflight-cleanup-result.json. This does not authorize upgrade resume or remove the original upgrade lock."
-  fi
+  # The result write succeeded. A failed final notice must not replace its status.
+  (
+    trap '' PIPE XFSZ
+    if ((cleanup_status)); then
+      warn "preflight cleanup is incomplete; inspect $evidence_dir/preflight-cleanup-result.json and preflight-cleanup.err. Original upgrade lock and history are unchanged."
+    else
+      warn "recorded preflight Kubernetes resources are gone; result: $evidence_dir/preflight-cleanup-result.json. This does not authorize upgrade resume or remove the original upgrade lock."
+    fi
+  ) || true
   exit "$cleanup_status"
 fi
 ((previous_process_settled == 0 && evidence_unrestored == 0)) ||

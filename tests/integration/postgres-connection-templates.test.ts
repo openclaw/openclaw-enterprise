@@ -14,7 +14,6 @@ import {
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
@@ -323,28 +322,33 @@ test(
 );
 
 test(
-  "an administrator creates a Google OAuth template from the bundled example and preserves saved destination versions",
+  "an administrator creates a manual OAuth template and preserves saved destination versions",
   requiresPostgres,
   async (t) => {
     const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
-    const { destinations: defaults, ...google } = googleExample;
-    const ns = await inject("POST", "/namespaces", { name: "Google API test " + randomUUID() });
+    const settings = {
+      ...manual,
+      authorizationParameters: { access_type: "offline", prompt: "consent" },
+    };
+    const defaults = [{ host: "mail.example.test", port: 443, path: "/v1/**" }];
+    const ns = await inject("POST", "/namespaces", { name: "Mail API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
     const namespaceId = ns.json().data.id;
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     await installClientOwner(controller, state);
     const matching = await inject("POST", "/credential-clients", {
       kind: "oauth2",
-      issuer: google.issuer,
+      issuer,
       clientId: randomUUID(),
-      displayName: "Google client",
-      allowedTokenUrls: [google.tokenUrl],
+      displayName: "Mail client",
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(matching.statusCode, 201, matching.body);
     const connections = "/namespaces/" + namespaceId + "/connections";
     const created = await inject("POST", "/connection-templates", {
-      ...googleExample,
+      ...settings,
+      destinations: defaults,
       namespaceId,
     });
     assert.equal(created.statusCode, 201, created.body);
@@ -381,14 +385,14 @@ test(
       { host: "files.example.test", port: 8443, path: "/v2/**" },
     ];
     const edited = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [expected[2], { host: "API.example.test" }, expected[1], expected[0]],
     });
     assert.equal(edited.statusCode, 200, edited.body);
     assert.equal(edited.json().data.current.version, 2);
     assert.deepEqual(edited.json().data.current.destinations, expected);
     const reordered = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [...expected].reverse(),
     });
     assert.equal(reordered.statusCode, 200, reordered.body);
@@ -402,7 +406,10 @@ test(
       [{ host: "*.example.test" }],
       [{ host: "api.example.test", path: "/v1?token" }],
     ]) {
-      assert.equal((await inject("PATCH", url, { ...google, destinations: bad })).statusCode, 400);
+      assert.equal(
+        (await inject("PATCH", url, { ...settings, destinations: bad })).statusCode,
+        400,
+      );
     }
     // A caller bypassing normal HTTP writes still cannot insert duplicate routes in a version.
     await assert.rejects(
@@ -1296,6 +1303,7 @@ test(
   requiresPostgres,
   async (t) => {
     const serverUrl = "https://mcp.example.test/mcp?client=desktop";
+    const mobileUrl = "https://mcp.example.test/mcp?client=mobile";
     const resource = "https://mcp.example.test";
     const second = "https://second.example.test/tenant";
     const metadataUrl = resource + "/metadata";
@@ -1304,20 +1312,27 @@ test(
       authorization_endpoint: issuer + "/authorize",
       token_endpoint: issuer + "/token?tenant=acme",
     };
-    let advertised = endpoints;
+    const archiveUrl = "https://archive.example.test/mcp";
+    let archiveResource = archiveUrl;
+    let nextMetadata = endpoints;
     const fetched: string[] = [];
     const transport = {
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
       async fetchMetadata(value: string | URL) {
         const url = String(value);
         fetched.push(url);
-        if (url === serverUrl) {
+        if (url === serverUrl || url === mobileUrl || url === archiveUrl) {
+          const metadata = url === archiveUrl ? archiveUrl + "/metadata" : metadataUrl;
           return new Response(null, {
             status: 401,
             headers: {
-              "WWW-Authenticate": `Bearer resource_metadata="${metadataUrl}", scope="messages.read"`,
+              "WWW-Authenticate": `Bearer resource_metadata="${metadata}", scope="messages.read"`,
             },
           });
+        }
+        if (url === archiveUrl + "/metadata") {
+          // The archive advertises its scope only in the challenge.
+          return Response.json({ resource: archiveResource, authorization_servers: [issuer] });
         }
         if (url === metadataUrl) {
           return Response.json({
@@ -1327,8 +1342,10 @@ test(
           });
         }
         assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
+        const metadata = nextMetadata;
+        nextMetadata = endpoints;
         return Response.json({
-          ...advertised,
+          ...metadata,
           response_types_supported: ["code"],
           scopes_supported: ["messages.read", "messages.write"],
           token_endpoint_auth_methods_supported: ["none"],
@@ -1370,13 +1387,12 @@ test(
       [{ authorization_endpoint: issuer + "?prompt=untrusted" }, "/authorizationUrl"],
       [{ authorization_endpoint: issuer + "/authorize?state=untrusted" }, "/authorizationUrl"],
     ] as const) {
-      advertised = { ...endpoints, ...override };
+      nextMetadata = { ...endpoints, ...override };
       const invalid = await inject("POST", "/connection-templates/discover", { serverUrl, issuer });
       assert.equal(invalid.statusCode, 400);
       assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
       assert.doesNotMatch(invalid.body, /untrusted/);
     }
-    advertised = endpoints;
 
     const config = {
       mode: "mcp_discovery",
@@ -1424,6 +1440,55 @@ test(
     assert.deepEqual(current.destinations, [{ host: "mcp.example.test", port: 443, path: "/mcp" }]);
     assert.deepEqual(current.mcp, { serverUrl, resource });
     assert.equal(current.tokenUrl, issuer + "/token?tenant=acme");
+
+    // Two independently configured servers can share a scope. The first
+    // resource protects a subtree, not just its exact server URL.
+    const inbox = { serverUrl, scopes: ["messages.read"] };
+    const archive = { serverUrl: archiveUrl, scopes: ["messages.read"] };
+    const saveShared = (peer = archive) =>
+      inject("POST", "/connection-templates", {
+        mode: config.mode,
+        displayName: "Team messaging and archive",
+        issuer: endpoints.issuer,
+        mcpServers: [inbox, peer],
+      });
+
+    // Query parameters do not distinguish credential delivery destinations.
+    const duplicate = await saveShared({ ...inbox, serverUrl: mobileUrl });
+    assert.equal(duplicate.statusCode, 400, duplicate.body);
+    assert.deepEqual(duplicate.json().error.details, [
+      { path: "/mcpServers", code: "INVALID_VALUE" },
+    ]);
+
+    // Neither a resource from the wrong origin nor conflicting token endpoints
+    // during an issuer rollout can authorize the pair.
+    nextMetadata = { ...endpoints, token_endpoint: issuer + "/new-token" };
+    const changedEndpoint = await saveShared();
+    assert.equal(changedEndpoint.statusCode, 400, changedEndpoint.body);
+    assert.deepEqual(changedEndpoint.json().error.details, [
+      { path: "/mcpServers", code: "INVALID_VALUE" },
+    ]);
+    archiveResource = resource;
+    const wrongResource = await saveShared();
+    assert.equal(wrongResource.statusCode, 400, wrongResource.body);
+    assert.deepEqual(wrongResource.json().error.details, [
+      { path: "/serverUrl", code: "INVALID_VALUE" },
+    ]);
+    archiveResource = archiveUrl;
+
+    // The issuer supports writes, but the archive challenge only asks for reads.
+    const write = await saveShared({ ...archive, scopes: ["messages.read", "messages.write"] });
+    assert.equal(write.statusCode, 400, write.body);
+    assert.deepEqual(write.json().error.details, [{ path: "/scopes", code: "INVALID_VALUE" }]);
+
+    const shared = await saveShared();
+    assert.equal(shared.statusCode, 201, shared.body);
+    const saved = await inject("GET", "/connection-templates/" + shared.json().data.id);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data.current.mcpServers, [
+      { ...inbox, resource, requestedScopes: ["messages.read"] },
+      { ...archive, resource: archiveUrl, requestedScopes: ["messages.read"] },
+    ]);
   },
 );
 

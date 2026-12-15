@@ -25,9 +25,9 @@ reuses the [native profile for their Principal](../../reference/agent-native-adm
 ## Recover from a failed or uncertain share
 
 If a later step fails, earlier confirmed Roles or bindings remain. Select
-**Refresh sharing** after a failure, inspect the direct grants, and submit again
-only if needed. Refresh reports current configuration; it cannot confirm what
-happened to an earlier unanswered request.
+**Retry** beside the error to check your permissions and reload direct grants.
+This does not repeat the change. Inspect the grants and submit again only if
+needed. Current grants cannot confirm what happened to an unanswered request.
 
 ## Remove a direct grant
 
