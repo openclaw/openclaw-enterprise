@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-14 10:13"
-last_updated_session: "authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640"
+updated: "2026-12-15 05:29"
+last_updated_session: "authoring-run/2dc2ca28-b48e-4236-ab5b-c11e202eb547"
 ---
 
 # GitHub Actions testing flow
@@ -24,8 +24,10 @@ graph TD
   A --> AQ["Select advisory scope"]
   AQ -->|eligible; focused source verified| AJ["Selected advisory jobs: setup, tests, cleanup, results"]
   A --> N["Suite Audit and Static Checks: every mode"]
-  S -->|full PR| Q["Report affected packages (advisory)"]
-  S -->|full or tests| B["All ordinary or selected CI lanes"]
+  S --> O["Check test scenarios and shared setup"]
+  O -->|valid full PR| Q["Report affected packages (advisory)"]
+  O -->|valid full or tests| B["All ordinary or selected CI lanes"]
+  O -->|invalid| G
   B --> F["Prepare owned resources"]
   F -->|prepared| H["Run tests and validate cases"]
   F -->|preparation fails| J["Owned-resource cleanup"]
@@ -61,9 +63,12 @@ graph TD
 `parseArgs` rejects unknown options and repeated `--test-name`.
 `selectLane` checks paths and names. `runFile` anchors and escapes standalone names.
 
-`static-checks` verifies the checkout.
-`scripts/ci/check-test-ownership.ts:checkRegistrations` checks [new tests](../testing/ci.md#register-a-test-under-a-scenario)
-against the first parent or push or group base.
+`static-checks` verifies the checkout and runs alongside `CI Impact`.
+After selecting coverage, `CI Impact` installs the pinned workspace dependencies
+and runs `scripts/ci/check-test-ownership.ts:checkRegistrations` to check
+[new tests](../testing/ci.md#register-a-test-under-a-scenario) against the first
+parent or push or group base. Test jobs wait for this check; an ownership failure
+fails `CI Impact` and prevents the matrix from starting. Static checks still run.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) uses the event checkout without external service credentials.
 Kubernetes runners require kernel NetworkPolicy enforcement.
 
@@ -305,6 +310,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 05:29: Validate test ownership before starting the ordinary CI matrix. (authoring-run/2dc2ca28-b48e-4236-ab5b-c11e202eb547 - 11a3661e61c16a2929f62c7bf065d9b9b67fbc54)
 
 - 2026-12-14 10:13: Check scenario registration and shared installations. (authoring-run/4fdcc8d5-3041-4b89-930f-232e0dfda640 - d825db029830d42101dc39b699bfd759c2341a5c)
 
