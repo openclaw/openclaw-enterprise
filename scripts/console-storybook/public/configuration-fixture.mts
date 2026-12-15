@@ -9,6 +9,7 @@ type SlackConfig = Extract<ReturnType<typeof slack.support>, { supported: true }
 type ConfigurationScenario = {
   teams?: boolean;
   teamsConfiguration?: OpenClawConfigurationDocument;
+  teamsInheritedGroupPolicy?: boolean;
   teamsInheritedChannelAccess?: boolean;
   harnessId?: string;
   modelProviderBaseUrl?: string;
@@ -54,7 +55,11 @@ type FixtureConfiguration = {
       sandbox?: OpenClawConfigurationDocument;
     };
   };
-  channels: { slack?: OpenClawConfigurationDocument; msteams?: OpenClawConfigurationDocument };
+  channels: {
+    defaults?: OpenClawConfigurationDocument;
+    slack?: OpenClawConfigurationDocument;
+    msteams?: OpenClawConfigurationDocument;
+  };
   secrets?: OpenClawConfigurationDocument;
   plugins?: OpenClawConfigurationDocument;
   models?: OpenClawConfigurationDocument;
@@ -216,7 +221,7 @@ export function configurationValues(scenario: ConfigurationScenario): FixtureCon
       appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
       authType: "secret",
       dmPolicy: "disabled",
-      groupPolicy: "allowlist",
+      ...(scenario.teamsInheritedGroupPolicy ? {} : { groupPolicy: "allowlist" }),
       groupAllowFrom: ["*"],
       requireMention: true,
       teams: {
@@ -229,6 +234,9 @@ export function configurationValues(scenario: ConfigurationScenario): FixtureCon
     values.channels.msteams = scenario.teamsInheritedChannelAccess
       ? teamsDefaults
       : { ...teamsDefaults, groupAllowFrom };
+    if (scenario.teamsInheritedGroupPolicy) {
+      values.channels.defaults = { groupPolicy: "disabled" };
+    }
   }
   return values satisfies OpenClawConfigurationDocument;
 }

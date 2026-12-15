@@ -1950,6 +1950,58 @@ for (const [scenario, teamId, lookup, noChannels] of [
   });
 }
 
+test("Teams inherits disabled channel conversations until the operator enables them", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Teams channel defaults",
+    { channelDrivers: createChannelProviders() },
+  );
+  const msteams = {
+    enabled: true,
+    appId: teamsDirectoryContext.appId,
+    tenantId: teamsDirectoryContext.tenantId,
+    appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+    authType: "secret",
+    groupAllowFrom: [teamsMemberId],
+    teams: { [teamsNativeId]: { channels: { [teamsNativeId]: { requireMention: true } } } },
+  };
+  const defaults = { groupPolicy: "disabled" };
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Teams defaults Agent",
+    nativeValues("teams-defaults", { harnessId: "codex", channels: { defaults, msteams } }),
+    { executionMode: "dedicated", secretBindings: await teamsPasswordBinding(enroll) },
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  await openDraft(page, fixture, agent, "Teams defaults Agent");
+  const edit = page.getByRole("button", { name: "Edit Microsoft Teams" });
+  const dialog = page.getByRole("dialog", { name: "Edit Microsoft Teams" });
+  const conversations = dialog.getByLabel("Enable channel conversations");
+  const save = async () => {
+    await dialog.getByRole("button", { name: "Save configuration" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const saved = await fixture.request(
+      "GET",
+      `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+    );
+    assert.deepEqual(saved.data.values.channels.defaults, defaults);
+    return saved.data.values.channels.msteams;
+  };
+
+  // An unrelated edit must not override the shared policy, even with a channel and sender.
+  await edit.click();
+  assert.equal(await conversations.isChecked(), false);
+  await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
+  const saved = await save();
+  assert.equal(saved.sharePointSiteId, sharePointSiteId);
+  assert.equal(saved.groupPolicy, undefined);
+  await edit.click();
+  await conversations.check();
+  assert.equal((await save()).groupPolicy, "allowlist");
+  await edit.click();
+  assert.equal(await conversations.isChecked(), true);
+});
+
 // Reloading a conflict must not restore channel or sender access another editor revoked.
 test("Teams conflict recovery preserves concurrent channel and sender revocations", async (t) => {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(

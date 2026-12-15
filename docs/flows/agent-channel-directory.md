@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-15
-last_updated_session: authoring-run/263b55ee-04ca-4630-af1c-0caeb67e7f27
+last_updated_session: authoring-run/d8bd1a98-abbc-4736-90f5-00600d5e3c5d
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -183,8 +183,12 @@ when its channel list is empty.
 Search and saved-name hydration use the selected app-password
 Credential Source and exact Configuration edit target. Selecting a candidate
 adds its exact ID. Manual sender entries require Entra object IDs.
-The existing channel transaction persists channel and personal rules. Native
-Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent
+
+For **Enable channel conversations**, `support` uses the Teams policy first,
+then `channels.defaults.groupPolicy`. When the shared policy disables channels,
+`updatedValues` leaves the Teams policy unset until the operator enables them.
+
+Native Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent
 or empty, so the editor shows that inherited list and follows personal-list
 edits. Saving inherited access leaves `groupAllowFrom` unset. Changing channel
 people or the access choice sets channel access separately. The draft records
@@ -230,6 +234,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 23:29: Explain how Teams preserves the shared channel policy. (authoring-run/d8bd1a98-abbc-4736-90f5-00600d5e3c5d - e735e0d80beb99561e2caef64f71db9355b689b0)
 
 - 2026-12-15 22:49: Cover saved Team rules with no selected channels. (authoring-run/263b55ee-04ca-4630-af1c-0caeb67e7f27 - 29cf73e281e74acfc183771abb3b453246d602b7)
 

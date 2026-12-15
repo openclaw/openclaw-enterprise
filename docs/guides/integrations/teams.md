@@ -64,7 +64,9 @@ reach the Agent.
    and members by name, or enter native Team and channel IDs manually. Use
    Entra object IDs for people. You can use names only for lookup, which
    requires [Team-scoped directory consent](#enable-team-scoped-name-lookup).
-   Choose selected people or everyone in those channels, and keep **Require a mention** enabled. Personal messages
+   If the shared policy disables channel conversations, select **Enable channel
+   conversations** to enable them for Teams. Choose selected people or everyone
+   in those channels and keep **Require a mention** enabled. Personal messages
    have a separate Disabled, Allowlist, Open, or Pairing policy. Leave both team
    and channel IDs empty for personal messages only. Pairing requires the native
    approval workflow for new senders; the console does not approve pairings.

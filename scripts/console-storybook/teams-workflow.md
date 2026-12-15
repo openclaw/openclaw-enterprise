@@ -30,6 +30,11 @@ In **Teams No Channels**, change only **SharePoint site ID** and save. In
 **View native Configuration**, check that the Team still denies `exec`, its
 `channels` map is empty and `groupPolicy` stays `disabled`.
 
+In **Teams Inherited Group Policy**, **Enable channel conversations** starts
+unchecked. Change only **SharePoint site ID** and save. Check that
+`channels.defaults.groupPolicy` stays `disabled` and `channels.msteams.groupPolicy`
+stays absent. Enable conversations and save to set the Teams policy to `allowlist`.
+
 Also inspect **Teams Missing Source**, **Teams Unsupported**, and
 **Teams Read Only**, **Teams Sources Loading**, **Teams Save Denied**, and
 **Teams Save Pending**. Missing credentials prevent deployment; advanced native

@@ -123,9 +123,14 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
       reason: "This Teams configuration requires native Configuration JSON.",
     };
   }
-  const config = raw as TeamsConfig | undefined;
-  if (config === undefined) {
-    return { supported: true, config: { dmPolicy: "disabled" } };
+  const defaults = providerConfig(values, "defaults");
+  const defaultPolicy = isRecord(defaults) ? defaults.groupPolicy : undefined;
+  const config = {
+    groupPolicy: defaultPolicy ?? "allowlist",
+    ...(raw ?? { dmPolicy: "disabled" }),
+  } as TeamsConfig;
+  if (raw === undefined) {
+    return { supported: true, config };
   }
   const entries = Object.entries(config.teams ?? {});
   const mentions = entries.flatMap(([, team]) =>
@@ -176,7 +181,7 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
   }
   return {
     supported: false,
-    config,
+    config: raw,
     reason:
       "This Teams configuration uses advanced native settings. Edit it through the Configuration API to preserve its access rules.",
   };
@@ -484,7 +489,9 @@ export const teams = {
       return values;
     }
     const editor = editors.get(body)!;
-    const config = structuredClone(supported.config);
+    // Start from the saved settings so unrelated edits keep inheriting the shared policy.
+    const saved = providerConfig(values, "msteams");
+    const config: TeamsConfig = isRecord(saved) ? structuredClone(saved) : {};
     config.enabled = body.querySelector<HTMLInputElement>("#msteams-enabled")!.checked;
     config.appId = body.querySelector<HTMLInputElement>("#msteams-app-id")!.value.trim();
     config.tenantId = body.querySelector<HTMLInputElement>("#msteams-tenant-id")!.value.trim();
@@ -517,10 +524,13 @@ export const teams = {
             },
           }
         : {};
-    config.groupPolicy =
+    const groupPolicy =
       body.querySelector<HTMLInputElement>("#msteams-channels-enabled")!.checked && ids.length
         ? "allowlist"
         : "disabled";
+    if (saved === undefined || groupPolicy !== supported.config.groupPolicy) {
+      config.groupPolicy = groupPolicy;
+    }
     config.requireMention = mention;
     config.dmPolicy = body.querySelector<HTMLInputElement>("#msteams-dm-policy")!.value;
     config.allowFrom = personalAccess(

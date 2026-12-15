@@ -30,6 +30,7 @@ type ChannelScenario = {
   teams?: boolean;
   teamsBindings?: boolean;
   teamsConfiguration?: Configuration["values"];
+  teamsInheritedGroupPolicy?: boolean;
   /** Omit `groupAllowFrom`, so native Teams applies `allowFrom` to channel senders. */
   teamsInheritedChannelAccess?: boolean;
   slack?: boolean;
@@ -106,6 +107,16 @@ export function channelsScenarios({
       },
       actions: [click("Edit Microsoft Teams")],
       description: "Edit only the SharePoint site. The Team must keep its tool restrictions.",
+    },
+    teamsInheritedGroupPolicy: {
+      group: "Components/Channels",
+      name: "Teams inherits disabled channel conversations",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsInheritedGroupPolicy: true,
+      actions: [click("Edit Microsoft Teams")],
+      description:
+        "Changing the SharePoint site must leave channel conversations disabled by default.",
     },
     teamsInheritedChannelAccess: {
       group: "Components/Channels",
