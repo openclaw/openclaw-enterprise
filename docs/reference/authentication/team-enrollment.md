@@ -109,9 +109,7 @@ Startup checks only the configuration. Existing members of a newly mapped Group
 stay until this provider supplies a current claim at an admitted sign-in. Sign-in cannot remove that membership from accounts without an identity there or from SCIM directory Users. To gate access by the claim,
 map a new Group and move the binding to it.
 
-OCE compares the verified ID token's issuance time (`iat`) with the latest time it applied for that provider and subject. Older tokens cannot change mapped memberships. At equal times, only removals apply. To add a membership after a tie, sign in with a newer token.
-
-Use one subject per account for each mapped provider. Two subjects from the same provider have separate issuance times but change the same memberships.
+All subjects attached to one account at the same provider share mapped memberships. OCE compares the verified ID token's issuance time (`iat`) with the latest time it applied for that account and provider. A newer token from any attached subject replaces the previous selection. Older tokens cannot change mapped memberships. At equal times, OCE can only remove mapped memberships. To add one after a tie, sign in with a newer token. Fixed assignments still apply.
 
 For the first or a newer token, OCE applies these rules in the enrollment transaction.
 
@@ -130,7 +128,7 @@ also changes no membership. `GET /api/auth/scim` reports
 A removal applies to the person's existing sessions at their next request,
 because authorization reads current memberships for each operation. OCE applies changed claims at the next admitted sign-in with a newer token. Restart the API to load changed rules. The same token ordering applies.
 
-Removing the last rule for a Group or retiring its provider stops synchronization. Existing memberships and bindings can still grant access through another sign-in method. [Withdraw the bindings](../../guides/deploy/oidc-operations.md#retire-a-group-mapping) to retire that access.
+Removing the last rule for a Group or retiring its provider stops synchronization. Existing memberships and bindings can still grant access through another sign-in method. Operators must [withdraw the dedicated Group's bindings](../../guides/deploy/oidc-operations.md#retire-a-group-mapping) in the same stopped change and verify access before reopening ingress.
 
 For each membership that sign-in adds or removes, OCC records `authentication.group.enrol` or `authentication.group.unenrol`, respectively. Both events
 carry `userId`, `groupId`, `providerId`, `subject` and `policyId`.

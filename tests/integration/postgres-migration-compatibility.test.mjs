@@ -8066,7 +8066,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [147, "ALTER TABLE"],
+                [147, "GRANT"],
                 [146, "CREATE FUNCTION"],
                 [144, "ALTER TABLE"],
                 [143, "CREATE FUNCTION"],
@@ -8180,8 +8180,7 @@ test(
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
         } else if (
           history === "preAgentRevisionDevelopment" ||
-          history === "preAdminSelectedMcpRecipients" ||
-          history === "preOidcGroupMappingIat"
+          history === "preAdminSelectedMcpRecipients"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";

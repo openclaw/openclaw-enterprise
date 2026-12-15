@@ -22,7 +22,7 @@ evidence.
 
 ## Retire a Group mapping
 
-Removing the last rule for a Group or removing its provider leaves the Group's grants in effect. Members who can still sign in retain that access. Use a dedicated Group for each set of grants you plan to retire together.
+When you remove the last rule for a Group or remove its provider, you must withdraw the Group's bindings in the same stopped change. Otherwise, open sessions and other sign-in methods can still use those grants. Use a dedicated Group for each set of grants you plan to retire together.
 
 1. Identify every binding for the Group. Move any grants you must keep to a separate Group and verify access first.
 2. During the [stopped change](production-installation.md#enable-external-browser-sign-in), remove the rule or provider and the Group's entries in `iam.roleBindings` together. For provider changes, follow [Change or restore providers](#change-or-restore-providers). Apply the same IAM configuration to the API and worker.

@@ -820,7 +820,7 @@ export class PostgresHumanAuthentication {
       }
       const [method] = await this.query(
         unit,
-        "SELECT user_id, identity_only, group_mapping_iat FROM occ.account WHERE provider_id = $1 AND account_id = $2",
+        "SELECT user_id, identity_only FROM occ.account WHERE provider_id = $1 AND account_id = $2",
         [input.providerId, input.subject],
       );
       let snapshot: HumanAuthenticationSnapshot | DisabledExternalAccount | undefined;
@@ -891,23 +891,34 @@ export class PostgresHumanAuthentication {
       if (directory !== undefined) {
         return snapshot;
       }
-      // The identity lock serializes callbacks, but they can arrive out of issuance order.
-      // Advance even on a no-op claim so a delayed token cannot undo that decision.
       const mapping = input.groupMappings;
-      const previous = method?.group_mapping_iat as number | null | undefined;
       const grants = [...input.groupIds];
       let withdrawals: string[] = [];
-      if (mapping && (previous == null || mapping.issuedAt >= previous)) {
-        // Equal timestamps cannot establish order. Only removals are safe in a tie.
-        if (previous !== mapping.issuedAt) {
+      if (mapping) {
+        // Subjects share memberships. Read after lockUser so a callback that waited
+        // for another subject sees its commit, even on a newly attached method.
+        const [latest] = await this.query(
+          unit,
+          `SELECT issued_at FROM occ.oidc_group_mapping_times
+           WHERE user_id = $1 AND provider_id = $2`,
+          [snapshot.user.id, input.providerId],
+        );
+        const previous = latest?.issued_at as number | undefined;
+        if (previous === undefined || mapping.issuedAt > previous) {
+          // A newer claim supersedes delayed tokens even if no memberships change.
           await this.query(
             unit,
-            "UPDATE occ.account SET group_mapping_iat = $3 WHERE provider_id = $1 AND account_id = $2",
-            [input.providerId, input.subject, mapping.issuedAt],
+            `INSERT INTO occ.oidc_group_mapping_times (user_id, provider_id, issued_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (user_id, provider_id) DO UPDATE SET issued_at = EXCLUDED.issued_at`,
+            [snapshot.user.id, input.providerId, mapping.issuedAt],
           );
           grants.push(...mapping.matched);
         }
-        withdrawals = mapping.managed.filter((groupId) => !mapping.matched.includes(groupId));
+        // Equal timestamps cannot establish order. Only removals are safe in a tie.
+        if (previous === undefined || mapping.issuedAt >= previous) {
+          withdrawals = mapping.managed.filter((groupId) => !mapping.matched.includes(groupId));
+        }
       }
       const added = await this.state.addLocalGroupMemberships(
         unit,

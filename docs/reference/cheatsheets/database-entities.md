@@ -787,7 +787,6 @@ See [External sign-in](../authentication/external-sign-in.md#external-sign-in-pr
 - `password`
 - `authentication_version`
 - `identity_only`
-- `group_mapping_iat` (latest signed issuance time applied to OIDC Group mappings)
 - `created_at`
 - `updated_at`
 
@@ -802,6 +801,14 @@ account version. Disabled accounts cannot issue or use profile-bound sessions.
 - `version`
 - `disabled`
 - `changed_at`
+
+### `oidc_group_mapping_times`
+
+Records the latest token issuance time applied to [mapped Groups](../authentication/team-enrollment.md#map-claim-values-to-groups) for each account and provider.
+
+- `user_id`
+- `provider_id`
+- `issued_at`
 
 ### `human_authentication_sessions`
 

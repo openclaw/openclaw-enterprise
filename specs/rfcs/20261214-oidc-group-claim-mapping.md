@@ -8,7 +8,7 @@ author: EmilienM
 
 - **ID:** RFC-20261214-oidc-group-claim-mapping
 - **Created:** 2026-12-14
-- **Last updated:** 2026-12-14
+- **Last updated:** 2026-12-15
 - **Implementation:** [#8815](https://github.com/openclaw/openclaw-enterprise/pull/8815). See the [enrollment reference](../../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups), the [sign-in flow](../../docs/flows/local-password-authentication.md#6-enroll-an-oidc-identity) and the [tests](../../tests/integration/postgres-oidc-group-mappings.test.ts).
 - **Implementation plan:** None. The change is small and keeps its delivery record below.
 - **Related:** [RFC-0032](0032-oidc-account-enrollment.md), [RFC-0037](0037-oidc-enrollment-claims.md), [SCIM provisioning](20261117-scim-provisioning.md), [default users proposal (#4207)](https://github.com/openclaw/openclaw-enterprise/pull/4207), [Group administration (#820)](https://github.com/openclaw/openclaw-enterprise/issues/820)
@@ -17,7 +17,7 @@ author: EmilienM
 
 ## Summary
 
-This RFC is the first step, for OIDC, of the mapping rules and sign-in synchronization in the default users proposal (#4207). An operator adds rules to a provider's OIDC enrollment policy. Each rule maps one exact value of the signed groups claim to configured Installation Groups. At each admitted sign-in with a newer token, OpenClaw Control Plane (OCC) adds the memberships that the token selects and removes the mapped memberships that it no longer selects. The change adds no table, API operation, IAM permission or Driver member. The follow-up stores the rules in PostgreSQL so an administrator can edit them at runtime.
+An operator adds rules to a provider's OIDC enrollment policy. Each rule maps one exact value of the signed groups claim to configured Installation Groups. At each admitted sign-in with a newer token, OpenClaw Control Plane (OCC) adds the memberships that the token selects and removes the mapped memberships that it no longer selects. OCC records the latest token time per account and provider in PostgreSQL. The change adds no API operation, IAM permission or Driver member. The [default users proposal](https://github.com/openclaw/openclaw-enterprise/pull/4207) also describes a follow-up for editing rules at runtime.
 
 ## Motivation
 
@@ -85,7 +85,7 @@ OCC applies changed claims at the next admitted sign-in with a newer token. A re
 - **A person who never signs in again, or is no longer admitted, keeps the mapped memberships.** Disabling the account stops their access at once but does not remove memberships.
 - **Existing members stay.** A Group that had members before it was mapped keeps those without an identity at the provider, such as local password accounts and SCIM directory Users. Map a new Group to gate access by the claim.
 - **Admission precedes enrollment.** A later session failure cannot undo a committed enrollment.
-- **Concurrency.** Under the identity lock, OCC compares the verified token's `iat` with the last applied time. A newer token advances the time even without membership changes. An older token cannot change mapped memberships. Ties permit only removals, so neither callback order can restore a withdrawn grant.
+- **Concurrency.** After locking the user, OCC compares the verified token's `iat` with the latest time applied across all subjects on that account at the same provider. A newer token advances the time even without membership changes. An older token cannot change mapped memberships. Ties permit only removals.
 
 ## Interface changes
 
@@ -103,7 +103,7 @@ No changes. The change adds no action, resource kind or binding rule.
 
 ### Database entities
 
-The nullable `occ.account.group_mapping_iat` stores the latest applied issuance time per provider and subject. Existing accounts start with no recorded time. `occ.iam_group_memberships` keeps its columns. Its guard already lets the application role delete memberships of unlinked configured Groups.
+`occ.oidc_group_mapping_times` stores the latest verified `issued_at` for each `(user_id, provider_id)` pair. OCC creates the row on the first eligible sign-in with mappings. The row belongs to the account so replacing a sign-in method cannot reset the time. `occ.iam_group_memberships` keeps its columns. Its guard already lets the application role delete memberships of unlinked configured Groups.
 
 ### Driver contracts
 
@@ -166,9 +166,11 @@ Groups are the unit that one binding gives to many people, and enrollment alread
 - **Add memberships and never remove them.** It meets G1 and G2 but not G3.
 - **Match claim values without case.** The default users proposal normalizes case. This RFC keeps the exact match of admission, so one claim has one comparison rule and a value cannot map without also being comparable for admission.
 
-## Unresolved questions
+<a id="unresolved-questions"></a>
 
-Before merge, maintainers must decide whether explicit binding withdrawal is sufficient or retirement must automatically withdraw access.
+## Retiring a mapping
+
+Operators must withdraw the dedicated Group's bindings in the same stopped change that removes its last rule or provider. IAM owns the bindings. Deleting an enrollment rule gives OCC no authority to delete grants from the Installation's IAM configuration. Before reopening ingress, [verify that the retired grants no longer authorize requests](../../docs/guides/deploy/oidc-operations.md#retire-a-group-mapping) and that independent grants still work.
 
 ## References
 

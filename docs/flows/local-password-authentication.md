@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-12-14 23:54"
-last_updated_session: "authoring-run/bbb8067e-727f-4e2e-85d7-1677c8c9b733"
+updated: "2026-12-15 09:03"
+last_updated_session: "authoring-run/33136796-ecf1-41e8-962c-732412c2f291"
 ---
 
 # Bootstrap and human authentication flow
@@ -298,7 +298,7 @@ together. Failed admission or enrollment checks prevent membership writes.
 [`oidcEnrollmentPolicy`](../../apps/controller/src/auth/oidc-enrollment.ts) sorts rules. [`createPostgresControllerAuth`](../../apps/controller/src/auth/index.ts) checks exclusive Group ownership. State requires existing configured Groups.
 [`exchangeOidcSubject`](../../apps/controller/src/auth/oidc.ts) passes verified `iat`, matched and managed Groups through [`createHumanLogin`](../../apps/controller/src/auth/human-login.ts).
 
-Under the identity lock, `enrollExternal` records the latest `account.group_mapping_iat` even when memberships stay unchanged. Older tokens skip mapped changes. Ties permit only removals. Fixed assignments still apply.
+After `lockUser`, `enrollExternal` reads `oidc_group_mapping_times.issued_at` per account and provider across subjects. Newer tokens advance it even without membership changes. Older tokens skip mapped changes. Ties permit only removals. Fixed assignments still apply.
 `addLocalGroupMemberships` adds grants. [`removeLocalGroupMemberships`](../../packages/occ/src/state/postgres-native-iam.ts) deletes unmatched mapped memberships and skips SCIM-linked Groups.
 Each change writes `authentication.group.enrol` or `authentication.group.unenrol`. Session issuance rechecks the proof after commit. Failure leaves memberships and audit events intact. See the
 [rules and limits](../reference/authentication/team-enrollment.md#map-claim-values-to-groups).
@@ -307,9 +307,7 @@ Each change writes `authentication.group.enrol` or `authentication.group.unenrol
 
 - `tests/integration/postgres-auth-account-session.test.ts` covers provisioning
   races and uncertain commits in the `postgres-auth` lane.
-- `node --test tests/integration/postgres-oidc-group-mappings.test.ts` covers
-  enrollment, removal, delayed callbacks and refusals for `groupMappings`
-  through production sign-in and PostgreSQL. The IdP HTTP endpoint is a fixture.
+- `node --test tests/integration/postgres-oidc-group-mappings.test.ts` checks grants, removals, delayed callbacks and refusals through production sign-in and PostgreSQL with a fixture IdP.
 - `node --test tests/integration/postgres-oidc-enrollment.test.ts` exercises
   production authentication, PostgreSQL and IAM through the Agent API.
   OIDC and Compute fixtures leave provider registration and model execution unverified. `oidc-agent-chat` uses real Keycloak, a deployed
@@ -360,6 +358,8 @@ Each change writes `authentication.group.enrol` or `authentication.group.unenrol
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 09:03: Trace ordering across attached subjects. (authoring-run/33136796-ecf1-41e8-962c-732412c2f291 - b8068c020d802fb50cca0254cf3d40aafcc594b8)
 
 - 2026-12-14 23:54: Order mapped claims and distinguish session failure. (authoring-run/bbb8067e-727f-4e2e-85d7-1677c8c9b733 - 606e0e4a7be0f0dc16c2e7a41b3742383c66458b)
 

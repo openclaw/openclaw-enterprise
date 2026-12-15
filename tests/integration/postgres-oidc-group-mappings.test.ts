@@ -4,6 +4,7 @@ import { oidcProviderId } from "../../apps/controller/src/auth/oidc.ts";
 import {
   accountPrincipalId,
   assertConsoleSignIn,
+  assertProviderAttached,
   changeAccount,
   clientAddresses,
   consoleOrigin as origin,
@@ -17,6 +18,7 @@ import {
 } from "../helpers/production-sign-in.mjs";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { readAccount } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import {
   preparePostgresSignInInstallation,
   type SignInApp,
@@ -281,6 +283,59 @@ test(
       assert.equal((await reads(firstSessions.alice))["team-backend"], 200);
       await signIn(people.alice, ["staff", "team-ui"], issuedAt + 3);
       assert.equal((await reads(firstSessions.alice))["team-backend"], 403);
+    });
+
+    await t.test("attached subjects share the account's ordering for one provider", async () => {
+      const alice = people.alice;
+      const alternate = { ...alice, subject: "alice-alternate" };
+      await assertProviderAttached(app, adminHeaders, alice.userId, "oidc", alternate.subject);
+
+      // A new method has no history of its own. The previous removal still applies.
+      const both = ["staff", "team-ui", "team-backend"];
+      const first = await signIn(alternate, both, issuedAt + 2);
+      assert.equal((await reads(first))["team-backend"], 403);
+
+      // Keep a session open while the other subject revokes access.
+      const existing = await signIn(alice, both, issuedAt + 4);
+      assert.equal((await reads(existing))["team-backend"], 200);
+      await signIn(alternate, ["staff", "team-ui"], issuedAt + 6);
+      assert.equal((await reads(existing))["team-backend"], 403);
+
+      const before = await groupEvents(alice.userId);
+      for (const iat of [issuedAt + 5, issuedAt + 6]) {
+        const delayed = await signIn(alice, both, iat);
+        for (const headers of [existing, delayed]) {
+          assert.deepEqual(await reads(headers), {
+            "team-ui": 200,
+            "team-backend": 403,
+            "team-shared": 200,
+          });
+        }
+      }
+      assert.deepEqual(await groupEvents(alice.userId), before);
+
+      // A fresh claim from either subject can grant access. An older one cannot revoke it.
+      await signIn(alice, both, issuedAt + 8);
+      await signIn(alternate, ["staff"], issuedAt + 7);
+      assert.equal((await reads(existing))["team-backend"], 200);
+
+      // Replacing both methods ends sessions but must preserve the account's last removal.
+      await signIn(alternate, ["staff"], issuedAt + 10);
+      const account = await readAccount(app, adminHeaders, alice.userId);
+      const methods = account.methods.filter((item) => item.providerId === providerId);
+      assert.equal(methods.length, 2);
+      for (const method of methods) {
+        const detached = await changeAccount(
+          app,
+          adminHeaders,
+          alice.userId,
+          `methods/${method.methodId}/detach`,
+        );
+        assert.equal(detached.statusCode, 200, detached.body);
+      }
+      await assertProviderAttached(app, adminHeaders, alice.userId, "oidc", alice.subject);
+      const reattached = await signIn(alice, both, issuedAt + 9);
+      assert.equal((await reads(reattached))["team-backend"], 403);
     });
 
     await t.test("refused sign-ins change no membership", async () => {

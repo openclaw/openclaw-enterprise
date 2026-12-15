@@ -2220,7 +2220,6 @@ export const account = occSchema.table(
     password: text("password"),
     authenticationVersion: integer("authentication_version").notNull().default(1),
     identityOnly: boolean("identity_only").notNull().default(false),
-    groupMappingIat: doublePrecision("group_mapping_iat"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },
@@ -2267,6 +2266,21 @@ export const humanAuthenticationAccounts = occSchema.table(
     check("human_authentication_version_positive", sql`${table.version} > 0`),
     unique("human_authentication_principal_unique").on(table.principalId),
   ],
+);
+
+export const oidcGroupMappingTimes = occSchema.table(
+  "oidc_group_mapping_times",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => humanAuthenticationAccounts.userId, {
+        onUpdate: "restrict",
+        onDelete: "cascade",
+      }),
+    providerId: text("provider_id").notNull(),
+    issuedAt: doublePrecision("issued_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.providerId] })],
 );
 
 export const humanAuthenticationSessions = occSchema.table(
