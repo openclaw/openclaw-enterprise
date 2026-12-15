@@ -192,10 +192,10 @@ before deploying the replacement.
 ## Validation and recovery
 
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
-port zero, and ambiguous IPv4 spellings. OpenShell requires DNS hostnames for
-managed model routes. Dedicated native OpenClaw retains its HTTPS port 443 restriction.
-Check [Kubernetes egress policies](networking-and-isolation.md) if an approved
-endpoint is unreachable.
+port zero, and ambiguous IPv4 spellings. For a private OpenShell endpoint
+such as `https://10.42.0.12:8443/v1`, approve `10.42.0.12` on port `8443`
+in the Static Template. If deployment fails, [check the route from the
+OpenShell supervisor](../../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
 The removed `runtime.codexModelBaseUrl` and
 `runtime.codexModelSupportsStandaloneWebSearch` settings fail validation. Replace

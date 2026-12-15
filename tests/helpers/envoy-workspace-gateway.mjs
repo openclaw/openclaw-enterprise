@@ -174,6 +174,7 @@ export async function createEnvoyWorkspaceGatewayPlan(
       "app.kubernetes.io/component": "api",
     },
     caSecretName,
+    caIssuerName,
     caPem,
     tlsSecretName,
     routing,

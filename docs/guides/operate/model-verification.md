@@ -46,6 +46,28 @@ The suffix `-attempt2` identifies a failed retry. If the
 is missing or inconclusive, check the failed revision’s model probe event for a
 provider status or error code. Keep full logs and the deployment file private.
 
+## Check a private endpoint on OpenShell
+
+Open the failed revision’s [Sandbox logs](../topics/agent-logs.md#sandbox-source).
+Look for the configured host and port. A policy decision to allow the connection
+does not confirm that TLS succeeded.
+
+Check that the OpenShell supervisor can reach the endpoint. For a Kubernetes
+Service, use its full DNS name, such as `model.team.svc.cluster.local`, and
+the Service port. Check DNS resolution and ingress to the backing Pods.
+For exact private destinations, the [OpenShell supervisor](https://github.com/ai-openshell/openshell/blob/v0.1.11/crates/openshell-supervisor-network/src/proxy.rs#L5038-L5044)
+reserves ports 2379, 2380, 6443, 10250 and 10255 for control plane services.
+
+The server certificate must cover the name or IP in the URL. For an IP address,
+serve a certificate with that IP in its subject alternative names even when
+the client sends no server name. For a private CA, configure the supervisor’s
+`supervisor.network.additionalCaConfigMapName` with a ConfigMap containing
+`ca.crt`. If the cause is unclear, check the
+[supervisor logs](../topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs).
+If the [failed version remains selected](../../reference/agents/deployment.md#the-selected-version-after-a-failed-deployment),
+stop the Agent before replacing its managed credential route. Correct the route
+or trust settings and deploy again.
+
 ## Choose a model for dedicated Codex
 
 **Custom gateway** — Get a Responses-compatible model ID from the gateway
