@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0028
 - **Created:** 2026-11-03
-- **Last updated:** 2026-11-03
+- **Last updated:** 2026-12-15
 - **Implementation plan:** [Shared model provider delivery](../plans/0028-shared-model-provider.md)
 
 ## Summary
@@ -137,6 +137,57 @@ Keep existing egress policies and warnings. Endpoint authorization does not
 grant network access, establish hostname confinement for direct keys, or add
 private-network, HTTP, TLS, or cluster exceptions. No live credentials are needed
 to verify endpoint selection and generated configuration.
+
+## Amendment: Inference base paths (2026-12-15)
+
+A gateway that serves `POST /responses` cannot use a base URL ending in
+`/v1`: the client would call `/v1/responses` instead. Accept the HTTPS host
+root or a path prefix. This replaces the suffix restriction above, not the
+authorization checks. Leave a configured `/v1` in place.
+
+### Interface changes
+
+#### APIs
+
+The [saved provider](0034-reusable-model-providers/index.md) and a supported
+`harnessOverrides.modelProvider` accept the same base paths. Keep the existing
+fields and precedence. A saved provider and an override remain mutually exclusive.
+
+#### IAM
+
+No changes.
+
+#### Database entities
+
+Allow the new paths in `model_providers.base_url`. Do not rewrite existing URLs.
+
+#### Driver contracts
+
+Kubernetes Compute accepts these paths in
+`drivers.compute.configuration.runtime.modelProvider.baseUrl` and its
+Installation profiles, in supported deployment overrides, and in native
+OpenClaw provider URLs. This applies to direct development delivery and
+managed delivery wherever each already supports a custom endpoint.
+
+Keep HTTPS, host, port and address checks. Reject credentials, wildcards,
+queries and fragments. A direct key gains no destination protection. For
+managed delivery, OCC checks the final POST request against the Source's
+preset or Static Template. The OpenAI preset does not authorize new routes.
+Keep the existing egress rules and warnings.
+
+### Simplifications
+
+Use the configured prefix and append the operation for the API format.
+Do not infer versions, retry other paths, or add a second endpoint setting.
+
+### Acceptance Criteria
+
+- Verify that profile rendering and Compute startup preserve a custom prefix.
+- Deploy a saved provider at the root with Responses and another under
+  `/team/ai` with Chat Completions. Check for `POST /responses` and
+  `POST /team/ai/chat/completions`, respectively.
+- Refuse a managed deployment if the approved path differs. A provider edit
+  must not redirect an existing revision.
 
 ## Delivery and verification
 
