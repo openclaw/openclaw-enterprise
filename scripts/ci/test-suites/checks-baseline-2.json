@@ -258,7 +258,12 @@
       "path": "tests/integration/qa-fixture-results.test.ts"
     },
     {
-      "path": "tests/integration/qa-fixture-inputs.test.ts"
+      "path": "tests/integration/qa-fixture-inputs.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShift QA refuses an inherited model credential override": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/compose-network.test.ts"
@@ -907,7 +912,12 @@
       "path": "tests/integration/gateway-workspace-readiness.test.ts"
     },
     {
-      "path": "tests/integration/openshell-full-integration.test.ts"
+      "path": "tests/integration/openshell-full-integration.test.ts",
+      "ownership": {
+        "cases": {
+          "all OpenShell receipts are required by targeted and full aggregation": "tooling/select-tests"
+        }
+      }
     },
     {
       "path": "tests/integration/openshell-stock-destination-ca.test.ts",

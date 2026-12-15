@@ -233,7 +233,13 @@
     },
     {
       "path": "tests/conformance/configuration-model-policy.test.ts",
+      "ownership": {
+        "cases": {
+          "OCC resolves only the selected provider models for Compute": "agent/switch-model"
+        }
+      },
       "expectedTests": [
+        "OCC resolves only the selected provider models for Compute",
         "model policy refusals offer only what the next deployment accepts",
         "Agent roster refusals name the setting and the fix",
         "model policy refusals name the Configuration setting"
@@ -274,7 +280,8 @@
       "path": "tests/conformance/kubernetes-compute.test.mjs",
       "ownership": {
         "cases": {
-          "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy"
+          "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy",
+          "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy"
         }
       }
     },
@@ -601,6 +608,11 @@
     },
     {
       "path": "tests/integration/profile-preflight-chart-parity.test.ts",
+      "ownership": {
+        "cases": {
+          "admission identity reaches Helm and Kubernetes Compute without requesting a Localhost profile": "installation/initialize"
+        }
+      },
       "expectedTests": [
         "trusted proxy CIDRs get the same verdict from the preflight and the chart",
         "trusted proxy client address headers get the same verdict from the preflight and the chart"
@@ -610,7 +622,12 @@
       "path": "tests/integration/bootstrap-credentials.test.ts"
     },
     {
-      "path": "tests/integration/configuration-controller.test.mjs"
+      "path": "tests/integration/configuration-controller.test.mjs",
+      "ownership": {
+        "cases": {
+          "a saved Configuration that overflows the Gateway snapshot cannot replace a dedicated Agent": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/configuration-body-limits.test.ts"

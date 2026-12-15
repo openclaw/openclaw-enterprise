@@ -40,6 +40,12 @@
   "files": [
     {
       "path": "tests/browser/console-agents.test.ts",
+      "ownership": {
+        "cases": {
+          "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
+          "Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443": "agent/switch-model"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
@@ -90,7 +96,12 @@
     },
     {
       "path": "tests/browser/console-direct-credential-sources.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/browser/console-dialogs.test.ts",
@@ -119,7 +130,10 @@
       "path": "tests/browser/console-agent-saves.test.ts",
       "ownership": {
         "cases": {
-          "Retry sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus": "drivers/iam/grant-access"
+          "a saved Slack Source receipt follows refreshed Deploy permission": "drivers/iam/grant-access",
+          "a member without Deploy gets a recovery step after saving a Slack Source": "drivers/iam/grant-access",
+          "Retry sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus": "drivers/iam/grant-access",
+          "an Edit Slack save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
       },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]

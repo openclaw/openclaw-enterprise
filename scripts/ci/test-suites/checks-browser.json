@@ -44,13 +44,16 @@
     },
     {
       "path": "tests/browser/console-agent-detail.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Credentials refreshes the failed grant receipt when Deploy is revoked": "drivers/iam/grant-access",
+          "Credentials refreshes the missing Source grant warning when Deploy is revoked": "drivers/iam/grant-access",
+          "a member authentication save receipt follows Deploy permission": "drivers/iam/grant-access",
           "a member without Agent create sees no Create Agent action on desktop": "drivers/iam/grant-access",
           "a member without Agent create sees no Create Agent action on phone": "drivers/iam/grant-access"
         }
-      }
+      },
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
       "path": "tests/browser/console-agent-deploy-again.test.ts",
@@ -183,6 +186,11 @@
     },
     {
       "path": "tests/browser/console-credential-clients.test.ts",
+      "ownership": {
+        "cases": {
+          "an administrator publishes a model provider with a matching static template for Agent creators to browse": "agent/switch-model"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

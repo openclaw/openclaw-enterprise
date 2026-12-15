@@ -100,6 +100,7 @@ import type {
   OAuthConnectionClient,
   OAuthClient,
   ConnectionTemplate,
+  ModelProviderSettings,
   CredentialSourceReference,
   CredentialSourceMetadata,
   CredentialWithdrawalStatus,
@@ -330,6 +331,15 @@ export class OpenClawController {
    */
   get defaultUserGroupIds(): readonly string[] {
     return this.composition.iamPolicy.defaultUserGroupIds();
+  }
+
+  /**
+   * Whether an Agent deploy writes the Agent's operate grant on each source the deployer may
+   * operate (RFC-0040). The Agent permission summary reports it so the console promises a
+   * deploy-time grant only where the deploy writes one.
+   */
+  deployGrantsAgentSources(): boolean {
+    return this.composition.iamPolicy.deployGrantsAgentSources();
   }
 
   async createIAMAccessBinding(
@@ -956,6 +966,30 @@ export class OpenClawController {
       signal,
     );
     return driver.getRefreshStatus(operation, signal);
+  }
+
+  async listModelProviders(principalId: string, namespaceId?: string) {
+    return this.composition.modelProviders.listModelProviders(principalId, namespaceId);
+  }
+
+  async getModelProvider(principalId: string, id: string) {
+    return this.composition.modelProviders.getModelProvider(principalId, id);
+  }
+
+  async saveModelProvider(
+    principalId: string,
+    previous: { id: string; expectedSettingsFingerprint: string } | undefined,
+    input: ModelProviderSettings,
+    audit: (id: string) => AuditEvent,
+    holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.modelProviders.saveModelProvider(
+      principalId,
+      previous,
+      input,
+      audit,
+      holdSession,
+    );
   }
 
   async listConnectionTemplates(

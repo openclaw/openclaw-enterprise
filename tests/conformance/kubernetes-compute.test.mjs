@@ -181,8 +181,10 @@ import {
 } from "./kubernetes-cutover-policy-cases.ts";
 import { checkEmbeddedStartupProbe } from "./kubernetes-embedded-startup-cases.ts";
 import {
+  checkGatewaySnapshotSize,
   checkOpenClawConfigurationEnvironmentPin,
   enforceDedicatedGatewayToolAllowlist,
+  gatewayAuditTarget,
   preserveSlackReplyModesAndNativeOverrides,
   refuseGatewayBreakersBeforeDedicatedCutover,
   rejectPluginEntryKeyVariants,
@@ -705,6 +707,11 @@ function gatewayAuditSecretName(revision) {
     .digest("hex")
     .slice(0, 24)}`;
 }
+
+test(
+  "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit",
+  checkGatewaySnapshotSize,
+);
 
 test("an audited Gateway keeps its exact immutable document from before conversation capture", async (t) => {
   const fixture = dedicatedFirstDeployFixture({
@@ -1663,23 +1670,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
     );
   }
 });
-
-function gatewayAuditTarget(caBundle) {
-  return {
-    endpoint:
-      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
-    caBundle,
-    peer: {
-      namespace: "enterprise",
-      port: "runtime-audit",
-      podLabels: {
-        "app.kubernetes.io/name": "openclaw-enterprise",
-        "app.kubernetes.io/instance": "fixture",
-        "app.kubernetes.io/component": "api",
-      },
-    },
-  };
-}
 
 test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
   const recorded = [];

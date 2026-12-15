@@ -1,5 +1,7 @@
 import type {
   ConfigurationValidationOptions,
+  ModelProvider,
+  ResolvedModelProvider,
   OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString, splitModelRef } from "@openclaw-enterprise/utils";
@@ -548,6 +550,12 @@ export function requireAgentsShape(values: Readonly<OpenClawConfigurationDocumen
   }
 }
 
+export interface ConfiguredHarness {
+  readonly harnessId: string;
+  readonly modelIds: ReadonlySet<string>;
+  readonly values: Readonly<OpenClawConfigurationDocument>;
+}
+
 /**
  * resolveConfiguredHarnessId's rules, in its order, for deployment and, as a `draft`, for
  * Configuration save (requireConsistentModelPolicy). A draft skips only the rules that a document
@@ -562,7 +570,7 @@ function resolveModelPolicy(
   values: Readonly<OpenClawConfigurationDocument>,
   draft: boolean,
   agent?: ModelPolicyAgent,
-): string | undefined {
+): ConfiguredHarness | undefined {
   // Shape refusals come first.
   requireAgentsShape(values);
   const agents = asRecord(values.agents);
@@ -718,8 +726,9 @@ function resolveModelPolicy(
     codexRuns,
   );
 
+  const modelIds = new Set<string>();
   if (primary === undefined) {
-    return draft ? undefined : "openclaw";
+    return draft ? undefined : { harnessId: "openclaw", modelIds, values };
   }
   const resolved = new Set<string>();
   const catalogs = new Map<string, CatalogIndex>();
@@ -736,7 +745,9 @@ function resolveModelPolicy(
     entrySetsPrimary: boolean,
     primaryModel: string,
   ): string | undefined => {
-    const providerId = splitModelRef(model).provider;
+    // All candidates share a provider. Keep native IDs in selection order, including entry fallbacks.
+    const { provider: providerId, id } = splitModelRef(model);
+    modelIds.add(id!);
     const provider = asRecord(providerConfigurations?.[providerId]);
     const providerModel =
       provider === undefined
@@ -918,7 +929,8 @@ function resolveModelPolicy(
       "The configured Agent models select conflicting Harness runtimes.",
     );
   }
-  return [...resolved][0];
+  const [harnessId] = resolved;
+  return harnessId === undefined ? undefined : { harnessId, modelIds, values };
 }
 
 /**
@@ -926,11 +938,36 @@ function resolveModelPolicy(
  * With the deploying `agent`, a refusal offers only runtimes that Agent can run; which documents
  * are refused does not depend on it.
  */
+export function resolveConfiguredHarness(
+  values: Readonly<OpenClawConfigurationDocument>,
+  agent?: ModelPolicyAgent,
+): ConfiguredHarness {
+  return resolveModelPolicy(values, false, agent)!;
+}
+
+/** Select only the administrator's metadata for the models admitted by the Agent's policy. */
+export function resolveModelProvider(
+  provider: Readonly<ModelProvider>,
+  modelIds: ReadonlySet<string>,
+): ResolvedModelProvider {
+  const catalog = new Map(provider.models.map((row) => [row.id, row]));
+  const models = Array.from(modelIds, (id) => {
+    const row = catalog.get(id);
+    if (!row) {
+      throw new ConfigurationHarnessError(
+        "Each selected model must be offered by the named Model Provider.",
+      );
+    }
+    return row;
+  });
+  return { baseUrl: provider.baseUrl, protocol: provider.protocol, models };
+}
+
 export function resolveConfiguredHarnessId(
   values: Readonly<OpenClawConfigurationDocument>,
   agent?: ModelPolicyAgent,
 ): string {
-  return resolveModelPolicy(values, false, agent)!;
+  return resolveConfiguredHarness(values, agent).harnessId;
 }
 
 /**

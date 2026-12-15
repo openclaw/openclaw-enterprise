@@ -8,6 +8,7 @@ import type { ConsolePageContext, LeaveGuard, TabNavigation } from "./page-conte
 import { renderCredentialClients } from "./credential-clients.mjs";
 import { renderPluginDirectory } from "./plugin-directory.mjs";
 import { renderConnectionTemplates } from "./connection-templates.mjs";
+import { renderAvailableProviders, renderModelProviders } from "./model-providers.mjs";
 import { renderNetworkPolicyCeiling } from "./network-policy-ceiling.mjs";
 import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
@@ -52,6 +53,8 @@ import { createViewLifetime } from "./view-lifetime.mjs";
 import {
   connectionTemplatesPage,
   credentialClientsPage,
+  modelProvidersPage,
+  namespacePage,
   createNavigation,
   pages,
   type AgentsLanding,
@@ -607,14 +610,11 @@ async function rereadNamespacesAfterAdministration() {
   }
   clearRetainedViewsOutsideNamespaces(readable);
   setNamespaces(readable);
-  const current = route();
-  if (
-    (current.feature === "agents" || current.feature === "credentials") &&
-    !namespaces.some((item) => item.id === namespaceId)
-  ) {
+  const page = namespacePage(route().feature, installationAdmin);
+  if (page && !namespaces.some((item) => item.id === namespaceId)) {
     clearRetainedViewsForNamespace(namespaceId);
     resetReads();
-    namespaceUnavailablePanel(renderShell(current.feature, false, { page: null }).view);
+    namespaceUnavailablePanel(renderShell(page, false, { page: null }).view);
     return;
   }
   shellUI.updateNamespaces(namespaces);
@@ -2176,10 +2176,10 @@ async function loadPage({
   namespaceId = current.namespace;
   if (
     fromRefresh &&
-    (current.feature === "backends" || current.agentId) &&
+    (current.feature === "backends" || current.feature === modelProvidersPage || current.agentId) &&
     installationAdmin === false
   ) {
-    // Refresh on the Backends refusal checks Installation administration again instead of
+    // Refresh on Backends and Model providers checks Installation administration again instead of
     // reusing the settled answer (finding 2622): a permission answer, or one probe without one.
     // So does an Agent page's, whose Access tab and administrator-only reads a refusal there
     // turned off while the page was open (finding D792).
@@ -2748,8 +2748,9 @@ async function loadPage({
     replaceUrl(pageUrl(current.target, unscopedAgentId ? null : selectedNamespace));
     const namespacePath =
       selectedNamespace === null ? null : `/namespaces/${encodeURIComponent(selectedNamespace)}`;
+    const namespaceScoped = namespacePage(current.feature, installationAdmin) !== null;
     const scopedNamespaceUnavailable =
-      ["agents", "credentials"].includes(current.feature) &&
+      namespaceScoped &&
       (namespacePath === null || !namespaces.some((item) => item.id === selectedNamespace));
     if (current.namespace !== null && (!held || shownFeature === current.feature)) {
       // Namespace admission is done, so the header selector, when the shown page has one, is
@@ -2768,9 +2769,8 @@ async function loadPage({
     // loading) is replaced once, by the page itself (finding 1407).
     let firstItems: unknown = null;
     let firstAgent: AgentRead | null = null;
-    // The Agents and Credentials lists, and Create Agent, paint with the caller's permission answer,
-    // never enabled and then refused (findings 1517, 1521, 2365). Gating only: the API still
-    // authorizes creation, so an unknown answer (a failed read) keeps the controls.
+    // Namespace lists and Create Agent use the caller's permission answer before enabling
+    // controls or requesting the catalog. The API authorizes the operation if this read fails.
     const permissionsPath = namespacePath === null ? null : `${namespacePath}/permissions`;
     const agentPath =
       namespacePath !== null && current.agentId
@@ -2779,10 +2779,7 @@ async function loadPage({
     const agentPermissionsPath = agentPath === null ? null : `${agentPath}/permissions`;
     const itemsPath = collectionPath(current.feature, namespacePath);
     const permissionsRead =
-      !scopedNamespaceUnavailable &&
-      permissionsPath !== null &&
-      ["agents", "credentials"].includes(current.feature) &&
-      !current.agentId
+      !scopedNamespaceUnavailable && permissionsPath !== null && namespaceScoped && !current.agentId
         ? readNamespacePermissions(permissionsPath).catch(() => null)
         : null;
     const accessRead =
@@ -3178,24 +3175,42 @@ async function loadPage({
     if (shell.diagnostics) {
       attachDiagnostics(shell.diagnostics);
     }
+    if (current.feature === modelProvidersPage && installationAdmin) {
+      viewState.reusable = false;
+      const { view } = shell;
+      viewState.administrationEnded.add(() =>
+        panel(
+          view,
+          "Administrator access changed",
+          "Refresh to see the providers available in your Namespace.",
+        ),
+      );
+      view.append(renderModelProviders({ request: viewRequest, isCurrent: viewIsCurrent }));
+      markMountedRoute(current);
+      return;
+    }
     if (current.feature === connectionTemplatesPage || current.feature === credentialClientsPage) {
       // Re-enter with current administrator access and a fresh editor on history navigation.
       viewState.reusable = false;
       const view = shell.view;
+      const { resource, render } = {
+        [credentialClientsPage]: {
+          resource: "credential clients",
+          render: renderCredentialClients,
+        },
+        [connectionTemplatesPage]: {
+          resource: "connection templates",
+          render: renderConnectionTemplates,
+        },
+      }[current.feature];
       const showRequiredAccess = () =>
         panel(
           view,
           "Installation administrator access required",
-          current.feature === credentialClientsPage
-            ? "Installation administrators manage credential clients."
-            : "Installation administrators manage connection templates.",
+          "Installation administrators manage " + resource + ".",
         );
       if (installationAdmin) {
         viewState.administrationEnded.add(showRequiredAccess);
-        const render =
-          current.feature === credentialClientsPage
-            ? renderCredentialClients
-            : renderConnectionTemplates;
         view.append(
           render(
             { request: viewRequest, isCurrent: viewIsCurrent },
@@ -3402,6 +3417,16 @@ async function loadPage({
           throw new Error("Namespace status changed");
         }
       });
+    }
+    if (current.feature === modelProvidersPage && selectedNamespace !== null) {
+      shell.view.append(
+        renderAvailableProviders(
+          { ...agentContext, namespaceId: selectedNamespace },
+          firstPermissions?.agents?.create,
+        ),
+      );
+      markMountedRoute(current);
+      return;
     }
     if (current.feature === "plugins") {
       viewState.reusable = false;
