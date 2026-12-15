@@ -22,20 +22,27 @@ const driverSetupWaitMs = 1_000;
 // The Driver's default wait, which bounds the poll-failure attempt below.
 const defaultSetupWaitMs = 120_000;
 const timeoutMs = cpuScaledImageTimeoutMs(60_000);
-// OpenClaw's state lock inside the Agent's retained state volume at the runtime
-// image's pin (resolveGatewayLockPaths), for the runtime user 1000.
-const stateLock = "/home/node/.openclaw/tmp/openclaw-1000/gateway.state.lock";
+// Native non-interactive setup takes its onboarding lock in the disposable
+// state directory. The Gateway's retained state must stay outside this setup.
+const observesSetupLock = String.raw`
+const fs = require("node:fs");
+const { tmpdir } = require("node:os");
+function setupLockHeld() {
+  return fs.globSync("oce-workspace-setup-*/workspace-seed-*/migration/onboarding.lock-target.lock", {
+    cwd: tmpdir(),
+  }).length > 0;
+}
+`;
 
 // Runs in the setup container as its runtime user and makes native setup slow: once the
 // first native run holds the state lock, it stops that run (SIGSTOP: OpenClaw's launcher
 // and the CLI it starts) and prints their PIDs. The run stays stopped until the test
 // continues it, well within that run's own 120 s bound.
-const pauser = String.raw`
-const fs = require("node:fs");
-const [lock, limit] = process.argv.slice(1);
+const pauser = String.raw`${observesSetupLock}
+const [limit] = process.argv.slice(1);
 const deadline = Date.now() + Number(limit);
 const timer = setInterval(() => {
-  if (fs.existsSync(lock)) {
+  if (setupLockHeld()) {
     clearInterval(timer);
     const pids = fs.readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).map(Number)
       .filter((pid) => pid !== 1 && pid !== process.pid);
@@ -123,15 +130,13 @@ async function lockHeld(setup: Setup) {
     setup.id,
     "node",
     "-e",
-    "console.log(require('node:fs').existsSync(process.argv[1]))",
-    stateLock,
+    observesSetupLock + "console.log(setupLockHeld())",
   ]);
   return stdout.trim() === "true";
 }
 
 // The Driver left this setup running, and its native run still holds the state lock. The
-// lock file outlives a killed holder, so the running container must be the same one, not a
-// same-name replacement.
+// installer must still own the same operation, even when another Driver polls it.
 async function assertSetupHoldsLock(setup: Setup, when: string) {
   assert.equal(
     await setupState(setup.name),
@@ -150,7 +155,7 @@ async function assertSetupHoldsLock(setup: Setup, when: string) {
 // stopped PIDs.
 async function pauseSetupHoldingLock(setup: Setup) {
   const { stdout } = await runDocker(
-    ["exec", "--user", "1000:1000", setup.id, "node", "-e", pauser, stateLock, String(timeoutMs)],
+    ["exec", "--user", "1000:1000", setup.id, "node", "-e", pauser, String(timeoutMs)],
     { timeout: timeoutMs + 30_000 },
   );
   const paused = /SETUP_PAUSED ([\d,]+)/.exec(stdout)?.[1];
@@ -272,8 +277,8 @@ test(
         servicePrincipalId: `sp-setup-lock-${randomUUID()}`,
         createdAt,
       }) as Omit<AgentRevision, "harnessAuth"> as AgentRevision;
-    // Initial workspace files: the setup container runs native setup with OpenClaw's
-    // state on the Agent's retained state volume, which every later Gateway opens.
+    // Initial workspace files: native setup writes the Agent workspace from a private
+    // state directory before the Gateway can open the workspace.
     const contextFor = (agentId: string): ComputeRevisionContext => ({
       workspaceSetup: {
         id: `setup-${randomUUID()}`,
@@ -298,11 +303,9 @@ test(
     await startFailing.preflight();
     assert.equal((await driver.ensureNamespace(namespace)).namespaceReady, true);
 
-    // Native setup outlasts the Driver's wait while it holds the state lock (finding 3109).
-    // A stop would SIGKILL it (its PID 1 ignores SIGTERM) and leave the lock to a holder no
-    // later container can prove stopped. The Driver leaves it running and reports the
-    // revision unready; while it runs, the next attempt stays unready instead of starting a
-    // second setup or a Gateway on that state.
+    // Native setup outlasts the Driver's wait while it owns its setup lock (finding 3109).
+    // The Driver leaves that operation running and reports the revision unready. Another
+    // attempt must wait instead of writing the workspace or starting its Gateway.
     const slowSetup = async () => {
       const agentId = `agent-setup-lock-${randomUUID()}`;
       const context = contextFor(agentId);
@@ -340,12 +343,11 @@ test(
       await assertSetupHoldsLock(setup, "after the wait");
       await assertNextAttemptWaits(driver.prepareRevision(revisionAt(agentId, 2), context), setup);
       await resumeSetup(setup, paused);
-      // The next attempt reuses the completed setup, and the Gateway takes over the
-      // state that setup released.
+      // The next attempt reuses the completed setup before starting the Gateway.
       assert.equal(
         (await driver.prepareRevision(revisionAt(agentId, 3), context)).ready,
         true,
-        "the Gateway must start on the state the finished setup released",
+        "the Gateway must start after the workspace initializer finishes",
       );
     };
 

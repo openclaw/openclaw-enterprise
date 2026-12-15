@@ -483,7 +483,8 @@ for (const viewport of consoleViewports) {
     assert.equal(await focusedId(page), await picker.getAttribute("id"));
     await picker.selectOption("new");
     assert.equal(await errorPlacement(picker), null);
-    assert.equal(await page.getByLabel("API key", { exact: true }).isVisible(), true);
+    await page.getByRole("dialog", { name: "Create Credential Source" }).waitFor();
+    assert.equal(await page.locator("#credential-source-choice").inputValue(), "plain");
     assert.deepEqual(nonAuthWriteRequests(requests), []);
   });
 }

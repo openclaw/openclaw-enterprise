@@ -11,8 +11,7 @@ export function strandsBoxRepositoryRequestScope(
   sandbox: StrandsBoxSandboxDriver,
   enforceAdmissionOptOut = true,
 ): GitHubRepositoryRequestScope | undefined {
-  const grant = sandbox.agentResponsesGrant;
-  if (!grant?.allowRepositoryAccess) {
+  if (!sandbox.managedNamespace) {
     return undefined;
   }
   const subject = { subject: "agent" } as const;
@@ -23,7 +22,7 @@ export function strandsBoxRepositoryRequestScope(
       : undefined,
     downloads:
       sandbox.networkEgressMode === "public-https-443" &&
-      (!enforceAdmissionOptOut || grant.allowActionsDownloads)
+      (!enforceAdmissionOptOut || sandbox.deploymentNetworkGrantsEnabled)
         ? "agent"
         : undefined,
   };

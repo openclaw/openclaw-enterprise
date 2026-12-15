@@ -1,4 +1,3 @@
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { DEPLOYMENT_FAILURE_STEPS, runtimeFailureCause } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
@@ -292,7 +291,6 @@ export function waitForOpenShellRevisionActivation(
    *   agentPath: string,
    *   revisionId: string,
    *   workerEvents?: readonly Readonly<Record<string, unknown>>[],
-   *   checkDeploymentBeforeActivation?: boolean,
    *   requireDeploymentSuccess?: boolean,
    *   reportDeploymentStatusOnTimeout?: boolean,
    * }} */
@@ -301,7 +299,6 @@ export function waitForOpenShellRevisionActivation(
     agentPath,
     revisionId,
     workerEvents = [],
-    checkDeploymentBeforeActivation = false,
     requireDeploymentSuccess = false,
     reportDeploymentStatusOnTimeout = false,
   },
@@ -319,11 +316,7 @@ export function waitForOpenShellRevisionActivation(
   };
   return waitFor(reportDeploymentStatusOnTimeout ? describeTimeout : description, async () => {
     const observed = requireDeploymentSuccess ? undefined : await readAgent();
-    if (
-      !requireDeploymentSuccess &&
-      observed.activeRevisionId === revisionId &&
-      !checkDeploymentBeforeActivation
-    ) {
+    if (!requireDeploymentSuccess && observed.activeRevisionId === revisionId) {
       return observed;
     }
     const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`);
@@ -494,6 +487,13 @@ export function openShellAgentName(agentId) {
 
 export function openShellGatewayName(agentId) {
   return `gateway-${openshellHash(agentId)}`;
+}
+
+// The managed Harness keeps its labels across revisions. Callers verify the
+// active revision through OCC and select its provider-owned workload here.
+/** @param {string} namespaceId @param {string} agentId */
+export function managedHarnessPodSelector(namespaceId, agentId) {
+  return `openclaw.dev/namespace=${namespaceId},openclaw.dev/agent=${agentId},openshell.ai/boundary-role=workload`;
 }
 
 /**
@@ -885,10 +885,10 @@ function managedSupervisorPeer(workspace) {
   };
 }
 
-export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
+export function openShellGatewayNetworkPolicies(workspace, apiPeers, namespace = workspace) {
   const gatewayLabels = {
     "app.kubernetes.io/name": "openshell",
-    "app.kubernetes.io/instance": openShellGatewayServiceName(namespace),
+    "app.kubernetes.io/instance": openShellGatewayServiceName(workspace),
   };
   return {
     apiVersion: "v1",
@@ -929,7 +929,7 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
           policyTypes: ["Ingress"],
           ingress: [
             {
-              from: [managedSupervisorPeer(namespace)],
+              from: [managedSupervisorPeer(workspace)],
               ports: [{ protocol: "TCP", port: gatewayPort }],
             },
           ],
@@ -948,6 +948,13 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
             {
               from: [
                 {
+                  ...(workspace === namespace
+                    ? {}
+                    : {
+                        namespaceSelector: {
+                          matchLabels: { "kubernetes.io/metadata.name": workspace },
+                        },
+                      }),
                   podSelector: {
                     matchLabels: {
                       "app.kubernetes.io/managed-by": "openclaw-enterprise",
@@ -967,6 +974,7 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
 
 /**
  * @param {Parameters<typeof createRealKubernetesFixture>[0] & {
+ *   gatewayNamespaceFor?: (workspace: string) => string,
  *   codexCommandGraceMs?: number | undefined,
  *   modelAtCapacityRetry?: Parameters<typeof retryModelAtCapacity>[1],
  *   openShellGatewayImage?: string | undefined, openShellSandboxImage?: string | undefined,
@@ -977,6 +985,7 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
  * }} options
  */
 export function createOpenShellKubernetesFixture({
+  gatewayNamespaceFor = (workspace) => workspace,
   kubeconfigPath,
   kubernetesContext,
   gatewayImage,
@@ -1007,11 +1016,11 @@ export function createOpenShellKubernetesFixture({
   if (commandTimeoutMs !== undefined) {
     assert.ok(Number.isSafeInteger(commandTimeoutMs) && commandTimeoutMs > 0);
   }
-  async function boundedKubectl(args, nativeTag) {
+  async function boundedKubectl(args, nativeTag, timeout = commandTimeoutMs) {
     let execution;
     try {
       execution = execute("kubectl", original.kubectlArguments(args), {
-        timeout: commandTimeoutMs,
+        timeout,
         killSignal: kubectlKillSignal,
         signal,
         maxBuffer: 4 * 1024 * 1024,
@@ -1135,8 +1144,7 @@ export function createOpenShellKubernetesFixture({
     return openShellChartImageValues(prefix, image);
   }
 
-  async function ensureOpenShellJwtSecret(namespace) {
-    const serviceName = openShellGatewayServiceName(namespace);
+  async function ensureOpenShellJwtSecret(namespace, serviceName) {
     const secretName = `${serviceName}-jwt-keys`;
     if ((await maybeResource("secret", secretName, namespace)) !== undefined) {
       return secretName;
@@ -1206,8 +1214,12 @@ export function createOpenShellKubernetesFixture({
     return [...addresses].map((address) => ({ ipBlock: { cidr: apiCidr(address) } }));
   }
 
-  async function applyOpenShellGatewayNetworkPolicies(namespace) {
-    const policies = openShellGatewayNetworkPolicies(namespace, await kubernetesApiPeers());
+  async function applyOpenShellGatewayNetworkPolicies(workspace, namespace) {
+    const policies = openShellGatewayNetworkPolicies(
+      workspace,
+      await kubernetesApiPeers(),
+      namespace,
+    );
     const directory = await mkdtemp(join(tmpdir(), "openshell-networkpolicy-"));
     const path = join(directory, "networkpolicies.json");
     try {
@@ -1360,19 +1372,39 @@ export function createOpenShellKubernetesFixture({
         ],
       }),
     );
-    await kubectl("-n", namespace, "rollout", "status", `deployment/${name}`, "--timeout=120s");
+    const rolloutSeconds = 120;
+    const args = [
+      "-n",
+      namespace,
+      "rollout",
+      "status",
+      `deployment/${name}`,
+      `--timeout=${rolloutSeconds}s`,
+    ];
+    if (commandTimeoutMs === undefined) {
+      await kubectl(...args);
+    } else {
+      // The Namespace test bounds ordinary kubectl calls at 60 s. Let this rollout
+      // finish its own watch, with a small margin for kubectl startup and exit.
+      await boundedKubectl(
+        args,
+        undefined,
+        Math.max(commandTimeoutMs, (rolloutSeconds + 10) * 1_000),
+      );
+    }
   }
 
-  async function removeManagedOpenShellGateway(namespace) {
-    const instance = openShellGatewayServiceName(namespace);
+  async function removeManagedOpenShellGateway(workspace) {
+    const namespace = gatewayNamespaceFor(workspace);
+    const instance = openShellGatewayServiceName(workspace);
     const storage = `${instance}-workspace`;
-    const harness = managedHarnessNamespace(namespace);
+    const harness = managedHarnessNamespace(workspace);
     const existing = await maybeResource("namespace", harness, namespace);
     if (existing) {
       const labels = existing.metadata.labels;
       assert.equal(labels["openshell.ai/managed-by"], "openshell");
       assert.equal(labels["openshell.ai/gateway-id"], instance);
-      assert.equal(labels["openshell.ai/sandbox-workspace"], namespace);
+      assert.equal(labels["openshell.ai/sandbox-workspace"], workspace);
       const volumes = (await customResources("persistentvolumeclaims", harness))
         .filter(({ spec }) => spec?.storageClassName === storage && spec.volumeName)
         .map(({ spec }) => spec.volumeName);
@@ -1423,16 +1455,19 @@ export function createOpenShellKubernetesFixture({
    * extra volume settings. The gateway image sets SSL_CERT_FILE to its CA bundle, so its TLS
    * stack reads only that file. The mount replaces it with the public roots plus the CA so
    * the gateway can verify the HTTPS issuer used for the native policy scope checks.
-   * @param {string} namespace
+   * @param {string} workspace
    * @param {{ extraTrustPem?: string, upstreamProxy?: {url: string, noProxy: string, caPem: string} }} [options]
    */
   async function installOpenShellGateway(
-    namespace,
+    workspace,
     { extraTrustPem, upstreamProxy, workspaceCaPem } = {},
   ) {
-    await applyOpenShellGatewayNetworkPolicies(namespace);
-    await ensureOpenShellJwtSecret(namespace);
-    const instance = openShellGatewayServiceName(namespace);
+    const namespace = gatewayNamespaceFor(workspace);
+    const instance = openShellGatewayServiceName(workspace);
+    const { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } =
+      await import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts");
+    await applyOpenShellGatewayNetworkPolicies(workspace, namespace);
+    await ensureOpenShellJwtSecret(namespace, instance);
     function installChart(release, chart, values) {
       assert.ok(openShellHelmPath, "the Gateway installation requires Helm");
       return execute(
@@ -1515,7 +1550,7 @@ export function createOpenShellKubernetesFixture({
       () => installManagedWorkspaceStorage(`${instance}-workspace`),
       gatewayValues,
       (values) => installChart(instance, openShellHelmChart, values),
-      () => waitForOpenShellGateway(namespace),
+      () => waitForOpenShellGateway(workspace),
     );
     assertRenderedOpenShellImages({
       gatewayPod: gateway,
@@ -1529,8 +1564,11 @@ export function createOpenShellKubernetesFixture({
     return gateway;
   }
 
-  async function startOpenShellGatewayPortForward(namespace) {
-    return await base.startPortForward(namespace, openShellGatewayServiceName(namespace));
+  async function startOpenShellGatewayPortForward(workspace) {
+    return await base.startPortForward(
+      gatewayNamespaceFor(workspace),
+      openShellGatewayServiceName(workspace),
+    );
   }
 
   async function readAgentTransportCredentials(namespace, agentId) {
@@ -1541,12 +1579,13 @@ export function createOpenShellKubernetesFixture({
     return { appServerToken: Buffer.from(encodedToken, "base64").toString() };
   }
 
-  async function waitForOpenShellGateway(namespace) {
+  async function waitForOpenShellGateway(workspace) {
+    const namespace = gatewayNamespaceFor(workspace);
     return await base.waitFor(
       "the namespace-scoped OpenShell gateway",
       async () => {
         const pods = await base.resources("pods", namespace);
-        const instance = openShellGatewayServiceName(namespace);
+        const instance = openShellGatewayServiceName(workspace);
         const ready = pods.filter((pod) => {
           const labels = pod.metadata?.labels ?? {};
           return (

@@ -625,6 +625,10 @@ test(
         codexImage: images.runtime,
         cluster: `production-tui-${suffix}`,
       });
+      if (!rehearsal) {
+        // Only the TUI scenario creates a model Credential Source on this Installation.
+        Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+      }
       // The native TUI runs as a second OpenClaw process inside the gateway container.
       configuration.drivers.compute.configuration.resources.gateway.limits.memory =
         productionGatewayMemoryLimit;
@@ -1039,7 +1043,7 @@ test(
         { name: `model-${suffix}`, type: "static", secret: process.env.OPENAI_API_KEY },
         201,
       );
-      const model = {
+      const modelBindings = {
         harnessAuth: { method: "credential_source", sourceId: modelSource.id },
         credentialSources: [{ sourceId: modelSource.id }],
       };
@@ -1050,7 +1054,7 @@ test(
           name: `tui-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          ...model,
+          ...modelBindings,
         },
         201,
       );
@@ -1061,7 +1065,7 @@ test(
           name: `stopped-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          ...model,
+          ...modelBindings,
         },
         201,
       );
@@ -1072,7 +1076,7 @@ test(
           name: `secondary-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          ...model,
+          ...modelBindings,
         },
         201,
       );
@@ -1726,8 +1730,7 @@ test(
         ...gatewayContinuity,
       });
 
-      // Configure a curated catalog and an unused documentation-range proxy in
-      // the reviewed candidate; the live baseline remains unchanged until upgrade.
+      // Select hosted discovery only in the candidate, preserving the live baseline.
       const candidateValuesPath = join(directory, "candidate-values.json");
       const candidateInstallationPath = join(directory, "candidate-installation.json");
       const candidateValues = JSON.parse(await run("yq", ["-o=json", ".", valuesPath]));
@@ -1738,7 +1741,7 @@ test(
       candidateInstallation.drivers.plugin = [
         {
           id: "codex-plugin",
-          configuration: { catalogSource: "openai-curated" },
+          configuration: { catalogSource: "hosted" },
         },
       ];
       // Stage the final runtime configuration before stopping either controller.
@@ -1901,10 +1904,7 @@ test(
         "/etc/openclaw/installation/installation.yaml",
       );
       const upgradedInstallation = JSON.parse(await run("yq", ["-o=json", ".", installationPath]));
-      assert.equal(
-        upgradedInstallation.drivers.plugin[0].configuration.catalogSource,
-        "openai-curated",
-      );
+      assert.equal(upgradedInstallation.drivers.plugin[0].configuration.catalogSource, "hosted");
       for (const component of ["api", "worker"]) {
         const observed = await kubectl(
           "-n",

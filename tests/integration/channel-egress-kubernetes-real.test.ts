@@ -115,7 +115,11 @@ async function readDeploymentStatus(request: Request, agentPath: string, revisio
   );
   const status = work.status;
   if (status === "queued" || status === "running") {
-    return status;
+    const nextAttemptAt = asRecord(work.progress)?.nextAttemptAt;
+    return {
+      status,
+      nextAttemptAt: typeof nextAttemptAt === "string" ? Date.parse(nextAttemptAt) : null,
+    };
   }
   assert.ok(status === "succeeded", "Gateway deployment failed or returned an unknown status.");
   const current = await request("GET", agentPath).catch(() =>
@@ -129,7 +133,7 @@ async function readDeploymentStatus(request: Request, agentPath: string, revisio
       agent.activeRevisionId === revisionId,
     "The completed Gateway deployment must be active.",
   );
-  return status;
+  return { status, nextAttemptAt: null };
 }
 
 // The worker can replace a prepared Gateway after publishing the active revision.
@@ -139,16 +143,35 @@ async function waitForDeployment(
   revisionId: string,
   phase?: "Agent A's replacement" | "the queued candidate's retry",
 ) {
+  // The two deliberate refusals can leave the candidate in PostgreSQL backoff
+  // even after a listener is free. Allow at most one queue backoff in total.
+  const queuedCandidate = phase === "the queued candidate's retry";
+  const deploymentMs = 240_000;
+  const maxBackoffMs = 300_000;
+  const startedAt = Date.now();
+  let backoffMs = 0;
   let description = "Gateway deployment to finish";
   await waitFor(
     () => description,
     async () => {
-      const status = await readDeploymentStatus(request, agentPath, revisionId);
+      const { status, nextAttemptAt } = await readDeploymentStatus(request, agentPath, revisionId);
       if (phase) {
         description = `${phase} to finish (last Gateway deployment status was ${status})`;
       }
+      if (queuedCandidate && status !== "succeeded") {
+        const now = Date.now();
+        if (nextAttemptAt !== null && nextAttemptAt > now) {
+          backoffMs = Math.max(backoffMs, Math.min(nextAttemptAt - now, maxBackoffMs));
+          description += `, next attempt at ${new Date(nextAttemptAt).toISOString()}`;
+        }
+        assert.ok(
+          now - startedAt < deploymentMs + backoffMs,
+          `Timed out waiting for ${description}.`,
+        );
+      }
       return status === "succeeded";
     },
+    queuedCandidate ? deploymentMs + maxBackoffMs : undefined,
   );
 }
 
@@ -440,6 +463,7 @@ test(
           configurationId: record(created.data).id,
           executionMode: "dedicated",
           harnessAuth: agentA.harnessAuth,
+          credentialSources: agentA.credentialSources,
           ...(typeof agentA.gatewayManagedMode === "boolean"
             ? { gatewayManagedMode: agentA.gatewayManagedMode }
             : {}),
@@ -971,8 +995,8 @@ test(
     let details = "the retried Gateway";
     const observe = async () => {
       assert.ok(
-        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId)) ===
-          "succeeded",
+        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
+          .status === "succeeded",
         "The retried deployment must remain complete.",
       );
       assert.ok(
@@ -1754,6 +1778,7 @@ test(
       configurationId: peerConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: agent.harnessAuth,
+      credentialSources: agent.credentialSources,
       ...(typeof agent.gatewayManagedMode === "boolean"
         ? { gatewayManagedMode: agent.gatewayManagedMode }
         : {}),
@@ -2342,15 +2367,47 @@ test(
             event.agentId === agentId &&
             event.revisionId === refusedId,
         );
+        const expected = {
+          step: "gateway_channel_network_policy",
+          code: "KUBERNETES_CONFIGURATION_INVALID",
+          errorClass: "ConfigurationHarnessError",
+          message:
+            "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
+        };
         for (const event of failures) {
-          assert.ok(
-            event.step === "gateway_channel_network_policy" &&
-              event.code === "KUBERNETES_CONFIGURATION_INVALID" &&
-              event.errorClass === "ConfigurationHarnessError" &&
-              event.message ===
-                "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
-            "Expected Kubernetes Compute to reject malformed Basic material.",
-          );
+          const mismatches = Object.entries(expected)
+            .filter(([field, value]) => event[field] !== value)
+            .map(([field]) => field);
+          if (mismatches.length > 0) {
+            // Never include arbitrary Worker fields or error text in the CI report.
+            const attempt = event.attempt === 1 || event.attempt === 2 ? event.attempt : "unknown";
+            const code = [
+              expected.code,
+              "KUBERNETES_API_REJECTED",
+              "KUBERNETES_API_TIMEOUT",
+              "KUBERNETES_API_UNAVAILABLE",
+              "KUBERNETES_DEPENDENCY_UNAVAILABLE",
+              "KUBERNETES_OWNERSHIP_CONFLICT",
+              "KUBERNETES_PREPARATION_FAILED",
+            ].find((known) => known === event.code);
+            const step = [
+              expected.step,
+              "prepare_revision",
+              "workspace_setup",
+              "gateway_configuration",
+              "gateway_config_map",
+              "gateway_network_policy",
+              "gateway_service_account",
+              "gateway_runtime_audit",
+              "harness_workspace_claim",
+              "gateway_private_state_claim",
+              "harness_auth",
+              "gateway_secret_environment",
+            ].find((known) => known === event.step);
+            assert.fail(
+              `Unexpected proxy refusal on attempt ${attempt} at ${step ?? "another step"} (${code ?? "other failure"}). Mismatched fields: ${mismatches.join(", ")}.`,
+            );
+          }
         }
         if (failures.length < 2) {
           return false;

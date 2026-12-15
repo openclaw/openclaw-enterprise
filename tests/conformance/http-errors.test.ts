@@ -1186,6 +1186,7 @@ const NOT_PROVISIONING_REFUSALS = [
   // meets it before its revision commits and names it with its own text.
   "RUNTIME_CREDENTIALS_CLUSTER_RBAC",
   // Raised by other routes themselves, outside this mapping.
+  "AUDIT_CAPACITY_EXCEEDED", // PUT /installation/audit-retention-policy cannot store its receipt.
   "INSTALLATION_EXISTS",
   "METHOD_NOT_ALLOWED",
   "NATIVE_ADMIN_RETURN_RATE_LIMITED",
@@ -1373,13 +1374,13 @@ test("driverOperation keeps the fixed static-update refusals and redacts other T
       },
     );
   for (const message of [
-    "Stop the approved Agent before replacing this static credential.",
+    "Stop all Agents using this static credential before replacing it.",
     "Retire the target before replacing its credential.",
   ]) {
     assert.equal(await refused(message), message);
   }
   assert.equal(
-    await refused(`Stop the approved Agent before replacing this static credential. ${INTERNAL}`),
+    await refused(`Stop all Agents using this static credential before replacing it. ${INTERNAL}`),
     "The TokenService cannot complete this source operation.",
   );
 });

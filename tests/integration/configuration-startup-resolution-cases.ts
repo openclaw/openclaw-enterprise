@@ -731,7 +731,7 @@ export function registerStartupDriverResolutionCases(
     const base = installation();
     const paired = credentialProxyInstallation();
     const { sandbox, credential_proxy: proxy } = paired.drivers;
-    const custody = { token_service: { id: "openshell", configuration: {} } };
+    const custody = { secret: undefined, token_service: { id: "openshell", configuration: {} } };
     const members = { token_service: custody.token_service.id };
     const load = async (
       backendDrivers: Record<string, string>,
@@ -754,6 +754,8 @@ export function registerStartupDriverResolutionCases(
 
     const standalone = await load(members);
     assert.ok(standalone?.openShellTokenServiceBackend);
+    assert.equal(standalone.installation.drivers.secret, undefined);
+    assert.equal(standalone.secretDriver, undefined);
     assert.equal(standalone.sandboxDriver, undefined);
     assert.equal(standalone.credentialDeliveryRegistration, undefined);
     assert.equal(standalone.openShellTokenServiceBackend.client.hasOperatorTls, false);
@@ -773,6 +775,7 @@ export function registerStartupDriverResolutionCases(
     assert.equal(withProxy?.credentialDeliveryRegistration?.ref.id, "openshell-proxy");
     for (const runtime of [withSandbox, withProxy]) {
       assert.ok(runtime?.sandboxDriver);
+      assert.equal(runtime.secretDriver, undefined);
       const bindings = runtime.namespaceLifecycleBindings;
       assert.equal(bindings?.length, 1);
       assert.equal(bindings[0]?.owner, runtime.sandboxDriver);

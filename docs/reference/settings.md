@@ -13,10 +13,7 @@ Production reads Installation settings and selected Driver options from
 trusted startup YAML and requires durable state, the singleton Installation,
 and user session authentication. Both development and production
 support reviewed bundled and installed IAM, Compute, Sandbox, and Configuration
-Drivers. Production and explicit `OCC_CONFIG_PATH` Kubernetes startup
-configurations select the bundled Secret Driver for Namespace-owned Secret storage.
-Default Compose/PostgreSQL development without trusted startup YAML does not
-enable Namespace-owned Secret storage.
+Drivers.
 PostgreSQL-backed Installations may additionally select the bundled ChatGPT
 Service Account Driver.
 
@@ -43,9 +40,9 @@ node --env-file=.env apps/controller/src/server.mjs
 `OCC_CONFIG_PATH` separately selects the trusted Installation startup YAML. The
 path must be absolute and is required in production; development can omit it
 to use its existing local defaults. Both processes read the same closed-schema
-document containing `occ` and required Configuration, IAM, Compute, and Secret
-Driver selections. Development without this YAML does not select the Secret
-Driver or create Namespace-owned Secret storage. PostgreSQL-backed Installations
+document containing `occ` and the required Configuration, IAM, and Compute
+Driver selections. Include `drivers.secret` unless you select OpenShell TokenService.
+Development without this YAML selects no Secret Driver. PostgreSQL-backed Installations
 can also configure the optional
 [ChatGPT Backend and its ServiceAccount Driver](backends.md#installation-configuration);
 only the API reads its admin Secret. See
@@ -71,14 +68,11 @@ Compose or Helm. Use the [observability guide](../guides/observability.md)
 for setup and verification; the [common logging flow](../flows/common-logging.md)
 traces the lifecycle.
 
-When a production or explicit Kubernetes startup YAML is used, the required
-`drivers.secret` selection currently supports the bundled
-[Kubernetes Secret Driver](drivers/kubernetes-secret.md). It is loaded from the
-same startup YAML, stores Namespace-owned Secret values in the backing
-Kubernetes namespace, and exposes only metadata through OCC. Secret value updates
-do not restart workloads; explicitly redeploy or restart each consuming Agent to
-consume the current value. TokenService owns managed credential issuance and
-renewal. [Credential Source support](credential-sources.md#implementation-status)
+OCC TokenService stores Source and Client credentials through the
+[Kubernetes Secret Driver](drivers/kubernetes-secret.md#tokenservice-private-custody).
+[OpenShell TokenService](credential-sources/openshell.md) uses its own Providers
+and Workspace Secrets. Neither choice changes the operator-provided Secrets
+for database access or the ChatGPT Backend.
 
 The optional `drivers.sandbox` selection requires bundled Kubernetes Compute.
 The bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md) also

@@ -163,6 +163,7 @@ test(
     const separatelyAudited = new Set([
       "completeGoogleSignIn",
       "completeOidcSignIn",
+      "completeNamedOidcSignIn",
       "getAgentDeploymentRuntimeLogs",
     ]);
     const inventory = new Map<string, { operationId: string; method: string; audited: boolean }>();

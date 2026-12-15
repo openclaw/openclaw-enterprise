@@ -9,6 +9,17 @@ checks, and recovery after a failed or rejected save.
 With [Console-managed GitHub access](../../guides/repository-credentials.md#assign-repositories),
 an Installation administrator assigns the Client and GitHub account first.
 An Agent editor can then choose repositories within the Namespace assignments.
+
+New selections start with **Read/write Git** where allowed and **Read-only Git**
+otherwise. Before saving, check the access level for each repository under
+**Selected repositories**. The Console saves only the repositories in that list.
+
+**Undo** restores the removed selection. If you keep the same account and
+Client, selecting that repository again in the same picker keeps a narrower
+Read choice. **Create Agent** keeps that choice across **Refresh** while the
+draft retains the account and Client. Changing either clears your choices.
+On an existing Agent, **Refresh** reloads saved access and can discard unsaved edits.
+
 Choose the same access for all selected repositories. For Write, they must
 also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
 If a name or permission changes, refresh and review the selection before deployment.

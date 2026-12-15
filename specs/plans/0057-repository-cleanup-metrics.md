@@ -52,9 +52,14 @@ The selected `postgres-application` files passed with no skips:
 | File under `tests/integration/`                    | Passed | Failed | Skipped |
 | -------------------------------------------------- | -----: | -----: | ------: |
 | `postgres-worker-agent-revision-stop.test.ts`      |     52 |      0 |       0 |
-| `postgres-worker-agent-revision.test.mjs`          |     52 |      0 |       0 |
+| `postgres-worker-agent-revision.test.mjs`          |     56 |      0 |       0 |
 | `postgres-worker-agent-revision-lifecycle.test.ts` |      8 |      0 |       0 |
-| `occ-metrics.test.ts`                              |     12 |      0 |       0 |
+| `occ-metrics.test.ts`                              |     13 |      0 |       0 |
+
+After merging main at `28f2b9445edccdeeb99935aa9af383278308670d`, the
+four files passed 129 tests without failures or skips. The initial implementation
+at `6da7c88024` passed the then-current 124 cases. The refresh preserves both
+worker-flow changes and adds the current scenario ownership registration.
 
 Each file ran with `node scripts/ci/run-tests.ts run postgres-application --file`
 using the owned prepared PostgreSQL fixture. The initial deployment run had one
@@ -78,6 +83,8 @@ linked to its owning flow. It stays below the 2,500-word hard limit.
 
 ## Changelog
 
+- 2026-12-14 19:55: Record current-main refresh and 129 passing PostgreSQL cases
+  (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c).
 - 2026-12-11 13:08: Record 124 passing selected PostgreSQL checks and source checks
   (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c).
 - 2026-12-10 13:38: Record implementation and regression comparison against

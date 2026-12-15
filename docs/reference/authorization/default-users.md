@@ -3,7 +3,7 @@
 An Installation administrator can let people create Agents without other
 grants. The Installation configuration declares ordinary Roles, Groups, and
 Group bindings. Each account created through the accounts API joins the
-configured default Groups. [OIDC enrollment](../authentication/team-enrollment.md)
+locally managed default Groups. [OIDC enrollment](../authentication/team-enrollment.md)
 also uses these Groups unless its policy supplies `groupIds`. A Group binding can let members create Agents,
 Configurations, and credential sources in the shared `default`
 Namespace, or create Namespaces. When `ownerRole` is set, OCC binds the creator
@@ -21,7 +21,7 @@ has four fields:
 | Field               | Value                                                                                                                                   |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `roles`             | Roles, each an `id` and a nonempty `permissions` list of `resourceKind:action` strings, such as `agent:create`.                         |
-| `defaultUserGroups` | Group names. Each account created through `POST /api/auth/accounts` joins each of these Groups.                                         |
+| `defaultUserGroups` | Group names. New accounts join these Groups unless SCIM manages their membership.                                                       |
 | `ownerRole`         | The ID of a configured Role. OCC binds each creator to it on what it creates.                                                           |
 | `roleBindings`      | Entries of `group`, `role`, and `scope`. The scope is `installation`, or `{ namespace: <name> }` for each Namespace that has that name. |
 
@@ -146,14 +146,14 @@ configured Role as `roleId`.
 
 ## Group membership
 
-Each account that `POST /api/auth/accounts` creates joins every
-`defaultUserGroups` Group in the transaction that creates it. Its
-`openclaw.auth.accounts.create` audit event lists them in `groupIds`. The accounts
-API applies these defaults only when it creates an account.
+`POST /api/auth/accounts` applies `defaultUserGroups` when it creates an account.
+It skips Groups that [SCIM](../../guides/deploy/scim-users.md) manages, even
+when provisioning is paused. The `openclaw.auth.accounts.create` audit event
+lists the Groups the account joined in `groupIds`. It omits `groupIds` if the
+account joined none.
 
 With [OIDC enrollment](../authentication/team-enrollment.md#select-admission-and-initial-access)
-configured, each admitted login adds missing memberships to new and existing
-accounts. If the enrollment policy omits `groupIds`, OCC uses
+configured, eligible accounts can join locally managed Groups at sign-in. If the enrollment policy omits `groupIds`, OCC uses
 `defaultUserGroups`. An explicit `groupIds` list replaces those defaults for
 enrollment, and `[]` adds no memberships. OCC preserves all other memberships.
 OCC applies an initial Role binding only if enrollment creates the account.

@@ -405,7 +405,7 @@ test("Agent repository access preserves inheritance, custom overrides, and expli
     ),
     { className: "status", tone: "danger", role: null },
   );
-  assert.equal(await page.getByText(/You can save a draft without repository access/).count(), 0);
+  assert.equal(await page.getByText(/continue without repository grants/).count(), 0);
   assert.equal(
     await page.getByRole("button", { name: "Save repository access" }).isDisabled(),
     true,
@@ -476,14 +476,14 @@ test("Create Agent lets a draft drop retained repositories once repository acces
   await status.waitFor();
   assert.match(
     await status.innerText(),
-    /Remove the selected repositories to continue without repository access\./,
+    /Remove the selected repositories to continue without repository grants\./,
   );
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
   assert.equal(await create.isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "Retry repository choices" }).count(), 0);
   // The choice is no longer listed, so the card names its reference.
   await page.getByRole("button", { name: "Remove application" }).click();
-  await page.getByText("You can continue without repository access.", { exact: false }).waitFor();
+  await page.getByText("You can continue without repository grants.", { exact: false }).waitFor();
   await waitForEnabled(create);
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   assert.deepEqual(agent.repositoryAccess?.repositories ?? [], []);
@@ -543,13 +543,12 @@ test("Agent repository tab offers Save only to drop every binding while reposito
   await status.waitFor();
   assert.match(
     await status.innerText(),
-    /Remove the selected repositories and save to continue without repository access\./,
+    /Remove the selected repositories and save to continue without repository grants\./,
   );
   await page
-    .getByText(
-      "Repository availability cannot be verified because repository access is not available in this Installation's configuration.",
-      { exact: true },
-    )
+    .getByText("Set up managed repository access in this Installation to verify the selection.", {
+      exact: true,
+    })
     .first()
     .waitFor();
   assert.equal(await page.getByRole("button", { name: "Retry repository choices" }).count(), 0);
@@ -588,7 +587,7 @@ test("Agent repository tab offers Save only to drop every binding while reposito
   await remove.first().click();
   assert.equal(await remove.count(), 0);
   await waitForEnabled(save);
-  assert.match(await status.innerText(), /Save to continue without repository access\./);
+  assert.match(await status.innerText(), /Save to continue without repository grants\./);
   await page
     .locator(".agent-card")
     .getByText("Save or cancel repository changes before deploying.", { exact: true })
@@ -609,7 +608,9 @@ test("Agent repository tab offers Save only to drop every binding while reposito
   // Nothing is left to save, so no dead Save is offered.
   await save.waitFor({ state: "hidden" });
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  const access = page.locator('.configuration-summary dt:text-is("Repository access") + dd');
+  const access = page.locator(
+    '.configuration-summary dt:text-is("Managed repository access") + dd',
+  );
   assert.equal(await access.textContent(), "None selected");
 });
 
@@ -1175,7 +1176,7 @@ for (const includeInstallationAccess of [false, true]) {
       .getByRole("status")
       .filter({
         hasText:
-          "No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories. You can continue without repository access.",
+          "No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories. You can continue without repository grants.",
       })
       .waitFor();
     assert.equal(await section.getByRole("checkbox").count(), 0);

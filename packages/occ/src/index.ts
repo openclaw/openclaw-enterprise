@@ -1,5 +1,10 @@
-export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
+export {
+  CONNECTION_CALLBACK_PATH,
+  connectionCallbackPath,
+  matchesPluginTemplate,
+} from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
+export { decodePluginArchive } from "./plugin-releases.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
@@ -35,6 +40,27 @@ export {
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
 } from "./oauth-token-endpoint.ts";
+export {
+  PostgresScimUsers,
+  ScimError,
+  type ScimProfile,
+  type ScimUserRecord,
+} from "./state/scim-users.ts";
+export { PostgresScimConfiguration } from "./state/scim-configuration.ts";
+export type {
+  AuthorizedScimContext,
+  ScimAdministrationActor,
+  ScimOperatorConfiguration,
+} from "./state/scim-configuration.ts";
+export { PostgresScimGroups, scimGroupMemberLimit } from "./state/scim-groups.ts";
+export type {
+  ScimGroupFilter,
+  ScimGroupInput,
+  ScimGroupMember,
+  ScimGroupProfile,
+  ScimGroupRecord,
+  ScimUserGroupReference,
+} from "./state/scim-groups.ts";
 export { CredentialDeliveries } from "./state/credential-deliveries.ts";
 export type { CredentialDeliveryKey } from "./state/credential-deliveries.ts";
 export { CredentialDeliveryReductions } from "./state/credential-delivery-reductions.ts";
@@ -360,11 +386,29 @@ export {
 } from "./state/human-authentication-maintenance.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
 export type {
+  AuditOtlpClaim,
+  AuditOtlpClaimItem,
+  AuditOtlpClaimResult,
+  AuditOtlpEvent,
+  AuditOtlpPrepareResult,
+  AuditOtlpPreparedCancelled,
+  AuditOtlpPreparedDeferred,
+  AuditOtlpPreparedReady,
+  AuditOtlpPreparedSelection,
+  AuditOtlpSettlement,
+} from "./state/postgres-audit-otlp.ts";
+export type {
   AgentAuditState,
   AgentScope,
+  AuditPolicyRecord,
   RuntimeEvidence,
   RuntimeEvidenceStore,
 } from "./ports/agent-audit.ts";
+export type {
+  AuditDeliveryHealthView,
+  AuditRetentionPolicyView,
+  NamespaceAuditPolicyView,
+} from "./agent-audit-reader.ts";
 export type {
   RepositoryBrokerReceipt,
   RepositorySessionAttempt,

@@ -14,7 +14,7 @@ yq -i '.metrics.port = 9465' "$SITE/oce/values.yaml"
 git -C "$SITE" diff -- oce/values.yaml
 ```
 
-Check out the published commit in `SITE`. Update only the second source in the protected Application. Review the file before applying it.
+If you use protected CI, [prepare a proposal](#propose-a-values-change-from-ci) and skip this manual edit. Otherwise, check out the published commit in `SITE`. Update only the second source in the protected Application. Review the file before applying it.
 
 ```bash
 site_commit=$(git -C "$SITE" rev-parse HEAD)
@@ -23,6 +23,22 @@ SITE_COMMIT="$site_commit" yq -i '.spec.sources[1].targetRevision = strenv(SITE_
 ```
 
 Continue through **Update the Application** and **Run a full sync**. After both rollouts, check that each process serves `GET /metrics` on the new port. If verification fails, [recover the last verified settings](#recover-or-stop).
+
+## Propose a values change from CI
+
+After binding, a protected CI job can [prepare the next Application](../../../deploy/examples/argocd/occ/promote-values.sh) without cluster access. Run the reviewed example from the OCE checkout with Bash, Git, `jq` and Mike Farah's `yq` v4.
+
+Start with the last verified Application in `APPS`. Check out the published site commit in `SITE` with history back to the current pin. Its `origin` URL must match the Application. Supply the full commit from the approved change as `REVIEWED_COMMIT`.
+
+```bash
+proposal=$(mktemp -d)
+bash deploy/examples/argocd/occ/promote-values.sh \
+  "$APPS/application.yaml" "$SITE" "$REVIEWED_COMMIT" "$proposal/next"
+```
+
+The command reads committed values and writes `$proposal/next/application.yaml`. It expects the bound example, a descendant commit in `verify` phase and the same Installation Secret and image pins. Check publication and review the values separately. Have CI propose only the site pin in the protected Application repository. Regenerate if the base moves.
+
+After approval, check out the accepted `application.yaml` in `APPS`. Continue with the guarded update and full manual sync below.
 
 ## Update the Application
 

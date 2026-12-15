@@ -74,8 +74,12 @@ export function postgresAgentAuditState(
       }
     },
     deliveryHealth: () => state.auditDelivery.health(),
-    metadataRetention: (unit, installationId) =>
-      state.auditPolicy(unit).metadataRetention(installationId),
+    cleanupHealth: () => state.auditCleanupHealth(),
+    metadataRetention: (unit, installationId, options) =>
+      state.auditPolicy(unit).metadataRetention(installationId, options),
+    saveMetadataRetention: (unit, installationId, actorId, days) =>
+      state.auditPolicy(unit).saveMetadataRetention(installationId, actorId, days),
+    recordRetentionChange: (unit, event) => state.appendAuditReceipt(unit, event),
     storageUsage: (unit, installationId) => state.auditPolicy(unit).storageUsage(installationId),
     reportPolicyObservationFailure: (outcome) =>
       outcome === "lost"

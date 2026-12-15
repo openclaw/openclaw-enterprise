@@ -7,7 +7,6 @@ import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { formatBaselineRuntimeBuildNotice } from "../../scripts/ci/image-build-cache.ts";
 import {
   assertStderrMatch,
   fixtureImageCommands,
@@ -281,6 +280,35 @@ describe("CI preparation", { concurrency }, () => {
       assert.ok(args.includes(tag));
       await commands.cleanupSuccessfully();
       assert.deepEqual(await removedTags(commands), [tag]);
+    }
+  });
+
+  test("hosted Podman can rebuild a missing intermediate once without accepting a missing base", async (t) => {
+    for (const [scenario, attempts, succeeds] of [
+      ["podman-intermediate-once", 2, true],
+      ["podman-intermediate-always", 2, false],
+      ["podman-base-missing", 1, false],
+    ] as const) {
+      const commands = await fixtureImageCommands(t, scenario, "qa-matrix", {
+        GITHUB_ACTIONS: "true",
+        OCC_TEST_QA_CONTAINER_ENGINE: "podman",
+        OCC_TEST_QA_INSTALLATION: "compose",
+      });
+      const prepared = await commands.prepare();
+      assert.equal(prepared.status === 0, succeeds, prepared.stderr);
+      assert.match(prepared.stderr, /image not known/);
+      const builds = (await commands.commands()).filter(({ args }) => args[0] === "build");
+      assert.equal(builds.length, attempts, scenario);
+      if (attempts === 2) {
+        assert.deepEqual(builds[1]!.args, builds[0]!.args);
+      }
+      const tags = (await commands.readState()).resources.filter(
+        ({ kind }) => kind === "image-tag",
+      );
+      assert.equal(tags.length, 1);
+      assert.equal(tags[0]!.status === "ready", succeeds);
+      await commands.cleanupSuccessfully();
+      assert.deepEqual(await removedTags(commands), [tags[0]!.name]);
     }
   });
 
@@ -573,13 +601,6 @@ process.exit(73);
       await commands.cleanupSuccessfully();
     });
   }
-
-  test("formats the elapsed baseline runtime image build time", () => {
-    assert.equal(
-      formatBaselineRuntimeBuildNotice(3210),
-      "::notice title=Baseline runtime image build 3.2s::Elapsed time for the pinned upgrade image.\n",
-    );
-  });
 
   const warmCacheEnv = {
     GITHUB_REPOSITORY: "openclaw/openclaw-enterprise",

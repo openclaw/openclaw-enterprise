@@ -639,8 +639,6 @@ function* interruptedOutput({ lines, omitted }: OutputTail) {
 
 const nativeChildTestFile = resolve("tests/integration/harness-topology-k3d-real.test.mjs");
 
-const upgradeTestFile = resolve("tests/integration/native-profile-upgrade-k3d-real.test.ts");
-
 function nativeFailureKind(data: ReporterEventData) {
   if (
     data.file === nativeChildTestFile &&
@@ -648,16 +646,6 @@ function nativeFailureKind(data: ReporterEventData) {
     data.name === "native child returns its own exact answer"
   ) {
     return "topology-native-child";
-  }
-  if (
-    data.file === upgradeTestFile &&
-    !data.skip &&
-    !data.todo &&
-    data.nesting === 0 &&
-    data.name ===
-      "pre-feature OCE installation upgrades the same retained Agent from shared to delegated native profiles"
-  ) {
-    return "native-profile-upgrade-failure";
   }
 }
 

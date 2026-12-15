@@ -292,7 +292,7 @@ async function authenticatedApplication(t: TestContext, drivers: InstallationRun
     iamDriver,
     computeDriver: drivers.computeDriver,
     configurationDriver: drivers.configurationDriver,
-    secretDriver: drivers.secretDriver,
+    ...(drivers.secretDriver && { secretDriver: drivers.secretDriver }),
     resolveHarness: resolveApprovedProductionHarness,
     auditSink,
     development: {

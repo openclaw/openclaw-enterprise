@@ -642,20 +642,23 @@ export function registerInstallationRecoveryCases({
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
-  test("an image upgrade can select curated Codex while preserving both plugin registrations", async (t) => {
+  test("an image upgrade requires explicit hosted discovery to replace a retired Codex catalog", async (t) => {
     const pluginDrivers = [
       { id: "occ-plugin", configuration: {} },
       {
         id: "codex-plugin",
         configuration: {
-          catalogSource: "hosted",
+          catalogSource: "openai-curated",
           codexExecutable: "/usr/bin/codex",
           codexHome: "/var/lib/codex",
         },
       },
     ] satisfies [PluginRegistration, PluginRegistration];
     const candidatePluginDrivers = structuredClone(pluginDrivers);
-    candidatePluginDrivers[1].configuration.catalogSource = "openai-curated";
+    const unchanged = await fixture(t, { pluginDrivers });
+    await assert.rejects(unchanged.run(), /catalogSource.*hosted/);
+    assert.deepEqual(await unchanged.events(), []);
+    candidatePluginDrivers[1].configuration.catalogSource = "hosted";
     const f = await fixture(t, { candidates: true, pluginDrivers, candidatePluginDrivers });
     await f.run();
     const state = await f.state();
@@ -667,23 +670,23 @@ export function registerInstallationRecoveryCases({
   // Existing installations can retain the former single-registration shape. Only
   // an explicit candidate may convert it, without changing the selected Driver.
   test("an image upgrade can explicitly wrap an existing plugin registration", async (t) => {
-    for (const selection of ["occ-plugin", "codex-plugin", "curated-codex"]) {
+    for (const selection of ["occ-plugin", "codex-plugin", "migrate-codex"]) {
       await t.test(selection, async (subtest) => {
-        const id = selection === "curated-codex" ? "codex-plugin" : selection;
+        const id = selection === "migrate-codex" ? "codex-plugin" : selection;
         const pluginDrivers = {
           id,
           configuration:
             id === "codex-plugin"
               ? {
-                  catalogSource: "hosted",
+                  catalogSource: selection === "migrate-codex" ? "openai-curated" : "hosted",
                   codexExecutable: "/usr/bin/codex",
                   codexHome: "/var/lib/codex",
                 }
               : {},
         };
         const candidate = structuredClone(pluginDrivers);
-        if (selection === "curated-codex") {
-          candidate.configuration.catalogSource = "openai-curated";
+        if (selection === "migrate-codex") {
+          candidate.configuration.catalogSource = "hosted";
         }
         const candidatePluginDrivers = [candidate];
         const f = await fixture(subtest, {

@@ -40,6 +40,7 @@ import {
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { redactedQaTail } from "../helpers/qa-secrets.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
   ensureEnvoyGatewayControllers,
@@ -114,7 +115,11 @@ test(
       env.OCC_TEST_OPENAI_MODEL,
       "the live Agent proof requires an explicitly selected model",
     );
+    // The provider must outlive the tenant. After Compute removes its namespace,
+    // the next worker pass still has to confirm that the Workspace is gone.
+    const gatewayNamespaceFor = (workspace: string) => `provider-${workspace}`;
     const fixture = createOpenShellKubernetesFixture({
+      gatewayNamespaceFor,
       commandTimeoutMs: 60_000,
       signal: undefined,
       kubeconfigPath: env.OCC_TEST_KUBERNETES_KUBECONFIG,
@@ -384,15 +389,30 @@ test(
     assert.equal(initial[0].status, "provisioning");
     const forwards = new Map<
       string,
-      Promise<{ client: GrpcOpenShellGatewayClient; stop: () => Promise<void> }>
+      Promise<{
+        client: GrpcOpenShellGatewayClient;
+        hasExited: () => boolean;
+        stop: () => Promise<void>;
+      }>
     >();
-    const connected = (namespace: string) => {
+    const connected = async (namespace: string) => {
+      // The later Namespace reconciles while Helm starts the Gateway. kubectl can bind
+      // locally, then exit when the first RPC reaches a Pod that is not listening yet.
+      const cached = forwards.get(namespace);
+      if (cached) {
+        const transport = await cached;
+        if (transport.hasExited() && forwards.get(namespace) === cached) {
+          transport.client.close();
+          forwards.delete(namespace);
+        }
+      }
       let pending = forwards.get(namespace);
       if (!pending) {
         pending = fixture
           .startOpenShellGatewayPortForward(namespace)
           .then((forward) => ({
             client: new GrpcOpenShellGatewayClient({ endpoint: forward.url }),
+            hasExited: forward.hasExited,
             stop: forward.stop,
           }))
           .catch((error: unknown) => {
@@ -402,6 +422,15 @@ test(
         forwards.set(namespace, pending);
       }
       return pending;
+    };
+    // The worker can replace an exited port-forward between any two observations.
+    const checkGateway = async (placement: string) => {
+      const { client } = await connected(placement);
+      await client.health(AbortSignal.timeout(10_000));
+    };
+    const readWorkspace = async (placement: string) => {
+      const { client } = await connected(placement);
+      return client.getWorkspace(placement, AbortSignal.timeout(10_000));
     };
     context.after(async () => {
       for (const pending of forwards.values()) {
@@ -588,6 +617,9 @@ test(
       if (id === initial[0].id) {
         await worker.stop();
       }
+      const providerNamespace = gatewayNamespaceFor(placement);
+      await fixture.kubectl("create", "namespace", providerNamespace);
+      placements.push(providerNamespace);
       context.after(() => fixture.removeManagedOpenShellGateway(placement));
       await fixture.installOpenShellGateway(placement);
       context.after(await fixture.allowManagedSupervisorRoute(placement, workspaceGateway.routing));
@@ -596,7 +628,11 @@ test(
         await worker.start();
       }
       await fixture.waitFor(
-        "all Namespace participants complete",
+        () =>
+          `all Namespace participants complete (${JSON.stringify({
+            outcomes: namespaceOutcomes.slice(-3),
+            transportFailures: transportFailures.slice(-3),
+          })})`,
         async () => {
           const observed = await request("GET", `/namespaces/${id}`);
           assert.equal(observed.status, 200);
@@ -611,7 +647,7 @@ test(
         "both gateway and Workspace must precede every Agent",
       );
       const service = fixture.openShellGatewayServiceName(placement);
-      const pods = await observedPods(placement);
+      const pods = await observedPods(providerNamespace);
       assert.ok(
         pods.some(
           (pod) =>
@@ -624,9 +660,8 @@ test(
             ),
         ),
       );
-      const { client } = await connected(placement);
-      await client.health(AbortSignal.timeout(10_000));
-      const workspace = await client.getWorkspace(placement, AbortSignal.timeout(10_000));
+      await checkGateway(placement);
+      const workspace = await readWorkspace(placement);
       assert.ok(workspace);
       assert.equal(workspace.labels["openclaw.dev/namespace-id"], id);
       return placement;
@@ -646,8 +681,7 @@ test(
     // the shipped Namespace worker created healthy gateways and owned Workspaces independently.
     const proveAgent = async (namespaceId: string, name: "default" | "later") => {
       const placement = kubernetesNamespaceName(namespaceId);
-      const { client: provider } = await connected(placement);
-      const workspaceBefore = await provider.getWorkspace(placement, AbortSignal.timeout(10_000));
+      const workspaceBefore = await readWorkspace(placement);
       const source = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
         name: "model-source",
         type: "static",
@@ -761,7 +795,7 @@ test(
           assert.equal(status.allowed, false, `${account} must not ${verb} provider-owned Pods`);
         }
       }
-      const workspaceAfter = await provider.getWorkspace(placement, AbortSignal.timeout(10_000));
+      const workspaceAfter = await readWorkspace(placement);
       assert.ok(workspaceBefore);
       assert.ok(workspaceAfter);
       assert.equal(workspaceAfter.name, workspaceBefore.name);
@@ -857,8 +891,8 @@ test(
         const removed = await request("DELETE", `/namespaces/${namespaceId}/${resource}`);
         assert.equal(removed.status, 204, JSON.stringify(removed.error));
       }
-      await provider.health(AbortSignal.timeout(10_000));
-      assert.ok(await provider.getWorkspace(placement, AbortSignal.timeout(10_000)));
+      await checkGateway(placement);
+      assert.ok(await readWorkspace(placement));
       testContext.diagnostic(
         `OpenShell Namespace proof: ${name} Agent completed a real model turn and API teardown`,
       );
@@ -897,14 +931,22 @@ test(
       ).rows[0].count,
       workBefore,
     );
-    assert.ok(
-      (
-        await pool.query(
-          "select id from occ.audit_events where actor_id = $1 and outcome = 'denied'",
-          [ungrantedAccount.data.principalId],
-        )
-      ).rows.length > 0,
-    );
+    // API and Worker transactions queue their audit writes after commit. Poll only
+    // the evidence, never the denied request or the lifecycle operation itself.
+    const waitForCreateDenial = (actorId: string, namespaceId: string | null) =>
+      waitFor(
+        namespaceId ? "queued Namespace denial audit" : "Namespace creation denial audit",
+        async () => {
+          const { rows } = await pool.query(
+            `SELECT id FROM occ.audit_events
+             WHERE actor_id = $1 AND action = 'openclaw.namespaces.create' AND outcome = 'denied'
+               AND ($2::text IS NULL OR namespace_id = $2)`,
+            [actorId, namespaceId],
+          );
+          return rows[0];
+        },
+      );
+    await waitForCreateDenial(ungrantedAccount.data.principalId, null);
 
     // Apply a real Installation IAM configuration, then remove its grant while queued
     // work is paused. Account disable is a sign-in control, not an IAM grant revocation.
@@ -961,14 +1003,7 @@ test(
       ).trim(),
       "",
     );
-    assert.ok(
-      (
-        await pool.query(
-          "select id from occ.audit_events where namespace_id = $1 and actor_id = $2 and outcome = 'denied'",
-          [revoked.data.id, queuedAccount.data.principalId],
-        )
-      ).rows.length > 0,
-    );
+    await waitForCreateDenial(queuedAccount.data.principalId, revoked.data.id);
 
     const remove = async (id: string, { retainBackingNamespace = false } = {}) => {
       assert.equal((await request("DELETE", `/namespaces/${id}`)).status, 202);
@@ -1020,13 +1055,16 @@ test(
       "provisioning",
     );
     await remove(unprovisionedId);
-    const unprovisionedCleanup = await pool.query(
-      `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
-       FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
-       WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
-         AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
-      [unprovisionedId],
-    );
+    const unprovisionedCleanup = await waitFor("never-ready Namespace deletion audit", async () => {
+      const result = await pool.query(
+        `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
+         FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
+         WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
+           AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
+        [unprovisionedId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.equal(unprovisionedCleanup.rowCount, 1);
     assert.ok(unprovisionedCleanup.rows[0].deleted_at instanceof Date);
     assert.equal(unprovisionedCleanup.rows[0].cleanup_skip, "never-ready");
@@ -1117,13 +1155,19 @@ test(
       (await resourceMetadata("configmap", "operator-sentinel", externalPlacement)).uid,
       sentinelUid,
     );
-    const cleanupEvidence = (
-      await pool.query(
-        "select details from occ.audit_events where namespace_id = $1 and action = 'openclaw.namespaces.lifecycle.delete'",
+    const cleanupEvidence = await waitFor("external Namespace deletion audit", async () => {
+      const { rows } = await pool.query(
+        "select details, outcome from occ.audit_events where namespace_id = $1 and action = 'openclaw.namespaces.lifecycle.delete'",
         [external.data.id],
+      );
+      // A pending pass also records success. Wait for the terminal observation,
+      // then check every pass for unexpected Sandbox participation.
+      return rows.some(
+        ({ details, outcome }) => outcome === "success" && details.namespaceDeleted === true,
       )
-    ).rows;
-    assert.ok(cleanupEvidence.length > 0);
+        ? rows
+        : undefined;
+    });
     assert.ok(
       cleanupEvidence.every(({ details }) =>
         details.participants?.every(
@@ -1133,14 +1177,12 @@ test(
       ),
     );
     await remove(later.data.id);
-    const remaining = await connected(kubernetesNamespaceName(initial[0].id));
-    await remaining.client.health(AbortSignal.timeout(10_000));
-    assert.ok(
-      await remaining.client.getWorkspace(
-        kubernetesNamespaceName(initial[0].id),
-        AbortSignal.timeout(10_000),
-      ),
-    );
+    const removedPlacement = kubernetesNamespaceName(later.data.id);
+    await checkGateway(removedPlacement);
+    assert.equal(await readWorkspace(removedPlacement), undefined);
+    const remaining = kubernetesNamespaceName(initial[0].id);
+    await checkGateway(remaining);
+    assert.ok(await readWorkspace(remaining));
     assert.equal(
       (await pool.query("select count(*)::int as count from occ.agents")).rows[0].count,
       0,

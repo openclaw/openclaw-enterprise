@@ -471,8 +471,7 @@ test(
       assert.ok(Array.isArray(items));
       return items.map((item) => item.id).sort();
     };
-    const inventory = () =>
-      Promise.all(["agent", "secret", "credential-source"].map(listResourceIds));
+    const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
     const resourcesBefore = await inventory();
     const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
     const controller = JSON.parse(
@@ -598,7 +597,7 @@ test(
       assert.deepEqual(
         await inventory(),
         resourcesBefore,
-        "Dependency refusal must not create an Agent, Secret, or Credential Source",
+        "Dependency refusal must not create an Agent or Credential Source",
       );
     } finally {
       await patchController({
@@ -885,11 +884,11 @@ test(
           ...kubectl,
           "get",
           "secret",
-          "occ-gateway-acce0c8a7f22-root",
+          "occ-private-gateway-ca",
           "-n",
           "oce-system",
           "-o",
-          "jsonpath={.data.tls\\.crt}",
+          "jsonpath={.data.ca\\.crt}",
         ],
         { env: environment },
       )

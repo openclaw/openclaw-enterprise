@@ -9,6 +9,7 @@ import type { InstallationRuntimeDrivers } from "../../apps/controller/src/compo
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { channelEgressOptions, installChannelFleet } from "../helpers/channel-egress.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
@@ -54,6 +55,7 @@ async function prepare(t: TestContext, operatorTls: boolean) {
   const { controller, namespace, namespaceId, runtime } = scenario;
   const gateway = runtime.openShellTokenServiceBackend?.client;
   assert.ok(gateway);
+  assert.equal(runtime.secretDriver, undefined);
   const ready = await controller.handleNamespaceLifecycle(fixture.actor.id, namespaceId, "ready");
   assert.equal(ready?.status, "ready");
   const workspace = await gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal);
@@ -293,26 +295,20 @@ test(
   },
 );
 
-// Use the newly selected Drivers with the same Kubernetes placement and Secret store.
+// Keep the same Kubernetes placement while reloading the selected Drivers.
 async function startWorker(
   t: TestContext,
   fixture: RevisionFixture,
   scenario: Awaited<ReturnType<typeof gatewaySourceWorkerFixture>>,
   worker: InstallationRuntimeDrivers,
 ) {
-  const { compute, runtime } = scenario;
+  const { compute } = scenario;
   t.after(() => worker.openShellTokenServiceBackend?.client.close());
   Reflect.set(worker.computeDriver, "apiClients", Reflect.get(compute, "apiClients"));
-  await fixture.start(worker.computeDriver, {
-    transformDrivers: () => ({
-      ...worker,
-      secretDriver: runtime.secretDriver,
-      installation: {
-        ...worker.installation,
-        drivers: { ...worker.installation.drivers, secret: runtime.installation.drivers.secret },
-      },
-    }),
-  });
+  if (worker.secretDriver) {
+    Reflect.set(worker.secretDriver, "client", Promise.resolve(scenario.core));
+  }
+  await fixture.start(worker.computeDriver, { transformDrivers: () => worker });
   return worker.openShellTokenServiceBackend?.client;
 }
 
@@ -362,6 +358,7 @@ async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
   const { controller, runtime, namespaceId, namespace, enroll } = scenario;
   const gateway = runtime.openShellTokenServiceBackend?.client;
   assert.ok(gateway);
+  assert.equal(runtime.secretDriver, undefined);
   // Only the Worker mounts operator credentials. Reload its Installation on each start.
   const start = async (installation: object = scenario.installation, emptyStoreId?: string) => {
     const worker = await loadInstallationFile(t, installation);
@@ -467,6 +464,8 @@ async function verifyWorkspaceRecovery(
   const missing = structuredClone(installation);
   Reflect.deleteProperty(missing, "backend");
   Reflect.deleteProperty(missing.drivers, "token_service");
+  // An Installation without OpenShell custody still requires a Secret Driver.
+  missing.drivers.secret = createInstallationDriverConfiguration().drivers.secret;
   await start(missing);
   await expectBlocked();
 
@@ -629,7 +628,15 @@ test(
     const backend = openShellSourceBackend(undefined, true);
     const { certificatePath, privateKeyPath } = backend.configuration.auth;
     backend.configuration.operatorTls = { certificatePath, privateKeyPath };
-    const worker = await start({ ...scenario.installation, backend: [backend] });
+    // Even a configured Secret Driver must not become a fallback for denied export.
+    const worker = await start({
+      ...scenario.installation,
+      backend: [backend],
+      drivers: {
+        ...scenario.installation.drivers,
+        secret: createInstallationDriverConfiguration().drivers.secret,
+      },
+    });
     assert.ok(worker);
     const operator = worker.credentialClientForNamespace(namespace);
     assert.ok(operator instanceof GrpcOpenShellGatewayClient);

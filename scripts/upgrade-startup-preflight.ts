@@ -105,6 +105,16 @@ clearTimeout(identityDeadline);
 // service account; it refuses, for example, single-cluster split-layout storage.
 // Other Compute Drivers keep the load-only check.
 const startupCheck = `
+if (process.env.${componentVariable} === "api") {
+  try {
+    const { humanLoginConfiguration } = await import("/app/apps/controller/src/auth/index.ts");
+    humanLoginConfiguration(process.env);
+  } catch {
+    // Parser errors can quote settings. The upgrade command prints failed Job logs.
+    process.stderr.write("API sign-in check failed.\\n");
+    process.exit(1);
+  }
+}
 let drivers;
 let dedicatedModelDelivery;
 let kubernetesCompute;

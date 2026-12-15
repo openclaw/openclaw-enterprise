@@ -8,8 +8,9 @@ import {
   type CredentialSourceReference,
   type CredentialInjectionRule,
   validateInjectionRules,
+  type DeploymentRequestMatch,
   type PluginCredentialConnection,
-  type PluginConnectionRelease,
+  type PluginReleaseMap,
   type PluginDeploymentDescription,
   type PluginDesiredState,
   type PluginDriver,
@@ -50,7 +51,7 @@ export async function describePluginBindings(
   plugins: PluginDesiredState | undefined,
   bindings: readonly SelectedPluginBinding[],
   sources: readonly StoredCredentialSource[],
-  releases?: Readonly<Record<string, PluginConnectionRelease>>,
+  releases?: PluginReleaseMap,
 ): Promise<ReadonlyMap<string, PluginDeploymentDescription>> {
   const descriptions = new Map<string, PluginDeploymentDescription>();
   const authorized = new Map(sources.map((source) => [source.id, source]));
@@ -107,14 +108,42 @@ export async function describePluginBindings(
   return descriptions;
 }
 
+/** Check the driver's active public MCP consumers for credential overlap without granting egress. */
+export function publicMcpEndpoints({
+  tools,
+  credentials,
+}: PluginDeploymentDescription): DeploymentRequestMatch[] {
+  const connected = new Set(
+    Object.values(credentials).flatMap((accounts) =>
+      Object.values(accounts).flatMap((account) => account.toolIds),
+    ),
+  );
+  const endpoints: DeploymentRequestMatch[] = [];
+  for (const tool of tools) {
+    if (
+      tool.kind !== "installation" ||
+      tool.installation.kind !== "hosted-mcp" ||
+      !tool.selectedTools.length ||
+      connected.has(tool.id)
+    ) {
+      continue;
+    }
+    const url = new URL(tool.installation.endpoint);
+    const port = Number(url.port || 443);
+    endpoints.push({ subject: "agent", host: url.hostname, ports: [{ from: port, to: port }] });
+  }
+  return endpoints;
+}
+
 /** A Source can serve only reviewed invocation requests for this exact connection. */
 export function pluginCredentialRequests(
   description: PluginDeploymentDescription,
   account: PluginCredentialConnection,
   template: ConnectionTemplateVersion | undefined,
+  managedMcpBinaries?: readonly string[],
 ): readonly CredentialInjectionRule[] {
-  const roles = new Map(description.tools.map(({ id, role }) => [id, role]));
-  if (account.toolIds.some((id) => roles.get(id) !== "harness")) {
+  const tools = new Map(description.tools.map((tool) => [tool.id, tool]));
+  if (account.toolIds.some((id) => tools.get(id)?.role !== "harness")) {
     throw new ResourceStateConflictError("The Plugin credential requires a Harness consumer.");
   }
   const rules = new Map(description.networkRequirements.map((rule) => [rule.id, rule]));
@@ -178,7 +207,20 @@ export function pluginCredentialRequests(
         "The Connection Template does not approve the reviewed MCP endpoint.",
       );
     }
-    allowed.push({ ...rule.match, presentation });
+    // A Sandbox can qualify different client executables for a hosted MCP server.
+    // Keep the reviewed endpoint, operations and tool names for each executable.
+    if (managedMcpBinaries && tools.get(rule.toolId)?.installation?.kind === "hosted-mcp") {
+      if (!managedMcpBinaries.length || !rule.match.binary) {
+        throw new ResourceStateConflictError(
+          "The selected Sandbox cannot deliver this managed MCP connection.",
+        );
+      }
+      for (const binary of managedMcpBinaries) {
+        allowed.push({ ...rule.match, binary, presentation });
+      }
+    } else {
+      allowed.push({ ...rule.match, presentation });
+    }
   }
   if (allowed.length === 0) {
     throw new ResourceStateConflictError(

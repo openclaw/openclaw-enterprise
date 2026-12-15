@@ -7,7 +7,26 @@ import {
   installation,
 } from "./configuration-occ-fixture.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { type UpdateAgentInput, type CreateAgentInput } from "../../packages/occ/src/index.ts";
+import type {
+  Agent,
+  AgentRevision,
+  AuditEvent,
+  CredentialProxyDriver,
+  CredentialUpdateNotification,
+  Namespace,
+  StoredCredentialSource,
+  TokenServiceDriver,
+} from "../../packages/contracts/src/index.ts";
+import { createAgentCredentialRetry } from "../../packages/occ/src/agent-credential-retry.ts";
+import type { ControllerAuthority } from "../../packages/occ/src/controller-authority.ts";
+import type { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
+import type { PlatformUnitOfWork } from "../../packages/occ/src/ports/platform-unit-of-work.ts";
+import {
+  DependencyUnavailableError,
+  ResourceStateConflictError,
+  type UpdateAgentInput,
+  type CreateAgentInput,
+} from "../../packages/occ/src/index.ts";
 import { registerAndSelectDrivers } from "../helpers/development.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
@@ -244,5 +263,331 @@ export function registerAgentAdmissionCases(): void {
       gatewayManagedMode: true,
     });
     assert.equal(enabled.gatewayManagedMode, true);
+  });
+
+  test("pushAgentCredentials scopes recipient, guards input immutability, and respects requiresRuntimeRetirementForStaticUpdate", async () => {
+    const namespaceId = "ns_retry_scoping";
+    const agentId = "agt_retry_target";
+    const revisionId = "rev_retry_target";
+    const otherRevisionId = "rev_retry_other";
+    const tokenServiceInstanceId = "tsi_retry_test";
+    const staticSourceId = "cs_retry_static";
+    const oauthSourceId = "cs_retry_oauth";
+    const githubSourceId = "cs_retry_github";
+    const driverRef = {
+      id: "proxy-driver",
+      implementation: "test/proxy",
+      configurationId: "cfg_proxy",
+    };
+    const namespace = {
+      id: namespaceId,
+      installationId: installation.id,
+      name: "retry-scoping",
+      status: "ready",
+      createdAt: "2026-12-09T00:00:00.000Z",
+    } as unknown as Namespace;
+    const agent = {
+      id: agentId,
+      namespaceId,
+      name: "target-agent",
+      status: "active",
+      desiredRuntimeState: "running",
+      activeRevisionId: revisionId,
+      servicePrincipalId: "prn_agent_target",
+    } as unknown as Agent;
+    const revision = {
+      id: revisionId,
+      namespaceId,
+      agentId,
+      harnessAuth: {
+        method: "credential_source",
+        sourceId: staticSourceId,
+        sourceType: "static",
+        tokenServiceInstanceId,
+      },
+      credentialDeployment: {
+        proxyDriverId: driverRef.id,
+        driver: driverRef,
+        bindings: [
+          {
+            bindingRef: "model",
+            sourceRef: { kind: "credential_source", namespaceId, id: staticSourceId },
+            consumer: { kind: "model", providerId: "openai" },
+            projection: { environment: "OPENAI_API_KEY" },
+          },
+          {
+            bindingRef: `credential_source:${oauthSourceId}`,
+            sourceRef: { kind: "credential_source", namespaceId, id: oauthSourceId },
+            consumer: { kind: "credential_source", sourceId: oauthSourceId },
+            projection: { environment: "OAUTH_TOKEN" },
+          },
+          {
+            bindingRef: "repository",
+            sourceRef: { kind: "credential_source", namespaceId, id: githubSourceId },
+            consumer: { kind: "repository" },
+            projection: { environment: "GITHUB_TOKEN" },
+          },
+        ],
+        networkAccessPolicy: { allowed: [] },
+        injectionPolicies: [],
+      },
+      credentialSources: [
+        { sourceId: staticSourceId, sourceType: "static", tokenServiceInstanceId },
+        { sourceId: oauthSourceId, sourceType: "oauth2-refresh-token", tokenServiceInstanceId },
+        {
+          sourceId: githubSourceId,
+          sourceType: "github-app-installation",
+          tokenServiceInstanceId,
+        },
+      ],
+    } as unknown as AgentRevision;
+
+    const sourcesById = new Map<string, StoredCredentialSource>([
+      [
+        staticSourceId,
+        {
+          id: staticSourceId,
+          namespaceId,
+          name: "Static model",
+          ownerCapability: "token_service",
+          tokenServiceInstanceId,
+          state: "ready",
+          type: "static",
+          config: {},
+          lifecycleConfig: { settings: {} },
+          createdAt: "2026-12-09T00:00:00.000Z",
+        } as unknown as StoredCredentialSource,
+      ],
+      [
+        oauthSourceId,
+        {
+          id: oauthSourceId,
+          namespaceId,
+          name: "Rotating OAuth",
+          ownerCapability: "token_service",
+          tokenServiceInstanceId,
+          state: "ready",
+          type: "oauth2-refresh-token",
+          createdAt: "2026-12-09T00:00:00.000Z",
+        } as unknown as StoredCredentialSource,
+      ],
+      [
+        githubSourceId,
+        {
+          id: githubSourceId,
+          namespaceId,
+          name: "Rotating GitHub",
+          ownerCapability: "token_service",
+          tokenServiceInstanceId,
+          state: "ready",
+          type: "github-app-installation",
+          createdAt: "2026-12-09T00:00:00.000Z",
+        } as unknown as StoredCredentialSource,
+      ],
+    ]);
+
+    const notifications: CredentialUpdateNotification[] = [];
+    const authorizedSourceIds: string[] = [];
+    const audited: AuditEvent[] = [];
+    let mutateDeliveredNotification = false;
+    let requireRetirementForStaticUpdate = true;
+    let refuseStaticDelivery = true;
+    let resolutionFailureSourceId: string | undefined;
+    let currentAgent = agent;
+    let currentRevision = revision;
+
+    const baseProxy = {
+      capability: "credential_proxy" as const,
+      id: driverRef.id,
+      implementation: driverRef.implementation,
+      async deployProxy() {
+        return {};
+      },
+      async configureDeployment() {
+        return { credentialProjections: [] };
+      },
+      async getDeploymentStatus() {
+        return { state: "ready" as const };
+      },
+      async removeDeployment() {},
+      async notifyCredentialUpdated(
+        notification: CredentialUpdateNotification,
+        resolveCredential: () => Promise<{ credential: string; version: string }>,
+        signal: AbortSignal,
+      ) {
+        signal.throwIfAborted();
+        notifications.push({
+          sourceRef: { ...notification.sourceRef },
+          ...(notification.recipient ? { recipient: { ...notification.recipient } } : {}),
+        });
+        if (mutateDeliveredNotification) {
+          (notification.sourceRef as { id: string }).id = "cs_mutated";
+          if (notification.recipient) {
+            (notification.recipient as { agentId: string; revisionId: string }).agentId =
+              "agt_mutated";
+            (notification.recipient as { agentId: string; revisionId: string }).revisionId =
+              "rev_mutated";
+          }
+        }
+        if (refuseStaticDelivery && notification.sourceRef.id === staticSourceId) {
+          throw new Error("Stop execution before replacing static credential.");
+        }
+        await resolveCredential();
+      },
+    };
+    const proxyOwner = {
+      ref: driverRef,
+      require: (): CredentialProxyDriver => ({
+        ...baseProxy,
+        ...(requireRetirementForStaticUpdate
+          ? { requiresRuntimeRetirementForStaticUpdate: true as const }
+          : {}),
+      }),
+    } as unknown as InstalledDriver;
+    const tokenService = {
+      async resolveCredential(instance: { sourceRef: { id: string } }, signal: AbortSignal) {
+        signal.throwIfAborted();
+        assert.notEqual(instance.sourceRef.id, "cs_mutated");
+        if (instance.sourceRef.id === resolutionFailureSourceId) {
+          throw new Error("expired token");
+        }
+        return { credential: "synthetic-token-123456", version: "v1" };
+      },
+    } as unknown as TokenServiceDriver;
+
+    const unitOfWork = {
+      namespaces: { lockNamespace: async () => namespace },
+      agents: { lockAgent: async () => currentAgent },
+      revisions: { findRevision: async () => currentRevision },
+      credentialSources: {
+        listCredentialWithdrawals: async () => [],
+        lockCredentialSource: async (_ns: string, id: string) => sourcesById.get(id),
+      },
+      audit: {
+        append: async (event: AuditEvent) => {
+          audited.push(event);
+        },
+      },
+    } as unknown as PlatformUnitOfWork;
+
+    const authority = {
+      holdAuthority: async () => {},
+      authorize: async (
+        _principal: string,
+        action: string,
+        resource: { kind: string; id?: string },
+      ) => {
+        if (action === "update" && resource.kind === "credential_source" && resource.id) {
+          authorizedSourceIds.push(resource.id);
+        }
+      },
+      authorizeAgentPrincipal: async () => {},
+    } as unknown as Pick<
+      ControllerAuthority,
+      "authorize" | "authorizeAgentPrincipal" | "holdAuthority"
+    >;
+
+    const retry = createAgentCredentialRetry({
+      transactions: {
+        requireIndependentMutation: () => {},
+        transact: async (work) => work(unitOfWork),
+      },
+      authority,
+      proxyOwner: () => proxyOwner,
+      tokenService: () => tokenService,
+      timeoutMs: 5_000,
+    });
+    const audit = {
+      started: () => ({ action: "started" }) as unknown as AuditEvent,
+      empty: () => ({ action: "empty" }) as unknown as AuditEvent,
+      result: (result: unknown) => ({ action: "result", result }) as unknown as AuditEvent,
+    };
+
+    // (1) When requiresRuntimeRetirementForStaticUpdate === true, sources: "all" skips static Sources,
+    // pushes only rotating Sources with recipient, and guards against mutation of notification fields.
+    mutateDeliveredNotification = true;
+    resolutionFailureSourceId = githubSourceId;
+    const allBox = await retry.pushAgentCredentials(
+      administrator,
+      { namespaceId, agentId, sources: "all" },
+      audit,
+    );
+    mutateDeliveredNotification = false;
+    resolutionFailureSourceId = undefined;
+    assert.deepEqual(allBox, [
+      { sourceId: oauthSourceId, outcome: "succeeded" },
+      { sourceId: githubSourceId, outcome: "resolution_failed" },
+    ]);
+    assert.deepEqual(authorizedSourceIds, [oauthSourceId, githubSourceId]);
+    assert.deepEqual(notifications, [
+      {
+        sourceRef: { kind: "credential_source", namespaceId, id: oauthSourceId },
+        recipient: { agentId, revisionId },
+      },
+      {
+        sourceRef: { kind: "credential_source", namespaceId, id: githubSourceId },
+        recipient: { agentId, revisionId },
+      },
+    ]);
+
+    // (2) Explicit sources: [staticSourceId] still attempts delivery and reports delivery_failed.
+    notifications.length = 0;
+    authorizedSourceIds.length = 0;
+    const explicitStatic = await retry.pushAgentCredentials(
+      administrator,
+      { namespaceId, agentId, sources: [staticSourceId] },
+      audit,
+    );
+    assert.deepEqual(explicitStatic, [{ sourceId: staticSourceId, outcome: "delivery_failed" }]);
+    assert.deepEqual(authorizedSourceIds, [staticSourceId]);
+    assert.deepEqual(notifications, [
+      {
+        sourceRef: { kind: "credential_source", namespaceId, id: staticSourceId },
+        recipient: { agentId, revisionId },
+      },
+    ]);
+
+    // (3) Proxies without requiresRuntimeRetirementForStaticUpdate (e.g. OpenShell) still push static Sources on "all".
+    requireRetirementForStaticUpdate = false;
+    refuseStaticDelivery = false;
+    notifications.length = 0;
+    authorizedSourceIds.length = 0;
+    const allOpenShell = await retry.pushAgentCredentials(
+      administrator,
+      { namespaceId, agentId, sources: "all" },
+      audit,
+    );
+    assert.deepEqual(allOpenShell, [
+      { sourceId: staticSourceId, outcome: "succeeded" },
+      { sourceId: oauthSourceId, outcome: "succeeded" },
+      { sourceId: githubSourceId, outcome: "succeeded" },
+    ]);
+    assert.deepEqual(authorizedSourceIds, [staticSourceId, oauthSourceId, githubSourceId]);
+    assert.equal(notifications.length, 3);
+    assert.ok(
+      notifications.every(
+        (n) => n.recipient?.agentId === agentId && n.recipient?.revisionId === revisionId,
+      ),
+    );
+
+    // (4) Stopped Agent and mismatched active revision identity are rejected before notifying Proxy.
+    notifications.length = 0;
+    currentAgent = { ...agent, desiredRuntimeState: "stopped" } as unknown as Agent;
+    await assert.rejects(
+      () =>
+        retry.pushAgentCredentials(administrator, { namespaceId, agentId, sources: "all" }, audit),
+      ResourceStateConflictError,
+    );
+    assert.equal(notifications.length, 0);
+
+    currentAgent = agent;
+    currentRevision = { ...revision, id: otherRevisionId } as unknown as AgentRevision;
+    await assert.rejects(
+      () =>
+        retry.pushAgentCredentials(administrator, { namespaceId, agentId, sources: "all" }, audit),
+      DependencyUnavailableError,
+    );
+    assert.equal(notifications.length, 0);
+    assert.ok(audited.length > 0);
   });
 }

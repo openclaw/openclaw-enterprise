@@ -93,8 +93,8 @@ before installing it.
 
 ## Runtime behavior
 
-- Worker startup and the Configuration and Secret Drivers read the namespace by
-  name and verify it, instead of listing namespaces.
+- The Worker and Configuration Driver read and verify the namespace by name.
+  The [Secret Driver](../secret.md), when selected, uses a separate private namespace.
 - `ensureNamespace` never creates or patches the namespace. It refuses a
   NetworkPolicy that Compute does not declare or whose `spec` differs:
   `The sealed Namespace contains an undeclared or changed NetworkPolicy.`

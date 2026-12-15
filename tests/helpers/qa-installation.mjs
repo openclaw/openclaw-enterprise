@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { prepareNativeAdminConfiguration } from "../../apps/controller/src/gateway/native-admin.ts";
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
 import { availablePort } from "./available-port.ts";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { selectComposeSubnet } from "./compose-network.ts";
 import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
@@ -539,12 +540,19 @@ export async function createQaInstallation(
       const networks = JSON.parse(
         await f.run(engine, ["inspect", "--format", "{{json .NetworkSettings.Networks}}", id]),
       );
-      const address = networks[`${cluster}_development`]?.IPAddress;
-      assert.ok(address, `${service} must use the owned development network`);
-      compose.services[service].networks.development = {
+      const network = networks[`${cluster}_development`];
+      assert.ok(network?.IPAddress, `${service} must use the owned development network`);
+      const endpoint = {
         ...compose.services[service].networks.development,
-        ipv4_address: address,
+        ipv4_address: network.IPAddress,
       };
+      if (engine === "podman" && service === "controller") {
+        // The browser proxy survives controller replacement and can keep the old
+        // IP-to-MAC mapping past the login deadline. Reuse this controller’s pair.
+        assert.match(network.MacAddress, /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i);
+        endpoint.mac_address = network.MacAddress;
+      }
+      compose.services[service].networks.development = endpoint;
     }
     // podman-compose cannot merge a null network entry with an override map.
     // Use a complete private snapshot, preserving the launcher's recorded file.
@@ -703,30 +711,32 @@ export async function prepareQaConsoleTheme(f) {
 export async function prepareQaPluginCatalogs(f) {
   f.configuration.drivers.plugin = [
     { id: "occ-plugin", configuration: {} },
-    { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+    { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
   ];
   await f.saveInstallation(f.configuration);
   const { capabilities } = await f.api("GET", "/installation");
-  const catalogs = Object.fromEntries(
-    capabilities.pluginCatalogs.map(({ harnessId, pluginPolicies }) => [
+  // Codex exposes both hosted and combined catalogs. Check every row regardless of order.
+  const catalogs = capabilities.pluginCatalogs
+    .map(({ harnessId, pluginDiscovery, pluginPolicies }) => [
       harnessId,
+      pluginDiscovery?.catalog,
       pluginPolicies.driver.id,
-    ]),
+      pluginDiscovery?.credential,
+    ])
+    .sort();
+  assert.deepEqual(catalogs, [
+    ["codex", "combined", "occ-plugin", "none"],
+    ["codex", "default", "codex-plugin", "required"],
+    ["openclaw", "combined", "occ-plugin", "none"],
+  ]);
+  const path = `/namespaces/${f.namespace.id}/agents/plugins`;
+  const { plugins } = await f.api("POST", path, { harnessId: "openclaw", q: "Google Workspace" });
+  assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@1.1.2"));
+  // This shared setup runs before any account is enrolled. Hosted reads need a Source.
+  await assert.rejects(
+    f.api("POST", path, { harnessId: "codex", q: "Linear" }),
+    /HTTP 400 \(PLUGIN_DISCOVERY_CREDENTIALS_REJECTED\)/,
   );
-  assert.deepEqual(catalogs, { openclaw: "occ-plugin", codex: "codex-plugin" });
-  for (const [harnessId, q, expectedId] of [
-    ["openclaw", "Google Workspace", "occ-plugin:google@1.0.0"],
-    ["codex", "Linear", "codex-plugin:linear@openai-curated-remote"],
-  ]) {
-    const { plugins } = await f.api("POST", `/namespaces/${f.namespace.id}/agents/plugins`, {
-      harnessId,
-      q,
-    });
-    assert.ok(
-      plugins.some(({ id }) => id === expectedId),
-      `missing ${expectedId} in the ${harnessId} catalog`,
-    );
-  }
   await f.record("plugin-catalogs", catalogs);
 }
 
@@ -734,11 +744,15 @@ export async function cleanupQaScenario(f, owner, step) {
   owner.closed = true;
   for (const agent of f?.agents ?? []) {
     if (agent.qaOwner === owner && !agent.stopped) {
-      await step("ordinary Agent cleanup", async () => {
-        const stopped = await stopQaAgentForCleanup(f, agent);
-        assert.ok(stopped, "QA Agent cleanup requires recovery");
-        return true;
-      });
+      await step(
+        "ordinary Agent cleanup",
+        async () => {
+          const stopped = await stopQaAgentForCleanup(f, agent);
+          assert.ok(stopped, "QA Agent cleanup requires recovery");
+          return true;
+        },
+        () => [agent.id],
+      );
     }
   }
 }
@@ -781,6 +795,15 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
     model,
   });
   const values = rendered.configuration.values;
+  // Standard OpenClaw defaults to embedded execution. OpenShell requires a
+  // dedicated worker and a complete model catalog for that worker.
+  if (!codex && f.sandbox === "openshell") {
+    rendered.agent.executionMode = "dedicated";
+    values.models.providers.openai.models = createHarnessConfiguration(
+      "openclaw",
+      model,
+    ).models.providers.openai.models;
+  }
   const pluginDriverId = codex ? "codex-plugin" : "occ-plugin";
   assert.ok(
     f.configuration.drivers.plugin?.some(({ id }) => id === pluginDriverId),

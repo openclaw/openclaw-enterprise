@@ -168,6 +168,8 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     try {
       const preview = async (state: PlatformUnitOfWork) => {
         await dependencies.authority.holdAuthority(state);
+        // Keep ceiling admission ahead of Namespace locking for the nested policy preview.
+        await state.installations.holdSandboxNetworkPolicyCeiling("shared");
         await lockNamespace(state, deployment.target.namespaceId);
         await dependencies.authority.authorize(principalId, "operate", source);
         const policy = await authorizeDeploymentChannelUse(state, principalId, deployment);
