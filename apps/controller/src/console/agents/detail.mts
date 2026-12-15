@@ -358,6 +358,8 @@ interface DraftDetails {
   setAuthenticationSaveState(state: SaveState): void;
   setDirectCredentialsSaveState(state: SaveState): void;
   setAuthenticationForm(form: HTMLElement): void;
+  readonly modelGrantMissing: boolean;
+  setModelGrantMissing(form: HTMLElement, missing: boolean): void;
   setDirectCredentialsForm(form: HTMLElement): void;
   setPluginEditorState(state: Partial<EditorState>): void;
 }
@@ -4391,6 +4393,7 @@ export async function renderAgentDetail(
       }
     }
     let authenticationForm: HTMLElement | undefined;
+    let modelGrantMissing = false;
     let directCredentialsForm: HTMLElement | undefined;
     const retainedAuthentication = context.drafts.get("authentication") as
       AuthenticationDraft | undefined;
@@ -4706,6 +4709,8 @@ export async function renderAgentDetail(
         refusal !== undefined && step !== undefined ? { message: refusal, step } : null;
       updateDeployControls();
     }
+    const missingGrantAtDeploy = () =>
+      modelGrantMissing && callerPermissions?.deployGrantsSources === false;
     function updateDeployControls() {
       harnessControls.hidden = callerPermissions?.deploy !== true;
       harnessControls.toggleAttribute("inert", deployPending || sourceDestinationChecking);
@@ -4880,8 +4885,12 @@ export async function renderAgentDetail(
             ? `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Ask an operator to check that the credential is available on the runtime host and can use the selected model before deploying again.`
             : "Configured on the runtime host; OpenClaw Enterprise does not check it. Gateway readiness does not confirm model access.";
         } else {
-          const gate =
+          let gate =
             credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
+          if (gate === CREDENTIALS_READY && missingGrantAtDeploy()) {
+            gate =
+              "This Agent lacks access to its authentication Credential Source. Ask an Installation administrator to grant access before deploying.";
+          }
           // Secret values can change in place. Warn about the failed authentication without
           // blocking deployment or saying the draft is ready.
           // Channel edit access does not grant access to change the Agent's authentication source.
@@ -5072,6 +5081,7 @@ export async function renderAgentDetail(
         authenticationSaveState === "idle" &&
         !authenticationPending &&
         !authenticationUnsaved &&
+        !missingGrantAtDeploy() &&
         (runtimeAuth || Boolean(credentials?.credentialsReady()));
       setStep(
         checklistSteps[1],
@@ -5619,7 +5629,17 @@ export async function renderAgentDetail(
       },
       setAuthenticationForm(form) {
         authenticationForm = form;
+        modelGrantMissing = false;
         updateDeployControls();
+      },
+      get modelGrantMissing() {
+        return modelGrantMissing;
+      },
+      setModelGrantMissing(form, missing) {
+        if (form === authenticationForm && modelGrantMissing !== missing) {
+          modelGrantMissing = missing;
+          updateDeployControls();
+        }
       },
       setDirectCredentialsForm(form) {
         directCredentialsForm = form;
@@ -6888,7 +6908,6 @@ export async function renderAgentDetail(
           grantDetails,
         );
       };
-      let managedGrantMissing = false;
       const missingManagedGrant = () => {
         const action = updateDenied
           ? ""
@@ -6907,7 +6926,7 @@ export async function renderAgentDetail(
         if (changed && shownSavedNotice && feedback.textContent === shownSavedNotice) {
           feedback.textContent = "";
         }
-        if (managedGrantMissing && !changed && !savedAuthentication && !outcomeUnknown) {
+        if (data.modelGrantMissing && !changed && !savedAuthentication && !outcomeUnknown) {
           setStatusTone(feedback, "warning");
           feedback.textContent = missingManagedGrant();
         } else if (feedback.textContent === missingManagedGrant()) {
@@ -6968,7 +6987,7 @@ export async function renderAgentDetail(
             if (!(context.isPageCurrent?.() ?? context.isCurrent())) {
               return;
             }
-            managedGrantMissing = grants.get(savedModelSourceId) === false;
+            data.setModelGrantMissing(form, grants.get(savedModelSourceId) === false);
             syncUnsavedAuthentication();
           },
           // An unavailable policy read cannot establish a missing grant.

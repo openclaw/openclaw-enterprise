@@ -135,6 +135,7 @@ export async function createSlackSourceConsoleFixture(
   t: TestContext,
   name: string,
   options: {
+    stateOwnedIAM?: boolean;
     defaultPresets?: unknown[];
     filesystemConfiguration?: boolean;
     computeImplementation?: string;

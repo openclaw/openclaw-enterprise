@@ -12,7 +12,14 @@ import {
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
 import { sameValue } from "../carry.mjs";
-import { element, button, setUnavailable, focusSaveOutcome, validateFields } from "../dom.mjs";
+import {
+  element,
+  button,
+  setText,
+  setUnavailable,
+  focusSaveOutcome,
+  validateFields,
+} from "../dom.mjs";
 import {
   environmentReferenceNames,
   secretInputShorthandName,
@@ -382,7 +389,7 @@ interface ChannelState {
   values: OpenClawConfigurationDocument;
   saving: boolean;
   saveError: SaveFailure | null;
-  saveMessage: string;
+  bindingsSaved: boolean;
   outcomeUnknown: boolean;
   reloadRequired: boolean;
   draftSeed: SourceDraft | null;
@@ -642,7 +649,7 @@ export function createChannelCredentialsPanel({
     values,
     saving: false,
     saveError: null,
-    saveMessage: "",
+    bindingsSaved: false,
     outcomeUnknown: false,
     reloadRequired: false,
     draftSeed: null,
@@ -739,11 +746,7 @@ export function createChannelCredentialsPanel({
       { className: "status", "data-tone": "danger", role: "alert" },
       saveErrorText(),
     );
-    const status = element(
-      "p",
-      { className: "hint", role: "status" },
-      state.saveMessage || state.carriedNote,
-    );
+    const status = element("p", { className: "hint", role: "status" }, state.carriedNote);
     const saveHint = element("p", { className: "hint", hidden: true });
     const readOnlyNote = element("p", { className: "hint" }, readOnlyReason());
     const replaceNote = element("p", { className: "hint" });
@@ -795,7 +798,7 @@ export function createChannelCredentialsPanel({
               delete draft.secretBindings[binding.key];
             }
             state.saveError = null;
-            state.saveMessage = "";
+            state.bindingsSaved = false;
             state.carriedNote = "";
             error.textContent = "";
             status.textContent = "";
@@ -809,6 +812,9 @@ export function createChannelCredentialsPanel({
       form.append(picker.field);
     }
     updateControls = () => {
+      if (state.bindingsSaved) {
+        setText(status, `Channel credential bindings saved. ${accessAtDeploy()}`);
+      }
       state.unsavedSources = formBindings.some(
         ({ key }) =>
           slackSourceForBinding(draft.secretBindings[key], context.namespaceId)?.id !==
@@ -859,7 +865,7 @@ export function createChannelCredentialsPanel({
       }
       state.saving = true;
       state.saveError = null;
-      state.saveMessage = "";
+      state.bindingsSaved = false;
       state.carriedNote = "";
       status.textContent = "Saving channel credential bindings...";
       error.textContent = "";
@@ -917,7 +923,7 @@ export function createChannelCredentialsPanel({
         onConfigurationChange?.(state.configuration);
         state.draftSeed = null;
         state.outcomeUnknown = false;
-        state.saveMessage = `Channel credential bindings saved. ${accessAtDeploy()}`;
+        state.bindingsSaved = true;
       } catch (cause) {
         if (!context.isCurrent()) {
           return;
@@ -981,7 +987,9 @@ export function createChannelCredentialsPanel({
           })
         : null;
     reloadButton = reload;
-    outcome = state.saveError ? error : (reloadMessage ?? (status.textContent ? status : null));
+    outcome = state.saveError
+      ? error
+      : (reloadMessage ?? (state.bindingsSaved || status.textContent ? status : null));
     section.hidden = false;
     section.replaceChildren(
       ...[

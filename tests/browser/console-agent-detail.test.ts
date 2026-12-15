@@ -1204,8 +1204,16 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
+  const deployWarning = page
+    .locator(".agent-draft-actions .card-actions")
+    .getByText(
+      "This Agent lacks access to its authentication Credential Source. Ask an Installation administrator to grant access before deploying.",
+      { exact: true },
+    );
+  assert.equal(await deployWarning.count(), 0);
   held.release();
   await waitForIdleFetches(page);
+  await deployWarning.waitFor({ timeout: 5000 });
   await waitForEnabled(deploy);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
@@ -1237,6 +1245,7 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   await page.getByText(updateDenied, { exact: true }).waitFor();
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
   assert.equal(await save.isDisabled(), true);
+  assert.equal(await deployWarning.count(), 0);
 });
 
 test("a refused Proxy grant read does not falsely hold Deploy", async (t) => {

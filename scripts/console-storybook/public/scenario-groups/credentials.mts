@@ -105,6 +105,7 @@ type CredentialScenario = Pick<
   deployed?: boolean;
   harnessGrantMissing?: boolean;
   revokeDeployOnRefresh?: boolean;
+  deployGrantsSources?: boolean;
   oauthPending?: boolean;
   oauthPollCreateDenied?: boolean;
   observabilityDenied?: boolean;
@@ -416,6 +417,7 @@ export function credentialsScenarios({
       name: "Slack token switch",
       path: `${draft}&tab=credentials`,
       slack: true,
+      revokeDeployOnRefresh: true,
       actions: [
         { selector: "#runtime-slack-app-token", value: "cs_00000000-0000-4000-8000-000000000043" },
       ],
@@ -423,7 +425,7 @@ export function credentialsScenarios({
         "A different app Credential Source is selected but not saved. Deploy would use the saved Credential Source, not the one shown in the picker.",
       steps: [
         "Deploy new version is disabled. Choose the saved Slack app token again; Deploy becomes available without a save.",
-        "Choose the Slack backup token, then Save channel credentials. Deploy becomes available when the save succeeds. Check the message about access at deployment.",
+        "Choose the Slack backup token, then Save channel credentials. Deploy becomes available when the save succeeds. Switch to another window and return. The saved confirmation now names someone who can deploy.",
       ],
     },
     credentialsSlackMemberNoGrant: {
@@ -672,6 +674,7 @@ export function credentialsScenarios({
       name: "Parked authentication grant",
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
+      deployGrantsSources: false,
       rules: [
         { suffix: "/iam/roles", delayMs: 4000 },
         { suffix: "/iam/access-bindings", delayMs: 4000 },
@@ -684,6 +687,9 @@ export function credentialsScenarios({
       ],
       description:
         "An administrator returns to Credentials after a delayed managed Proxy grant read. The warning remains attached to the same saved Source.",
+      steps: [
+        "Check that Deploy remains available and its status asks an Installation administrator to grant access.",
+      ],
       gap: "The IAM delay is simulated.",
     },
     authSourceGrantMemberAtDeploy: {

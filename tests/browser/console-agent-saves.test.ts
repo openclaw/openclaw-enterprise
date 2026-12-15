@@ -26,6 +26,7 @@ import type {
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { refocus } from "./console-refocus-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   accessBindingPostRequests,
@@ -42,6 +43,7 @@ import {
   newPage,
   nonAuthWriteRequests,
   pathRequests,
+  revokeAdministratorGrant,
   recordFocusTrail,
   recordLayoutShifts,
   setSlackSelection,
@@ -182,8 +184,14 @@ type SlackAgent = Draft & {
   bot: CredentialSourceWire;
   enroll: Awaited<ReturnType<typeof createSlackSourceConsoleFixture>>["enroll"];
 };
-async function slackAgent(t: TestContext, name: string): Promise<SlackAgent> {
-  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, name);
+async function slackAgent(
+  t: TestContext,
+  name: string,
+  stateOwnedIAM = false,
+): Promise<SlackAgent> {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, name, {
+    stateOwnedIAM,
+  });
   const app = (await enroll(`${name} app token`, "xapp")).source;
   const bot = (await enroll(`${name} bot token`)).source;
   const agent = await fixture.createAgent(namespace.id, name, slackValues(), {
@@ -1744,6 +1752,29 @@ for (const [c, generic] of configurationSaveCases.flatMap((c) => [
     assert.equal(await page.getByText(SAVED_CONFIGURATION_CHANGED).count(), 0);
   });
 }
+
+test("a saved Slack Source receipt follows refreshed Deploy permission", async (t) => {
+  const { fixture, namespace, agent, enroll } = await slackAgent(t, "Slack deploy advice", true);
+  const replacement = (await enroll("Replacement bot token")).source;
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await page.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
+  await page.getByRole("button", { name: "Save channel credentials" }).click();
+  const receipt = page
+    .getByRole("status")
+    .filter({ hasText: "Channel credential bindings saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  // The binding stays saved when the caller loses Deploy while away from the window.
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.getByLabel("Slack bot token", { exact: true }).inputValue(),
+    replacement.id,
+  );
+});
 
 test("a member without Deploy gets a recovery step after saving a Slack Source", async (t) => {
   const { fixture, namespace, agent, secondBot } = await slackAgentWithNewSources(

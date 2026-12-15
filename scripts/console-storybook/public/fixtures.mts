@@ -112,6 +112,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
     emptyBackends?: boolean;
     harnessGrantMissing?: boolean;
     revokeDeployOnRefresh?: boolean;
+    deployGrantsSources?: boolean;
     oidcEnabled?: boolean;
     oidcProviders?: readonly NamedOidcProvider[];
     googleEnabled?: boolean;
@@ -1366,7 +1367,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             configurationSecretsOperate: allowed,
             configurationSecretsOperateDeniedBindings: [],
             agentSourcesOperate: allowed,
-            deployGrantsSources: true,
+            deployGrantsSources: scenario.deployGrantsSources ?? true,
             sandboxPolicyRead: allowed,
             readLogs: allowed,
           };
