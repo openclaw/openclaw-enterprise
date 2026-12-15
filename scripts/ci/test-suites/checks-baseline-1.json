@@ -1851,7 +1851,8 @@
           "runtime image references get Compute's verdict in preflight": "delivery/start-images",
           "image references get Kubernetes' verdict in preflight and Compute": "delivery/start-images",
           "image references get Kubernetes' verdict in every chart image field": "delivery/start-images",
-          "trusted proxy CIDRs get the same verdict from the preflight and the chart": "installation/initialize"
+          "trusted proxy CIDRs get the same verdict from the preflight and the chart": "installation/initialize",
+          "admission identity reaches Helm and Kubernetes Compute without requesting a Localhost profile": "installation/initialize"
         }
       }
     },
