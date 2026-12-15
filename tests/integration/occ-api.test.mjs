@@ -1621,6 +1621,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         mcpServers: {
           mcpServers: {
             remote: { url: "https://api.openai.com/mcp" },
+            notes: { url: "https://other.example.org/mcp" },
             extra: { url: "https://extra.example.org/mcp" },
           },
         },
@@ -1647,6 +1648,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
           notes: {
             type: "streamable_http",
             url: "https://NOTES.example.org:443/mcp",
+            disabled_tools: [],
+            http_headers: {},
+            env_http_headers: {},
             oauth: { client_id: "package-client", client_secret: randomUUID() },
             scopes: ["read"],
             note: "Requires an account.",
@@ -1655,6 +1659,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
           share: {
             url: "https://share.example.org/mcp",
             oauth_resource: "https://share.example.org",
+            headers: { Authorization: "Bearer ${SHARE_TOKEN}" },
           },
           unrelated: {
             url: "https://notes.example.org/mcp",
@@ -1662,8 +1667,14 @@ test("a publisher selects a local Codex marketplace package and retains its revi
           },
           private: {
             url: "https://private.example.org/mcp",
+            bearer_token_env_var: "NOTES_TOKEN",
+          },
+          conflicting: {
+            url: "https://private.example.org/mcp",
+            bearer_token_env_var: "ANOTHER_TOKEN",
             headers: { Authorization: "Bearer ${NOTES_TOKEN}" },
           },
+          denyAll: { url: "https://notes.example.org/mcp", enabled_tools: [] },
           "idle.docs v2": { url: "https://api.openai.com/mcp" },
           local: { command: "unavailable" },
         },
@@ -1696,7 +1707,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   }
   const selections = [
     { marketplaceEntry: "portable", displayName: "Draft checks" },
-    { marketplaceEntry: "remote-only", components: { skills: [], mcpServers: ["remote"] } },
+    {
+      marketplaceEntry: "remote-only",
+      components: { skills: [], mcpServers: ["notes", "remote"] },
+    },
   ];
   const batch = await controller.request("POST", path + "/preview", {
     body: { archiveBase64, selections },
@@ -1707,7 +1721,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(portable.format, "agent-plugins");
   assert.deepEqual(portable.skills, ["check"]);
   assert.deepEqual(remote.skills, []);
-  assert.deepEqual(remote.mcpServers, [{ name: "remote", url: "https://api.openai.com/mcp" }]);
+  assert.deepEqual(remote.mcpServers, [
+    { name: "notes", url: "https://other.example.org/mcp" },
+    { name: "remote", url: "https://api.openai.com/mcp" },
+  ]);
   const reviewed = await preview("notes");
   assert.equal(reviewed.status, 200, JSON.stringify(reviewed.body));
   assert.equal(reviewed.data.format, "codex");
@@ -1716,10 +1733,12 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     { name: "idle.docs v2", url: "https://api.openai.com/mcp" },
     { name: "notes", url: "https://notes.example.org/mcp" },
     { name: "private", url: "https://private.example.org/mcp", bearerEnv: "NOTES_TOKEN" },
-    { name: "share", url: "https://share.example.org/mcp" },
+    { name: "share", url: "https://share.example.org/mcp", bearerEnv: "SHARE_TOKEN" },
   ]);
   assert.deepEqual(reviewed.data.unsupported.map(({ component }) => component).sort(), [
     "apps",
+    "mcp:conflicting",
+    "mcp:denyAll",
     "mcp:local",
     "mcp:unrelated",
   ]);
@@ -1830,9 +1849,11 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   // An empty public slot on the model origin creates no route. An active one below must conflict.
   openClaw[pluginId].driverPolicy.servers["idle.docs v2"] = { sourceId: null, tools: {} };
   const remoteId = "occ-plugin:remote-only@unversioned";
+  // Both plugins name a different public server "notes". Slot names stay plugin-local.
+  const sibling = importedMcp(remoteId, remoteDigest, "notes", publicTool);
   for (const [harness, plugins] of [
-    ["openclaw", openClaw],
-    ["codex", importedMcp(pluginId, digest, "notes", publicTool)],
+    ["openclaw", { ...openClaw, ...sibling }],
+    ["codex", { ...importedMcp(pluginId, digest, "notes", publicTool), ...sibling }],
   ]) {
     const values = createHarnessConfiguration(harness, "gpt-5.1");
     const agent = await createAgent(controller, namespace.id, harness + " notes", values, {
@@ -1878,7 +1899,9 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     assert.equal(revision.plugins.importedReleases[pluginId].digest, digest);
     assert.deepEqual(
       revision.plugins.plugins,
-      harness === "openclaw" ? importedMcp(pluginId, digest, "notes", approval) : plugins,
+      harness === "openclaw"
+        ? { ...importedMcp(pluginId, digest, "notes", approval), ...sibling }
+        : plugins,
     );
     assert.ok(
       !revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "plugin"),

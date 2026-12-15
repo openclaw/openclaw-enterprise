@@ -398,15 +398,17 @@ export function managedMcpSettings(id: string, server: PluginMcpServer) {
     .update(id + ":" + server.name + ":" + url.origin + url.pathname)
     .digest("hex")
     .slice(0, 24);
+  const qualifiedServer = "import_" + suffix.slice(0, 16);
   const alias = /^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(server.name)
     ? server.name
-    : "import_" + suffix.slice(0, 16);
+    : qualifiedServer;
   const environment = "PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN";
   const versions = ["2025-03-26", "2025-06-18", "2025-11-25"];
   return {
     id,
     runtimeName: "import-" + suffix,
     server: alias,
+    qualifiedServer,
     slotId: server.name,
     delivery: "inline",
     publicAccess: server.bearerEnv === undefined,
@@ -626,7 +628,9 @@ export function planPluginDeployment(
       skills.add(skill.name);
     }
   }
-  checkMcpConflicts(plugins.flatMap((plugin) => plugin.servers));
+  planMcpServers(
+    plugins.flatMap((plugin) => plugin.servers).filter(({ toolNames }) => toolNames.length),
+  );
   return plugins;
 }
 
@@ -708,20 +712,27 @@ export interface ManagedMcpBinding {
   readonly hasOverrides: boolean;
 }
 
-function checkMcpConflicts(bindings: readonly ManagedMcpBinding[]) {
-  const servers = new Set<string>();
+function planMcpServers(bindings: readonly ManagedMcpBinding[]) {
+  // Reserve active bundled names and all fallback aliases before assigning imported names.
+  const reserved = new Set<string>();
+  const names = new Set<string>();
+  for (const { install } of bindings) {
+    if (install.delivery === "inline") {
+      reserved.add(install.qualifiedServer);
+      if (names.has(install.server)) {
+        reserved.add(install.server);
+      }
+      names.add(install.server);
+    } else {
+      reserved.add(install.server);
+    }
+  }
   const endpoints = new Map<string, boolean>();
   for (const binding of bindings) {
-    if (!binding.toolNames.length) {
-      continue;
-    }
     const { install } = binding;
-    if (servers.has(install.server)) {
-      throw new ConfigurationHarnessError(
-        `Two enabled MCP packages use the same worker server name: ${install.server}.`,
-      );
+    if (install.delivery === "inline" && reserved.has(install.server)) {
+      install.server = install.qualifiedServer;
     }
-    servers.add(install.server);
     // The proxy has one credential authority per host/port. Public-only routes can share it.
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
     const authenticated = binding.sourceId !== undefined;

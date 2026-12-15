@@ -605,16 +605,19 @@ function hostedServer(name: string, value: unknown, portable: boolean): PluginMc
     server.enabled === false ||
     server.disabled === true ||
     server.enabled_tools !== undefined ||
-    server.disabled_tools !== undefined
+    (server.disabled_tools !== undefined &&
+      (!Array.isArray(server.disabled_tools) || server.disabled_tools.length !== 0))
   ) {
     return "This server declares an enablement policy that OCE cannot apply.";
   }
-  if (
-    server.http_headers !== undefined ||
-    server.env_http_headers !== undefined ||
-    server.bearer_token_env_var !== undefined
-  ) {
-    return "This server declares request headers or credentials that OCE cannot apply.";
+  for (const field of [server.http_headers, server.env_http_headers]) {
+    if (field === undefined) {
+      continue;
+    }
+    const headers = asRecord(field);
+    if (!headers || Object.keys(headers).length) {
+      return "This server declares request headers that OCE cannot apply.";
+    }
   }
   const url = hostedMcpEndpoint(server.url);
   if (typeof url === "string") {
@@ -627,32 +630,34 @@ function hostedServer(name: string, value: unknown, portable: boolean): PluginMc
   ) {
     return "The declared OAuth resource does not cover this MCP server URL.";
   }
-  if (server.headers === undefined) {
-    return { name, url: url.href };
-  }
-  const headers = asRecord(server.headers);
+  // Both forms require an OCE Credential Source. Never read the named environment variable.
+  let bearerEnv = server.bearer_token_env_var;
+  const headers = server.headers === undefined ? {} : asRecord(server.headers);
   if (!headers) {
     return "Invalid HTTP headers.";
   }
   const keys = Object.keys(headers);
-  if (!keys.length) {
+  if (keys.length) {
+    const key = keys[0]!;
+    const header = headers[key];
+    const token = typeof header === "string" && /^Bearer \$\{([^}]+)\}$/iu.exec(header)?.[1];
+    if (
+      keys.length !== 1 ||
+      key.toLowerCase() !== "authorization" ||
+      !token ||
+      (bearerEnv !== undefined && bearerEnv !== token)
+    ) {
+      return "Only an Authorization bearer placeholder bound through OCE is supported.";
+    }
+    bearerEnv = token;
+  }
+  if (bearerEnv === undefined) {
     return { name, url: url.href };
   }
-  const key = keys[0]!;
-  const valueHeader = headers[key];
-  const match =
-    typeof valueHeader === "string"
-      ? /^Bearer \$\{([A-Za-z_][A-Za-z0-9_]{0,252})\}$/iu.exec(valueHeader)
-      : null;
-  if (
-    keys.length !== 1 ||
-    key.toLowerCase() !== "authorization" ||
-    !match ||
-    !isAllowedSecretBindingDestination(match[1]!)
-  ) {
-    return "Only an Authorization bearer placeholder bound through OCE is supported.";
+  if (typeof bearerEnv !== "string" || !isAllowedSecretBindingDestination(bearerEnv)) {
+    return "Invalid bearer token environment variable.";
   }
-  return { name, url: url.href, bearerEnv: match[1]! };
+  return { name, url: url.href, bearerEnv };
 }
 
 function packageMetadata(
