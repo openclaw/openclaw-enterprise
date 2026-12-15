@@ -48,6 +48,7 @@ function hasFiles(lane: unknown): lane is { files: { path: string }[] } {
 export function projectFullIntegrationOpenShell(manifest: {
   lanes: Record<string, unknown>;
   groups?: unknown;
+  runTags?: unknown;
 }) {
   const { openshell: original, [privateLane]: privateModels, ...otherLanes } = manifest.lanes;
   const lanes = fullIntegrationOpenShellLanes(manifest.lanes);
@@ -87,8 +88,20 @@ export function projectFullIntegrationOpenShell(manifest: {
       otherLanes[name] = { ...settings, fileConcurrency: 1, parallelFiles: [], files: selected };
     }
   }
+  // Each hosted job inherits the tags of the source files it runs.
+  let runTags = manifest.runTags;
+  if (runTags && typeof runTags === "object" && "openshell" in runTags) {
+    const tags: Record<string, unknown> = { ...runTags };
+    for (const name of lanes) {
+      tags[name] = tags[privateLanes.includes(name) ? privateLane : "openshell"];
+    }
+    delete tags.openshell;
+    delete tags[privateLane];
+    runTags = tags;
+  }
   return {
     ...manifest,
+    ...(runTags !== undefined && { runTags }),
     lanes: {
       ...otherLanes,
       [policyLane]: { ...original, files: shared },
