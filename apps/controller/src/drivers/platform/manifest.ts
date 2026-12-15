@@ -32,16 +32,18 @@ const variable = Type.String({ pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,127}$" });
 const command = Type.Array(text, { minItems: 1, maxItems: 64 });
 const memory = Type.String({ pattern: "^[1-9][0-9]{0,3}(Ki|Mi|Gi)$" });
 const positive = Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 }));
-const probe = Type.Optional(
-  object({
-    exec: object({ command }),
-    initialDelaySeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 3600 })),
-    periodSeconds: positive,
-    timeoutSeconds: positive,
-    failureThreshold: positive,
-    successThreshold: positive,
-  }),
-);
+const probe = (canRestart: boolean) =>
+  Type.Optional(
+    object({
+      exec: object({ command }),
+      ...(canRestart && { terminationGracePeriodSeconds: positive }),
+      initialDelaySeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 3600 })),
+      periodSeconds: positive,
+      timeoutSeconds: positive,
+      failureThreshold: positive,
+      successThreshold: positive,
+    }),
+  );
 const consumer = {
   env: list(object({ name: variable, value: text })),
   volumeMounts: list(
@@ -91,7 +93,12 @@ const schema = object({
     ]),
   ),
   sidecars: list(
-    object({ ...container, startupProbe: probe, readinessProbe: probe, livenessProbe: probe }),
+    object({
+      ...container,
+      startupProbe: probe(true),
+      readinessProbe: probe(false),
+      livenessProbe: probe(true),
+    }),
     8,
   ),
   initContainers: list(object(container), 8),

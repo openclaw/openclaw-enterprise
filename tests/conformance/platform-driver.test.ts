@@ -1,3 +1,4 @@
+import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -10,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
 import {
+  digest,
   KubernetesManifestPlatformDriver,
   validateManifest,
 } from "../../apps/controller/src/drivers/platform/manifest.ts";
@@ -58,6 +60,14 @@ test("private projections cannot be redirected or shared across consumers", () =
     { initContainers: [{ ...daemon, name: "init" }] },
     { sidecars: [{ ...daemon, volumeMounts: [{ ...mount, subPath: "id/token" }] }] },
     { sidecars: [{ ...daemon, volumeMounts: [{ ...mount, readOnly: false }] }] },
+    {
+      sidecars: [
+        {
+          ...daemon,
+          readinessProbe: { exec: { command: ["ready"] }, terminationGracePeriodSeconds: 5 },
+        },
+      ],
+    },
     { sidecars: [{ ...daemon, securityContext: { privileged: true } }] },
     { sidecars: [{ ...daemon, image: "registry.test/reader:latest" }] },
     { volumes: [{ ...identity, secret: { secretName: "other" } }] },
@@ -300,4 +310,58 @@ test("Gateway channel protection takes precedence over approved Platform routes 
   assert.throws(() => validate(external), /direct public egress/);
   assert.throws(() => validate(protectedPort), /protected channel listener/);
   assert.throws(() => validate(internal, { "k8s-app": "kube-dns" }), /network selector/);
+});
+
+test("a withdrawal during Gateway ownership discovery prevents the Deployment write", async () => {
+  const destination = { destination: { kind: "ip", address: "10.20.0.10" }, ports: [443] };
+  const { driver, revision, context, clients, records } = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    {},
+    {
+      platformPolicy: { destinations: [destination] },
+    },
+  );
+  const manifest = validateManifest({ version: 1, destinations: [destination] });
+  const id = "reports";
+  const snapshot = {
+    id,
+    registration: { id, manifestPath: "/etc/reports.yaml" },
+    implementation: "kubernetes-manifest-v1",
+    manifest,
+    digest: digest(manifest),
+    configMaps: [],
+  };
+  // The route exists before Compute reads the current Deployment. Simulate
+  // loss of authority while that Kubernetes read is in flight.
+  let allowed = true;
+  const read = clients.apps.readNamespacedDeployment;
+  clients.apps.readNamespacedDeployment = async (input) => {
+    if (
+      input.name.startsWith("gateway-") &&
+      records.some((r) => r.kind === "NetworkPolicy" && r.metadata.name.startsWith("platform-"))
+    ) {
+      allowed = false;
+    }
+    return read(input);
+  };
+  await assert.rejects(
+    driver.prepareRevision(
+      { ...revision, platform: [snapshot] },
+      {
+        ...context,
+        platform: [{ registrationId: id, manifest }],
+        async authorizePlatform() {
+          if (!allowed) {
+            throw new Error("Platform access withdrawn");
+          }
+        },
+      },
+    ),
+    /Platform access withdrawn/,
+  );
+  assert.ok(
+    !records.some((r) => r.kind === "Deployment" && r.metadata.name.startsWith("gateway-")),
+  );
 });

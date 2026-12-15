@@ -698,6 +698,7 @@ interface ReconcilePrecondition {
   readonly gatewayService?: ManagedKubernetesObject<"Service"> | null;
   readonly validateConfigMapData?: (data: Readonly<Record<string, string>>) => void;
   readonly serviceSelector?: Readonly<Record<string, string>>;
+  readonly authorizePlatform?: ComputeRevisionContext["authorizePlatform"];
   readonly gatewayStartupCredentials?: ComputeRevisionContext["gatewayStartupCredentials"];
   readonly networkProxyCredential?: ComputeRevisionContext["networkProxyCredential"];
 }
@@ -19507,6 +19508,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await this.preparePlatform(revision, namespace, deployment, context);
     await this.withdrawObsoleteGatewayRoutes(revision, ownership, namespace);
     await this.reconcile(deployment, ownership, namespace, {
+      authorizePlatform: revision.platform?.length ? context?.authorizePlatform : undefined,
       gatewayStartupCredentials: context?.gatewayStartupCredentials,
       networkProxyCredential: input.enabledChannels && context?.networkProxyCredential,
     });
@@ -20708,6 +20710,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async authorizeDeploymentWrite(precondition?: ReconcilePrecondition) {
     await precondition?.gatewayStartupCredentials?.authorize(this.operationSignal());
     await precondition?.networkProxyCredential?.authorize(this.operationSignal());
+    await precondition?.authorizePlatform?.();
   }
 
   private async writeSharedGateway(

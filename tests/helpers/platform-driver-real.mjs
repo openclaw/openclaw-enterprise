@@ -133,7 +133,11 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
           180,
         ),
         readinessProbe: probe("test -s /run/tickets/credential", 1),
-        livenessProbe: probe("test ! -e /run/tickets/stall", 3),
+        // Bound a liveness restart independently of the Gateway's graceful drain.
+        livenessProbe: {
+          ...probe("test ! -e /run/tickets/stall", 3),
+          terminationGracePeriodSeconds: 5,
+        },
       },
     ],
     gateway: {

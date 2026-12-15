@@ -59,15 +59,19 @@ export interface PlatformProbe {
   readonly successThreshold?: number;
 }
 
+interface RestartProbe extends PlatformProbe {
+  readonly terminationGracePeriodSeconds?: number;
+}
+
 export interface PlatformContainer extends PlatformConsumer {
   readonly name: string;
   readonly image: string;
   readonly command?: readonly string[];
   readonly args?: readonly string[];
   readonly resources?: { readonly limits: { readonly cpu: string; readonly memory: string } };
-  readonly startupProbe?: PlatformProbe;
+  readonly startupProbe?: RestartProbe;
   readonly readinessProbe?: PlatformProbe;
-  readonly livenessProbe?: PlatformProbe;
+  readonly livenessProbe?: RestartProbe;
 }
 
 interface MemoryVolume {
