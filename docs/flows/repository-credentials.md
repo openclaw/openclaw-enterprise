@@ -1,7 +1,7 @@
 ---
 created: "2026-09-17"
 updated: "2026-12-14"
-last_updated_session: "authoring-run/c9074682-8165-4135-8495-1fda6bf68548"
+last_updated_session: "authoring-run/5194ccb8-f974-4652-8ac7-e2105cfc780f"
 ---
 
 # Repository credential service flow
@@ -197,6 +197,10 @@ revision. [`preparedAttemptSettled`](../../apps/controller/src/drivers/repo/gith
 requires an uncertain attempt to pass both the issuance bound and any verified
 provider expiry plus clock skew. Time alone cannot settle current custody.
 
+During the wait, the Worker keeps the live session's token family but blocks
+issuance and sends. After settlement, the session can reuse its token if both
+are still valid. Withdrawal permanently retires the family, even during the wait.
+
 Handler and sender each capture allowed origins.
 `apps/controller/src/drivers/repo/access/transport/request-headers.ts:createUpstreamHeaders`
 enforces adapter header byte and count limits, rejects duplicates case-insensitively,
@@ -294,6 +298,8 @@ client and alternate-adapter checks; qualify live providers separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 15:49: Explain broker session recovery after earlier tokens settle. (authoring-run/5194ccb8-f974-4652-8ac7-e2105cfc780f - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 
 - 2026-12-14 14:50: Explain when an earlier sender blocks prepared Git. (authoring-run/c9074682-8165-4135-8495-1fda6bf68548 - e9240215647902877d8a6f11d06a493aeec48037)
 

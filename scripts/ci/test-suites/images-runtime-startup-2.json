@@ -80,7 +80,12 @@
         "OpenShell staged Codex launch carries a placeholder and trusted account context",
         "OpenShell staged native Source aliases reach only their selected model and Plugin projections",
         "managed OpenShell Namespace lifecycle distinguishes identity refusals from retryable failures"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy"
+        }
+      }
     },
     {
       "path": "tests/integration/sandbox-driver-workspace-admission.test.ts",

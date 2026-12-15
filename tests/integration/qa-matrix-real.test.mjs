@@ -187,7 +187,21 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   );
   // OCC IAM delegates the authorized deployer's exact Source-use grant to the
   // Agent in the deployment transaction (RFC-0026).
-  const bindings = await f.api("GET", `${base}/iam/access-bindings`);
+  const bindings = await f.api(
+    "GET",
+    `${base}/iam/access-bindings?resourceKind=credential_source&resourceId=${source.id}`,
+  );
+  // The deployer also has bindings for this Agent, its Configuration and a different Source.
+  assert.ok(
+    bindings.every(
+      (binding) => binding.resourceKind === "credential_source" && binding.resourceId === source.id,
+    ),
+  );
+  const deployerRoles = await f.api("GET", `${base}/iam/roles?ids=${role.id}`);
+  assert.deepEqual(
+    deployerRoles.map(({ id }) => id),
+    [role.id],
+  );
   const granted = bindings.find(({ id }) => id === `binding_${agent.id}_${source.id}_operate`);
   assert.deepEqual(
     [granted?.subjectId, granted?.resourceKind, granted?.resourceId],

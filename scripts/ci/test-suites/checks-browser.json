@@ -374,13 +374,15 @@
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Credentials imports custom MCP servers and checks their issuer during discovery": "credentials/manage-template",
           "Google Workspace imports and edits independent scopes for each MCP server": "credentials/manage-template",
           "expanding an unlimited MCP template requires an explicit scope per server": "credentials/manage-template",
           "a stale single-server edit cannot restore scopes another administrator removed": "credentials/manage-template",
           "Credentials cannot authorize a new recipient added to a shared scope after opening the form": "credentials/manage-source",
           "Credentials can omit the first Google Workspace server and its required scope": "credentials/manage-source",
           "an imported MCP slot can use a secondary template server and requires a scope for it": "drivers/plugin/use-tool",
-          "A dedicated OpenClaw Agent can enable and disable Google Workspace without a connection": "drivers/plugin/use-tool",
+          "Google Workspace signs in once and saves independent Gmail and Drive tools": "drivers/plugin/use-tool",
+          "A dedicated OpenClaw Agent can enable and disable Microsoft Graph without a connection": "drivers/plugin/use-tool",
           "A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL": "drivers/plugin/publish",
           "A superseded Google package selection is removed before the current package is saved": "drivers/plugin/use-tool",
           "A Namespace publisher can import without Agents, then an Agent owner can select the release": "drivers/plugin/publish",

@@ -51,7 +51,8 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly agents: AgentRepository;
   readonly workspaceSetups: WorkspaceSetupRepository;
   readonly revisions: AgentRevisionRepository;
-  readonly iamPolicy: IAMPolicyRepository;
+  readonly iamPolicy: Omit<IAMPolicyRepository, "listRoles" | "listAccessBindings"> &
+    PlatformReadView["iamPolicy"];
   readonly repositorySessions: RepositorySessionRepository;
   readonly provisioning: AgentProvisioningRepository;
   readonly audit: PlatformAuditRepository;
