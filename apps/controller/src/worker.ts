@@ -7803,6 +7803,10 @@ export class ControllerWorker {
     const heartbeat = setInterval(
       () => {
         pending = pending.then(async () => {
+          // An earlier renewal may have held up this tick past local claim loss.
+          if (lost !== undefined) {
+            return;
+          }
           const renewedAt = performance.now();
           if (!(await this.renewClaim(claim))) {
             abandon("CLAIM_RENEWAL_REFUSED");

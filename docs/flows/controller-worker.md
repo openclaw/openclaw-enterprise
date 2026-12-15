@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-14
-last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
+updated: 2026-12-16
+last_updated_session: authoring-run/47abe630-f95c-4e39-b357-6727b0b6a0bf
 ---
 
 # Controller Worker Flow
@@ -229,8 +229,8 @@ the worker invokes neither independently.
 
 `withClaimHeartbeat()` renews before effects and every third of the lease. Lease
 loss, heartbeat failure or shutdown aborts Compute. Stale tokens cannot publish.
-Unanswered renewals cannot extend leases. In-flight requests can complete.
-Health updates do not delay renewal. Health failure does not prove lease loss.
+PostgreSQL can renew before replying. Queued heartbeats skip abandoned claims.
+Health updates never delay renewal or establish claim loss.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 and [Docker](docker-compose-development.md) own infrastructure and Sandbox dispatch.
@@ -430,6 +430,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-16 00:00: Stop queued renewals after local claim loss. (authoring-run/47abe630-f95c-4e39-b357-6727b0b6a0bf - 0169974da6eda40d0518caca1c1d45633e8e9013)
 - 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 - 2026-12-11 16:51: Switch GitHub repository-assignment and installation-limit edit Namespace locks to `FOR NO KEY UPDATE`. (authoring-run/5574cbe8-2533-40f7-b8f0-495ee7eae134 - fd817ba36643cf0681ed52eebdfc9da5e6fcd3fa)
