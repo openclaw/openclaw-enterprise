@@ -45,7 +45,7 @@ type TeamsConfig = ChannelValues & {
 const DM_POLICIES = ["disabled", "allowlist", "open", "pairing"];
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Native Team and channel IDs share this form; a Team's native ID is its General channel's ID.
-const NATIVE_ID = /^19:[^\s,]{1,170}@thread\.(?:tacv2|skype)$/;
+const NATIVE_ID = /^19:[^\s,/$;@]{1,170}@thread\.(?:tacv2|skype)$/i;
 const INHERITED_ACCESS =
   "Uses the personal-message list. Change these people or this choice to set channel access separately.";
 const SEPARATED_ACCESS =
@@ -89,8 +89,9 @@ function teamsReference(value: string): { nativeId?: string; groupId?: string } 
   if (GUID.test(text)) {
     return { groupId: text };
   }
-  if (NATIVE_ID.test(text)) {
-    return { nativeId: text };
+  const unprefixed = text.replace(/^(?:(?:ms)?teams:)?(?:conversation:)?/i, "");
+  if (NATIVE_ID.test(unprefixed)) {
+    return { nativeId: unprefixed };
   }
   try {
     const url = new URL(text);
@@ -340,10 +341,12 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
       if (reference?.nativeId && found && found !== reference.nativeId) {
         return null;
       }
-      // Keep the API-saved key so a directory lookup cannot detach Team and channel rules.
-      return reference?.groupId?.toLowerCase() === savedTeamId.toLowerCase()
+      // Keep the exact API key, including any prefix, so the saved rules stay attached.
+      const nativeId = reference?.nativeId ?? found;
+      return reference?.groupId?.toLowerCase() === savedTeamId.toLowerCase() ||
+        (nativeId && nativeId === teamsReference(savedTeamId)?.nativeId)
         ? savedTeamId
-        : (reference?.nativeId ?? found);
+        : nativeId;
     },
     inheritsAccess: () => follows(personalUsers()),
   });

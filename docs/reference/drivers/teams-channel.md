@@ -65,8 +65,8 @@ deployment and does not read messages. See
 [directory setup](../../guides/integrations/teams.md#enable-team-scoped-name-lookup).
 
 Lookup does not change Configuration or Microsoft permissions. The Console
-saves native IDs for new Teams and channels and Entra IDs for people. If the
-Team already uses a group UUID as its key, the editor preserves that key and
+saves native IDs for new Teams and channels and Entra IDs for people. For an
+existing Team, the editor preserves its group UUID or prefixed native ID and
 its policies with or without directory consent. See the
 [directory flow](../../flows/agent-channel-directory.md).
 

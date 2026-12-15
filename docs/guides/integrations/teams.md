@@ -208,8 +208,8 @@ select a result. For people outside that Team, enter their Microsoft Entra objec
 IDs. Bot Framework IDs (`29:…`) cannot grant sender access.
 For a new Team, you can also enter its group UUID and search to resolve its
 native ID before saving. Paste the link again to browse names after reopening.
-If the API already saved the Team by group UUID, you can edit other settings
-without a lookup. The editor keeps the UUID and its rules. See the
+If the API saved a group UUID or a prefixed native ID, you can edit other
+settings without a lookup. The editor keeps the Team key and its rules. See the
 [directory reference](../../reference/drivers/teams-channel.md) for bounds and
 visibility limits.
 

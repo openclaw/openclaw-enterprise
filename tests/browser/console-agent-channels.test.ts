@@ -1878,10 +1878,15 @@ test("Teams directory selects names, saves native IDs and preserves manual entry
   assert.deepEqual(manual.data.values.channels.msteams.allowFrom, [teamsUser("7")]);
 });
 
-for (const consent of [true, false]) {
-  test(`Teams keeps saved tool rules ${consent ? "after lookup" : "without directory consent"}`, async (t) => {
+for (const [scenario, teamId, lookup] of [
+  ["after lookup", teamsDirectoryContext.teamId, 200],
+  ["without directory consent", teamsDirectoryContext.teamId, 403],
+  ["with a prefixed Team ID", `msteams:${teamsNativeId}`, undefined],
+  ["after pasting the same Team's link", `teams:conversation:${teamsNativeId}`, 200],
+] as const) {
+  test(`Teams keeps saved tool rules ${scenario}`, async (t) => {
     const provider = await teamsDirectoryProvider(t);
-    if (!consent) {
+    if (lookup === 403) {
       provider.routes.set(`${provider.path}/channels`, {
         status: 403,
         body: { error: { code: "Forbidden" } },
@@ -1894,9 +1899,9 @@ for (const consent of [true, false]) {
         channelDrivers: createChannelProviders(undefined, { request: provider.request }),
       },
     );
-    // The API accepts a group UUID as the Team key. Graph returns a different, native ID.
+    // The API can store a different Team key than the native ID returned by Graph.
     const teams = {
-      [teamsDirectoryContext.teamId]: {
+      [teamId]: {
         tools: { deny: ["exec"] },
         channels: { [teamsNativeId]: { requireMention: true, tools: { deny: ["write"] } } },
       },
@@ -1921,7 +1926,14 @@ for (const consent of [true, false]) {
     await openDraft(page, fixture, agent, "Teams policy Agent");
     await page.getByRole("button", { name: "Edit Microsoft Teams" }).click();
     const dialog = page.getByRole("dialog", { name: "Edit Microsoft Teams" });
-    await dialog.getByText(consent ? /^General$/ : /Directory consent is missing/).waitFor();
+    if (lookup === 200 && teamId !== teamsDirectoryContext.teamId) {
+      await dialog.getByLabel("Team ID or link", { exact: true }).fill(teamsLink);
+    }
+    if (lookup !== undefined) {
+      await dialog
+        .getByText(lookup === 200 ? /^General$/ : /Directory consent is missing/)
+        .waitFor();
+    }
     await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
     await dialog.getByRole("button", { name: "Save configuration" }).click();
     await page.getByText("Channels saved.", { exact: true }).waitFor();

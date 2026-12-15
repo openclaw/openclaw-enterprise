@@ -64,14 +64,21 @@ export function channelsScenarios({
   revision,
   reservedConfigurationWrite,
 }: ChannelDependencies) {
+  const teamWithToolRules = {
+    tools: { deny: ["exec"] },
+    channels: { "19:demo@thread.tacv2": { requireMention: true, tools: { deny: ["write"] } } },
+  };
   return {
     teams: {
       group: "Components/Channels",
       name: "Teams configured",
       path: `${draft}&tab=channels`,
       teams: true,
+      teamsConfiguration: {
+        teams: { "msteams:19:demo@thread.tacv2": teamWithToolRules },
+      },
       description:
-        "Simulated Teams configuration with bound app password, selected channels, and disabled personal messages.",
+        "Edit the SharePoint site and save. The native Configuration must keep the prefixed Team ID and both tool restrictions.",
     },
     teamsEditor: {
       group: "Components/Channels",
@@ -81,14 +88,7 @@ export function channelsScenarios({
       teamsConfiguration: {
         sharePointSiteId:
           "example.sharepoint.com,55555555-5555-4555-8555-555555555555,66666666-6666-4666-8666-666666666666",
-        teams: {
-          "33333333-3333-4333-8333-333333333333": {
-            tools: { deny: ["exec"] },
-            channels: {
-              "19:demo@thread.tacv2": { requireMention: true, tools: { deny: ["write"] } },
-            },
-          },
-        },
+        teams: { "33333333-3333-4333-8333-333333333333": teamWithToolRules },
       },
       actions: [click("Edit Microsoft Teams")],
       description:
