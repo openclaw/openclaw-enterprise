@@ -376,7 +376,8 @@
     },
     {
       "path": "tests/browser/console-configuration-settings.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": { "scenario": "drivers/configuration/apply" }
     },
     {
       "path": "tests/browser/console-agent-plugin-approvers.test.ts",
