@@ -865,50 +865,24 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         return { state: "pending" };
       }
-      const admission = target.sandbox.configurationAdmission;
-      if (!admission) {
+      if (
+        !hasAdmittedFailClosedSandboxConfig(config, target.workspace) ||
+        !positivePolicyVersion(config.version) ||
+        !positivePolicyVersion(revision.version) ||
+        !/^[0-9a-f]{64}$/.test(String(config.policy_hash)) ||
+        !/^[0-9a-f]{64}$/.test(String(revision.policy_hash)) ||
+        !positiveRevision(config.config_revision) ||
+        !positiveRevision(config.provider_env_revision) ||
+        !config.provider_attachment_epoch ||
+        config.provider_attachment_epoch !== target.sandbox.spec?.provider_attachment_epoch
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      // The parallel Gateway reads can straddle publication of a new policy.
+      if (config.version !== revision.version) {
         return { state: "pending" };
       }
-      // The supervisor can accept the loaded policy between the Sandbox and policy reads.
-      // Confirm the transition, then let the Worker check all evidence together next time.
-      if (
-        !admission.error &&
-        config.version === revision.version &&
-        (admission.state === ADMISSION_PENDING ||
-          (admission.state === ADMISSION_ACCEPTED &&
-            Number(admission.policy_version) < Number(config.version)))
-      ) {
-        const { sandbox } = await this.readSandboxTarget(context, expected);
-        const latest = sandbox.configurationAdmission;
-        if (
-          latest?.state === ADMISSION_ACCEPTED &&
-          !latest.error &&
-          latest.policy_version === config.version
-        ) {
-          return { state: "pending" };
-        }
-      }
-      if (
-        admission.state !== ADMISSION_ACCEPTED ||
-        admission.error ||
-        !admission.instance_id ||
-        !hasAdmittedFailClosedSandboxConfig(config, target.workspace) ||
-        config.configuration_instance_id !== admission.instance_id ||
-        !Number.isSafeInteger(config.version) ||
-        Number(config.version) < 1 ||
-        config.version !== revision.version ||
-        admission.policy_version !== config.version ||
-        !/^[0-9a-f]{64}$/.test(String(config.policy_hash)) ||
-        admission.policy_hash !== config.policy_hash ||
-        !positiveRevision(config.config_revision) ||
-        admission.config_revision !== config.config_revision ||
-        !positiveRevision(config.provider_env_revision) ||
-        !positiveRevision(admission.provider_env_revision) ||
-        !config.provider_attachment_epoch ||
-        config.provider_attachment_epoch !== target.sandbox.spec?.provider_attachment_epoch ||
-        !/^[0-9a-f]{64}$/.test(String(revision.policy_hash)) ||
-        !openShellPushedPolicyMatches(revision.policy, config.policy, routes)
-      ) {
+      if (!openShellPushedPolicyMatches(revision.policy, config.policy, routes)) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
       const effectiveNetworks = asRecord(asRecord(config.policy)?.network_policies);
@@ -948,7 +922,33 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      if (admission.provider_env_revision !== config.provider_env_revision) {
+
+      // The supervisor reports admission separately from policy loading.
+      const admission = target.sandbox.configurationAdmission;
+      if (!admission || (admission.state === ADMISSION_PENDING && !admission.error)) {
+        return { state: "pending" };
+      }
+      if (
+        admission.state !== ADMISSION_ACCEPTED ||
+        admission.error ||
+        !admission.instance_id ||
+        config.configuration_instance_id !== admission.instance_id ||
+        !positivePolicyVersion(admission.policy_version) ||
+        admission.policy_version > config.version ||
+        !positiveRevision(admission.config_revision) ||
+        !positiveRevision(admission.provider_env_revision) ||
+        !/^[0-9a-f]{64}$/.test(String(admission.policy_hash)) ||
+        (admission.config_revision === config.config_revision &&
+          admission.policy_hash !== config.policy_hash)
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      // Only policy versions are ordered. Both revisions are opaque fingerprints.
+      if (
+        admission.policy_version !== config.version ||
+        admission.config_revision !== config.config_revision ||
+        admission.provider_env_revision !== config.provider_env_revision
+      ) {
         return { state: "pending" };
       }
       for (const { binding, provider } of providers) {
@@ -1632,6 +1632,10 @@ function assertProviderStatusReady(
     throw new OpenShellCredentialDeliveryRefusedError();
   }
   return desired;
+}
+
+function positivePolicyVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 function positiveRevision(value: unknown): value is string {

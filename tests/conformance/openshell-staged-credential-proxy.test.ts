@@ -3095,8 +3095,8 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   const endpoint = (record(record(evidence.policy.network_policies).model).endpoints as Wire[])[0]!;
   assert.equal(endpoint.path, undefined, "model path is enforced by the REST rule");
   const status = () => f.proxy.getDeploymentStatus(f.context, configuration);
-  // A restart can expose a pending supervisor or its previous policy before the
-  // Gateway reports the new policy as loaded. A persistent mismatch still fails.
+
+  // The two Gateway reads can straddle publication of the new policy.
   const current = record(f.sandbox.status.configuration_admission);
   const previous = {
     ...current,
@@ -3105,20 +3105,23 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
     config_revision: "10",
   };
   f.sandbox.status.configuration_admission = previous;
-  assert.deepEqual(await status(), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  const config = f.state.config!;
+  f.state.config = {
+    ...config,
+    version: previous.policy_version,
+    policy_hash: previous.policy_hash,
+    config_revision: previous.config_revision,
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  f.state.config = config;
 
-  for (const initial of [previous, { state: 1, instance_id: current.instance_id }]) {
-    f.sandbox.status.configuration_admission = initial;
-    f.state.onNextSandboxRead = () => {
-      f.state.onNextSandboxRead = () => {
-        f.sandbox.status.configuration_admission = current;
-      };
-    };
+  // Both Gateway reads now agree, but the supervisor is still on its previous policy.
+  const reads = f.state.sandboxReads;
+  for (let poll = 0; poll < 3; poll++) {
     assert.deepEqual(await status(), { state: "pending" });
   }
+  assert.equal(f.state.sandboxReads - reads, 3, "one Sandbox read per poll");
+  f.sandbox.status.configuration_admission = current;
   assert.equal(f.state.statusReads.length, 0);
   assert.deepEqual(await status(), { state: "ready" });
   assert.equal(f.state.statusReads[0]?.sandbox, f.sandbox.metadata.name);
@@ -3128,6 +3131,20 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   // persist that receipt; this does not claim that the upstream RPC is write-free.
   assert.equal(f.state.statusReads[0]?.receipt_id, undefined);
 
+  // A restarting supervisor can have no acceptance yet, or lag a settings-only change.
+  f.sandbox.status.configuration_admission = { state: 1, instance_id: current.instance_id };
+  assert.deepEqual(await status(), { state: "pending" });
+  const stale = { ...current, config_revision: "15" };
+  f.sandbox.status.configuration_admission = stale;
+  assert.deepEqual(await status(), { state: "pending" });
+
+  // On rejection OpenShell can keep the last acceptance and attach the error to it.
+  f.sandbox.status.configuration_admission = { ...stale, error: "configuration rejected" };
+  assert.deepEqual(await status(), {
+    state: "failed",
+    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+  });
+  f.sandbox.status.configuration_admission = current;
   f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_PENDING";
   f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_WAITING_FOR_SUPERVISOR";
   for (const key of [
