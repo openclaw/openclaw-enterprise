@@ -13,6 +13,7 @@
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
     "tests/integration/postgres-agent-provisioning-ownership.test.ts",
+    "tests/integration/postgres-agent-provisioning-member.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
     "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
@@ -358,6 +359,14 @@
       "path": "tests/integration/postgres-service-account-compensation.test.ts",
       "expectedTests": [
         "fresh issued ServiceAccount PAT uses TokenService custody and preserves independent Source lifecycle"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-member.test.ts",
+      "expectedTests": [
+        "a Default user provisions an Agent and owns what the worker creates",
+        "provisioning stops when its requester's account is disabled before the worker runs",
+        "provisioning that turns off gatewayManagedMode stops when its requester loses Installation administer"
       ]
     },
     {
