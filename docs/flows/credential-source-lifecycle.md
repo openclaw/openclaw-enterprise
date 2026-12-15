@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5"
+updated: "2026-12-13"
+last_updated_session: "authoring-run/ed39af4e-6130-479e-8709-a37c1914e4cc"
 ---
 
 # Credential source lifecycle flow
@@ -106,18 +106,16 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeModelSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, owner, Namespace, and caller and Agent permissions. Admission uses the locked model Source for both the authentication snapshot and route selection.
+OCC checks Source readiness, owner, Namespace and permissions for caller and Agent. It locks the model Source selected by `harnessAuth.sourceId` for authentication and routing. Protocol and base URL determine the inference POST. [Custom OpenShell endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints) require a Static Template and DNS host. Dedicated Codex supports Responses on approved HTTPS ports. Dedicated OpenClaw supports Responses or Chat Completions on 443. Plaintext requests can still receive keys.
 
-OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox, distinct Sources and explicit Template methods for DNS hosts on 443. Use Static Templates or manual OAuth with matching consent. OCC rejects reserved or duplicate environment names, Secret or normalized Configuration collisions, and requests matching public Plugin or repository routes.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
+`admitCredentialPolicy` separates [credential headers](../reference/drivers/credential-proxy.md#properties) from grants and checks the applicable ceiling. [Guided provisioning](agent-provisioning.md) checks staged model policy support immediately. Deployment checks the Sandbox and Credential Proxy with the optional Compute Gateway endpoint before saving or queuing work.
 
-OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants:
-
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use model and direct routes (`binary: "/**"`) without saved Agent rules or ceiling entries. HTTP rules replace that port on exact hosts. Admission rejects covering wildcards and conflicting `HEAD` grants. The compiler denies `HEAD` on direct and Plugin `GET`-only routes, including subtree bases. Credential Proxy verifies the denials. Public Plugin discovery carries no binding.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) reserves the Workspace host and port for node enrollment. A matching direct route returns `409` with the environment variable regardless of path. Every Sandbox process can use model and direct routes without Agent network rules or ceiling entries. [HTTP rules](../reference/sandbox-policies.md#installation-ceiling) replace matching exact-host grants. Admission rejects covering wildcards and conflicting `HEAD` grants. Proxy verifies direct and Plugin `GET`-only routes deny `HEAD`, including subtree bases. Public Plugin discovery carries no binding.
 - [Strands Box](strands-box-companion.md#managed-source-startup) checks each Agent’s Source grants. Every process in its Box can use the approved routes. [Admission](../../apps/controller/src/composition/strands-box-credential-admission.ts) restricts destinations and rejects overlapping bindings.
 
-OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
+OCC rechecks model, Plugin and direct Template versions, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks versions through commit (`409` on mismatch). Redeploy to change versions or approved requests.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -251,6 +249,8 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-13 10:46: Trace saved ceiling checks. (authoring-run/ed39af4e-6130-479e-8709-a37c1914e4cc - 3f260efa87bdcd4f22003c7c2bfb794dc7f8a47f)
+- 2026-12-11 12:34: Trace direct route refusals after model selection. (authoring-run/276a6928-cbc3-4ccd-81f7-b13fc3ac2722 - f64d76f9d0fb4fd8e40359333ae28580ca839b43)
 - 2026-12-11 08:38: Trace OpenShell dispatch. (authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5 - 00dd0c1d7bcbdeb9ac7f173287b3462e959004e6)
 - 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)
@@ -258,6 +258,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 - 2026-12-08 05:15: Describe Strands authorization through revision bindings and Source grants. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)
 - 2026-12-08 04:24: Explain how Stop settles late startup withdrawals. (authoring-run/96764c99-2ec2-4f54-8ae4-27f5782de876 - 80b33037203f4c3908b49875c3f522ca7fda1afb)
 - 2026-12-07 22:26: Include hosted requests on Codex OAuth bindings. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)
+- 2026-12-06 02:00: Trace qualification and Workspace refusals. (authoring-run/528edd82-f0a7-4ce8-b179-af9689a264c4 - b1f4ff78a964f3164aabdead3a2ab81073602c92)
 - 2026-12-06 00:42: Link the Box checks to their PostgreSQL suite. (authoring-run/224db829-f9b8-4d7d-b806-2d825d094acc - c97d2b6de3e8c320b21b124fa3fe3cfd4af6b33a)
 - 2026-12-04 23:33: Reconcile staged Box dispatch with pending withdrawal and serialized Worker claims. (authoring-run/d9fe46a7-38c7-43a7-8649-527a7740d868 - 242fc27b89d9f87b629bee77b8f5916ed0371dcc)
 

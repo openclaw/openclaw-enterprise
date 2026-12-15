@@ -101,15 +101,19 @@ the only approval. OCC renders each Template destination (`host:443`) as an HTTP
 addition for that host loses port 443, whatever its executable, so that port carries only the
 HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
 the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
-make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
-emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
-`repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
-for a direct host keeps working and can be removed. A Template destination on `github.com:443`
+make it exact or remove it. Deployment returns `409` and names the binding’s environment variable
+when direct paths overlap on one host and port, an Installation default reaches that host and
+port without a matching model route, or the direct route uses the Workspace host and port
+reserved for node enrollment, regardless of path. OpenShell also rejects IPv4 literals, emits `HEAD`
+`deny_rules` when `GET` is allowed without `HEAD`, and keeps
+`repository` routes on disjoint paths. After an upgrade, you can keep or remove an
+existing exact addition for an otherwise compatible direct host. If deployment returns `409`
+for a Workspace conflict, remove the direct binding identified by the environment variable
+or remove the Workspace destination from the Source’s Template. Then deploy again.
+A Template destination on `github.com:443`
 conflicts with [public Git reads](repository-credentials/public-git-reads.md#conflicts-with-agent-access). The OpenShell compile accepts
 `binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
-routes with it. OCC does not check a Template host against the
-Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
-Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
+routes with it. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
