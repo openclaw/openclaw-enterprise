@@ -35,6 +35,7 @@ export const CredentialsSlackStored = {
   ...story("credentialsSlackStored"),
   name: "Slack tokens stored",
 };
+export const CredentialsSlackMemberNoGrant = story("credentialsSlackMemberNoGrant");
 export const CredentialsSlackReplacement = {
   ...story("credentialsSlackReplacement"),
   name: "Slack token switch",

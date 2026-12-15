@@ -4462,6 +4462,7 @@ export async function renderAgentDetail(
                   snapshot.secretBindings,
                 ),
           bindingsToReplace: () => credentialBindingsReplace(values),
+          accessAtDeploy: () => credentialAccessAtDeploy(callerPermissions),
           onReadDenied: context.onProtectedReadDenied,
           onChange() {
             updateNavigationControls();
@@ -6525,7 +6526,8 @@ export async function renderAgentDetail(
       }
     } else if (selectedTab === "channels") {
       const { servicePrincipalId } = agent;
-      // Bound Slack token Secrets this caller may not operate, which a save must replace.
+      let channelNotice = "Channels saved.";
+      // Bound Slack Sources this caller may not operate, which a save must replace.
       const channelReplace = draft ? channelBindingsReplace() : null;
       const readOnlyReason = draft ? channelsReadOnlyReason() : undefined;
       const channels = renderChannels({
@@ -6616,6 +6618,12 @@ export async function renderAgentDetail(
             }
             mutationStarted = true;
             await saveConfigurationEdit(freshConfig, updatedValues, options.secretBindings);
+            if (
+              options.secretBindings &&
+              !sameValue(options.secretBindings, freshConfig.secretBindings)
+            ) {
+              channelNotice = `Channels saved. ${credentialAccessAtDeploy(callerPermissions)}`;
+            }
             configurationSaved = true;
             details = null;
             if (context.isCurrent()) {
@@ -6675,7 +6683,7 @@ export async function renderAgentDetail(
         // The section calls these once its dialog has closed; both rebuild the tab in place.
         onSaved: (focus) =>
           refreshDraftInPlace({
-            saved: "Channels saved.",
+            saved: channelNotice,
             focus,
           }),
         // The section forgets its editor draft first unless a save conflict carried it.

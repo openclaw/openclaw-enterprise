@@ -613,6 +613,7 @@ export function createChannelCredentialsPanel({
   readOnly = () => false,
   readOnlyReason = () => CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   bindingsToReplace = () => null,
+  accessAtDeploy,
   onReadDenied,
   onConfigurationChange,
   onChange,
@@ -629,6 +630,7 @@ export function createChannelCredentialsPanel({
   readOnly?(): boolean;
   readOnlyReason?(): string;
   bindingsToReplace?(): readonly string[] | null;
+  accessAtDeploy(): string;
   onReadDenied(error: unknown, receipt: HTMLElement): void;
   onConfigurationChange?(configuration: Configuration): void;
   onChange(): void;
@@ -915,8 +917,7 @@ export function createChannelCredentialsPanel({
         onConfigurationChange?.(state.configuration);
         state.draftSeed = null;
         state.outcomeUnknown = false;
-        state.saveMessage =
-          "Channel credential bindings saved. Deploy the new version to deliver them.";
+        state.saveMessage = `Channel credential bindings saved. ${accessAtDeploy()}`;
       } catch (cause) {
         if (!context.isCurrent()) {
           return;

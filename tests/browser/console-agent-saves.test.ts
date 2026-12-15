@@ -31,6 +31,7 @@ import {
   accessBindingPostRequests,
   apiRequests,
   CHANNEL_SECRETS_SAVED_DEPLOY,
+  memberWriteWithout,
   createSlackSourceConsoleFixture,
   detailUrl,
   expectNoText,
@@ -1743,6 +1744,38 @@ for (const [c, generic] of configurationSaveCases.flatMap((c) => [
     assert.equal(await page.getByText(SAVED_CONFIGURATION_CHANGED).count(), 0);
   });
 }
+
+test("a member without Deploy gets a recovery step after saving a Slack Source", async (t) => {
+  const { fixture, namespace, agent, secondBot } = await slackAgentWithNewSources(
+    t,
+    "Member Slack",
+  );
+  const editor = await fixture.createNamespaceMember(
+    "channel-editor",
+    namespace.id,
+    memberWriteWithout(["deploy", "agent"]),
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
+    editor.credentials,
+  );
+  await page.getByLabel("Slack bot token", { exact: true }).selectOption(secondBot.id);
+  await page.getByRole("button", { name: "Save channel credentials" }).click();
+
+  // Native IAM reads a separate policy here. Neither the member nor deployment can give the
+  // Agent access, even though this editor can save the binding.
+  await page.getByText(CHANNEL_SECRETS_SAVED_DEPLOY, { exact: true }).waitFor();
+  assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.deepEqual(saved.data.secretBindings.SLACK_BOT_TOKEN, envBinding(secondBot));
+});
 
 // Deploy delivers saved bindings, so an unsaved Source choice blocks it until saved or discarded (finding 1640).
 test("an unsaved channel Source choice blocks Deploy new version until it is saved", async (t) => {

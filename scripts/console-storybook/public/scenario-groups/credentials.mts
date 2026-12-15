@@ -422,7 +422,37 @@ export function credentialsScenarios({
         "A different app Credential Source is selected but not saved. Deploy would use the saved Credential Source, not the one shown in the picker.",
       steps: [
         "Deploy new version is disabled. Choose the saved Slack app token again; Deploy becomes available without a save.",
-        "Choose the Slack backup token, then Save channel credentials. Deploy becomes available when the save succeeds; do not deploy.",
+        "Choose the Slack backup token, then Save channel credentials. Deploy becomes available when the save succeeds. Check the message about access at deployment.",
+      ],
+    },
+    credentialsSlackMemberNoGrant: {
+      group: "Components/Credentials",
+      name: "Slack Source save without deploy grants",
+      path: `${draft}&tab=credentials`,
+      slack: true,
+      actions: [
+        { selector: "#runtime-slack-app-token", value: "cs_00000000-0000-4000-8000-000000000043" },
+      ],
+      observabilityDenied: true,
+      agentPermissionSummary: {
+        update: true,
+        deploy: false,
+        operate: true,
+        delete: true,
+        administer: false,
+        configurationUpdate: true,
+        configurationRead: true,
+        configurationSecretsOperate: true,
+        configurationSecretsOperateDeniedBindings: [],
+        agentSourcesOperate: true,
+        deployGrantsSources: false,
+        sandboxPolicyRead: false,
+        readLogs: true,
+      },
+      description:
+        "A member can replace Slack Sources but cannot deploy. Deployment cannot add grants on this Installation.",
+      steps: [
+        "Select Save channel credentials. The message identifies the Installation administrator who can grant access.",
       ],
     },
     credentialsSaveProvisioningReserved: {
