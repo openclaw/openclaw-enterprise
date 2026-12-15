@@ -24,6 +24,7 @@ import {
   managedMcpSettings,
   managedPluginRequestAllowed,
 } from "../../plugin/managed-catalog.ts";
+import { isManagedMcpToolName } from "../../plugin/mcp-tool-name.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
@@ -284,7 +285,7 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
   if (
     !/^[A-Za-z0-9_./-]{1,128}$/.test(selector.method) ||
     (selector.method === "tools/call") !== (selector.toolName !== undefined) ||
-    (selector.toolName !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(selector.toolName))
+    (selector.toolName !== undefined && !isManagedMcpToolName(selector.toolName))
   ) {
     credentialPolicyFailure();
   }

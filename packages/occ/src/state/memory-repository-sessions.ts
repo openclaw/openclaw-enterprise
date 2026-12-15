@@ -1,4 +1,3 @@
-import { protectedRepositoryGitAdmission } from "@openclaw-enterprise/contracts";
 import type { AgentRevision } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -340,8 +339,8 @@ export function memoryRepositorySessions(
       );
       if (
         !ownerAcceptsAdmission(input) ||
-        protectedRepositoryGitAdmission(revision?.executionAdmission) !==
-          (input.brokerProtocol === 2) ||
+        revision?.executionAdmission.mode !== "unprotected" ||
+        input.brokerProtocol === 2 ||
         admitted === undefined ||
         (input.predecessorAdmissionId === undefined &&
           admitted.deadlineWallMs !== input.deadlineWallMs) ||
@@ -378,11 +377,9 @@ export function memoryRepositorySessions(
           previous.repositoryRef !== input.repositoryRef ||
           previous.phase !== "disposed" ||
           previous.brokerProtocol !== input.brokerProtocol ||
-          (input.brokerProtocol === 2
-            ? receipt !== undefined
-            : input.brokerProtocol !== 3 ||
-              receipt?.state !== "disposed" ||
-              previous.sessionId !== receipt.sessionId) ||
+          input.brokerProtocol !== 3 ||
+          receipt?.state !== "disposed" ||
+          previous.sessionId !== receipt.sessionId ||
           !execution ||
           execution.closed ||
           !executionAcceptsAdmission(input) ||

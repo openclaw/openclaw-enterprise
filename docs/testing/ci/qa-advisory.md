@@ -110,8 +110,9 @@ and QA does not inspect the Sandbox or collect upstream access logs.
 ### OpenShell file coverage
 
 OpenShell jobs use Ubuntu 24.04 VMs because Blacksmith lacks Landlock. Each
-`QA advisory (OpenShell / <test-file-basename>)` checks Landlock and uses Docker,
-a cluster, and private state.
+[job name](../ci.md#select-qa-advisory-by-feature) shows the selected paths and
+the file variant. Each job checks Landlock and uses its own Docker daemon,
+cluster and private state.
 
 `run-ci-lane` selects each [OpenShell file](../../../scripts/ci/test-suites/openshell.json) separately.
 
@@ -349,6 +350,7 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 
 ## Results and limits
 
+Check [job timing and cleanup](../ci.md#measure-qa-advisory-time).
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
@@ -365,7 +367,8 @@ link and attempt-specific results.
 
 | Results                                             | Where to look                                                                                                                               |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<run-id>-<attempt>`                                                                   |
+| QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<selectors>-<run-id>-<attempt>`                                                       |
+| Compose sign-in recovery                            | `compose-console-login-reload.json` counts scripts canceled by `ERR_NETWORK_CHANGED` before QA clicks **Reload page** once.                 |
 | Podman QA matrix stages                             | `matrix.json` in `qa-advisory-podman-<run-id>-<attempt>`                                                                                    |
 | OpenShell tests                                     | `qa-advisory-<test-file-basename>-openshell` (omit `.test.mjs` or `.test.ts`)                                                               |
 | Native Agent browser                                | `qa-advisory-oidc-agent-chat-gateway-routing`; [browser media and review procedure](../native-agent-browser.md#collect-ci-browser-evidence) |

@@ -78,7 +78,8 @@ design resolves it and the user approves.
 
 ## Name and group tests
 
-1. Choose one owner for each new test from the [OCE capability map](../../../specs/rfcs/20261130-integration-test-strategy/capabilities.md#how-to-choose-a-path).
+1. Choose one owner for each new test from the [scenario taxonomy](../../../docs/testing/scenario-taxonomy.md).
+   Update it with the [scenario catalog](../../../scripts/ci/qa-scenarios.json) when a path changes.
    Use QA Matrix for a feature such as `agent/chat`. Use End2End for a complete
    use case across features, such as `first-agent/console`.
 2. Name the scenario `{topic}+/{scenario}`. Use one or more feature segments
@@ -91,9 +92,10 @@ design resolves it and the user approves.
    a descriptive title. Keep unit, denial, retry and cleanup checks with their
    flow. Add a scenario only for an independent result that a caller can observe.
    Helpers can serve several scenarios. A supporting check alone cannot prove a flow.
-4. Record the path with the test file, selector and configurations in the owning
-   registration. Until it accepts paths, include that mapping in the PR evidence.
-   For example, `agent/chat` maps to `http-chat` on Compose with Codex.
+4. [Register the test](../../../docs/testing/ci.md#register-a-test-under-a-scenario)
+   in its existing lane. Map new titles in `ownership.cases`. Use
+   `ownership.scenario` outside Advisory only for a file with one result.
+   Run both registration checks in the linked guide against the target branch.
    Assigning a path does not authorize changes to selectors, jobs, triggers or credentials.
 
 Preserve existing shared setup and teardown. Register cleanup on acquisition,
@@ -115,11 +117,12 @@ Use the QA matrix for new feature integration scenarios.
    `tests/helpers/qa-selection.mjs`. Update
    [QA manifest](../../../scripts/ci/test-suites/qa-matrix.json) for new inputs, files, or preparation;
    update [hosted credential setup](../../../scripts/ci/qa-matrix-credentials.mjs) when credentials change.
-3. Keep opt-in cases opt-in. For a new hosted selector, record its owner and
-   configurations in `ownership.selectors` in the QA manifest. Reuse the job for
-   its preset and installation in the [Advisory planner](../../../scripts/ci/qa-advisory.mjs).
-   Add a job only for required isolation. [Preview the selection](../../../docs/testing/ci.md#select-qa-advisory-by-feature)
-   and check shared setup and teardown. Preserve eligibility on `main` and
+3. Keep opt-in cases opt-in. Record each selector and its configurations in
+   `ownership.selectors`. Match hosted outcomes to [verification stages](../../../scripts/ci/qa-matrix-stages.ts).
+   Reuse the [planner's installation](../../../scripts/ci/qa-advisory.mjs), catalogs
+   and cleanup. Explain required isolation in `ownership.isolationReason`.
+   [Preview the selection](../../../docs/testing/ci.md#select-qa-advisory-by-feature)
+   and verify shared setup and teardown. Preserve eligibility on `main` and
    trusted PRs labeled `full-qa`. Scope credentials to the job's environment.
 4. Update the [QA scenarios and advisory coverage](../../../docs/testing/ci.md#qa-matrix).
    Follow the [fixture conventions](../../../docs/testing/fixtures-and-scenarios.md)

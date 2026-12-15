@@ -2430,23 +2430,26 @@ test("a failed sharing refresh retains permissions confirmed on Agent refocus", 
   assert.equal(await viewTag(page), "kept");
   await save.click({ trial: true });
 
+  await page.route("**/iam/access-bindings?*", (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
   await page.getByRole("tab", { name: "Access", exact: true }).click();
   const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
-  const refresh = sharing.getByRole("button", { name: "Refresh sharing", exact: true });
-  await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+  const retry = sharing.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor();
   await waitForIdleFetches(page);
   assert.equal(readCount(permissionsPath), 1);
 
   // Only the Agent permission summary probes Delete. The Controller reports that decision's
-  // outage while Refresh sharing runs as an ordinary reread after foreground admission.
+  // outage while Retry runs as an ordinary reread after foreground admission.
   await fixture.withIamOutage(
     ({ action, resource }) =>
       action === "delete" && resource.kind === "agent" && resource.id === agent.id,
     async () => {
       const reread = responseTo(page, "GET", permissionsUrl);
-      await refresh.click();
+      await retry.click();
       assert.equal((await reread).status(), 503);
-      await waitForEnabled(refresh);
+      await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
       await waitForIdleFetches(page);
     },
   );
