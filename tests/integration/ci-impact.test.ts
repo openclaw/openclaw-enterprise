@@ -2110,7 +2110,10 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
   assert.equal(audit.if, undefined, "ownership applies in every selection mode");
   assert.equal(audit["continue-on-error"], undefined);
   assert.equal(impact["continue-on-error"], undefined);
-  assert.equal(staticChecks.steps.some((step) => step.run === ownershipCommand), false);
+  assert.equal(
+    staticChecks.steps.some((step) => step.run === ownershipCommand),
+    false,
+  );
   const install = present(
     impact.steps.find((step) => step.name === "Install ownership check dependencies"),
   );
