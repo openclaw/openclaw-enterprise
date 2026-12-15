@@ -1021,7 +1021,28 @@
       "idx": 148,
       "version": "7",
       "when": 1787000000148,
-      "tag": "0148_model_providers",
+      "tag": "0148_admin_selected_mcp_recipients",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1787000000149,
+      "tag": "0149_scim_membership_removal",
+      "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1787000000150,
+      "tag": "0150_oidc_group_mapping_iat",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1787000000151,
+      "tag": "0151_model_providers",
       "breakpoints": true
     }
   ]

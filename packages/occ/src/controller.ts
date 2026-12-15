@@ -267,7 +267,7 @@ export class OpenClawController {
   async getNamespaceAgentCapabilities(
     principalId: string,
     namespaceId: string,
-  ): Promise<Readonly<Omit<InstallationCapabilities, "agentProvisioning">>> {
+  ): Promise<Readonly<InstallationCapabilities>> {
     return this.composition.installationCapabilityQueries.getNamespaceAgentCapabilities(
       principalId,
       namespaceId,
@@ -1889,6 +1889,14 @@ export class OpenClawController {
       expectedVersion,
       additions,
     );
+  }
+
+  /** Check only the policy grant after the caller has read the Agent. */
+  canReadAgentSandboxPolicy(
+    principalId: string,
+    agent: Pick<Agent, "id" | "namespaceId">,
+  ): Promise<boolean> {
+    return this.composition.sandboxPolicyOperations.canReadAgentSandboxPolicy(principalId, agent);
   }
 
   async getAgentSandboxPolicy(

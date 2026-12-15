@@ -85,7 +85,7 @@ subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
 New Installations start without a Google Template. To create one, use the
-[Google Workspace example](../guides/console/secrets.md#register-a-google-oauth-client).
+[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers).
 Existing Templates and connections keep their settings.
 
 For manual OAuth, select methods under **API destinations**. Leaving a row
@@ -103,7 +103,7 @@ For manual OAuth, **Scope selection** controls each new connection.
   **Additional scopes**. A blank field omits `scope` and uses provider defaults.
 
 For one MCP server, **OAuth scope limit** can restrict choices to **Allowed
-OAuth scopes**. For a [shared Template](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers),
+OAuth scopes**. For a [shared Template](../guides/console/secrets.md#share-one-sign-in-across-mcp-servers),
 select scopes per URL under **MCP servers and scopes**. Include required scopes
 even with **No template limit**.
 
@@ -142,10 +142,13 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   discovery and checks the exact issuer and endpoints. Register the Client
   separately even if discovery returns a registration endpoint.
 
-To share a grant, send `mode: mcp_discovery`, `issuer` and `mcpServers`. Supply
-one `{ serverUrl, scopes }` per server with at least one advertised scope.
-Only the bundled Gmail, Drive and Calendar endpoints can share a grant.
-OCC verifies each resource and requires matching OAuth settings.
+To share a grant, send `mode: mcp_discovery`, `issuer` and `mcpServers`.
+Supply 2–16 `{ serverUrl, scopes }` entries with distinct host, port and path
+combinations. Select at least one scope per server. Each scope must appear in
+that server's challenge or resource metadata. The Installation administrator approves the recipients.
+OCC verifies each resource and requires matching issuer, OAuth endpoints,
+client authentication methods and callback behavior. Each recipient can use
+the token with all granted scopes.
 
 OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
 route, OCC adds an explicit HEAD denial and checks the effective policy. You can

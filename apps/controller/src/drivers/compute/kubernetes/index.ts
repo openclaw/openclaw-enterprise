@@ -242,6 +242,7 @@ import {
   KubernetesApiUnavailableError,
 } from "../../kubernetes/client.ts";
 import {
+  ADMITTED_WORKSPACE_SETUP_RUNTIME,
   HARNESS_WORKSPACE,
   MANAGED_WORKSPACE,
   requireWorkspaceSetupConfiguration,
@@ -5327,6 +5328,17 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       throw new ConfigurationHarnessError(
         "OpenShell cannot preserve an Agent ServiceAccount and projected identity token. Ask an operator to set Kubernetes Compute servicePrincipalCredentials.mode to disabled, or select a Sandbox Driver that supports the projection.",
+      );
+    }
+    if (
+      harness.mode === "dedicated" &&
+      this.options.servicePrincipalCredentials.mode === "projectedServiceAccountToken" &&
+      this.sandboxDriver?.implementation === "strands-box" &&
+      (this.credentialDeliveryRegistration?.ref.implementation === "strands-box" ||
+        (auth.method === "credential_source" && auth.startup?.delivery === "interceptor"))
+    ) {
+      throw new ConfigurationHarnessError(
+        "The stock Strands Box launcher cannot use a projected service account token. Ask an operator to set Kubernetes Compute servicePrincipalCredentials.mode to disabled.",
       );
     }
     if (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime) {
@@ -17155,13 +17167,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   ) {
     const { images, ...settings } = this.options;
     // Existing repository-scoped records freeze these original comparison inputs.
-    const harnessEntrypoints =
+    const entrypoints =
       revision.sandboxPolicy?.repositoryNetworkPolicy === undefined
         ? {
             harnessEntrypoint: COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
             harnessWithNodeEntrypoint: COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+            workspaceSetup: WORKSPACE_SETUP_RUNTIME,
           }
-        : LEGACY_COMPUTE_CODEX_ENTRYPOINTS;
+        : {
+            ...LEGACY_COMPUTE_CODEX_ENTRYPOINTS,
+            workspaceSetup: ADMITTED_WORKSPACE_SETUP_RUNTIME,
+          };
     return replacementCompatibility(
       revision,
       {
@@ -17176,10 +17192,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             : undefined,
           revision.harness.id === "openclaw",
         ),
-        ...harnessEntrypoints,
+        ...entrypoints,
         runtimeWrapper: RUNTIME_WRAPPER_COMMAND,
         setupWrapper: SETUP_WRAPPER_COMMAND,
-        workspaceSetup: WORKSPACE_SETUP_RUNTIME,
       },
       policyAdmission,
     );

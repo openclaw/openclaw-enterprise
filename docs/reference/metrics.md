@@ -67,8 +67,11 @@ aggregate record. Callbacks that match an attempt are audited, not counted. See
 [external sign-in](authentication/external-sign-in.md#external-sign-in-profile).
 
 Work kinds are `namespace_ensure`, `namespace_delete`, `agent_provisioning`,
-`agent_revision`, `agent_stop`, `agent_delete`, `agent_credential_withdrawal`, and
-`agent_sandbox_policy`. Outcomes are
+`agent_revision`, `agent_stop`, `agent_delete`, `agent_credential_withdrawal`,
+`agent_sandbox_policy`, and `agent_repository_cleanup`. Repository session cleanup
+and runtime retirement use `agent_repository_cleanup`, including retained work
+after Agent deletion. These passes do not record deployment or stop completion
+durations. Outcomes are
 `success|pending|retry|permanent|claim_lost|error`. Pending convergence, retries,
 maintenance, and superseded work may generate multiple passes per deployment.
 Durations exclude queue wait and time between passes. Idle polling and stale
@@ -164,10 +167,10 @@ pending work, and oldest pending age). Each observed work kind adds 14
 pass-duration series: 11 finite buckets, `+Inf`, count, and sum. Each observed
 kind/outcome pair adds one counter series.
 
-With `K <= 8` and `P <= 6K`, use 214 application series per worker registry as a
+With `K <= 9` and `P <= 6K`, use 234 application series per worker registry as a
 conservative label-domain budget. This budget does not imply that every kind can
-produce all six outcomes or that 214 is a reachable maximum. For example, one
-success per kind exposes `54 + 14 × 8 + 8 = 174` application series, without
+produce all six outcomes or that 234 is a reachable maximum. For example, one
+success per kind exposes `54 + 14 × 9 + 9 = 189` application series, without
 process collectors.
 
 Process collectors add at most 53 series per process. Do not preallocate the route/status Cartesian product.

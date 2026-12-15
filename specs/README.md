@@ -10,8 +10,7 @@ specs/
 ```
 
 An RFC defines a decision; a plan describes its implementation. Plans can also
-stand alone, and link relevant RFCs through `rfc` frontmatter. Use one Markdown
-file per document, or a folder with `index.md` when companions are needed.
+stand alone, and link relevant RFCs through `rfc` frontmatter.
 Browse [implementation plans](plans/) directly for delivery records.
 See the [specification process](../docs/contributing/specifications.md) for
 authoring, naming, and review. New RFCs use `yyyymmdd-title`; existing numeric
@@ -33,10 +32,11 @@ on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0c
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 40 implemented · 🟡 28 partially implemented · ❌ 14 not implemented.**
+**✅ 41 implemented · 🟡 28 partially implemented · ❌ 14 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261214-oidc-group-claim-mapping](rfcs/20261214-oidc-group-claim-mapping.md) | ✅ | Provider [`groupMappings`](../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups) set memberships at OIDC sign-in ([#8815](https://github.com/openclaw/openclaw-enterprise/pull/8815)). Fixture IdP proof only. | [@EmilienM](https://github.com/EmilienM) |
 | [RFC-20261214-agent-plugin-selections](rfcs/20261214-agent-plugin-selections.md) | ✅ | [#8718](https://github.com/openclaw/openclaw-enterprise/pull/8718) pins [selected releases](../docs/reference/namespace-plugin-releases.md). | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261214-active-plugin-revisions](rfcs/20261214-active-plugin-revisions.md) | ✅ | [#8585](https://github.com/openclaw/openclaw-enterprise/pull/8585) keeps idle MCP connections out of revisions and credential grants. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261211-openshift-restricted-v2: Run OCE workloads under restricted Pod admission policies](rfcs/20261211-openshift-restricted-v2.md) | ❌ | Unmerged. See [candidate verification](plans/20261211-openshift-restricted-v2.md#verification). | [@sjenning](https://github.com/sjenning) |

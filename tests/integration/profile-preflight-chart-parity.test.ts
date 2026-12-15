@@ -1216,6 +1216,7 @@ test(
           enrollment: {
             admission: { groupsClaim: "groups", anyOf: ["partner-eng"] },
             createAccount: { enabled: false },
+            groupMappings: [{ claimValue: "partner-ui", groupIds: ["group_config_partner_ui"] }],
           },
         },
       },
@@ -1242,6 +1243,10 @@ test(
     const policy = oidcEnrollmentPolicy(JSON.parse(enrollment));
     assert.deepEqual(policy.admission, { groupsClaim: "groups", anyOf: ["partner-eng"] });
     assert.equal(policy.createAccount.enabled, false);
+    // A named provider's rules reach its own environment variable and no other provider's.
+    assert.deepEqual(policy.groupMappings, [
+      { claimValue: "partner-ui", groupIds: ["group_config_partner_ui"] },
+    ]);
 
     // Only the Node preflight knows which code points its Unicode version leaves unassigned.
     await withProfile(

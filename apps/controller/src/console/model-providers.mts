@@ -444,6 +444,7 @@ export function renderModelProviders(context: Context) {
         currentNamespace: null,
         initialAvailability: null,
         lockAvailability: true,
+        lockAuthentication: true,
         example: {
           displayName: name.value.trim(),
           mode: "static",

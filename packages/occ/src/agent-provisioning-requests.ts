@@ -103,7 +103,7 @@ import {
   type createRepositoryPolicyOperations,
 } from "./repository-policy.ts";
 import { validRepositoryAccess } from "./repository-credential-validation.ts";
-import { refuseTakenAgentName } from "./agent-drafts.ts";
+import { authorizeGatewayManagedModeChange, refuseTakenAgentName } from "./agent-drafts.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
@@ -196,6 +196,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     const gatewayManagedMode = normalizeGatewayManagedMode(input.gatewayManagedMode, true);
     const networkProxy =
       input.networkProxy === undefined ? undefined : requestNetworkProxy(input.networkProxy);
+    await authorizeGatewayManagedModeChange(
+      authority,
+      dependencies.installationId,
+      principalId,
+      !gatewayManagedMode,
+    );
     const backendId = dependencies.backendId(input.backendId);
     const plugins = normalizeAgentPlugins(input.plugins);
     const pluginApprovers = normalizeAgentPluginApprovers(input.pluginApprovers);
@@ -723,7 +729,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   /**
    * The provisioning grants that need only the requested Namespace. Status and retry check them
    * before any lookup, so a caller without them gets the same audited denial whether or not the
-   * Namespace or work item exists.
+   * Namespace or work item exists. The gatewayManagedMode check needs the request or saved plan.
    */
   async function authorizeProvisioningRequest(
     principalId: string,
@@ -739,10 +745,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       kind: "configuration",
       namespaceId,
       id: namespaceId,
-    });
-    await authority.authorize(principalId, "administer", {
-      kind: "installation",
-      id: dependencies.installationId,
     });
   }
 
@@ -776,6 +778,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       }
     }
     const plan = parseProvisioningPlan(record);
+    await authorizeGatewayManagedModeChange(
+      authority,
+      dependencies.installationId,
+      principalId,
+      !plan.gatewayManagedMode,
+    );
     if (dependencies.selectedIAM().namespacePolicyTransaction !== "platform-unit-of-work") {
       throw new DependencyUnavailableError(
         "Agent provisioning requires transactional Namespace policy management.",

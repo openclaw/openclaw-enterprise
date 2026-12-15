@@ -68,7 +68,14 @@
     },
     {
       "path": "tests/browser/console-agent-plugin-approvers.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Credentials imports custom MCP servers and checks their issuer during discovery": "credentials/manage-source",
+          "Google Workspace signs in once and saves independent Gmail and Drive tools": "drivers/plugin/use-tool",
+          "A dedicated OpenClaw Agent can enable and disable Microsoft Graph without a connection": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-plugin-refusals.test.ts",
@@ -92,6 +99,11 @@
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
+      "ownership": {
+        "cases": {
+          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

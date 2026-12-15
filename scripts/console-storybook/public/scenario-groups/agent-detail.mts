@@ -23,6 +23,8 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
   slackPlugin,
   namespacePluginPicker,
   savedCodexImportCapabilities,
@@ -312,13 +314,6 @@ export function createAgentDetailScenarios({
       "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
     tools: [],
   };
-  const googleWorkspaceEntry = {
-    id: "occ-plugin:google@1.1.2",
-    releaseSha256: "a".repeat(64),
-    name: "Google Workspace",
-    tools: [],
-  };
-
   const slackSendTool = slackPlugin.detail.tools[1]!;
   const slackMcpBase = {
     group: "Pages/Agent detail",
@@ -341,7 +336,7 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
-  function manualAccount(plugin: typeof googleWorkspaceEntry, label: string) {
+  function manualAccount(plugin: typeof microsoftGraph, label: string) {
     return {
       ...slackMcpBase,
       credentialSources: [],
@@ -370,11 +365,38 @@ export function createAgentDetailScenarios({
       ],
     } satisfies Partial<AgentDetailScenario>;
   }
-  const googleAccount = manualAccount(googleWorkspaceEntry, "Google account");
+  const googleAccount = {
+    ...slackMcpBase,
+    credentialSources: [],
+    agentPlugins: {
+      [googleWorkspaceEntry.id]: {
+        enabled: true,
+        releaseSha256: googleWorkspaceEntry.releaseSha256,
+      },
+    },
+    pluginCapabilities: {
+      ...slackMcpBase.pluginCapabilities,
+      policyScopeByPlugin: { [googleWorkspaceEntry.id]: "tool_human_approval" },
+      credentialSlots: googleWorkspaceSlots,
+    },
+    pluginDiscovery: {
+      pages: { initial: { plugins: [googleWorkspaceEntry], nextCursor: null } },
+      details: {},
+    },
+    actions: [
+      click("Configure plugins"),
+      { selector: 'button[aria-label="Google Workspace"]', click: true },
+      { selector: 'input[aria-label="Use Gmail"]', click: true },
+    ],
+  } satisfies Partial<AgentDetailScenario>;
 
   const pluginsWhileLoading = {
     ...slackMcpBase,
-    pluginCapabilities: { ...slackMcpBase.pluginCapabilities, catalog: "combined" },
+    pluginCapabilities: {
+      ...slackMcpBase.pluginCapabilities,
+      catalog: "combined",
+      credentialSlots: [...googleWorkspaceSlots, slackPlugin.slot],
+    },
     path: draft,
     credentialSources: [],
     pluginDiscovery: {
@@ -1888,9 +1910,9 @@ export function createAgentDetailScenarios({
           "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
         steps: [
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
-          "Reset the story and open the same picker. Open occ-plugin:google@1.1.2 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset the story and open the same picker. Open occ-plugin:google@2.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
+          "Reset, choose Configured, and open occ-plugin:google@2.0.0 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -2071,7 +2093,7 @@ export function createAgentDetailScenarios({
         description:
           "An Installation administrator can review the Google OAuth example without leaving the Agent draft. This Namespace has no saved Templates.",
         steps: [
-          "Cancel and choose Connect account. Select Google OAuth under Create from plugin.",
+          "Clear Calendar and check that Enable required Google APIs lists only the Gmail and Drive APIs. Keep one scope per selected server.",
           "Save the Template and check that the account dialog shows the missing OAuth client.",
         ],
         gap: "The preview simulates a compatible save and refresh. It does not register a client or contact Google.",
@@ -2089,7 +2111,7 @@ export function createAgentDetailScenarios({
       pluginAccountTemplateNeedsClient: {
         ...googleAccount,
         name: "Configure an existing OAuth Template before connecting",
-        oauthCatalog: "ready",
+        oauthCatalog: "google-workspace-no-client",
         actions: [...googleAccount.actions, click("Connect account")],
         description:
           "An Installation administrator can review and save the existing Google Template. Sign-in needs a saved template and an eligible client.",
@@ -4981,6 +5003,7 @@ export function createAgentDetailRepositoryScenarios(
       "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
     steps: [
       "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Check that one Git access selector applies to all selected repositories. Removing a repository keeps Read-only Git selected.",
       "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
       "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
     ],
