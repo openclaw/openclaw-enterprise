@@ -23,6 +23,8 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
   slackPlugin,
   namespacePluginPicker,
   savedCodexImportCapabilities,
@@ -312,13 +314,6 @@ export function createAgentDetailScenarios({
       "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
     tools: [],
   };
-  const googleWorkspaceEntry = {
-    id: "occ-plugin:google@1.1.2",
-    releaseSha256: "a".repeat(64),
-    name: "Google Workspace",
-    tools: [],
-  };
-
   const slackSendTool = slackPlugin.detail.tools[1]!;
   const slackMcpBase = {
     group: "Pages/Agent detail",
@@ -341,7 +336,7 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
-  function manualAccount(plugin: typeof googleWorkspaceEntry, label: string) {
+  function manualAccount(plugin: typeof microsoftGraph, label: string) {
     return {
       ...slackMcpBase,
       credentialSources: [],
@@ -370,11 +365,38 @@ export function createAgentDetailScenarios({
       ],
     } satisfies Partial<AgentDetailScenario>;
   }
-  const googleAccount = manualAccount(googleWorkspaceEntry, "Google account");
+  const googleAccount = {
+    ...slackMcpBase,
+    credentialSources: [],
+    agentPlugins: {
+      [googleWorkspaceEntry.id]: {
+        enabled: true,
+        releaseSha256: googleWorkspaceEntry.releaseSha256,
+      },
+    },
+    pluginCapabilities: {
+      ...slackMcpBase.pluginCapabilities,
+      policyScopeByPlugin: { [googleWorkspaceEntry.id]: "tool_human_approval" },
+      credentialSlots: googleWorkspaceSlots,
+    },
+    pluginDiscovery: {
+      pages: { initial: { plugins: [googleWorkspaceEntry], nextCursor: null } },
+      details: {},
+    },
+    actions: [
+      click("Configure plugins"),
+      { selector: 'button[aria-label="Google Workspace"]', click: true },
+      { selector: 'input[aria-label="Use Gmail"]', click: true },
+    ],
+  } satisfies Partial<AgentDetailScenario>;
 
   const pluginsWhileLoading = {
     ...slackMcpBase,
-    pluginCapabilities: { ...slackMcpBase.pluginCapabilities, catalog: "combined" },
+    pluginCapabilities: {
+      ...slackMcpBase.pluginCapabilities,
+      catalog: "combined",
+      credentialSlots: [...googleWorkspaceSlots, slackPlugin.slot],
+    },
     path: draft,
     credentialSources: [],
     pluginDiscovery: {
@@ -980,10 +1002,24 @@ export function createAgentDetailScenarios({
         description:
           "Grant an existing person access to this Agent's full native Gateway. Other Agents and OCE administration remain separate.",
         steps: [
+          "With no direct grants, check that the form is ready and there is no Retry button.",
           "Enter prn_person-demo as the existing Principal ID.",
           "Review the native-access disclosure and acknowledge it.",
           "Tab to Share Agent, press Enter once, and confirm focus remains on Share Agent when Agent access is shared.",
           "Expand the Principal row. Open the binding’s Actions menu and select Remove binding. Confirm the removal and check that Namespace discovery remains.",
+        ],
+      },
+      agentSharingReadFailed: {
+        group: "Pages/Agent detail",
+        name: "Retry a failed sharing read",
+        path: `${draft}&tab=access`,
+        accessPolicy: { roles, bindings },
+        rules: [{ suffix: "/iam/roles", status: 503, once: true }],
+        description:
+          "The first Role lookup fails. Retry reads permissions and direct grants again.",
+        steps: [
+          "Select Retry beside the policy error. Check that the roster appears and Retry disappears.",
+          "Check the request log for reads only. No sharing change was submitted.",
         ],
       },
       agentDirectGrantRoster: {
@@ -1022,7 +1058,7 @@ export function createAgentDetailScenarios({
         name: "Direct Agent grant with an unavailable Role",
         path: `${draft}&tab=access`,
         accessPolicy: { roles, bindings },
-        // A new Role and binding can appear between the two sequential policy reads.
+        // A binding and its Role can disappear between the two policy reads.
         rules: [
           {
             method: "GET",
@@ -1032,10 +1068,10 @@ export function createAgentDetailScenarios({
           },
         ],
         description:
-          "A binding whose Role was not listed stays visible without a guessed browser grant. Refresh sharing reads the current Role and restores the label.",
+          "A binding whose Role was not listed stays visible without a guessed browser grant. Returning to Access loads the current Role and restores the label.",
         steps: [
           "Expand the Principal marked Browser grant unknown. The binding shows Permissions unavailable. Open Role and binding IDs to see both IDs.",
-          "Select Refresh sharing. The row shows Open Agent UI · administer when the Role is returned.",
+          "Select Configuration, then Access. The row shows Open Agent UI · administer when the Role is returned.",
         ],
       },
       agentSharingGranted: {
@@ -1125,7 +1161,7 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Sharing administration denied",
         path: `${draft}&tab=access`,
-        rules: [{ suffix: "/iam/roles", status: 403 }],
+        rules: [{ suffix: "/iam/access-bindings", status: 403 }],
         description:
           "An Agent's other controls retain their own permissions when sharing administration is unavailable.",
       },
@@ -1134,25 +1170,25 @@ export function createAgentDetailScenarios({
         name: "Sharing refused on return",
         path: `${draft}&tab=access`,
         // The first policy read succeeds; the reread on the return to the tab is refused.
-        rules: [{ suffix: "/iam/roles", status: 403, skip: 1 }],
+        rules: [{ suffix: "/iam/access-bindings", status: 403, skip: 1 }],
         actions: [{ text: "Current policy loaded." }, click("Configuration"), click("Access")],
         description:
           "The story loads the Access tab, opens Configuration, then returns to Access, whose policy reread is refused as after a revoke. The tab gives way to Configuration and says why; the earlier grants and Remove binding are gone.",
         steps: [
           "Configuration is selected and the note reads “The Access tab needs Installation administration, which your access does not include. Showing Configuration.” The Access tab is gone.",
-          "The request log shows one refused /iam/roles read on the return and no /iam/access-bindings read after it.",
+          "The request log shows one refused /iam/access-bindings read on return and no /iam/roles read after it.",
         ],
         gap: "Simulated UI proof: the refused reread stands in for administration revoked while the page is open.",
       },
       agentSharingRegranted: {
         group: "Pages/Agent detail",
-        name: "Refresh sharing after administration is granted again",
+        name: "Retry after administration is granted again",
         path: `${draft}&tab=access`,
         rules: [
           // The page load reads the policy; the share's reread is refused, as after a revoke.
-          { suffix: "/iam/roles", status: 403, skip: 1, once: true },
+          { suffix: "/iam/roles", status: 403, once: true },
           // The permission answer that settles the refusal says "not an administrator"; the one
-          // Refresh sharing asks reports administration granted again.
+          // Retry asks reports administration granted again.
           {
             path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/permissions",
             skip: 1,
@@ -1169,13 +1205,13 @@ export function createAgentDetailScenarios({
           { text: "Current policy loaded." },
           ...shareExistingPerson,
           { text: "Sharing policy requires Installation administration." },
-          click("Refresh sharing"),
+          click("Retry"),
         ],
         description:
-          "A share is refused after a revoke, and administration is granted again. Refresh sharing rereads the Agent's and the Namespace's permission answers, then the policy, one list at a time: the Access tab stays and shows the current policy without a page reload (finding 2943).",
+          "A share is refused after a revoke, and administration is granted again. Retry rereads the Agent's and the Namespace's permission answers, then the policy, one list at a time: the Access tab stays and shows the current policy without a page reload (finding 2943).",
         steps: [
           "The panel shows “Current policy loaded.” and the Share form is usable again; the Access tab is still selected.",
-          "The request log shows the Agent and Namespace /permissions reads after Refresh sharing, then one /iam/roles and one /iam/access-bindings read.",
+          "The request log shows the Agent and Namespace /permissions reads after Retry, then one /iam/access-bindings read. No direct grants require a Role lookup.",
         ],
         gap: "Simulated UI proof: the refused reread and the permission answers stand in for administration revoked and granted again while the page is open.",
       },
@@ -1186,9 +1222,9 @@ export function createAgentDetailScenarios({
         actions: shareExistingPerson,
         rules: [{ suffix: "/iam/access-bindings", method: "POST", status: 503, once: true }],
         description:
-          "A failed mutation response leaves the outcome uncertain. Refresh current policy before explicitly retrying; no automatic replay occurs.",
+          "A failed mutation response leaves the outcome uncertain. Retry checks the policy without repeating the write.",
         steps: [
-          "Tab to the Principal ID, the acknowledgement and Share Agent. Each takes focus and looks unavailable, described by the alert that asks for Refresh sharing; typing, Enter, Space or a click changes nothing.",
+          "Tab to the Principal ID, the acknowledgement and Share Agent. Each takes focus and looks unavailable, described by the alert that asks for Retry; typing, Enter, Space or a click changes nothing.",
         ],
       },
       agentSharingRequiredFields: {
@@ -1874,9 +1910,9 @@ export function createAgentDetailScenarios({
           "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
         steps: [
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
-          "Reset the story and open the same picker. Open occ-plugin:google@1.1.2 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset the story and open the same picker. Open occ-plugin:google@2.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
+          "Reset, choose Configured, and open occ-plugin:google@2.0.0 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -2057,7 +2093,7 @@ export function createAgentDetailScenarios({
         description:
           "An Installation administrator can review the Google OAuth example without leaving the Agent draft. This Namespace has no saved Templates.",
         steps: [
-          "Cancel and choose Connect account. Select Google OAuth under Create from plugin.",
+          "Clear Calendar and check that Enable required Google APIs lists only the Gmail and Drive APIs. Keep one scope per selected server.",
           "Save the Template and check that the account dialog shows the missing OAuth client.",
         ],
         gap: "The preview simulates a compatible save and refresh. It does not register a client or contact Google.",
@@ -2075,7 +2111,7 @@ export function createAgentDetailScenarios({
       pluginAccountTemplateNeedsClient: {
         ...googleAccount,
         name: "Configure an existing OAuth Template before connecting",
-        oauthCatalog: "ready",
+        oauthCatalog: "google-workspace-no-client",
         actions: [...googleAccount.actions, click("Connect account")],
         description:
           "An Installation administrator can review and save the existing Google Template. Sign-in needs a saved template and an eligible client.",
@@ -4967,6 +5003,7 @@ export function createAgentDetailRepositoryScenarios(
       "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
     steps: [
       "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Check that one Git access selector applies to all selected repositories. Removing a repository keeps Read-only Git selected.",
       "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
       "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
     ],

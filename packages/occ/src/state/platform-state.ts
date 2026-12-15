@@ -122,7 +122,6 @@ import type {
   ServiceAccount,
   ServicePrincipal,
   Role,
-  IAMPolicyRepository,
 } from "@openclaw-enterprise/contracts";
 import {
   normalizeInitialWorkspaceFiles,
@@ -4227,11 +4226,11 @@ function repositories(
     );
   };
 
-  const iamPolicy: IAMPolicyRepository = {
-    listRoles: async (namespaceId) =>
+  const iamPolicy: PlatformUnitOfWork["iamPolicy"] = {
+    listRoles: async (namespaceId, ids) =>
       Object.freeze(
         Array.from(snapshot.roles.values())
-          .filter((role) => role.namespaceId === namespaceId)
+          .filter((role) => role.namespaceId === namespaceId && (!ids || ids.has(role.id)))
           .map((role) => immutableCopy(role)),
       ),
     getRole: async (namespaceId, roleId) => {
@@ -4281,10 +4280,16 @@ function repositories(
       snapshot.roles.delete(key);
       return true;
     },
-    listAccessBindings: async (namespaceId) =>
+    listAccessBindings: async (namespaceId, target) =>
       Object.freeze(
         Array.from(snapshot.bindings.values())
-          .filter((binding) => binding.namespaceId === namespaceId)
+          .filter(
+            (binding) =>
+              binding.namespaceId === namespaceId &&
+              (!target ||
+                (binding.resourceKind === target.resourceKind &&
+                  binding.resourceId === target.resourceId)),
+          )
           .map((binding) => immutableCopy(binding)),
       ),
     getAccessBinding: async (namespaceId, bindingId) => {

@@ -80,10 +80,8 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone grants no access through that account.
 4. Select repositories by name or ask the authorized editor to select them.
-   Check each [selection](../reference/console/repository-access.md) before saving.
-   New selections start at **Read/write Git** when available.
-   Use the same account and access for all selections. For **Read/write Git**,
-   the repositories must also have matching [pull request permissions](../reference/repository-credentials/access-levels.md#pull-request-creation).
+   Under **Selected repositories**, choose **Git access for all selected repositories**
+   and review the list before saving. See [selection limits and defaults](../reference/console/repository-access.md).
 5. Save the draft. If the Agent is running, select **Stop** and wait until it has
    no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any

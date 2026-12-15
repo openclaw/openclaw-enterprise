@@ -11,15 +11,19 @@ an empty plugin map before adding plugins.
 ## Use the console
 
 Open **Agents**, select the Agent, then open **Create new version** → **Plugins**.
-Use **Configure plugins** to edit saved selections and tool policy. On a dedicated
-OpenClaw Agent on Kubernetes with the bundled OpenClaw Plugin Driver, add
-**Google Workspace** with **Install without an account** to check `gog --version`,
-or select a compatible OAuth Source to make approved Google API calls.
-Managed HTTP and MCP Plugins select a TokenService Source in their account
-slot. See [managed OpenClaw plugins](openclaw-plugins.md). The operator and
-Agent need Source `operate` permission. Clearing a slot or
-removing a Plugin applies on the next deployment; to end access sooner,
-[withdraw the binding](../../reference/credential-sources/withdrawal.md).
+Use **Configure plugins** to edit accounts and tools. On dedicated OpenClaw
+or Codex, choose **Bundled and imported plugins** if prompted.
+
+For plugins with several **MCP servers**, check each one you want to set up.
+For example, [Google Workspace](../../../apps/controller/plugins/oce-google-workspace/README.md)
+lists **Gmail**, **Google Drive** and **Google Calendar**. Choose **Configure**
+to switch servers without losing your selections. **Editing** marks the current server.
+
+Checking a server grants no access. Choose an account or **Public (no credentials)**
+when available, then [select tools](#configure-a-hosted-mcp-plugin). For an account,
+the operator and Agent need Source `operate`. Unchecking a server removes only
+its access settings and tools from the draft. Deploy to apply the change.
+To end credential access sooner, [withdraw the binding](../../reference/credential-sources/withdrawal.md).
 
 On dedicated Codex, choose a ready [Codex account Source](../integrations/codex-plugins.md)
 to search the hosted catalog and use its apps. A model API key cannot authorize
@@ -69,7 +73,7 @@ Review the package before publication. On OpenClaw, scripts can run with the Age
    using the [published release ID](../../reference/namespace-plugin-releases.md#release-selection)
    in **Plugin selections JSON**, such as `{"occ-plugin:weekly-reports@1.0.0":{"enabled":true}}`.
    Otherwise, add the release in **Configure plugins**. Skills work without a
-   connected server.
+   connected server. If the plugin lists several **MCP servers**, check the ones you need.
    Choose an account or **Public (no credentials)** when offered. Select
    **Load tools**. For an MCP-only release, enable at least one tool across
    its servers before deployment.
@@ -92,9 +96,9 @@ for release identity, credential checks, and native skill precedence.
 
 For public access, the Agent needs network access to the published endpoint.
 
-On dedicated Codex, add bundled Slack in **Configure plugins**, choose a
-[Slack account](../../reference/drivers/openclaw-plugin.md#configuration)
-and select **Load tools**. Enable at least one tool. Codex cannot apply
+On dedicated Codex, [connect an account](../../reference/drivers/openclaw-plugin.md#configuration)
+for each bundled server you need. Select **Load tools** and enable the tools
+you need. An MCP-only plugin needs at least one tool to deploy. Codex cannot apply
 per-tool approvals to bundled or imported MCP tools.
 
 For managed access on OpenClaw, choose a compatible TokenService Source and select **Load tools**. The Sandbox enforces your selection for worker and script calls. See
@@ -110,11 +114,11 @@ upstream tool names that the reviewed Plugin cannot deploy.
 
 Open **Plugins** and add the plugin. Choose a compatible account directly in the
 plugin or use **Connect account** to authorize one from an approved Connection
-Template. Switching accounts clears the plugin's tool inventory, tool selection,
+Template. Switching accounts clears that server’s tool inventory, tool selection,
 and per-tool approval overrides. Select **Load tools**, choose the tools to
 enable, and set their approvals again before you save and deploy. Loading tools
-again refreshes the inventory and preserves your selection. An empty selection
-leaves the worker server disabled.
+again refreshes the inventory and preserves your selection. On OpenClaw, an empty
+selection leaves that server disabled.
 On OpenClaw, open **Tool policy** for an enabled tool and set **Require approval for** to
 **Every action** to require human approval for each native call. Select
 **No additional approval** to run without a prompt. The request names the server and tool;
