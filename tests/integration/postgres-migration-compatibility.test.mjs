@@ -9580,7 +9580,7 @@ test(
       history: "preAuditMetadataRetention",
     });
     await assertCompletedHistory(db, history.receipts);
-    assert.deepEqual(await canonicalData(db), before);
+    assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
     assert.deepEqual(
       (await db.app.query("SELECT * FROM occ.audit_metadata_retention_policy")).rows,
       policy.rows,
