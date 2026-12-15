@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { after, type TestContext } from "node:test";
 
 import { commandPath, composeConfigurationProvider } from "./compose.ts";
+import { DevUpImageArchives } from "./dev-up-image-archive.ts";
 import {
   forwardedEnv,
   hold,
@@ -119,6 +120,8 @@ type FakeState = {
   cli: string;
   lifecycle: boolean;
   podmanSocket: string;
+  images: DevUpImageArchives;
+  importedImages: Map<string, Map<string, string>>;
 };
 type Invocation = Omit<CommandRequest, "io">;
 type EngineOutput = Pick<Parameters<typeof projectOccCommand>[2], "stdout" | "stderr" | "exit">;
@@ -500,7 +503,13 @@ function lifecycleCommand(
     if (engine === "podman") {
       return recordedTag(name);
     }
-    return name.includes("/") ? "docker.io/" + name : "docker.io/library/" + name;
+    if (!name.includes("/")) {
+      return "docker.io/library/" + name;
+    }
+    const first = name.split("/", 1)[0] ?? name;
+    return first === "localhost" || first.includes(".") || first.includes(":")
+      ? name
+      : "docker.io/" + name;
   };
   if (command === engine) {
     if (
@@ -559,14 +568,32 @@ function lifecycleCommand(
       assert.ok(image !== undefined);
       output(JSON.stringify([recordedTag(image)]));
     } else if (args[0] === "image" && args[1] === "inspect" && args.includes("--format")) {
-      output("linux/amd64");
-    } else if (args[0] === "image" && args[1] === "save") {
-      const flag = args.indexOf("--output");
-      const destination = args[flag + 1];
-      if (flag < 0 || !destination) {
-        return fail("image save requires --output and a destination");
+      const source = args.at(-1);
+      const format = args[args.indexOf("--format") + 1];
+      assert.ok(typeof source === "string" && typeof format === "string");
+      assert.deepEqual(args, ["image", "inspect", "--format", format, source]);
+      if (format === "{{.Id}}") {
+        const id = fake.images.identity(
+          source.startsWith("sha256:") ? source : recordedTag(source),
+        );
+        output(scenario === "invalid-image-identity" ? "invalid-image-id" : id);
+      } else if (format === "{{.Os}}/{{.Architecture}}") {
+        output(fake.images.platform(source));
+      } else {
+        fail("unexpected image inspection format: " + format);
       }
-      writeFileSync(resolve(cwd, destination), "fixture image archive\n");
+    } else if (args[0] === "image" && args[1] === "save") {
+      const platform = args[2] === "--platform" ? ["--platform", "linux/amd64"] : [];
+      assert.ok(platform.length === 0 || engine === "docker");
+      const destination = args[args.indexOf("--output") + 1];
+      const source = args.at(-1);
+      assert.ok(typeof destination === "string" && typeof source === "string");
+      assert.deepEqual(args, ["image", "save", ...platform, "--output", destination, source]);
+      fake.images.save(
+        source,
+        resolve(cwd, destination),
+        scenario === "image-archive-missing-config",
+      );
     } else if (
       args[0] === "image" &&
       args[1] === "inspect" &&
@@ -652,11 +679,11 @@ function lifecycleCommand(
       output(args[5] + " dev cni0 src 10.42.0.1 uid 0\n    cache");
     } else if (args[0] === "exec" && args.includes("images")) {
       if (args.includes("list")) {
-        output(
+        // Preserve the separate released OpenShell fixtures. Local build images
+        // appear only after the prepared archive has reached this node.
+        const inventory = new Map(
           (
             [
-              ["openclaw-enterprise-runtime:kubernetes-quickstart", "a".repeat(64)],
-              ["openclaw-enterprise-controller:kubernetes-quickstart", "b".repeat(64)],
               ["openclaw-development/import-b9b4e5950649:occ-dev-owned", "c".repeat(64)],
               [
                 "openclaw-development/openshell-gateway:occ-dev-owned",
@@ -671,11 +698,16 @@ function lifecycleCommand(
                 "32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
               ],
             ] satisfies [string, string][]
-          )
-            .map(
-              ([name, digest]) =>
-                importedTag(name) + " application/vnd.oci.image.manifest.v1+json sha256:" + digest,
-            )
+          ).map(([name, digest]) => [importedTag(name), "sha256:" + digest]),
+        );
+        const node = args[1];
+        assert.ok(node);
+        for (const [name, digest] of fake.importedImages.get(node) ?? []) {
+          inventory.set(name, digest);
+        }
+        output(
+          [...inventory]
+            .map(([name, digest]) => name + " application/vnd.oci.image.manifest.v1+json " + digest)
             .join("\n"),
         );
       }
@@ -705,8 +737,22 @@ function lifecycleCommand(
     } else {
       fail("unexpected " + engine + ": " + args.join(" "));
     }
+  } else if (command === "k3d" && args[0] === "image") {
+    const archive = args[4];
+    const cluster = args[6];
+    assert.ok(typeof archive === "string" && typeof cluster === "string");
+    assert.deepEqual(args, ["image", "import", "--mode", "direct", archive, "-c", cluster]);
+    assert.ok(state.clusters.includes(cluster), "Image imports must target an existing cluster");
+    const imported = fake.images.imported(resolve(cwd, archive));
+    const node = "k3d-" + cluster + "-server-0";
+    let inventory = fake.importedImages.get(node);
+    if (!inventory) {
+      inventory = new Map();
+      fake.importedImages.set(node, inventory);
+    }
+    inventory.set(importedTag(imported.name), imported.digest);
   } else if (command === "k3d" || command === "kubectl" || command === "helm") {
-    return kubernetesLifecycleCommand(command, {
+    const result = kubernetesLifecycleCommand(command, {
       args,
       scenario,
       state,
@@ -715,6 +761,10 @@ function lifecycleCommand(
       stderr: io.stderr,
       fail,
     });
+    if (command === "k3d" && args[0] === "cluster" && args[1] === "delete") {
+      fake.importedImages.delete("k3d-" + args[2] + "-server-0");
+    }
+    return result;
   }
 }
 
@@ -794,7 +844,16 @@ async function createFixture(t: TestContext, options: FixtureOptions = {}) {
       );
     }
   }
-  const state: FakeState = { directory, engine, options, cli, lifecycle: false, podmanSocket };
+  const state: FakeState = {
+    directory,
+    engine,
+    options,
+    cli,
+    lifecycle: false,
+    podmanSocket,
+    images: new DevUpImageArchives(),
+    importedImages: new Map(),
+  };
   const server = await startCommandServer({
     forwardedEnv,
     handle: ({ io, ...invocation }) => fakeCommand(state, invocation, io),
@@ -913,7 +972,9 @@ type LifecycleScenario =
   | "cluster-delete-failed"
   | "readiness-blocked"
   | "api-unauthorized"
-  | "api-mismatch";
+  | "api-mismatch"
+  | "invalid-image-identity"
+  | "image-archive-missing-config";
 async function prepareLifecycleCommands(
   fixture: Fixture,
   scenario: LifecycleScenario = "success",

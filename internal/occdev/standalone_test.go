@@ -906,29 +906,21 @@ func TestStandaloneUpCheckDownLifecycleWithoutCheckoutOrDevTools(t *testing.T) {
 "image inspect %s") [ -f %s ] && echo '[{"Id":"%s"}]' || exit 1 ;;
 "pull %s") : > %s ;;
 "image inspect --format {{ index .Config.Labels \"org.opencontainers.image.revision\" }} %s") echo %s ;;
-"image inspect %s") exit 1 ;;
-"tag %s %s") ;;
-"image inspect --format {{json .RepoTags}} %s") echo '["%s"]' ;;
 "image inspect --format {{.Os}}/{{.Architecture}} %s") echo linux/amd64 ;;
 "buildx imagetools inspect --format {{json .}} %s") exit 1 ;;
 "manifest inspect --verbose %s") exit 1 ;;
-"image save --platform linux/amd64 --output "*%s) : ;;
+"image save --platform linux/amd64 --output "*" %s") /bin/cp %s "$6" ;;
 "exec k3d-%s-server-0 ctr -n k8s.io images tag %s %s") ;;
-"image rm %s") ;;
 `,
 			item.ref, shellQuote(pulled), item.digest,
 			item.ref, shellQuote(pulled), item.digest,
 			item.ref, shellQuote(pulled),
 			item.ref, buildRev,
-			staging,
-			item.ref, staging,
-			staging, staging,
-			staging,
 			item.ref,
 			item.ref,
-			staging,
+			item.ref,
+			item.ref, shellQuote(developmentImageArchiveFixture(t, "example.invalid/original:tag")),
 			cluster, staging, imported,
-			staging,
 		)
 		fmt.Fprintf(&imageList, "%s application/vnd.oci.image.manifest.v1+json %s\n", staging, item.digest)
 	}
