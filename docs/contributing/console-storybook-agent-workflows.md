@@ -250,7 +250,7 @@ request ID, and that discovery is disabled. Choose **Done** and check that
 
 ## Publish and select an imported plugin
 
-Open **Pages / Namespaces / Publish a Namespace plugin**. Choose Engineering's **Import plugin** action, select a package archive, and choose **Preview package**. Review the skills, hosted MCP server URL and excluded components. Publish the release and check the confirmation. This action requires Namespace publication access and does not require an Agent.
+Open **Pages / Plugins / Publish Namespace Plugin**. Confirm Engineering is selected, choose **Import plugin**, select a package archive, and choose **Preview package**. Review the skills, hosted MCP server URL and excluded components. Publish the release and check the confirmation. This action requires Namespace publication access and does not require an Agent.
 
 Open **Pages / Agent detail / Select an imported release** to publish through the Agent shortcut and select **weekly-reports** in **Configure plugins**. Check the release identity and the reports server account choices. Publication does not create a credential or start an Agent.
 

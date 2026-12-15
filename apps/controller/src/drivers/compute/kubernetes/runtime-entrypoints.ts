@@ -4,6 +4,8 @@ import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
 import { CODEX_IMPORTED_PLUGINS_RUNTIME } from "./codex-imported-plugins-runtime.ts";
 import { PLUGIN_RUNTIME_TRANSLATOR_SOURCE } from "../../plugin/runtime-translator.ts";
+import { isManagedMcpToolName } from "../../plugin/mcp-tool-name.ts";
+import { openClawMcpToolNames } from "../openclaw-mcp-tools.ts";
 import { GATEWAY_TOOL_POLICY_RUNTIME } from "../gateway-tool-policy.ts";
 import {
   EXITED_OPENCLAW_STATE_RELEASE,
@@ -16,10 +18,7 @@ import {
   nodeProgramArguments,
   withoutLineComments,
 } from "../node-program.ts";
-import {
-  HARNESS_EGRESS_ENROLLMENT_HELPER,
-  HARNESS_NATIVE_GIT_ENROLLMENT_HELPER,
-} from "../harness-egress-enrollment.ts";
+import { HARNESS_EGRESS_ENROLLMENT_HELPER } from "../harness-egress-enrollment.ts";
 import {
   DELIBERATE_RESTART_EXIT_STATUS,
   DELIBERATE_RESTART_MESSAGE,
@@ -366,12 +365,11 @@ function managedPluginInstallations() {
   return (Array.isArray(settings) ? settings : [settings]).map(readManagedPluginInstallation);
 }
 
-function validateManagedMcpTools(server, toolNames, approvalToolNames) {
-  if (!Array.isArray(toolNames) || !toolNames.every((name) => typeof name === "string" &&
-      /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
-      ("oce_mcp_" + server + "_" + name).length <= 64) ||
-      new Set(toolNames.map((name) => name.toLowerCase())).size !== toolNames.length) {
-    throw new Error("The selected MCP tools must have distinct literal names and OpenClaw aliases within 64 characters.");
+const isManagedMcpToolName = ${isManagedMcpToolName.toString()};
+function validateManagedMcpTools(toolNames, approvalToolNames) {
+  if (!Array.isArray(toolNames) || !toolNames.every(isManagedMcpToolName) ||
+      new Set(toolNames).size !== toolNames.length) {
+    throw new Error("The selected MCP tools must have distinct literal names.");
   }
   if (!Array.isArray(approvalToolNames) || !approvalToolNames.every((name) => toolNames.includes(name)) ||
       new Set(approvalToolNames).size !== approvalToolNames.length) {
@@ -390,7 +388,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
         ${invalidAccess} ||
         !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
         ${inlineMcp ? "" : "endpoint.search || "}endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
-    validateManagedMcpTools(server, toolNames, approvalToolNames);
+    validateManagedMcpTools(toolNames, approvalToolNames);
     return { id, imported: true,${role === "gateway" ? " releaseSha256," : ""}
       mcp: { server, localServer: "oce_mcp_" + server, url, ${delivery}, toolNames, approvalToolNames } };
   }
@@ -415,7 +413,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
   if (release?.mcpServersSha256 !== undefined && !mcpServer) {
     throw new Error("The managed MCP package has no credential for these tools.");
   }
-  validateManagedMcpTools(mcpServer, toolNames, approvalToolNames);
+  validateManagedMcpTools(toolNames, approvalToolNames);
   if (!mcpServer && toolNames.length) throw new Error("The selected package has no MCP server.");
   const mcp = mcpServer && {
     delivery: credential.delivery,
@@ -3106,10 +3104,12 @@ function installGatewayPlugins(runtime, failures, installs) {
   const pins = runtime.manifest.importedReleases ?? {};
   const selectedImports = Object.keys(pins).sort();
   const managed = Object.keys(selections).filter((id) => id.startsWith("occ-plugin:") && id.includes("@"));
-  if (!managed.length && !installs.length) return installOpenClawPlugins(runtime, failures);
+  // Codex installs the native plugin in the Harness. Only its skills are projected here.
+  const codexSkills = runtime.manifest.nativePlugins?.length && pluginExistsSync("/run/oce/imported-plugins/release.json");
+  if (!managed.length && !installs.length && !codexSkills) return installOpenClawPlugins(runtime, failures);
 
   // The init container verified these release bytes and mounted the output read-only.
-  let hasImportedSkills = false;
+  let hasImportedSkills = codexSkills;
   if (selectedImports.length) {
     const material = JSON.parse(pluginReadFileSync("/run/oce/imported-plugins/release.json", "utf8"));
     const expected = selectedImports.map((id) => [id, pins[id].digest]);
@@ -3633,8 +3633,9 @@ function configureGateway(peerStatus) {
     pluginRuntime === undefined
       ? { successfulPluginIds: [], failures: peerFailures }
       : installGatewayPlugins(pluginRuntime, peerFailures, installs);
-  // Reviewed MCP names fit OpenClaw's node-host descriptor limits without normalization.
-  const managedMcpGatewayTools = installs.flatMap(({ mcp }) => mcp?.toolNames.map((name) => mcp.localServer + "_" + name) ?? []);
+  const openClawMcpToolNames = ${openClawMcpToolNames.toString()};
+  const managedMcpGatewayTools = openClawMcpToolNames(installs.flatMap(({ mcp }) =>
+    mcp ? [{ server: mcp.localServer, tools: mcp.toolNames }] : []));
   if (pluginRuntime !== undefined) {
     logStartupPhase("plugin-install", pluginInstallStartedAt);
   }
@@ -4583,22 +4584,21 @@ const EXPLICIT_PROXY_PROBE_ENVIRONMENT =
 
 export const CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT = "OPENCLAW_SHELL_DIRECT_PLACEHOLDERS";
 
+// Sandbox adoption compares the entire launch command, including the dormant enrollment
+// branch. Only current execution admissions reach this program. Never supply enrollment
+// inputs or a release key when building a Harness.
 // Nested Codex children use their own plugin lifecycle. Keep standalone commands
 // stable while omitting the unused native installer from the bounded supervisor.
-// Zero provider retry budgets do not disable native connection waiting. Protected
-// launches turn that feature off explicitly in both native CLI invocations.
 // explicitProxy also carries the standard proxy settings into the authentication probe
 // (see EXPLICIT_PROXY_PROBE_ENVIRONMENT); without it the program renders its existing bytes.
 function agentRuntimeEntrypoint({
   nativePlugins = false,
-  protected: disableUnboundedConnectionRetries = false,
   computeOwned = false,
   withNode = false,
   patRecovery = false,
   boxHttps = false,
   accountHttps = false,
   explicitProxy = false,
-  nativeGit = false,
   directCredentialShellEnv = false,
   holdProbeDirectoryFailure = false,
 } = {}): string {
@@ -4634,7 +4634,7 @@ ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
 ${CODEX_PLUGIN_STDIO_HELPER}
-${nativePlugins ? MANAGED_PLUGIN_CREDENTIAL_HELPER + CODEX_IMPORTED_PLUGINS_RUNTIME : ""}${nativeGit ? HARNESS_NATIVE_GIT_ENROLLMENT_HELPER : HARNESS_EGRESS_ENROLLMENT_HELPER}
+${nativePlugins ? MANAGED_PLUGIN_CREDENTIAL_HELPER + CODEX_IMPORTED_PLUGINS_RUNTIME : ""}${HARNESS_EGRESS_ENROLLMENT_HELPER}
 ${startupPhaseHelper("agent")}
 ${computeOwned ? CODEX_READINESS_HELPER + "\n" : ""}
 // codex is the npm launcher: a timeout's SIGKILL ended only it and left its native child
@@ -5054,7 +5054,7 @@ ${probeDirectoryAllocation}
     ];
     result = spawnSync(codexExecutable(), [
       ...nativeTelemetryArguments,
-${boxHttps || accountHttps ? "      ...httpsProviderArguments,\n" : ""}${disableUnboundedConnectionRetries ? '      "--disable", "unbounded_connection_retries",\n' : ""}      ...disabled.flatMap((feature) => ["--disable", feature]),
+${boxHttps || accountHttps ? "      ...httpsProviderArguments,\n" : ""}      ...disabled.flatMap((feature) => ["--disable", feature]),
       "-a", "never", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
       "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--cd", directory,
       "--model", modelId,
@@ -5290,7 +5290,7 @@ ${nativePlugins ? "    ...importedCodexAuthArguments(pluginRuntime.manifest, pro
     "shell_environment_policy.set.PATH=" + JSON.stringify(process.env.PATH ?? ""),
     ...shellNodeCaArguments(),${directCredentialShellEnv ? "\n    ...shellDirectPlaceholderArguments()," : ""}
     ...(loginMode === "chatgptAuthTokens" || providerManagedPat ? ["-c", "cli_auth_credentials_store=file"] : []),
-${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_retries",\n' : ""}    "app-server",
+    "app-server",
 ];
 (async () => {
   ${nativePlugins ? "" : "if (configuredTokenSha !== undefined && hasEnabledPluginSelections(pluginRuntime)) "}{
@@ -5385,18 +5385,10 @@ if (!protectedStartup) {
 }
 
 export const AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint();
-export const PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ protected: true });
-// Compute owns these mutable Pod/process launches. Provider-owned immutable
-// Sandbox commands keep their existing bytes and provider readiness contract.
 export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
   computeOwned: true,
   holdProbeDirectoryFailure: true,
 });
-export const COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
-  computeOwned: true,
-  protected: true,
-});
-
 const WORKSPACE_NODE_SETUP_CODE_HELPER = String.raw`
 // Match OpenShell's provider-file limit and the native connect target-file limit.
 // Bound both delivered bytes and the resulting base64url code before retirement.
@@ -6069,9 +6061,7 @@ for (const slot of [...processes].reverse()) start(slot);${role === "file-node" 
 }
 
 const providerCodexChild = agentRuntimeEntrypoint({ withNode: true });
-const protectedProviderCodexChild = agentRuntimeEntrypoint({ withNode: true, protected: true });
 const providerCodexArguments = nodeProgramArguments(providerCodexChild);
-const protectedProviderCodexArguments = nodeProgramArguments(protectedProviderCodexChild);
 // Only split the exact provider launcher Compute rendered. An unknown or customized
 // command must never silently lose its initialization or gain a companion process.
 export function splitBoxWorkspaceLaunch(command: readonly string[], setupVerifier: string) {
@@ -6108,20 +6098,9 @@ export function splitBoxWorkspaceLaunch(command: readonly string[], setupVerifie
 }
 
 export const AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(providerCodexArguments);
-export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  protectedProviderCodexArguments,
-);
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   compactNodeChildArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, holdProbeDirectoryFailure: true }),
-  ),
-  false,
-  "combined",
-  true,
-);
-export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  compactNodeChildArguments(
-    agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
   ),
   false,
   "combined",
@@ -6156,12 +6135,10 @@ export interface CodexLaunch {
   /** Install only the revision's local marketplace before starting the serving app-server. */
   readonly nativePlugins?: boolean;
   readonly providerOwned: boolean;
-  readonly protected: boolean;
   readonly openShellProgram?: "pat" | "ordinary" | "account";
   readonly seedWorkspace?: boolean;
   readonly withNode?: boolean;
   readonly workspaceSetup?: boolean;
-  readonly nativeGit?: boolean;
   readonly strandsBox?: boolean;
   /**
    * A provider-owned launch whose Sandbox may name an explicit egress proxy in the Harness
@@ -6180,44 +6157,28 @@ export function codexLaunchEntrypoint(
   {
     nativePlugins,
     providerOwned,
-    protected: protectedLaunch,
     openShellProgram,
     seedWorkspace,
     withNode,
     workspaceSetup,
     strandsBox,
     explicitProxy,
-    nativeGit,
     directCredentialShellEnv,
-  }: CodexLaunch = { providerOwned: false, protected: false },
+  }: CodexLaunch = { providerOwned: false },
 ): string {
   const directShell = Boolean(directCredentialShellEnv);
   // Initial files already passed the native initializer before this supervisor starts.
   const seed = Boolean(seedWorkspace && !workspaceSetup);
-  if (nativeGit) {
-    if (!providerOwned || !protectedLaunch || openShellProgram !== "ordinary") {
-      throw new Error("A repository network policy requires a protected OpenShell Codex launch.");
-    }
-    const child = agentRuntimeEntrypoint({
-      nativePlugins: Boolean(nativePlugins),
-      protected: true,
-      withNode: !!withNode,
-      nativeGit,
-      directCredentialShellEnv: directShell,
-    });
-    return withNode ? compactWorkspaceNodeLaunch(child, seed) : child;
-  }
   if (nativePlugins) {
     const child = agentRuntimeEntrypoint({
       nativePlugins: true,
       computeOwned: !providerOwned,
-      holdProbeDirectoryFailure: !providerOwned && !protectedLaunch,
-      protected: protectedLaunch,
+      holdProbeDirectoryFailure: !providerOwned,
       withNode: Boolean(withNode),
       explicitProxy: Boolean(explicitProxy && !openShellProgram),
-      patRecovery: openShellProgram === "pat" && !protectedLaunch,
+      patRecovery: openShellProgram === "pat",
       accountHttps: openShellProgram === "account",
-      boxHttps: Boolean(strandsBox && !withNode && !protectedLaunch),
+      boxHttps: Boolean(strandsBox && !withNode),
       directCredentialShellEnv: directShell,
     });
     if (!withNode) {
@@ -6226,21 +6187,15 @@ export function codexLaunchEntrypoint(
     return compactWorkspaceNodeLaunch(child, !providerOwned || seed);
   }
   if (!providerOwned) {
-    if (protectedLaunch) {
-      return withNode
-        ? COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT
-        : COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT;
-    }
     return withNode ? COMPUTE_AGENT_WITH_NODE_ENTRYPOINT : COMPUTE_AGENT_RUNTIME_ENTRYPOINT;
   }
   if (explicitProxy && openShellProgram === undefined) {
-    const key = `${protectedLaunch}:${Boolean(withNode)}:${Boolean(strandsBox)}`;
+    const key = `${Boolean(withNode)}:${Boolean(strandsBox)}`;
     const cached = explicitProxyLaunches.get(key);
     if (cached !== undefined) {
       return cached;
     }
     const child = agentRuntimeEntrypoint({
-      protected: protectedLaunch,
       withNode: Boolean(withNode),
       explicitProxy: true,
       boxHttps: Boolean(strandsBox && !withNode),
@@ -6251,7 +6206,7 @@ export function codexLaunchEntrypoint(
     explicitProxyLaunches.set(key, program);
     return program;
   }
-  if (!protectedLaunch && openShellProgram === "pat") {
+  if (openShellProgram === "pat") {
     if (directShell || withNode) {
       const child = agentRuntimeEntrypoint({
         withNode: Boolean(withNode),
@@ -6264,7 +6219,6 @@ export function codexLaunchEntrypoint(
   }
   if (openShellProgram === "account") {
     const child = agentRuntimeEntrypoint({
-      protected: protectedLaunch,
       withNode: Boolean(withNode),
       accountHttps: true,
       directCredentialShellEnv: directShell,
@@ -6275,41 +6229,37 @@ export function codexLaunchEntrypoint(
     return compactWorkspaceNodeLaunch(child, seed);
   }
   if (!withNode) {
-    if (strandsBox && !protectedLaunch) {
+    if (strandsBox) {
       return agentRuntimeEntrypoint({ boxHttps: true });
     }
     if (directShell) {
       return agentRuntimeEntrypoint({
-        protected: protectedLaunch,
         directCredentialShellEnv: true,
       });
     }
-    return protectedLaunch ? PROTECTED_CODEX_RUNTIME_ENTRYPOINT : AGENT_RUNTIME_ENTRYPOINT;
+    return AGENT_RUNTIME_ENTRYPOINT;
   }
   if ((workspaceSetup || seed) && openShellProgram !== undefined) {
     return compactWorkspaceNodeLaunch(
       agentRuntimeEntrypoint({
         withNode: true,
-        protected: protectedLaunch,
         directCredentialShellEnv: directShell,
       }),
       seed,
     );
   }
   if (strandsBox) {
-    const args = protectedLaunch ? protectedProviderCodexArguments : providerCodexArguments;
-    return agentWithNodeEntrypoint(args, true);
+    return agentWithNodeEntrypoint(providerCodexArguments, true);
   }
   if (directShell) {
     return compactWorkspaceNodeLaunch(
       agentRuntimeEntrypoint({
         withNode: true,
-        protected: protectedLaunch,
         directCredentialShellEnv: true,
       }),
     );
   }
-  return protectedLaunch ? PROTECTED_CODEX_WITH_NODE_ENTRYPOINT : AGENT_WITH_NODE_ENTRYPOINT;
+  return AGENT_WITH_NODE_ENTRYPOINT;
 }
 
 export function nativeWorkerEntrypoint(inlineMcp: boolean): string {

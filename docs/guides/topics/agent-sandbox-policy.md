@@ -9,24 +9,10 @@ revision before deploying. OCC derives the Git rules from those choices.
 Clear the selections to withdraw managed Git access. Network policy may
 still allow public Git reads.
 
-If the Agent has a separately saved repository policy, open **Manage rules**
-under **Policy denials**.
-
-1. If the saved grant list is empty, skip to step 2. Otherwise, withdrawing
-   the grants also clears ordinary network rules. Review those rules and
-   confirm you have permission to remove them. If prompted, remove and save
-   them first. Choose **Withdraw saved repository grants** and confirm with
-   **Save empty policy**.
-2. Stop the Agent if it is running. Wait for any Stop to succeed, then clear
-   the Agent's saved Git access in **Repositories**.
-3. In the draft, return to **Policy denials** and open **Manage rules**.
-   Choose **Reset legacy repository policy** and confirm with **Reset policy**.
-   Reset preserves the ordinary rules saved at that point.
-
-Before
-adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
-If an earlier revision had unscoped Git access, configure native Git on a new Agent.
-[GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+A [separately saved repository policy](../../reference/sandbox-policies.md#separately-saved-repository-grants)
+is read-only. Even an empty list blocks native Git deployment. The
+[upgrade from protected execution](../deploy/production-upgrade-credentials.md)
+removes these lists only for Agents with a retired `protected` revision.
 
 ## Network denials
 
@@ -212,7 +198,8 @@ Client and the repositories the dedicated Codex Agent needs. Use **Read-only
 Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
 access. These grants cover Git transport.
 
-Choose **Save Agent draft**. Confirm the saved access before deploying. If the
-Console cannot confirm it, select **Recheck saved GitHub access** and review
-the draft again. Deployment rechecks current approval and refuses a stale
-policy version. [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+Choose **Save Agent draft**. Review the selections in **Repositories**, then
+deploy. OCC checks current approval at deployment. If an older draft asks
+you to **Review saved GitHub access**, confirm its saved list before the
+first deployment. If the policy version has changed, reload the draft and
+review the list again. [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)

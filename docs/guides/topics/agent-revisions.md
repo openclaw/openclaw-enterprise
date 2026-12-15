@@ -159,9 +159,10 @@ occ agent deploy "$AGENT_ID" --retain-harness-overrides '<revision-id>' --output
 ```
 
 The flags are mutually exclusive. With neither flag, the CLI sends no override.
-If OCC cannot read the revision's saved settings, the CLI retains the overrides
-that the revision list records for it. For a revision that predates saved
-overrides, the CLI prints a notice and deploys without an override. See
+If OCC cannot read the revision's saved settings, the CLI uses the overrides
+in the revision list. If the revision predates saved overrides, the CLI uses
+current Installation defaults. In both cases, keep stderr writable. The CLI
+must print a notice before it submits the deployment. See
 [provider overrides](../../reference/drivers/kubernetes-compute/model-provider.md#deployment-overrides)
 for authentication and network limits.
 
@@ -257,8 +258,12 @@ summaries, newest first, 50 to a page (`limit` up to 100). Pass `meta.nextCursor
 as `cursor` for older versions. In the CLI, omit `--cursor` for the first page.
 For older versions, pass the nonempty cursor from the previous page to `--cursor`.
 In the console, **Load older versions** appends the next page to the picker.
-Read the Agent
-revision by ID to get its saved settings. OCC never prunes Agent revisions.
+Read a revision by ID for its saved settings. For versions that used the
+retired `protected` mode, the upgrade removes those settings and keeps
+[revision metadata](../../reference/agents.md#unreadable-saved-settings).
+To run the Agent again, review the current draft and deploy a new version.
+You can add [native Git](../../reference/sandbox-policies.md#source-backed-native-git)
+to the same Agent.
 
 The **Plugins** tab shows saved Agent selections in the draft and the selections
 stored in a saved version. Save draft plugin policies before deploying;

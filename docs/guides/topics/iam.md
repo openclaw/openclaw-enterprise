@@ -306,11 +306,10 @@ omit `agent_revision` from this Role and bind a separate Role with
 `read` on both the Agent and its SandboxPolicy. With Native IAM, the Role
 bound to the exact Agent covers its policy if it includes `sandbox_policy` `read`.
 
-The console can skip the policy and its suggestions when only the Agent
-binding grants policy access. For the console, you can instead bind a
-separate Role with `sandbox_policy` `read` to the policy ID (`sbp_` followed
-by the UUID part of the Agent ID). Removing the Agent binding leaves that
-separate grant in place.
+If your version of the console skips the policy or its suggestions, use the
+CLI commands above. When revoking access, check for separate bindings to the
+policy ID (`sbp_` followed by the UUID part of the Agent ID). Removing the
+Agent binding leaves those grants in place.
 
 Omit `delete` if the person should not remove the Agent. Source reads return
 metadata. Deploying needs `operate` on each bound Source even if the person

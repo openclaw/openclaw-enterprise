@@ -154,7 +154,6 @@
     "tests/conformance/url-authority.test.ts",
     "tests/integration/token-retirement.test.ts",
     "tests/integration/egress-custody-observer.test.ts",
-    "tests/integration/harness-egress-probe-diagnostics.test.ts",
     "tests/integration/openshell-permission-diagnostic.test.ts",
     "tests/conformance/openshell-git-denial.test.ts",
     "tests/integration/agent-grant-rehearsal.test.ts",
@@ -272,7 +271,12 @@
       ]
     },
     {
-      "path": "tests/conformance/kubernetes-compute.test.mjs"
+      "path": "tests/conformance/kubernetes-compute.test.mjs",
+      "ownership": {
+        "cases": {
+          "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/conformance/kubernetes-runtime-logs.test.ts"
@@ -978,12 +982,6 @@
         "diagnostic records granular approval requirements without their content",
         "cancellation after Driver classification retains its failure without opening another connection",
         "a peer that ignores close is terminated within the diagnostic cleanup budget"
-      ]
-    },
-    {
-      "path": "tests/integration/harness-egress-probe-diagnostics.test.ts",
-      "expectedTests": [
-        "held enrollment distinguishes probe failures without exposing proxy output or retrying"
       ]
     },
     {

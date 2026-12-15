@@ -444,7 +444,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "INVALID_SECRET_BINDINGS":
       return "The Secret bindings stored with this version are not valid, so the controller did not start it. Deploy again to admit a version with the Agent's current Secret bindings; if the deploy is refused, bind the Agent's Secrets again first.";
     case "EXECUTION_ADMISSION_UNAVAILABLE":
-      return "This version was admitted for protected execution that the Installation can no longer provide, for example after its Credential Proxy changed. Deploy again; if the deploy is refused, ask an Installation administrator to check the Credential Proxy.";
+      return "The Installation cannot run this version with its saved execution settings. Deploy a new version. If deployment fails again, ask an Installation administrator to check the Compute and credential delivery Drivers.";
     case "INVALID_TARGET":
     case "INVALID_REVISION_OWNER":
     case "INVALID_ADMITTED_REVISION":
@@ -456,8 +456,6 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The repository credential Driver reported a session in a form the controller rejects, so it stopped the deployment. Check this version's logs, then deploy a new version; if it fails again, ask an operator to check the repository credential Driver.";
     case "INVALID_REPOSITORY_ATTEMPT_OWNER":
       return "A repository session stored for this version does not match the repository access it binds, so the controller stopped the deployment. Its runtime logs cannot show why: ask an Installation administrator to check the controller worker log.";
-    case "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE":
-      return "This Agent has deployment history without a repository network policy. Save the policy for a new Agent before its first deployment.";
     case "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED":
       return "The selected execution placement cannot enforce this version's repository network policy. Ask an Installation administrator for a placement that supports the policy, then deploy again.";
     case "REPOSITORY_PROXY_ADMISSION_MISMATCH":

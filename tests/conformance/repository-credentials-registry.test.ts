@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { chmod, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentRevision, RepositoryRevisionState } from "@openclaw-enterprise/contracts";
-import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.mjs";
 import {
   allowsGitHubRepositoryNetworkGrant,
   githubCheckStatusReadRequests,
@@ -13,7 +10,6 @@ import {
   isGitHubRepositoryWriteRequest,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
-  createGitHubRepositoryDeliveryResolver,
   validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import {
@@ -21,10 +17,7 @@ import {
   isGitHubAppSourceScopeCurrent,
 } from "../../apps/controller/src/connections/github-app-enrollment.ts";
 import { loadGitHubRepositoryRegistry } from "../../apps/controller/src/composition/repository-credentials/registry.ts";
-import { repositoryApprovalFingerprint } from "../../packages/occ/src/repository-approval.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 interface NamespaceInput {
   namespaceId: string;
@@ -531,7 +524,7 @@ test("registry loader accepts a bounded projected regular file and rejects unsaf
   );
 });
 
-test("selected repository standing approval binds permissions and rechecks delivery policy", () => {
+test("selected repository standing approval binds permissions and rechecks the registry", () => {
   const input = registryInput();
   input.allowStandingApprovals = true;
   input.repositories[0].namespaces = [
@@ -562,76 +555,12 @@ test("selected repository standing approval binds permissions and rechecks deliv
     metadata: "read",
     pull_requests: "write",
   });
-  const sandboxDriverId = controlledProtectedDriver.id;
-  const base = completeSandboxRevision({
-    id: `rev_${randomUUID()}`,
-    namespaceId: request.namespaceId,
-    agentId: `agt_${randomUUID()}`,
-    sandboxDriverId,
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-  });
-  const admittedAt = Date.now();
-  const finiteState: RepositoryRevisionState = {
-    driver: { id: "repository-credentials", implementation: "github" },
-    deadlineWallMs: admittedAt + 3_600_000,
-    bindings: [binding],
-  };
-  const nativeConfiguration: (harness: "codex", model: string) => AgentRevision["configuration"] =
-    createHarnessConfiguration;
-  // The persisted revision and its protected Git plan carry the same admitted grant.
-  const deliveryRevision = (repositoryCredentials: RepositoryRevisionState): AgentRevision => ({
-    ...base,
-    createdAt: new Date(admittedAt).toISOString(),
-    configuration: nativeConfiguration("codex", "gpt-5.1"),
-    repositoryCredentials,
-    executionAdmission: { version: 5, mode: "protected" },
-    egressPlan: {
-      id: randomUUID(),
-      generation: 1,
-      driver: controlledProtectedDriver,
-      sandboxDriverId,
-      egressDriverId: sandboxDriverId,
-      execution: {
-        installationId: "installation",
-        namespaceId: base.namespaceId,
-        agentId: base.agentId,
-        servicePrincipalId: base.servicePrincipalId,
-        revisionId: base.id,
-        executionId: randomUUID().replaceAll("-", ""),
-      },
-      repositoryGit: repositoryCredentials,
-      repositoryGitAuthorization: "online-request",
-      routes: [],
-    },
-  });
-  const standingState = {
-    ...finiteState,
-    standingApprovalId: "approval",
-    standingApprovalGeneration: 1,
-    standingApprovalScopeFingerprint: repositoryApprovalFingerprint({
-      namespaceId: base.namespaceId,
-      agentId: base.agentId,
-      binding,
-      scope,
-    }),
-  };
-  const revision = deliveryRevision(standingState);
-  assert.deepEqual(createGitHubRepositoryDeliveryResolver(registry)(revision).delivery, {
-    scope: "github-repository",
-    installationId: "67890",
-    repositories: [{ repositoryId: "34567", repository: "example/application" }],
-    permissions: scope.apiPermissions,
-  });
   const enabled = structuredClone(input);
   const enabledPolicy = enabled.repositories[0].namespaces[0];
   delete enabledPolicy.allowStandingApproval;
   enabledPolicy.nativeGit = "v1";
   const optedIn = validateGitHubRepositoryRegistry(enabled);
   assert.equal(resolveGitHubStandingApprovalScope(optedIn, scopeInput), undefined);
-  assert.throws(
-    () => createGitHubRepositoryDeliveryResolver(optedIn)(deliveryRevision(finiteState)),
-    /selected-repository-grant-changed/,
-  );
   assert.notEqual(
     resolveGitHubRepositoryBinding(optedIn, request).grant.grantId,
     binding.grant.grantId,
@@ -661,14 +590,6 @@ test("selected repository standing approval binds permissions and rechecks deliv
     const current = validateGitHubRepositoryRegistry(withdrawn);
     assert.deepEqual(resolveGitHubRepositoryBinding(current, request), binding);
     assert.equal(resolveGitHubStandingApprovalScope(current, scopeInput), undefined);
-    assert.throws(
-      () => createGitHubRepositoryDeliveryResolver(current)(revision),
-      /Standing repository policy/,
-    );
-    assert.doesNotThrow(
-      () => createGitHubRepositoryDeliveryResolver(current)(deliveryRevision(finiteState)),
-      "withdrawing standing permission does not reject an independent finite grant",
-    );
   }
   for (const mutate of [
     (value) => {
@@ -687,19 +608,7 @@ test("selected repository standing approval binds permissions and rechecks deliv
     mutate(changed);
     const current = validateGitHubRepositoryRegistry(changed);
     assert.equal(resolveGitHubStandingApprovalScope(current, scopeInput), undefined);
-    assert.throws(
-      () => createGitHubRepositoryDeliveryResolver(current)(revision),
-      /Standing repository policy/,
-    );
   }
-  assert.throws(
-    () =>
-      createGitHubRepositoryDeliveryResolver(registry)(
-        deliveryRevision({ ...standingState, bindings: [binding, binding] }),
-      ),
-    /Standing repository policy/,
-    "standing approval never authorizes multiple bindings",
-  );
 });
 
 test("TokenService GitHub App Source scope drops unreachable permissions and tracks PR creation eligibility", () => {

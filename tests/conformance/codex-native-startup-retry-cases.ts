@@ -724,16 +724,6 @@ export function modelProbeReliabilityCases({
       expect: exitFailure("exit-1"),
     },
     {
-      // Finding 1599: a protected profile retries nothing, including a Codex exit whose
-      // output names a reliability class.
-      name: "a protected model check that exits with a network failure is held at once",
-      protectedInference: "signed",
-      native: [login(), exited("Error: error sending request for url")],
-      expect: exitFailure("exit-1"),
-      probeCodes: ["MODEL_PROBE_FAILED"],
-      probeFailureClasses: ["network"],
-    },
-    {
       name: "a model check timeout then a network exit holds without a second retry",
       native: [login(), probe([], timedOut, 30000), exited("connection refused")],
       retryAfterMs: 1000,
