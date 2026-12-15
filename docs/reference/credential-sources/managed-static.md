@@ -52,6 +52,10 @@ the current Template, narrows any matching wildcard to that request, records
 as a Bearer credential. The Template approves the request; the Installation
 `sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
 
+For a [saved Model Provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+OCC takes the route from the provider and checks that the Source uses its exact Template.
+Without a saved provider, the Harness selects the endpoint as follows.
+
 - **Dedicated Codex** uses `openai-responses`, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
   Standalone web search (`supportsStandaloneWebSearch: true`) is refused for

@@ -69,6 +69,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     executionMode: agent.executionMode,
     gatewayManagedMode: agent.gatewayManagedMode,
     networkProxy: agent.networkProxy,
+    modelProviderId: agent.modelProviderId,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
     ...clientRepositoryAssignment(agent.repositoryAccess),
