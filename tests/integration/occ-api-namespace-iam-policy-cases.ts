@@ -528,6 +528,15 @@ export function registerNamespaceIAMPolicyCases() {
     );
     const { data: bindingsData } = checkedBody(bindings, 200, IAMAccessBindingListResponse);
     assert.deepEqual(bindingsData, [binding]);
+    // This Driver supplies its own rows. The API must still omit unrelated and broad grants.
+    const policy = `/namespaces/${namespace.id}/iam`;
+    const otherRoles = await controller.request("GET", `${policy}/roles?ids=other`);
+    assert.deepEqual(checkedBody(otherRoles, 200, IAMRoleListResponse).data, []);
+    const direct = await controller.request(
+      "GET",
+      `${policy}/access-bindings?resourceKind=namespace&resourceId=${namespace.id}`,
+    );
+    assert.deepEqual(checkedBody(direct, 200, IAMAccessBindingListResponse).data, []);
 
     const bindingDetail = await controller.request(
       "GET",

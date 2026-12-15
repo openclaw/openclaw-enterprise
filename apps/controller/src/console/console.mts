@@ -547,8 +547,8 @@ function settleNotAdministrator() {
   }
 }
 
-// Refresh sharing asks again whether a caller this tab settled as no administrator administers
-// the Installation. Administration granted again with the Agent page open left Refresh sharing
+// Retry asks again whether a caller this tab settled as no administrator administers
+// the Installation. Administration granted again with the Agent page open left Retry
 // refused unsent, the Access tab hidden and the page read-only until Refresh (finding 2943). The
 // Namespace permission answer audits nothing; when it confirms administration, the settled answer
 // is dropped, as Refresh drops it, and the policy reads are sent again. Any other answer, or none,

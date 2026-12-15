@@ -1148,13 +1148,13 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   revoke();
   // Access was visible under the prior permission answer. The real IAM route refuses this read
   // after revocation, and the Console must discard the unverified missing-grant claim.
-  const rolesRead = page.waitForResponse(
+  const bindingsRead = page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/namespaces/${namespace.id}/iam/roles`,
+      new URL(response.url()).pathname === `/namespaces/${namespace.id}/iam/access-bindings`,
   );
   await page.getByRole("tab", { name: "Access", exact: true }).click();
-  assert.equal((await rolesRead).status(), 403);
+  assert.equal((await bindingsRead).status(), 403);
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   const updateDenied =
