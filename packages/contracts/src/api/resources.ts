@@ -1160,6 +1160,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
           description:
             "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
         }),
+        deployGrantsSources: Type.Boolean({
+          description:
+            "True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission.",
+        }),
         sandboxPolicyRead: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read.",

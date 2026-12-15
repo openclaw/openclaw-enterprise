@@ -239,23 +239,30 @@ function checkFileOwners(
     Object.keys(owner).every((key) => ["scenario", "cases", "isolationReason"].includes(key)),
     `${path}: invalid file ownership`,
   );
+  // A file can return to one owner after the other flows move or retire.
+  // Neither form of ownership may combine distinct flows that still run.
+  if (isRecord(prior) && isRecord(prior.cases)) {
+    const previousByOwner = new Map<string, unknown>();
+    for (const name of names) {
+      if (!name || !Object.hasOwn(prior.cases, name)) {
+        continue;
+      }
+      const scenario: unknown = isRecord(owner.cases) ? owner.cases[name] : owner.scenario;
+      if (typeof scenario === "string") {
+        assert.ok(
+          !previousByOwner.has(scenario) || previousByOwner.get(scenario) === prior.cases[name],
+          `${path}: keep case owners for distinct scenarios`,
+        );
+        previousByOwner.set(scenario, prior.cases[name]);
+      }
+    }
+  }
   if (owner.scenario !== undefined) {
     assert.ok(
       typeof owner.scenario === "string" && owner.cases === undefined,
       `${path}: choose file or case ownership`,
     );
     checkOwner(owner.scenario, undefined, path);
-    // A file can return to one owner after the other flows move or retire.
-    // A metadata-only change must preserve the split for surviving cases.
-    if (isRecord(prior) && isRecord(prior.cases)) {
-      const surviving = new Set<unknown>();
-      for (const name of names) {
-        if (name && Object.hasOwn(prior.cases, name)) {
-          surviving.add(prior.cases[name]);
-        }
-      }
-      assert.ok(surviving.size <= 1, `${path}: keep case owners for distinct scenarios`);
-    }
     return;
   }
   const cases = owner.cases;
