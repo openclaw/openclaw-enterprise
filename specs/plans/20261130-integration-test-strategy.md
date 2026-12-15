@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–6 and three follow-ups merged. PRs 7 and 8 are open. PR 9 is in progress. PRs 10–14 are planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–6 and three follow-ups merged. PRs 7–9 are open. PRs 10–14 are planned. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -21,7 +21,8 @@ mandatory checks. It must never select the entire Advisory catalog by default.
 
 Assign each test and configuration one scenario, one workflow, its current
 callers and an explicit list of [run tags](../rfcs/20261130-integration-test-strategy/merge.md#selection-tags).
-Tags select tests. They do not grant access or change which failures block publication.
+PR 9 records what runs today. PR 10 will use the tags to select tests.
+Tags do not grant access or change which failures block publication.
 
 | Run tags | Existing lanes | Selection |
 | --- | ---: | --- |
@@ -99,7 +100,7 @@ not establish performance.
     flows. Compare the 17 ordinary installed lanes and shared cleanup.
   - [x] Resolve the conflicts with the updated PR 7. Compare the new CI results.
   - [ ] After PR 7 merges, verify the new base and merge PR 8.
-- [ ] **PR 9 — In progress on PR 8. Label every test and configuration.**
+- [ ] **PR 9 — Open on PR 8.** [Label every test and configuration](https://github.com/openclaw/openclaw-enterprise/pull/8814)
   - [x] Add the remaining scenario owners. Mark mandatory QA Advisory cases
     `require-on-every-merge`. Mark Full Integration cases in both QA Advisory
     and End2End `full-integ`. Record direct calls, native images and staging.
@@ -107,8 +108,11 @@ not establish performance.
     against the existing groups and matrix configurations. Reject missing
     owners, duplicate registrations and changes to shared fixture boundaries
     without an explanation. Keep existing triggers and execution.
-  - [ ] Verify the final comparison against PR 8 and merge. Require the same
-    cases, configurations, jobs, credentials and shared cleanup for each trigger.
+  - [x] Compare the runner inputs, Advisory selections, ordinary CI results,
+    Smoke phases and demo cleanup with PR 8. See the [delivery record](#implemented-and-open).
+  - [ ] Recheck the final base after PR 8 merges. Require the same cases,
+    configurations, jobs, credentials and shared cleanup for each trigger
+    before merging PR 9.
 - [ ] **PR 10 — Planned. Switch selection.** In `ci.yml`, select
   `require-on-every-merge` for ordinary main pushes. Keep static checks,
   docs-only handling, PR impact selection, Smoke and one `CI Required` result.
@@ -191,11 +195,17 @@ and all 39 First Agent Smoke phases.
 [The demo](https://github.com/openclaw/openclaw-enterprise/actions/runs/49457240921)
 passed 12 results and cleanup. See [installed test results](../../docs/testing/ci.md#read-installed-test-results).
 
-PR 9 adds owners for 39 files in 28 lanes. Compared with PR 8, all 56 lanes
-retain their groups, commands, file order, preparation and teardown. The
-Advisory planner gave the same result for 319 inputs, including 78 rejected
-requests. The full selection still starts 21 jobs. These comparisons cover
-the plans and manifests. They do not measure live Advisory timing.
+[PR 9](https://github.com/openclaw/openclaw-enterprise/pull/8814)
+adds owners for 39 files in 28 lanes. Compared with PR 8, all 56 lanes
+retain their groups, commands, file order, preparation and teardown.
+The Advisory planner returned the same results for 319 inputs, including
+78 rejected requests. A full Advisory request still selects 21 jobs.
+
+At `d27be9489`, [ordinary CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/49460204165)
+matched PR 8 on 13,241 results across 21 lanes. File order, concurrency and
+cleanup also matched. All 39 [First Agent Smoke phases](https://github.com/openclaw/openclaw-enterprise/actions/runs/49460204165/job/152255598698)
+passed in both runs. [The demo](https://github.com/openclaw/openclaw-enterprise/actions/runs/49460203812)
+matched on 12 results and produced all three Grafana images.
 
 ### Remaining work
 
@@ -209,7 +219,7 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-14 20:17 PST — Linked PR 9 and recorded the CI and demo results for `d27be9489`.
 - 2026-12-14 19:54 PST — Recorded the PR 7 and 8 updates and the PR 9 comparison against `216254c54`.
-
 - 2026-12-14 17:58 PST — Revised the merge and Full Integration selections.
   Checked [main at `d8f2e2000`](https://github.com/openclaw/openclaw-enterprise/commit/d8f2e2000477f30152bd38c605a88c1344bb2aca) against the plan on `5c0bc8225`.
