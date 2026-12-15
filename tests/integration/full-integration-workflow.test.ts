@@ -14,13 +14,14 @@ import { mainRun } from "./full-integration-approval-fixture.ts";
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
 import {
   jobStateProgram,
+  openShellOutputs,
   optionalField,
   parseWorkflow,
   readLaneAction,
   readWorkflow,
   workflowCondition,
 } from "./full-integration-workflow-fixture.ts";
-import { fullIntegrationReuseCase } from "./full-integration-workflow-reuse-cases.ts";
+import { fullIntegrationMatrixCase } from "./full-integration-workflow-matrix-cases.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -40,7 +41,9 @@ test("full integration workflow carries QA and installation outcomes into select
   ]) {
     for (const lane of [target, "all"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", "missing"]) {
-        const needs: Record<string, { result: string }> = { preflight: { result: "success" } };
+        const needs: Record<string, { result: string; outputs?: Record<string, string> }> = {
+          preflight: { result: "success", outputs: openShellOutputs },
+        };
         if (result !== "missing") {
           needs[target] = { result };
         }
@@ -122,8 +125,8 @@ test("full integration workflow carries QA and installation outcomes into select
 });
 
 test(
-  "full integration plans fresh fallback and attributes only published reuse to successful needs",
-  fullIntegrationReuseCase,
+  "Full Integration runs every selected matrix lane and requires its fresh result",
+  fullIntegrationMatrixCase,
 );
 
 test("split dispatcher leaves skipped ticks outside the execution queue", async () => {
@@ -777,7 +780,13 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
         RUNNER_TEMP: jobStateDir,
         SELECTED_LANE: lane,
         NEEDS_JSON: JSON.stringify({
-          preflight: { result: "success", outputs: { has_keycloak_oidc_k3d: "false" } },
+          preflight: {
+            result: "success",
+            outputs: {
+              openshell_lanes: JSON.stringify(["openshell-policy", "openshell-installers"]),
+              has_keycloak_oidc_k3d: "false",
+            },
+          },
           "keycloak-oidc-k3d": { result: "skipped" },
         }),
       },

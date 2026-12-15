@@ -80,6 +80,10 @@ export async function standInChart(
                   name: "OCC_CONFIG_PATH",
                   value: "/etc/openclaw/installation/installation.yaml",
                 },
+                // The successor chart shares this input with its Installation check.
+                ...(installationCheck
+                  ? [{ name: "OCC_CHART_OPENSHELL_OPERATOR_DIR", value: "" }]
+                  : []),
               ],
               volumeMounts: [
                 {
@@ -166,6 +170,7 @@ export async function standInChart(
                           name: "OCC_CONFIG_PATH",
                           value: "/etc/openclaw/installation/installation.yaml",
                         },
+                        { name: "OCC_CHART_OPENSHELL_OPERATOR_DIR", value: "" },
                       ],
                       volumeMounts: [
                         {

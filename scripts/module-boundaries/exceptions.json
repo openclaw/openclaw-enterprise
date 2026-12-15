@@ -212,6 +212,22 @@
     },
     {
       "rule": "unresolved-local-import",
+      "from": "apps/controller/src/console/model-providers.mts",
+      "to": "apps/controller/src/console/model-provider-contract.mjs",
+      "specifier": "./model-provider-contract.mjs",
+      "kind": "import",
+      "typeOnly": false,
+      "bindings": [
+        "value:inferenceKeyDestination",
+        "value:modelProviderRequestApproved",
+        "value:normalizeInferenceBaseUrl"
+      ],
+      "owner": "Console asset delivery",
+      "reason": "The Console serves this browser URL from the contracts package's modelProviderBrowserModules export. The editor and admission share one destination check.",
+      "removeWhen": "Remove when the analyzer resolves Console asset URLs or the editor imports a statically resolved module."
+    },
+    {
+      "rule": "unresolved-local-import",
       "from": "apps/controller/src/console/agents/harness-auth.mts",
       "to": "apps/controller/src/console/openai-endpoint-url.mjs",
       "specifier": "../openai-endpoint-url.mjs",

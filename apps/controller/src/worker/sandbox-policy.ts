@@ -212,10 +212,8 @@ export async function reconcileSandboxPolicy(
         await fail("SANDBOX_POLICY_UNSUPPORTED");
         return "permanent";
       }
-      // A protected execution runs under its exact protected egress policy; applying an
-      // Agent policy to that Sandbox would replace it. OCC refuses the application first
-      // (finding 2053); this names the same rule for work queued before that refusal.
-      if (revision.executionAdmission.mode === "protected") {
+      // Recheck queued work before it can replace a credential deployment's frozen policy.
+      if (revision.executionAdmission.mode !== "unprotected") {
         await fail("SANDBOX_POLICY_PROTECTED_EXECUTION");
         return "permanent";
       }

@@ -1,5 +1,13 @@
 const policyLane = "openshell-policy";
 const installerLane = "openshell-installers";
+const privateLane = "openshell-private-model";
+const privateLanes = [`${privateLane}-codex`, `${privateLane}-openclaw`];
+
+// Preflight reads the selected release's manifest without executing its code.
+export function fullIntegrationOpenShellLanes(lanes: Record<string, unknown>) {
+  return [policyLane, installerLane, ...(privateLane in lanes ? privateLanes : [])];
+}
+
 const installerFiles = new Set([
   "tests/integration/openshell-upstream-real.test.ts",
   "tests/integration/local-first-agent-openshell-real.test.mjs",
@@ -12,7 +20,13 @@ export function isOpenShellInstallerFile(file: string | undefined) {
 }
 
 export function isOpenShellLane(lane: string) {
-  return lane === "openshell" || lane === policyLane || lane === installerLane;
+  return (
+    lane === "openshell" ||
+    lane === privateLane ||
+    privateLanes.includes(lane) ||
+    lane === policyLane ||
+    lane === installerLane
+  );
 }
 
 function hasFiles(lane: unknown): lane is { files: { path: string }[] } {
@@ -35,7 +49,8 @@ export function projectFullIntegrationOpenShell(manifest: {
   lanes: Record<string, unknown>;
   groups?: unknown;
 }) {
-  const { openshell: original, ...otherLanes } = manifest.lanes;
+  const { openshell: original, [privateLane]: privateModels, ...otherLanes } = manifest.lanes;
+  const lanes = fullIntegrationOpenShellLanes(manifest.lanes);
   const groups = manifest.groups;
   if (
     !hasFiles(original) ||
@@ -44,8 +59,7 @@ export function projectFullIntegrationOpenShell(manifest: {
     !("full" in groups) ||
     !Array.isArray(groups.full) ||
     groups.full.filter((lane: unknown) => lane === "openshell").length !== 1 ||
-    policyLane in otherLanes ||
-    installerLane in otherLanes ||
+    lanes.some((lane) => lane in otherLanes) ||
     "openshell" in groups
   ) {
     throw new Error("Full Integration requires the canonical OpenShell lane exactly once.");
@@ -60,6 +74,19 @@ export function projectFullIntegrationOpenShell(manifest: {
   ) {
     throw new Error("Full Integration requires two disjoint, nonempty OpenShell lanes.");
   }
+  // Local runs can share a cluster. Hosted runs give each Harness its own runner.
+  if (hasFiles(privateModels)) {
+    const { files, ...settings } = privateModels;
+    for (const name of privateLanes) {
+      const selected = files.filter(
+        ({ path }) => path === `tests/integration/${name}-real.test.ts`,
+      );
+      if (selected.length !== 1) {
+        throw new Error(`Expected one private model test for ${name}.`);
+      }
+      otherLanes[name] = { ...settings, fileConcurrency: 1, parallelFiles: [], files: selected };
+    }
+  }
   return {
     ...manifest,
     lanes: {
@@ -69,10 +96,8 @@ export function projectFullIntegrationOpenShell(manifest: {
     },
     groups: {
       ...groups,
-      full: groups.full.flatMap((lane: unknown) =>
-        lane === "openshell" ? [policyLane, installerLane] : [lane],
-      ),
-      openshell: [policyLane, installerLane],
+      full: groups.full.flatMap((lane: unknown) => (lane === "openshell" ? lanes : [lane])),
+      openshell: lanes,
     },
   };
 }

@@ -165,17 +165,21 @@ async function sharedMcpTemplate(
   discover: DiscoverMcp,
 ): Promise<ConnectionTemplateValues> {
   const rows = input.mcpServers;
+  // A query cannot distinguish two destinations on the credential proxy.
+  const targets = new Set(rows.map(({ serverUrl }) => serverUrl.split("?", 1)[0]));
   if (
     rows.length < 2 ||
     rows.length > 16 ||
     rows.some((row) => !row.scopes.length) ||
-    new Set(rows.map((row) => row.serverUrl)).size !== rows.length
+    targets.size !== rows.length
   ) {
     throw new ConnectionTemplateValidationError(
       "mcpServers",
-      "Choose distinct MCP servers and at least one scope per server.",
+      "Choose distinct MCP destinations (host, port and path) and at least one scope per server.",
     );
   }
+  // The administrator approves the exact recipients. Verify each resource and
+  // its scopes independently before combining their OAuth settings.
   const servers = await Promise.all(
     rows.map(async (row) => {
       const values = await effectiveConnectionTemplate(
@@ -190,13 +194,16 @@ async function sharedMcpTemplate(
       );
       if (
         values.mode !== "mcp_discovery" ||
-        !values.observed?.sharedGrantGroup ||
         values.mcp?.serverUrl !== row.serverUrl ||
-        row.scopes.some((scope) => !values.observed?.resourceScopes?.includes(scope))
+        row.scopes.some(
+          (scope) =>
+            !values.observed?.requestedScopes.includes(scope) &&
+            !values.observed?.resourceScopes?.includes(scope),
+        )
       ) {
         throw new ConnectionTemplateValidationError(
           "mcpServers",
-          "This endpoint or scope requires a separate Connection Template.",
+          "Use the exact MCP server URL and scopes advertised by that resource.",
         );
       }
       return values;
@@ -206,7 +213,6 @@ async function sharedMcpTemplate(
   if (
     servers.some(
       (server) =>
-        server.observed?.sharedGrantGroup !== first.observed?.sharedGrantGroup ||
         server.issuer !== first.issuer ||
         server.authorizationUrl !== first.authorizationUrl ||
         server.tokenUrl !== first.tokenUrl ||

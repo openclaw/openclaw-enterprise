@@ -1,5 +1,6 @@
 import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
 import type {
+  ResolvedModelProvider,
   OpenClawConfigurationDocument,
   RevisionHarnessDescriptor,
 } from "@openclaw-enterprise/contracts";
@@ -91,6 +92,54 @@ export function normalizeHarnessSettings(
   };
 }
 
+/** Replace draft provider settings with the route and model metadata resolved by OCC. */
+export function renderKubernetesModelProvider(
+  provider: ResolvedModelProvider,
+  harness: RevisionHarnessDescriptor,
+  configuration: OpenClawConfigurationDocument,
+) {
+  if (harness.mode !== "dedicated" || !["openclaw", "codex"].includes(harness.id)) {
+    throw new ConfigurationHarnessError(
+      "Named Model Providers require a dedicated Codex or OpenClaw Harness with credential delivery.",
+    );
+  }
+  if (harness.id === "codex" && provider.protocol !== "openai-responses") {
+    throw new ConfigurationHarnessError("Codex requires the OpenAI Responses API format.");
+  }
+  const settings = normalizeHarnessSettings({
+    modelProvider: { baseUrl: provider.baseUrl, protocol: provider.protocol },
+  });
+  const primary = nativeOpenAiModelSelections(configuration)?.[0];
+  if (
+    !primary ||
+    (primary.provider !== "openai" && !(harness.id === "codex" && primary.provider === "codex"))
+  ) {
+    throw new ConfigurationHarnessError(
+      "Select a provider-qualified model for the named Model Provider.",
+    );
+  }
+  const models = asRecord(configuration.models);
+  const providers = asRecord(models?.providers);
+  const values = {
+    ...configuration,
+    models: {
+      ...models,
+      providers: {
+        ...providers,
+        [primary.provider]: {
+          // The draft may have selected its Harness on the provider or one of the replaced rows.
+          agentRuntime: { id: harness.id },
+          ...(harness.id === "openclaw"
+            ? { baseUrl: provider.baseUrl, api: provider.protocol }
+            : {}),
+          models: provider.models.map((row) => ({ ...row, name: row.name ?? row.id })),
+        },
+      },
+    },
+  } as OpenClawConfigurationDocument;
+  return { settings, values };
+}
+
 /** Saved settings never consult Installation defaults, including after a restart. */
 export function savedModelProvider(settings: unknown): ModelProviderConfiguration | undefined {
   const normalized = normalizeHarnessSettings(settings);
@@ -134,12 +183,6 @@ export function modelProviderConfiguration(
   harness: RevisionHarnessDescriptor,
   provider?: ModelProviderConfiguration,
 ): OpenClawConfigurationDocument {
-  const models = asRecord(configuration.models);
-  const providers = asRecord(models?.providers);
-  const selections = nativeOpenAiModelSelections(configuration);
-  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
-    return configuration;
-  }
   if (
     harness.id === "codex" &&
     provider !== undefined &&
@@ -150,6 +193,12 @@ export function modelProviderConfiguration(
     );
   }
   if (harness.id === "codex") {
+    return configuration;
+  }
+  const models = asRecord(configuration.models);
+  const providers = asRecord(models?.providers);
+  const selections = nativeOpenAiModelSelections(configuration);
+  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
     return configuration;
   }
   const endpoint = modelProviderBaseUrl(provider);

@@ -13,6 +13,9 @@ Choose [local tests](local.md) to check a change, or open the
 each result proves. Run commands from the repository root. This page links test
 suites and setup for dependencies such as databases, clusters, and providers.
 
+When you add a test, [choose its scenario](scenario-taxonomy.md) and
+[register it in CI](ci.md#register-a-test-under-a-scenario).
+
 | Test                  | Purpose                                               | Location                                                                    |
 | --------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------- |
 | Conformance           | Unit-style domain and Driver contract checks.         | [`tests/conformance`](../../tests/conformance)                              |

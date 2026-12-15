@@ -117,12 +117,9 @@ Private Agent routing also requires this read to succeed before using the baseli
 "${kube[@]}" get gateways,httproutes -A -o yaml >"$BASELINE/gateway-api.yaml"
 ```
 
-`pod-images.txt` records the digest each container actually runs, which the
-configured image reference alone does not prove. The PVC UIDs must remain unchanged
-after the upgrade. A changed UID identifies a different claim object; it does
-not by itself establish whether the backing volume or Agent data changed. Stop
-and reconcile the claim, volume identity and workspace checks against the
-baseline before continuing.
+`pod-images.txt` records running image digests. PVC UIDs must survive upgrades.
+A changed UID identifies a different claim even if data survived. Stop and
+reconcile the claim, volume identity and workspace against the baseline.
 
 ## Record the OCC inventory
 
@@ -219,21 +216,23 @@ provenance, or authorize launch, recovery or retry. Never overwrite the original
 
 ## Restore the retained candidate database
 
-On failure, keep writers stopped and retain the candidate database. Reconcile
-accepted and uncertain operations before capturing fresh receipts and a backup.
-Older backups can omit writes.
+Keep writers stopped. Retain the candidate and reconcile accepted and
+uncertain operations before capturing fresh receipts and a backup.
 
-Use the rehearsal's protected password file, TLS settings and PostgreSQL clients.
-Set `CANDIDATE_MIGRATION_DATABASE_URL` privately for the retained candidate's `occ_migrator`.
-Provision the required roles and a separate, empty database. The restore below
-does not grant database-level `CREATE`. Confirm `occ_migrator` has it there and
-`occ_app` does not. Point `RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL`
-at that target with the restore and migrator logins respectively. Preserve ownership
-and grants. Never restore over the candidate, add `--clean`, or drop schemas.
+Older backups can lose writes and revive withdrawn grants or revoked service keys.
+Reconcile later revocations using the retained database or, if unavailable,
+independent records. Keep access closed until you confirm those denials.
 
-Use Bash and jq from the candidate checkout root. Install dependencies and disable
-tracing. Set `EXPECTED_CANDIDATE_HISTORY` from reconciled history (`completed` after
-all migrations). Errors and mismatches stop the block.
+Reuse the rehearsal's PostgreSQL clients, TLS settings and protected password
+file. Set `CANDIDATE_MIGRATION_DATABASE_URL` privately for the candidate's
+`occ_migrator`. Provision roles and a separate empty target. Confirm
+`occ_migrator` has database `CREATE` and `occ_app` lacks it.
+Set `RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL` for its
+restore and migrator logins respectively. Preserve ownership and grants.
+Never overwrite the candidate, use `--clean` or drop schemas.
+
+Install dependencies. Run Bash and jq from the candidate root without tracing.
+Set `EXPECTED_CANDIDATE_HISTORY` from reconciled history (`completed` once current).
 
 ```bash
 (
@@ -326,9 +325,7 @@ point. A matching Agent ID and migration history cannot verify the saved draft.
 
 ## Record Agent data
 
-Pause writes to each workspace you need to preserve. Choose a trusted
-regular file the Agent or user wrote in its root. Enter its basename.
-The command accepts spaces but rejects paths and symlinks.
+Pause workspace writes. Keep stopped Agents stopped.
 
 For a dedicated Codex Harness, compare each edited file on the volume with an
 independent copy of its latest submission **before restarting or replacing the
@@ -336,33 +333,52 @@ Gateway Pod**. Unless all match, keep the Pod running. It may hold the only
 copy. Leave writes and the upgrade paused until an authorized operator preserves
 and reconciles the files.
 
-Set `TENANT_NAMESPACE` and `AGENT_ID` per the [production Agent guide](production-agents.md).
-Specify the exact Harness Pod. It must belong to the Agent,
-be running and ready, and have no deletion timestamp.
-Only one writer may update the private baseline. The host needs Bash,
-`kubectl`, `jq`, `mktemp`, `mv` and `rm`. The container needs Bash, `sha256sum`,
-`wc` and `find` with `-printf`.
+If configured, [record the dedicated Codex seccomp profile hash](codex-sandbox.md)
+on every eligible node.
+
+Verify each workspace path, PVC UID and bound volume against its inventory.
+The stock Strands Box `agent` listener lacks the workspace mount.
+[Compare protected storage](#compare-workspace-metadata) directly if either
+side lacks the expected mount, authorized Pod access or a sample.
+Do not switch containers or extend access.
+
+Otherwise set [`TENANT_NAMESPACE` and `AGENT_ID`](production-agents.md).
+Specify the Harness Pod, verified path, PVC name and basename of a trusted regular
+file the Agent or user wrote in the workspace root.
+For embedded Agents use the Gateway Pod,
+`ROLE=gateway` and `WORKSPACE=/home/node/.openclaw/workspace`.
+Use one baseline writer. Run Bash with `kubectl`, `jq`, `mktemp`, `mv` and `rm`.
+Containers need Bash, `sha256sum`, `wc`, GNU find 4.9+ and `sort -z`.
 
 ```bash
 (
   set +x
   set -euo pipefail
   umask 077
-  # The container needs GNU find 4.9+ and sort -z.
   HARNESS_POD='<exact-pod-name>'
+  ROLE=agent
+  PVC='<expected-claim>'
   WORKSPACE=/home/node/workspace
   REPRESENTATIVE_FILE='<existing-file>'
   evidence="${BASELINE:?}/workspace-${AGENT_ID:?}.txt"
   "${kube[@]}" -n "$TENANT_NAMESPACE" get pod "$HARNESS_POD" -o json 2>/dev/null |
-    jq -e --arg agent "$AGENT_ID" '
+    jq -e --arg agent "$AGENT_ID" --arg role "$ROLE" --arg path "$WORKSPACE" --arg pvc "$PVC" '
+      .spec as $pod |
+      ($pod.containers[] | select(.name == $role).volumeMounts) as $mounts |
       .metadata.labels["openclaw.dev/agent"] == $agent and
-      .metadata.labels["openclaw.dev/workload-role"] == "agent" and
+      .metadata.labels["openclaw.dev/workload-role"] == $role and
       .metadata.deletionTimestamp == null and .status.phase == "Running" and
-      any(.status.conditions[]?; .type == "Ready" and .status == "True")
+      any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+      all($mounts[]?; .mountPath |
+        (startswith($path + "/") or test("//|/\\.{1,2}(/|$)")) | not) and
+      any($mounts[]?;
+        .name as $volume |
+        .mountPath == $path and .subPath == "workspace" and (.subPathExpr // "") == "" and
+        any($pod.volumes[]; .name == $volume and .persistentVolumeClaim.claimName == $pvc))
     ' >/dev/null || exit 1
   capture=$(mktemp "$BASELINE/.workspace.XXXXXXXX") || exit 1
   trap 'rm -f -- "$capture"' EXIT
-  "${kube[@]}" -n "$TENANT_NAMESPACE" exec "$HARNESS_POD" -c agent -- \
+  "${kube[@]}" -n "$TENANT_NAMESPACE" exec "$HARNESS_POD" -c "$ROLE" -- \
     bash -e -o pipefail -c '
       cd -- "$1"
       case "$2" in ""|.|..|*/*) exit 1 ;; esac
@@ -381,25 +397,25 @@ Only one writer may update the private baseline. The host needs Bash,
 )
 ```
 
-Require exit 0. Failed or incomplete reads leave the evidence file unchanged.
-It records the SHA-256 hash and regular-file count on separate lines. `find`
-emits one byte per file. Recheck the same workspace and file after upgrading.
-
-For embedded Agents, specify the exact Gateway Pod, use `gateway` for the
-workload role and container, and set `WORKSPACE=/home/node/.openclaw/workspace`.
-If you use the dedicated Codex seccomp profile, [record its hash](codex-sandbox.md)
-on every eligible node.
+Failed reads preserve evidence. Recheck after upgrading.
 
 ### Compare workspace metadata
 
-Line three hashes sorted paths, types, modes and raw targets without following
-links. Check ownership, ACLs and other required contents separately.
-Without a Pod or sample file, compare protected storage directly. Keep stopped
-Agents stopped.
+Keep writes paused. Compare sample SHA-256 when available, regular-file count
+and metadata (sorted paths, types, modes and raw targets without following
+links). Check ownership, ACLs and required contents separately.
 
-Set `ORIGINAL` to the source baseline. With writes paused, repeat for the same
-file using the isolated copy’s `kube` context, Pod and fresh `BASELINE`.
-Require exit 0 from both captures and this comparison.
+For direct checks, use a read-only procedure approved by the storage owner.
+Verify each [workspace](../../reference/drivers/kubernetes-compute/storage-and-credentials.md)
+and volume against its inventory. Before upgrading, save the source measurements
+and expected absences privately outside the volume. Repeat the same checks on
+the restored or upgraded volume. Save those results separately and compare them
+with the source. Stop on a failed read, uncertainty or mismatch.
+
+For Pod checks, line three hashes metadata. Point `kube` at the isolated copy.
+Repeat with its namespace, Pod, PVC, the same file and fresh `BASELINE`.
+Set `ORIGINAL` to the source baseline.
+Require exit 0 from both captures and comparison.
 
 ```bash
 original="${ORIGINAL:?}/workspace-${AGENT_ID:?}.txt"

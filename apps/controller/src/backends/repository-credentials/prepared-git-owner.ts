@@ -5,8 +5,6 @@ import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import type {
   PreparedGitHubUseRequest,
-  PreparedGitHubInstallationUseRequest,
-  PreparedGitHubRepositoryUseRequest,
   PreparedGitHubPullResult,
 } from "@openclaw-enterprise/contracts";
 import type { ReceiptAuditObserver, PostgresPool } from "@openclaw-enterprise/occ";
@@ -23,15 +21,9 @@ import { PreparedRepositoryGitStore } from "../../drivers/repo/github/access/pre
 import {
   validateGitHubRepositoryRegistry,
   resolveCurrentGitHubRepositoryBinding,
-  resolveSelectedRepositoryGrant,
   resolveGitHubStandingApprovalScope,
   type GitHubRepositoryRegistry,
 } from "../../drivers/repo/github/access/registry.ts";
-import {
-  protectedGitAdoption,
-  installationGitAdoption,
-  selectedGitAdoption,
-} from "../../drivers/repo/access/protected-repository-git-installation.ts";
 import { TokenService } from "../token-service/service.ts";
 import { servePrivateRepositoryRequest } from "./private-request-server.ts";
 
@@ -70,21 +62,8 @@ interface Options extends Omit<PreparedRepositoryGitConfiguration, "issuerCaPath
   tokenService?: TokenService;
 }
 
-function useRequest(input: unknown): PreparedGitHubUseRequest;
-function useRequest(
-  input: unknown,
-  scope: "github-installation",
-): PreparedGitHubInstallationUseRequest;
-function useRequest(input: unknown, scope: "github-repository"): PreparedGitHubRepositoryUseRequest;
-function useRequest(
-  input: unknown,
-  scope?: "github-installation" | "github-repository",
-):
-  | PreparedGitHubUseRequest
-  | PreparedGitHubInstallationUseRequest
-  | PreparedGitHubRepositoryUseRequest {
-  const q = input as PreparedGitHubUseRequest & PreparedGitHubInstallationUseRequest;
-  const installation = scope !== undefined;
+function useRequest(input: unknown): PreparedGitHubUseRequest {
+  const q = input as PreparedGitHubUseRequest;
   const fields = [
     "providerInstanceId",
     "grantId",
@@ -93,12 +72,9 @@ function useRequest(
     "operation",
     "requestDigestSha256",
     "deadlineAt",
-    ...(installation
-      ? ["scope", "installationId", ...(scope === "github-repository" ? ["repositories"] : [])]
-      : ["repositoryId", "pushRef"]),
-    ...(!installation && (input as PreparedGitHubUseRequest)?.operation === "create-draft-pull"
-      ? ["pull"]
-      : []),
+    "repositoryId",
+    "pushRef",
+    ...(q?.operation === "create-draft-pull" ? ["pull"] : []),
   ];
   if (
     !input ||
@@ -106,20 +82,17 @@ function useRequest(
     Object.keys(input).length !== fields.length ||
     Object.entries(input).some(
       ([k, v]) =>
-        !fields.includes(k) ||
-        (k !== "pull" && k !== "repositories" && (typeof v !== "string" || !v || v.length > 1024)),
+        !fields.includes(k) || (k !== "pull" && (typeof v !== "string" || !v || v.length > 1024)),
     ) ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(q.exchangeId) ||
     !/^[0-9a-f]{64}$/.test(q.requestDigestSha256) ||
-    (installation
-      ? q.scope !== scope || !/^[1-9]\d*$/.test(q.installationId)
-      : !q.pushRef.startsWith("refs/heads/")) ||
+    !q.pushRef.startsWith("refs/heads/") ||
     ![
       "advertise-upload-pack",
       "upload-pack",
       "advertise-receive-pack",
       "receive-pack",
-      ...(installation ? ["github-rest", "github-graphql"] : ["create-draft-pull"]),
+      "create-draft-pull",
     ].includes(q.operation)
   ) {
     throw new Error("INVALID_PREPARED_GIT_USE");
@@ -202,7 +175,6 @@ export async function startPreparedGitHubGitOwner(
   if (custodySelection === undefined) {
     throw new Error("REPOSITORY_GIT_CUSTODY_REQUIRED");
   }
-  const selected = custodySelection.kind === "selected";
   const registry = validateGitHubRepositoryRegistry(options.registry, options.backendId);
   for (const repo of registry.repositories) {
     if (
@@ -231,13 +203,12 @@ export async function startPreparedGitHubGitOwner(
     options.pool,
     custody,
     authority,
-    (session, repositoryNetworkGrants) => {
+    (session) => {
       const { driver, binding, namespaceId } = session;
       const { repositoryRef, profile } = binding;
       if (session.standingApprovalId !== undefined) {
         const scope = resolveGitHubStandingApprovalScope(registry, { namespaceId, binding });
         if (
-          (profile === "github-repository" && session.bindings?.length !== 1) ||
           !scope ||
           session.standingApprovalScopeFingerprint !==
             repositoryApprovalFingerprint({ namespaceId, agentId: session.agentId, binding, scope })
@@ -245,49 +216,16 @@ export async function startPreparedGitHubGitOwner(
           return;
         }
       }
-      if (binding.profile === "github-repository") {
-        if (
-          !selected ||
-          driver.id !== options.driverId ||
-          driver.implementation !== options.implementation ||
-          !session.bindings
-        ) {
-          return;
-        }
-        try {
-          const grant = resolveSelectedRepositoryGrant(
-            registry,
-            namespaceId,
-            session.revisionId,
-            session.bindings,
-            repositoryNetworkGrants,
-          );
-          return {
-            key: { source: { id: "repository-git:" + session.admissionId } },
-            session,
-            adoption: selectedGitAdoption,
-            grant,
-          };
-        } catch {
-          return;
-        }
-      }
       const repo = registry.repositories.find((r) => r.repositoryRef === repositoryRef);
       const policy = repo?.namespaces.find((p) => p.namespaceId === namespaceId);
       const pushRef = policy?.pushRefAllowlist?.[0];
       const base = policy?.transport === "git-and-draft-pr" ? policy.pullRequestBase : undefined;
-      const installation = profile === "github-installation";
-      const access = registry.installationAccess;
       if (
         driver.id !== options.driverId ||
         driver.implementation !== options.implementation ||
-        (installation
-          ? !selected ||
-            access?.repositoryRef !== repositoryRef ||
-            !access.namespaces.some(
-              (p) => p.namespaceId === namespaceId && p.accessMode === "installation",
-            )
-          : !repo || !pushRef || profile !== "git-write")
+        !repo ||
+        !pushRef ||
+        profile !== "git-write"
       ) {
         return;
       }
@@ -302,26 +240,19 @@ export async function startPreparedGitHubGitOwner(
         appId: registry.appId,
         installationId: registry.githubInstallationId,
       };
-      if (installation) {
-        return {
-          ...common,
-          adoption: installationGitAdoption,
-          grant: { ...grant, profile: "github-installation" },
-        };
-      }
-      if (repo?.repositoryId === undefined) {
+      if (repo.repositoryId === undefined) {
         return;
       }
       return {
         ...common,
-        adoption: selected ? protectedGitAdoption : "prepared_repository_git",
+        adoption: "prepared_repository_git",
         grant: {
           ...grant,
           repositoryId: repo.repositoryId,
           repository: repo.repository,
           profile: base ? "git-ref-draft-pr" : "git-ref-write",
           ...(base ? { pullRequestBase: base } : {}),
-          pushRef: pushRef!,
+          pushRef,
         },
         ...(base && policy?.draftPullLimit === "none" ? { draftPullLimit: "none" as const } : {}),
       };
@@ -421,14 +352,12 @@ export async function startPreparedGitHubGitOwner(
   if (options.startWorker !== false) {
     maintenance.start();
   }
-  const protectedGit = store.protectedAuthority(stop.signal, useRequest);
   return {
-    protectedGit,
     use,
     // Recovery-only observation for the worker, never part of its use socket.
     inspectTokenAttempt: (familyId: string, attemptId: string) =>
       store.inspectTokenAttempt(familyId, attemptId),
-    // Deployment-only observation for the native broker; protected delivery observes its install.
+    // Deployment-only observation for the native broker.
     ...(custodySelection.kind === "native-broker" && options.controlSocket !== undefined
       ? {
           revisionMaterial: (revisionId: string) => store.revisionMaterial(revisionId),

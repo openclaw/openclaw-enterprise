@@ -74,13 +74,6 @@ export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-st
 export type {
   AcceptedEgressAssociation,
   AuthorizedSend,
-  CapturedEgressUse,
-  EgressExchangeOwner,
-  EgressPeer,
-  EgressResolution,
-  EgressSendDecision,
-  EgressStreamLease,
-  EgressStreamProgress,
   RuntimeFailureCause,
   RuntimeFailureEvidence,
   FirstDeploymentReceipt,
@@ -200,6 +193,7 @@ export {
   KubernetesSecretWriteForbiddenError,
   ModelCredentialValueError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
   NativeWorkerSupportError,
@@ -384,6 +378,7 @@ export {
   PostgresHumanAuthenticationMaintenance,
   WritersNotStoppedError,
 } from "./state/human-authentication-maintenance.ts";
+export { RetiredRevisionError } from "./state/postgres-revisions.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
 export type {
   AuditOtlpClaim,
@@ -507,7 +502,4 @@ export type { RotateCredentialSourceInput } from "./credential-source-operations
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";
 
-export {
-  repositoryNetworkLimitForSelection,
-  supportsScopedRepositoryHistory,
-} from "./repository-network-policy.ts";
+export { repositoryNetworkLimitForSelection } from "./repository-network-policy.ts";

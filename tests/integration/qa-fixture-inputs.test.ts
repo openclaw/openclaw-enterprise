@@ -293,6 +293,31 @@ test(
   },
 );
 
+test("OpenShift QA refuses an inherited model credential override", async () => {
+  const { selectQaMatrix, validateQaInputs } = await import("../helpers/qa-selection.mjs");
+  const env = {
+    OCC_TEST_QA_SCENARIOS: "openshift-restricted-v2",
+    OCC_TEST_QA_INSTALLATION: "openshift",
+    OCC_TEST_QA_PRESET: "Codex",
+    OCC_TEST_QA_OPENSHIFT_DISPOSABLE: "1",
+    OCC_TEST_QA_OPENSHIFT_ORIGIN: "https://controller.example.test",
+    OCC_TEST_QA_OPENSHIFT_INSTALLATION: "ins_test",
+    OCC_TEST_QA_OPENSHIFT_NAMESPACE: "qa-control",
+    OCC_TEST_QA_OPENSHIFT_SERVICE_KEY_FILE: "service-key",
+    OCC_TEST_KUBERNETES_KUBECONFIG: "kubeconfig",
+    OCC_TEST_KUBERNETES_CONTEXT: "qa-openshift",
+    OCC_TEST_QA_OPENAI_KEY_FILE: "model-key",
+    OCC_TEST_QA_CODEX_MODEL: "test-model",
+  };
+  const selection = selectQaMatrix(env);
+  validateQaInputs(selection, env);
+  // A key inherited from another run must not replace the selected file.
+  assert.throws(
+    () => validateQaInputs(selection, { ...env, OCC_TEST_QA_MODEL_API_KEY: "synthetic-key" }),
+    /Unset OCC_TEST_QA_MODEL_API_KEY/,
+  );
+});
+
 test("QA selection keeps prerequisite credentials and reports omitted coverage", async () => {
   const { selectQaMatrix, validateQaInputs } = await import("../helpers/qa-selection.mjs");
   const selected = selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "model-ui,console-secrets" });
@@ -584,6 +609,33 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
       validateQaInputs(full, Object.fromEntries(full.requiredEnv.map((name) => [name, "fixture"]))),
     /explicit authorization/,
   );
+});
+
+test("agent/chat reports a missing model key before starting either Preset", async (t) => {
+  const directory = await temporaryDirectory(t, "qa-chat-input-");
+  for (const preset of ["Codex", "OpenClaw"]) {
+    const result = spawnSync(
+      process.execPath,
+      ["--test", "tests/integration/qa-matrix-real.test.mjs"],
+      {
+        cwd: new URL("../../", import.meta.url),
+        encoding: "utf8",
+        timeout: 15_000,
+        // Start the actual matrix without inheriting credentials or cluster settings.
+        env: {
+          OCC_TEST_QA_MATRIX: "1",
+          OCC_TEST_QA_ARTIFACTS: directory,
+          OCC_TEST_QA_INSTALLATION: "kubernetes",
+          OCC_TEST_QA_PRESET: preset,
+          OCC_TEST_QA_SCENARIOS: "http-chat",
+        },
+      },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout + result.stderr, /OCC_TEST_QA_OPENAI_KEY_FILE is required/);
+    assert.deepEqual(await readdir(directory), []);
+  }
 });
 
 test("hosted QA materializes only selected credentials and rejects missing selected inputs", async (t) => {

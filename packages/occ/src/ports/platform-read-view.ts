@@ -7,6 +7,7 @@ import type { ConnectionTemplateReadRepository } from "./connection-templates.ts
 import type { CredentialClientReadRepository } from "./credential-clients.ts";
 import type { CredentialSourceReadRepository } from "./credential-sources.ts";
 import type { InstallationReadRepository } from "./installations.ts";
+import type { ModelProviderReadRepository } from "./model-providers.ts";
 import type { NamespaceReadRepository } from "./namespaces.ts";
 import type { PlatformOperationReadRepository } from "./platform-operations.ts";
 import type { PluginReleaseReadRepository } from "./plugin-releases.ts";
@@ -14,14 +15,34 @@ import type { PresetReadRepository } from "./presets.ts";
 import type { RepositorySessionReadRepository } from "./repository-sessions.ts";
 import type { OAuthCredentialReadRepository } from "./oauth-credentials.ts";
 import type { ServiceAccountReadRepository } from "./service-accounts.ts";
-import type { IAMPolicyReadRepository } from "@openclaw-enterprise/contracts";
+import type {
+  AccessBinding,
+  IAMPolicyReadRepository,
+  ResourceKind,
+  Role,
+} from "@openclaw-enterprise/contracts";
 import { deepFreeze } from "@openclaw-enterprise/utils";
 import { bindRepository } from "./repository-factory.ts";
 import type { RepositoryTransactionLifetime } from "./transaction.ts";
 
+export interface BindingTarget {
+  readonly resourceKind: ResourceKind;
+  readonly resourceId: string;
+}
+
+// OCC can narrow a list at the store before presenting a read view to the IAM Driver.
+export interface PlatformIAMPolicyReadRepository extends IAMPolicyReadRepository {
+  listRoles(namespaceId: string, ids?: ReadonlySet<string>): Promise<readonly Readonly<Role>[]>;
+  listAccessBindings(
+    namespaceId: string,
+    target?: BindingTarget,
+  ): Promise<readonly Readonly<AccessBinding>[]>;
+}
+
 export interface PlatformReadView {
   readonly sandboxPolicies: SandboxPolicyReadRepository;
   readonly installations: InstallationReadRepository;
+  readonly modelProviders: ModelProviderReadRepository;
   readonly namespaces: NamespaceReadRepository;
   readonly configurations: ConfigurationReadRepository;
   readonly connectionTemplates: ConnectionTemplateReadRepository;
@@ -35,7 +56,7 @@ export interface PlatformReadView {
   readonly agents: AgentReadRepository;
   readonly workspaceSetups: WorkspaceSetupReadRepository;
   readonly revisions: AgentRevisionReadRepository;
-  readonly iamPolicy: IAMPolicyReadRepository;
+  readonly iamPolicy: PlatformIAMPolicyReadRepository;
   readonly repositorySessions: RepositorySessionReadRepository;
   readonly provisioning: AgentProvisioningReadRepository;
   readonly operations: PlatformOperationReadRepository;
@@ -57,6 +78,7 @@ export const platformReadMethods = deepFreeze({
     "getBootstrapActor",
     "getSandboxNetworkPolicyCeiling",
   ],
+  modelProviders: ["findModelProvider", "listModelProviders"],
   namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
@@ -71,10 +93,6 @@ export const platformReadMethods = deepFreeze({
   oauthCredentials: ["findTokenCustody", "listDueOAuthSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
   credentialSources: [
-    "findEgressInstallation",
-    "findRevisionEgressInstallation",
-    "listCredentialPolicyReductions",
-    "isEgressMaterialRejected",
     "findCredentialSource",
     "listCredentialSources",
     "scanReadyTokenServiceSourceIds",
@@ -151,14 +169,10 @@ export function createPlatformReadView(
     keys: readonly Key[],
   ) => bindRepository(repository, lifetime, keys);
   return Object.freeze({
-    sandboxPolicies: Object.freeze({
-      ...bind(repositories.sandboxPolicies, methods.sandboxPolicies),
-      ...(repositories.sandboxPolicies.supportsRepositoryNetworkPolicy === true
-        ? { supportsRepositoryNetworkPolicy: true as const }
-        : {}),
-    }),
+    sandboxPolicies: bind(repositories.sandboxPolicies, methods.sandboxPolicies),
     operations: bind(repositories.operations, methods.operations),
     installations: bind(repositories.installations, methods.installations),
+    modelProviders: bind(repositories.modelProviders, methods.modelProviders),
     namespaces: bind(repositories.namespaces, methods.namespaces),
     configurations: bind(repositories.configurations, methods.configurations),
     presets: bind(repositories.presets, methods.presets),
