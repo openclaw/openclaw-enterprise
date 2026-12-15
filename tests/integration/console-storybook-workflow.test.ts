@@ -4,12 +4,20 @@ import { createRequire, registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ChannelDirectoryResult } from "@openclaw-enterprise/contracts";
+import type {
+  ChannelDirectoryResult,
+  ScimConfigurationMutationResult,
+  ScimConfigurationStatus,
+} from "@openclaw-enterprise/contracts";
 import {
   ChannelDirectoryLookupBody,
   ErrorResponse,
 } from "../../packages/contracts/src/api/common.ts";
 import { ChannelDirectoryLookupResponse } from "../../packages/contracts/src/api/resources.ts";
+import {
+  ScimConfigurationMutationResultSchema,
+  ScimConfigurationStatusSchema,
+} from "../../packages/contracts/src/api/scim.ts";
 import { serveChannelDirectory } from "../../scripts/console-storybook/public/channel-directory-fixture.mts";
 import {
   SandboxNetworkPolicyConfiguration,
@@ -22,6 +30,7 @@ import networkPolicySchema from "../../scripts/console-storybook/public/network-
 import { createFixtureFetch } from "../../scripts/console-storybook/public/preview-rules.mts";
 
 import { settingsScenarios } from "../../scripts/console-storybook/public/scenario-groups/settings.mts";
+import { createScimFixture } from "../../scripts/console-storybook/public/scim-fixture.mts";
 
 const controller = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
 const { loadYaml } = controller("@kubernetes/client-node");
@@ -286,6 +295,78 @@ test("Settings stories distinguish read-only access from an endpoint refusal", (
   assert.deepEqual(refused.rules, [
     { path: "/installation/driver-configurations", status: 403, code: "FORBIDDEN" },
   ]);
+});
+
+test("Storybook named-OIDC SCIM fixtures conform to ScimConfigurationStatusSchema", async () => {
+  const { Check }: { Check(schema: unknown, value: unknown): boolean } =
+    controller("typebox/value");
+  const isScimStatus = (value: unknown): value is ScimConfigurationStatus =>
+    Check(ScimConfigurationStatusSchema, value);
+  const isScimMutationResult = (value: unknown): value is ScimConfigurationMutationResult =>
+    Check(ScimConfigurationMutationResultSchema, value);
+  const responseData = (envelope: unknown): unknown => {
+    assert.ok(typeof envelope === "object" && envelope !== null && "data" in envelope);
+    return envelope.data;
+  };
+
+  const scenario = settingsScenarios.scimNamedOidcUnsupported;
+  assert.equal(scenario.path, "/console/settings");
+  assert.equal(scenario.scimState, "named_oidc_unsupported");
+  const respond = createScimFixture(scenario);
+  const reply = respond("/api/auth/scim", "GET", {});
+  assert.ok(reply);
+  assert.equal(reply.status, 200);
+  const status = responseData(await reply.json());
+  assert.ok(isScimStatus(status));
+  assert.equal(status.configured, false);
+  assert.equal(status.enabled, false);
+  assert.equal(status.oidc, null);
+  assert.deepEqual(status.availability, {
+    available: false,
+    reason: "named_oidc_unsupported",
+  });
+
+  const enabledScenario = settingsScenarios.scimNamedOidcEnabled;
+  assert.equal(enabledScenario.path, "/console/settings");
+  assert.equal(enabledScenario.scimState, "named_oidc_enabled");
+  const enabledRespond = createScimFixture(enabledScenario);
+  const enabledReply = enabledRespond("/api/auth/scim", "GET", {});
+  assert.ok(enabledReply);
+  assert.equal(enabledReply.status, 200);
+  const enabledStatus = responseData(await enabledReply.json());
+  assert.ok(isScimStatus(enabledStatus));
+  assert.equal(enabledStatus.configured, true);
+  assert.equal(enabledStatus.enabled, true);
+  assert.equal(enabledStatus.oidc, null);
+  assert.deepEqual(enabledStatus.availability, {
+    available: false,
+    reason: "named_oidc_unsupported",
+  });
+
+  const expected = {
+    expectedSourceId: enabledStatus.sourceId,
+    expectedVersion: enabledStatus.version,
+  };
+  const rotateReply = enabledRespond("/api/auth/scim/token/rotate", "POST", expected);
+  assert.ok(rotateReply);
+  assert.equal(rotateReply.status, 409);
+  assert.equal(Check(ErrorResponse, await rotateReply.json()), true);
+
+  const disableReply = enabledRespond("/api/auth/scim/disable", "POST", expected);
+  assert.ok(disableReply);
+  assert.equal(disableReply.status, 200);
+  const disabledResult = responseData(await disableReply.json());
+  assert.ok(isScimMutationResult(disabledResult));
+  assert.equal(disabledResult.status.sourceId, enabledStatus.sourceId);
+  assert.equal(disabledResult.status.enabled, false);
+  assert.equal(disabledResult.status.lastOperation, "disable");
+
+  const reloaded = enabledRespond("/api/auth/scim", "GET", {});
+  assert.ok(reloaded);
+  assert.equal(reloaded.status, 200);
+  const latest = responseData(await reloaded.json());
+  assert.ok(isScimStatus(latest));
+  assert.deepEqual(latest, status);
 });
 
 test("directory preview uses Credential Sources and rejects malformed lookups", async () => {

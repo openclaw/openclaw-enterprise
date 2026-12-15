@@ -121,17 +121,21 @@ export async function assertScimLifecycle(
   subject: string,
   signIn: () => Promise<OpenedPage<unknown>>,
 ) {
-  async function configure(operation: string, expectedVersion: number) {
+  async function configure(
+    operation: string,
+    expectedSourceId: string | null,
+    expectedVersion: number,
+  ) {
     const response = await fetch(`${upstream}/api/auth/scim/${operation}`, {
       method: "POST",
       headers: { ...recoveryHeaders, "content-type": "application/json" },
-      body: JSON.stringify({ expectedVersion }),
+      body: JSON.stringify({ expectedSourceId, expectedVersion }),
     });
     assert.equal(response.status, 200, operation);
     return recordData(await response.json());
   }
-  await configure("enable", 0);
-  const { bearer } = await configure("token/issue", 1);
+  const enabled = await configure("enable", null, 0);
+  const { bearer } = await configure("token/issue", text(record(enabled.status).sourceId), 1);
   const headers = {
     authorization: `Bearer ${text(bearer)}`,
     "content-type": "application/scim+json",

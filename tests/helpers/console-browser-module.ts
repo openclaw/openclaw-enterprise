@@ -20,6 +20,7 @@ interface ConsoleModules {
   "channels/slack.mjs": typeof import("../../apps/controller/src/console/channels/slack.mts");
   "credential-value.mjs": typeof import("../../apps/controller/src/console/credential-value.mts");
   "namespaces.mjs": typeof import("../../apps/controller/src/console/namespaces.mts");
+  "scim-settings.mjs": typeof import("../../apps/controller/src/console/scim-settings.mts");
   "stored-configuration-rules.mjs": typeof import("../../packages/occ/src/stored-configuration-rules.ts");
 }
 

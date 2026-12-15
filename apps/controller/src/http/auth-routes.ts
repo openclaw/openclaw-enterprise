@@ -5,6 +5,7 @@ import type {
   AuthorizationEvidence,
   IAMDriver,
   ResourceRef,
+  ScimConfigurationMutation,
 } from "@openclaw-enterprise/contracts";
 import {
   AuthAccountRoleInvalidError,
@@ -660,7 +661,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         action: `openclaw.auth.scim.${selected.name}`,
         summary: selected.summary,
       });
-      routes.post(
+      routes.post<{ Body: ScimConfigurationMutation }>(
         operation.path,
         {
           schema: authSchemas.changeScim(
@@ -682,12 +683,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
               "SCIM configuration requires PostgreSQL State and native IAM.",
             );
           }
-          const { expectedVersion } = request.body as { expectedVersion: number };
-          const result = await auth.scim.configuration.change(
-            selected.name,
-            expectedVersion,
-            actor,
-          );
+          const result = await auth.scim.configuration.change(selected.name, request.body, actor);
           reply.send({ data: result, meta: { requestId: request.id } });
         },
       );

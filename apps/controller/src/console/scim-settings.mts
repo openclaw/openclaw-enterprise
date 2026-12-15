@@ -37,6 +37,8 @@ type Notice = { tone: "info" | "success" | "warning" | "danger"; text: string };
 const prerequisites = {
   missing_source: "Configure a SCIM source in the control plane before enabling SCIM.",
   missing_oidc: "Configure OIDC sign-in in the control plane before enabling SCIM.",
+  named_oidc_unsupported:
+    "To enable SCIM or issue a token, configure a single OIDC provider in the control plane using the flat OIDC settings.",
   missing_recovery: "Configure a working recovery administrator before enabling SCIM.",
   provider_mismatch:
     "The configured identity provider differs from this directory. Ask an installation operator to resolve the provider configuration.",
@@ -130,12 +132,30 @@ function confirmsChange(
   );
 }
 
-function reconcile(
+export function reconcile(
   status: ScimConfigurationStatus,
   previous: ScimConfigurationStatus,
   operation: Operation,
   httpStatus: number | undefined,
 ): Notice {
+  const conflict = httpStatus === 409;
+  const warning: Notice = {
+    tone: "warning",
+    text: conflict
+      ? "SCIM configuration changed. Review the latest status before trying again."
+      : "Could not confirm the change. Review the latest status before issuing another request.",
+  };
+  // Versions belong to a directory. An unselected source disappears after disablement,
+  // and the next read may already describe a different directory.
+  if (
+    previous.configured &&
+    previous.sourceId !== status.sourceId &&
+    (status.configured ||
+      status.availability.available ||
+      status.availability.reason !== "provider_mismatch")
+  ) {
+    return warning;
+  }
   if (
     status.version < previous.version ||
     (status.version > previous.version && status.lastOperation === null) ||
@@ -157,8 +177,10 @@ function reconcile(
       text: "Permission denied. Check that you can administer this installation.",
     };
   }
-  const conflict = httpStatus === 409;
-  if (!conflict && confirmsChange(status, previous, operation)) {
+  if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500) {
+    return warning;
+  }
+  if (confirmsChange(status, previous, operation)) {
     if (operation === "issue" || operation === "rotate") {
       return {
         tone: "warning",
@@ -167,12 +189,7 @@ function reconcile(
     }
     return { tone: "success", text: operations[operation].message };
   }
-  return {
-    tone: "warning",
-    text: conflict
-      ? "SCIM configuration changed. Review the latest status before trying again."
-      : "Could not confirm the change. Review the latest status before issuing another request.",
-  };
+  return warning;
 }
 
 function enrollmentOnDisable(status: ScimConfigurationStatus) {
@@ -310,6 +327,8 @@ export function renderScimSettings(context: Context) {
     }
     const status = current;
     const reason = status.availability.available ? null : prerequisites[status.availability.reason];
+    const namedOidc =
+      !status.availability.available && status.availability.reason === "named_oidc_unsupported";
     let label = "Not configured";
     if (status.configured) {
       label = status.enabled ? "Enabled" : "Disabled";
@@ -320,7 +339,17 @@ export function renderScimSettings(context: Context) {
         "dl",
         { className: "scim-details" },
         element("dt", {}, "Identity provider"),
-        element("dd", {}, status.oidc?.displayName ?? "Not configured"),
+        element(
+          "dd",
+          {},
+          status.oidc?.displayName ?? (namedOidc ? "Named OIDC providers" : "Not configured"),
+        ),
+        ...(status.sourceId
+          ? [
+              element("dt", {}, "Directory source"),
+              element("dd", {}, element("code", {}, status.sourceId)),
+            ]
+          : []),
         element("dt", {}, "Group provisioning"),
         element("dd", {}, status.capabilities.groups ? "On" : "Off"),
         element("dt", {}, "Bearer token"),
@@ -331,7 +360,13 @@ export function renderScimSettings(context: Context) {
         ),
       ),
     );
-    const prerequisite = reason ? statusBlock("warning", "Setup required", reason) : null;
+    const prerequisite = reason
+      ? statusBlock(
+          "warning",
+          namedOidc ? "Named OIDC providers don’t support SCIM" : "Setup required",
+          reason,
+        )
+      : null;
     if (prerequisite) {
       prerequisite.id = "scim-prerequisite";
       section.append(prerequisite);
@@ -372,12 +407,6 @@ export function renderScimSettings(context: Context) {
             element("dd", {}, element("code", {}, status.oidc.issuer)),
             element("dt", {}, "Client ID"),
             element("dd", {}, element("code", {}, status.oidc.clientId)),
-            ...(status.sourceId
-              ? [
-                  element("dt", {}, "Directory source"),
-                  element("dd", {}, element("code", {}, status.sourceId)),
-                ]
-              : []),
           ),
         ),
       );
@@ -489,6 +518,7 @@ export function renderScimSettings(context: Context) {
       element(
         "div",
         { id: "scim-disable-effects" },
+        element("p", {}, "Directory source: ", element("code", {}, status.sourceId)),
         element(
           "p",
           {},
@@ -586,7 +616,7 @@ export function renderScimSettings(context: Context) {
         await context.request("/api/auth/scim/" + operations[operation].path, {
           ...INSTALLATION_ADMINISTRATION,
           method: "POST",
-          body: { expectedVersion: previous.version },
+          body: { expectedSourceId: previous.sourceId, expectedVersion: previous.version },
         }),
       );
       const status = configurationStatus(result.status);

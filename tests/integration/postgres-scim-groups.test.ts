@@ -145,7 +145,10 @@ test(
         method: "POST",
         url: "/api/auth/scim/" + operation,
         headers: administrator,
-        payload: { expectedVersion },
+        payload: {
+          expectedSourceId: expectedVersion === 0 ? null : "group-directory",
+          expectedVersion,
+        },
       });
       assert.equal(response.statusCode, 200);
       assert.equal(response.headers["cache-control"], "no-store");

@@ -82,11 +82,14 @@ Tokens do not expire. To stop provisioning without resuming enrollment,
 revoke the token. To resume provisioning after disabling SCIM, enable it,
 generate a new token, enable groups separately and run a full sync.
 
-For API changes, submit the current `expectedVersion`. Human sessions require a
+Before each API change, read `GET /api/auth/scim`. Send its `sourceId` and
+`version` as `expectedSourceId` and `expectedVersion` (initially `null` and `0`).
+If either changed, the API returns `409`. Review the current directory and
+settings before trying again. Human sessions require a
 configured Console origin. Missing configuration returns `503`. An untrusted
-origin or missing grants return `403`. A stale version returns `409`.
+origin or missing grants return `403`.
 After an uncertain write, check the recorded
-version, token generation and audited operation before retrying. If a new token
+source ID, version, token generation and audited operation before retrying. If a new token
 is active but its value was lost, rotate it.
 
 Each controller replica limits `/scim/v2` to 500 requests per second per

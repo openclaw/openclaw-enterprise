@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
 import { reservePort } from "../helpers/available-port.ts";
 import { chromiumTrustArg, startHttpsIngress } from "../helpers/console-app.mjs";
@@ -9,7 +9,12 @@ import {
   preparePostgresSignInInstallation,
   type SignInApp,
 } from "../helpers/postgres-sign-in-installation.ts";
-import { clientAddresses, oidcUpgradeSettings } from "../helpers/production-sign-in.mjs";
+import { namedOidcProviders } from "../helpers/postgres-sign-in-test-boundaries.ts";
+import {
+  clientAddresses,
+  defaultInstallSettings,
+  oidcUpgradeSettings,
+} from "../helpers/production-sign-in.mjs";
 
 async function takeBearer(page: Page) {
   const dialog = page.getByRole("dialog", { name: "SCIM bearer token" });
@@ -30,15 +35,21 @@ test(
   "Console administers persisted SCIM enablement and bearer lifecycle",
   requiresPostgres,
   async (t) => {
-    const resources: {
+    type Resources = {
       app?: SignInApp;
       browser?: Browser;
       ingress?: Awaited<ReturnType<typeof startHttpsIngress>>;
-    } = {};
+    };
+    const resources: Resources = {};
     const reservation = await reservePort();
     t.after(() => reservation.release());
     const host = "console.example.test";
     const origin = "https://" + host + ":" + reservation.port;
+    const baseSecrets = {
+      "occ-auth/secret": randomBytes(32).toString("base64url"),
+      "occ-oidc-login/client-id": "scim-console-client",
+      "occ-oidc-login/client-secret": randomBytes(32).toString("base64url"),
+    };
     const fixture = await preparePostgresSignInInstallation(
       t,
       () => [resources.browser, resources.ingress, resources.app],
@@ -46,14 +57,139 @@ test(
         oidc: true,
         email: "scim-console-owner@example.test",
         password: randomBytes(24).toString("base64url"),
-        secrets: {
-          "occ-auth/secret": randomBytes(32).toString("base64url"),
-          "occ-oidc-login/client-id": "scim-console-client",
-          "occ-oidc-login/client-secret": randomBytes(32).toString("base64url"),
-        },
+        secrets: baseSecrets,
       },
     );
     const { admin } = await fixture.onboard({ remoteAddress: clientAddresses()() });
+
+    async function openSettings(
+      server: Resources,
+      app: SignInApp,
+      reserved: typeof reservation,
+      origin: string,
+    ) {
+      server.app = app;
+      const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
+      const ingress = await startHttpsIngress({
+        port: reserved.port,
+        upstreamPort: Number(upstream.port),
+        originHost: host,
+        tls: undefined,
+        reusePort: reserved.reusePort,
+      });
+      server.ingress = ingress;
+      await reserved.release();
+      const browser = await chromium.launch({
+        headless: true,
+        chromiumSandbox: true,
+        ...(process.env.OCC_TEST_BROWSER_EXECUTABLE
+          ? { executablePath: process.env.OCC_TEST_BROWSER_EXECUTABLE }
+          : {}),
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" },
+        args: [
+          "--no-proxy-server",
+          "--host-resolver-rules=MAP " + host + " 127.0.0.1",
+          chromiumTrustArg([ingress.cert]),
+        ],
+      });
+      server.browser = browser;
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.goto(origin + "/console/settings");
+      await page.getByRole("button", { name: "Recovery sign-in", exact: true }).click();
+      await page.getByLabel("Email", { exact: true }).fill(admin.email);
+      await page.getByLabel("Password", { exact: true }).fill(admin.password);
+      const scimStatus = page.waitForResponse(
+        (response) =>
+          response.url() === origin + "/api/auth/scim" && response.request().method() === "GET",
+      );
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      const statusResponse = await scimStatus;
+      const statusHeaders = await statusResponse.request().allHeaders();
+      assert.equal(
+        statusResponse.status(),
+        200,
+        "SCIM status GET must admit the browser (Origin " +
+          (statusHeaders.origin ?? "absent") +
+          ", Sec-Fetch-Site " +
+          (statusHeaders["sec-fetch-site"] ?? "absent") +
+          ")",
+      );
+      const section = page.locator(".scim-administration");
+      const action = (name: string) => section.getByRole("button", { name, exact: true });
+      return { page, section, action, pageErrors, upstream, statusResponse };
+    }
+
+    async function openNamedSettings(subtest: TestContext) {
+      const namedReservation = await reservePort();
+      subtest.after(() => namedReservation.release());
+      const namedOrigin = "https://" + host + ":" + namedReservation.port;
+      const { corp, partner } = namedOidcProviders(subtest, {
+        corp: {
+          issuer: "https://corp.idp.example.test/",
+          clientId: "scim-named-corp-client",
+          clientSecret: randomBytes(24).toString("base64url"),
+        },
+        partner: {
+          issuer: "https://partner.idp.example.test/",
+          clientId: "scim-named-partner-client",
+          clientSecret: randomBytes(24).toString("base64url"),
+        },
+      });
+      const server: Resources = {};
+      subtest.after(async () => {
+        await server.browser?.close();
+        await server.ingress?.close();
+        await server.app?.close();
+      });
+      const namedApp = await fixture.composeApp(
+        {
+          ...defaultInstallSettings,
+          OCC_AUTH_BASE_URL: namedOrigin,
+          OCC_AUTH_RECOVERY_USER_ID: admin.id,
+          OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
+          OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+          OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.example.test",
+          OCC_AUTH_OIDC_PROVIDERS: "corp,partner",
+          ...corp.settings,
+          ...partner.settings,
+          OCC_AUTH_OIDC_CORP_DISPLAY_NAME: "Corp SSO",
+          OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: "Partner SSO",
+        },
+        { secrets: { ...baseSecrets, ...corp.secrets, ...partner.secrets } },
+      );
+      const settings = await openSettings(server, namedApp, namedReservation, namedOrigin);
+      const { data } = (await settings.statusResponse.json()) as {
+        data: {
+          configured: boolean;
+          enabled: boolean;
+          sourceId: string | null;
+          oidc: unknown;
+          availability: unknown;
+        };
+      };
+      assert.equal(data.oidc, null);
+      assert.deepEqual(data.availability, { available: false, reason: "named_oidc_unsupported" });
+      await settings.section.getByText("Named OIDC providers", { exact: true }).waitFor();
+      await settings.section.getByText(/configure a single OIDC provider/i).waitFor();
+      return { ...settings, data };
+    }
+
+    await t.test("explains why named OIDC providers prevent SCIM enablement", async (subtest) => {
+      const { data, section, action, pageErrors } = await openNamedSettings(subtest);
+      assert.equal(data.configured, false);
+      assert.equal(data.sourceId, null);
+      assert.equal(
+        await section.getByText(/Configure OIDC sign-in in the control plane/).count(),
+        0,
+      );
+      const enableButton = action("Enable SCIM");
+      assert.equal(await enableButton.getAttribute("aria-disabled"), "true");
+      assert.equal(await enableButton.getAttribute("aria-describedby"), "scim-prerequisite");
+      assert.deepEqual(pageErrors, []);
+    });
+
     const app = await fixture.composeApp({
       ...oidcUpgradeSettings(admin.id),
       OCC_AUTH_BASE_URL: origin,
@@ -68,56 +204,12 @@ test(
         groupIds: [],
       }),
     });
-    resources.app = app;
-    const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
-    const ingress = await startHttpsIngress({
-      port: reservation.port,
-      upstreamPort: Number(upstream.port),
-      originHost: host,
-      tls: undefined,
-      reusePort: reservation.reusePort,
-    });
-    resources.ingress = ingress;
-    await reservation.release();
-    const browser = await chromium.launch({
-      headless: true,
-      chromiumSandbox: true,
-      ...(process.env.OCC_TEST_BROWSER_EXECUTABLE
-        ? { executablePath: process.env.OCC_TEST_BROWSER_EXECUTABLE }
-        : {}),
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" },
-      args: [
-        "--no-proxy-server",
-        "--host-resolver-rules=MAP " + host + " 127.0.0.1",
-        chromiumTrustArg([ingress.cert]),
-      ],
-    });
-    resources.browser = browser;
-    const page = await browser.newPage();
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.goto(origin + "/console/settings");
-    await page.getByRole("button", { name: "Recovery sign-in", exact: true }).click();
-    await page.getByLabel("Email", { exact: true }).fill(admin.email);
-    await page.getByLabel("Password", { exact: true }).fill(admin.password);
-    const scimStatus = page.waitForResponse(
-      (response) =>
-        response.url() === origin + "/api/auth/scim" && response.request().method() === "GET",
+    const { page, section, action, pageErrors, upstream } = await openSettings(
+      resources,
+      app,
+      reservation,
+      origin,
     );
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    const statusResponse = await scimStatus;
-    const statusHeaders = await statusResponse.request().allHeaders();
-    assert.equal(
-      statusResponse.status(),
-      200,
-      "SCIM status GET must admit the browser (Origin " +
-        (statusHeaders.origin ?? "absent") +
-        ", Sec-Fetch-Site " +
-        (statusHeaders["sec-fetch-site"] ?? "absent") +
-        ")",
-    );
-    const section = page.locator(".scim-administration");
-    const action = (name: string) => section.getByRole("button", { name, exact: true });
     const accessWarning = section.getByText(
       /unprovisioned users.*existing sessions.*password sessions.*transfer recovery/i,
     );
@@ -169,7 +261,10 @@ test(
     // A stale expected version must leave group sync on and reload controller state.
     await page.route(
       origin + "/api/auth/scim/groups/disable",
-      (route) => route.continue({ postData: JSON.stringify({ expectedVersion: 0 }) }),
+      (route) =>
+        route.continue({
+          postData: JSON.stringify({ expectedSourceId: "scim-console", expectedVersion: 0 }),
+        }),
       { times: 1 },
     );
     await action("Disable group provisioning").click();
@@ -248,6 +343,40 @@ test(
     await action("Revoke bearer token").click();
     await action("Generate bearer token").waitFor();
     assert.equal((await scim("GET", "Schemas", third)).status, 401);
+    await action("Generate bearer token").click();
+    const fourth = await takeBearer(page);
+    assert.equal((await scim("GET", "Schemas", fourth)).status, 200);
     assert.deepEqual(pageErrors, []);
+
+    await t.test(
+      "surfaces an already-enabled SCIM source under named OIDC providers and lets the administrator disable it",
+      async (subtest) => {
+        const { data, page, section, action, pageErrors } = await openNamedSettings(subtest);
+        assert.equal(data.configured, true);
+        assert.equal(data.enabled, true);
+        assert.equal(data.sourceId, "scim-console");
+        await section.locator(".scim-status").filter({ hasText: "Enabled" }).waitFor();
+        await section.getByText("scim-console", { exact: true }).waitFor();
+        const rotate = action("Rotate bearer token");
+        assert.equal(await rotate.getAttribute("aria-disabled"), "true");
+        assert.equal(await rotate.getAttribute("aria-describedby"), "scim-prerequisite");
+
+        await action("Disable SCIM").click();
+        const dialog = page.getByRole("dialog", { name: "Disable SCIM?" });
+        await dialog.getByText("scim-console", { exact: true }).waitFor();
+        await dialog.getByText(/If configured, OIDC enrollment rules resume/).waitFor();
+        await dialog.getByRole("button", { name: "Disable SCIM", exact: true }).click();
+        await section.getByText("SCIM is disabled.", { exact: true }).waitFor();
+        await section.locator(".scim-status").filter({ hasText: "Disabled" }).waitFor();
+        assert.equal((await scim("GET", "Schemas", fourth)).status, 401);
+
+        // The response identifies the disabled directory, but no source is selected on a fresh read.
+        await action("Reload status").click();
+        await section.locator(".scim-status").filter({ hasText: "Not configured" }).waitFor();
+        assert.equal(await section.getByText("scim-console", { exact: true }).count(), 0);
+        assert.equal(await action("Enable SCIM").getAttribute("aria-disabled"), "true");
+        assert.deepEqual(pageErrors, []);
+      },
+    );
   },
 );

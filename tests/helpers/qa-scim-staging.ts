@@ -86,6 +86,7 @@ export async function verifyQaScimStaging(): Promise<void> {
       "SCIM and Groups must already be enabled with no active bearer",
     );
     const issued = await admin<ScimTokenResult>(config + "/token/issue", {
+      expectedSourceId: status.sourceId,
       expectedVersion: status.version,
     });
     try {
@@ -100,6 +101,7 @@ export async function verifyQaScimStaging(): Promise<void> {
       const { status: revoked } = await admin<ScimConfigurationMutationResult>(
         config + "/token/revoke",
         {
+          expectedSourceId: status.sourceId,
           expectedVersion: status.version + 1,
         },
       );

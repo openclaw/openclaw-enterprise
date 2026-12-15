@@ -47,6 +47,7 @@ export const ScimConfigurationStatusSchema = Type.Object(
           available: Type.Literal(false),
           reason: Type.Union([
             Type.Literal("missing_oidc"),
+            Type.Literal("named_oidc_unsupported"),
             Type.Literal("missing_recovery"),
             Type.Literal("missing_source"),
             Type.Literal("provider_mismatch"),
@@ -60,7 +61,10 @@ export const ScimConfigurationStatusSchema = Type.Object(
 );
 
 export const ScimConfigurationMutationSchema = Type.Object(
-  { expectedVersion: Type.Integer({ minimum: 0, maximum: 2147483647 }) },
+  {
+    expectedSourceId: Type.Union([Type.String(), Type.Null()]),
+    expectedVersion: Type.Integer({ minimum: 0, maximum: 2147483647 }),
+  },
   strict,
 );
 
