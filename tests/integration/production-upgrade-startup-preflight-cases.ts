@@ -2193,10 +2193,7 @@ exec "$0.fixture" "$@"
           backend: { openshell: { operatorSecretName: "gateway-operator" } },
         }),
         installation: (installation) => {
-          const selected = evidenceObject(
-            createCredentialProxyInstallationConfiguration(),
-            "OpenShell Installation",
-          );
+          const selected = createCredentialProxyInstallationConfiguration();
           const backend = openShellBackend(selected);
           const configuration = evidenceObject(backend.configuration, "OpenShell configuration");
           evidenceObject(configuration.auth, "OpenShell bearer configuration").path = token;
@@ -2208,13 +2205,10 @@ exec "$0.fixture" "$@"
           const drivers = evidenceObject(selected.drivers, "OpenShell Drivers");
           installation.backend = selected.backend;
           installation.drivers.sandbox = drivers.sandbox;
-          const compute = evidenceObject(installation.drivers.compute, "Compute Driver");
-          evidenceObject(
-            compute.configuration,
-            "Compute configuration",
-          ).servicePrincipalCredentials = {
-            mode: "disabled",
-          };
+          const compute = installation.drivers.compute.configuration;
+          compute.network.excludedCidrs =
+            selected.drivers.compute.configuration.network.excludedCidrs;
+          compute.servicePrincipalCredentials = { mode: "disabled" };
           installation.drivers.credential_gateway = drivers.credential_gateway;
           return installation;
         },

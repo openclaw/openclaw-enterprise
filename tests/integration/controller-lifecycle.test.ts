@@ -1114,7 +1114,6 @@ async function createDedicatedAgentForSandboxAdmission(
 }
 
 test("Strands admission binds Dedicated Codex to the revision listener", async () => {
-  const { controller } = await createController();
   const sandbox = new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -1132,6 +1131,16 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
       routing: gatewayRouting,
     },
   );
+  const { controller } = await createController(undefined, {
+    driverConfigurations: [
+      {
+        capability: sandbox.capability,
+        driverId: sandbox.id,
+        implementation: sandbox.implementation,
+        definition: StrandsBoxSandboxDriver,
+      },
+    ],
+  });
   controller.registerDriver(sandbox);
   controller.selectDriver("sandbox", sandbox.id);
 

@@ -2159,8 +2159,26 @@ test(
 
     const dedicatedNetwork = `${base}/agents/${dedicatedId}/sandbox-policy/networking`;
     await request("PATCH", `${dedicatedNetwork}/editing`, { enabled: true }, 200);
-    // With a bound Source, preview and save must refuse a wildcard before deployment.
-    const wildcardEdit = { expectedVersion: 1, additions: [grant, wildcardGrant] };
+    // Exact and wildcard rules for one port conflict even on separate executables.
+    // OpenShell needs one address allowlist for that connection.
+    const mixedAddressScopes = await request(
+      "POST",
+      `${dedicatedNetwork}/validate`,
+      {
+        expectedVersion: 1,
+        additions: [grant, wildcardGrant],
+      },
+      200,
+    );
+    assert.equal(mixedAddressScopes.success, false);
+    assert.match(
+      mixedAddressScopes.error.details[0].message,
+      /cannot combine public-only and private access/,
+    );
+
+    // Isolate the credential conflict. This wildcard fits the ceiling, but it
+    // would bypass the bound model Source's request restriction.
+    const wildcardEdit = { expectedVersion: 1, additions: [wildcardGrant] };
     const wildcardPreview = await request(
       "POST",
       `${dedicatedNetwork}/validate`,
@@ -2168,6 +2186,10 @@ test(
       200,
     );
     assert.equal(wildcardPreview.success, false);
+    assert.match(
+      wildcardPreview.error.details[0].message,
+      /wildcard network rule covers the model credential host/,
+    );
     const wildcardSave = await inject("PUT", dedicatedNetwork, wildcardEdit, nativeApp);
     assert.equal(wildcardSave.statusCode, 409, wildcardSave.body);
     assert.equal(
@@ -2180,6 +2202,7 @@ test(
     // Port 443 belongs to the model for every executable. The saved rules keep that port.
     const modelEdit = { expectedVersion: 1, additions: [grant, ambiguousGrant] };
     const modelPreview = await request("POST", `${dedicatedNetwork}/validate`, modelEdit, 200);
+    assert.equal(modelPreview.success, true, JSON.stringify(modelPreview.error));
     const responsesOnly = [
       { host: grant.host, port: 443, requests: [{ method: "POST", path: "/v1/responses" }] },
     ];

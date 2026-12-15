@@ -90,7 +90,9 @@ discover these ranges. When [managed channel egress](channel-egress.md#configura
 is enabled, both settings must contain the same CIDRs. OpenShell uses
 `runtime.channelEgress.excludedCidrs` if `network.excludedCidrs` is absent.
 
-The exclusions are part of the Sandbox and Credential Proxy registration.
+Compute saves a digest of the sorted exclusions at deployment admission.
+The Worker refuses first launch and recovery under different exclusions.
+Changing only their order has no effect. Stop and cleanup remain available.
 Before changing them, retire dependent workloads with the original Worker.
 Deploy new versions after [reviewing the rules](../sandbox.md#optional-network-policy-operations).
 

@@ -6,6 +6,7 @@ import {
 import {
   ANY_EXECUTABLE,
   SandboxNetworkPolicyConfiguration,
+  SandboxNetworkRangeLimitError,
   assertExecutionAdmission,
   ConfigurationValidationError,
   derivePublicOnlyAdditions,
@@ -616,6 +617,9 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         publicOnlyAdditions ? { ...scope, publicOnlyAdditions } : scope,
       );
     } catch (error) {
+      if (error instanceof SandboxNetworkRangeLimitError) {
+        throw new SandboxNetworkPolicyConflictError(error.message, "/additions");
+      }
       if (error instanceof SandboxNetworkPolicyConflictError) {
         throw error;
       }

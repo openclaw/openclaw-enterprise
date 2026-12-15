@@ -11,6 +11,7 @@ import type {
 import {
   ANY_EXECUTABLE,
   hasExecutableSelector,
+  mergedPortRanges,
   networkMatchDetails,
   SandboxNetworkGrantSchema,
   validDnsHost,
@@ -342,11 +343,29 @@ export function intersectPorts(
   a: readonly PortRanges[number][],
   b: readonly PortRanges[number][],
 ): PortRanges {
-  return a.flatMap((x) =>
-    b.flatMap((y) => {
-      const from = Math.max(x.from, y.from);
-      const to = Math.min(x.to, y.to);
-      return from <= to ? [{ from, to }] : [];
-    }),
-  );
+  if (!a.length || !b.length) {
+    return [];
+  }
+  // Intersect the unions once. Pairwise expansion multiplies duplicate rules.
+  const left = mergedPortRanges(a);
+  const right = mergedPortRanges(b);
+  const result: PortRanges = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    const x = left[i]!;
+    const y = right[j]!;
+    const from = Math.max(x.from, y.from);
+    const to = Math.min(x.to, y.to);
+    if (from <= to) {
+      result.push({ from, to });
+    }
+    if (x.to <= y.to) {
+      i++;
+    }
+    if (y.to <= x.to) {
+      j++;
+    }
+  }
+  return result;
 }

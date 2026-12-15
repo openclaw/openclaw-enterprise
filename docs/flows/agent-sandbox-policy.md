@@ -81,10 +81,9 @@ state fails explicitly. See the
 
 ### 1. Admit and persist desired additions
 
-`apps/controller/src/http/request-admission.ts:authorizeBeforeBody` delegates authorization
-before reading policy request bodies through `OpenClawController` to
-`packages/occ/src/sandbox-policy.ts`. Save requires Agent `manage_policy` and
-SandboxPolicy `update`; apply also requires policy `read`. Admission repeats checks.
+`apps/controller/src/http/request-admission.ts:authorizeBeforeBody` checks Agent
+`manage_policy` and SandboxPolicy `update` before reading a save request.
+Apply also requires policy `read`. Admission repeats these checks.
 
 `packages/contracts/src/sandbox-policy.ts:sandboxNetworkPolicyBinaries`
 expands omitted Installation rule selectors to `/**`.
@@ -92,8 +91,8 @@ expands omitted Installation rule selectors to `/**`.
 `SandboxNetworkGrantsSchema` and [PostgreSQL](../../migrations/0148_shared_sandbox_network_policy.sql)
 require explicit selectors in stored grants. See [limits](../reference/sandbox-policies.md#installation-ceiling).
 
-`internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON updates and outputs JSON
-(default) or YAML, rejecting unsupported formats before requests.
+`internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON and rejects
+unsupported output formats before sending requests.
 
 `SetupDiscovery.discoverConfigurations` lists selected contributions. Installation
 `administer` permits [startup inspection](driver-plugin-loading.md#4-load-current-policy-and-hand-off-lifecycle-ownership); Agent discovery requires Agent/policy
@@ -105,8 +104,8 @@ After authorization, editing, version and pending-work checks, it supplies
 `packages/contracts/src/deployment-policy.ts` checks executable, host and ports
 against the Installation ceiling and Driver capabilities. For exact names,
 `packages/contracts/src/sandbox-network-authority.ts:derivePublicOnlyAdditions`
-records ports covered only by wildcard delegations in `publicOnlyAdditions`.
-The Driver must preserve that restriction.
+limits `publicOnlyAdditions` to the [port budget](../reference/settings/installation-network-policy-ceiling.md).
+Drivers must keep wildcard-delegated ports public-only.
 
 Nonempty edits need a readable active revision if one exists.
 `packages/occ/src/agent-deployment-admission.ts:reviewCredentialNetwork`
@@ -119,6 +118,10 @@ to [authorized readers](../reference/sandbox-policies.md#discovery-and-preview).
 Preview writes nothing. Save takes the shared ceiling lock, then locks Namespace
 and Agent. A stale version or refused edit leaves the policy unchanged.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details.
+
+`apps/controller/src/drivers/compute/kubernetes/index.ts:sandboxNetworkAdmission`
+pins the sorted exclusion list. `validateRevisionExecution` checks it before
+the first workload effect and on recovery. Cleanup still uses the saved inputs.
 
 Deployment rechecks authority. `admitCredentialPolicy` requires exact
 ceiling coverage for exact Plugin hosts. The preset or Template approves
@@ -145,12 +148,10 @@ Installation and Agent administration. New Agents start with editing disabled.
 Enabling editing requires a Driver that supports per-Agent network policy,
 even for an Agent with a saved repository list.
 
-`packages/occ/src/state/postgres-state.ts` versions saves. A trigger creates
-one policy per Agent. Constraints check revision and Agent ownership, document
-shape, immutable application identity and version transitions. Both adapters prevent removal
-of pending applications. The Worker records the expected provider version
-and settles the application as `applied` or `failed`. Deleting the Agent
-removes its policy and exact IAM access.
+A trigger creates one policy per Agent. PostgreSQL constrains ownership,
+document shape, application identity and version changes. Both stores retain
+pending applications. The Worker records the provider version and outcome.
+Agent deletion removes the policy and its IAM grants.
 
 With Agent and SandboxPolicy `read`, GET returns the repository ceiling and
 any [separately saved list](../reference/sandbox-policies.md#separately-saved-repository-grants).

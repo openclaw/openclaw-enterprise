@@ -7095,7 +7095,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
         "Saved runtime images must use immutable SHA-256 digests; deploy a new Agent revision.",
       );
     }
-    const admission = this.scratchAdmission(revision).runtime;
+    const { runtime: admission, sandboxNetwork } = this.scratchAdmission(revision);
+    if (sandboxNetwork !== this.sandboxNetworkAdmission(revision)) {
+      throw new ConfigurationFailure(
+        "The protected cluster ranges changed after admission. Deploy a new Agent revision.",
+      );
+    }
     if (admission?.startsWith("model-provider:v1:")) {
       if (provider === undefined || !admission.startsWith(`model-provider:v1:${provider}:`)) {
         throw new ConfigurationFailure(
@@ -16829,7 +16834,20 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         );
   }
 
+  // The Sandbox cannot rely on an existing Pod's adoption hash before its first launch.
+  // Bind the Compute-owned exclusions even when there is no Credential Proxy registration.
+  private sandboxNetworkAdmission(revision: Readonly<AgentRevision>): string | undefined {
+    const implementation = revision.sandboxPolicy?.implementation;
+    if (implementation !== "openshell" && implementation !== "strands-box") {
+      return undefined;
+    }
+    const exclusions =
+      this.options.network.excludedCidrs ?? this.options.runtime?.channelEgress?.excludedCidrs;
+    return exclusions && sha256Hex(JSON.stringify([...exclusions].sort()));
+  }
+
   private scratchAdmission(revision: Readonly<AgentRevision>): {
+    readonly sandboxNetwork: string | undefined;
     readonly binding?: KubernetesScratchVolume;
     readonly runtime: string | undefined;
   } {
@@ -16837,12 +16855,19 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (saved?.startsWith("http-chat:") && !saved.startsWith(HTTP_CHAT_ADMISSION)) {
       throw new ConfigurationFailure("AgentRevision HTTP chat admission is unsupported.");
     }
-    const admission = saved?.startsWith(HTTP_CHAT_ADMISSION)
+    const input = saved?.startsWith(HTTP_CHAT_ADMISSION)
       ? saved.slice(HTTP_CHAT_ADMISSION.length) || undefined
       : saved;
+    // Stop and cleanup still need to decode the original workload after a configuration change.
+    const network = /^sandbox-network:v1:([a-f0-9]{64}):/.exec(input ?? "");
+    if (input?.startsWith("sandbox-network:") && !network) {
+      throw new ConfigurationFailure("AgentRevision Sandbox network admission is invalid.");
+    }
+    const sandboxNetwork = network?.[1];
+    const admission = network ? input?.slice(network[0].length) || undefined : input;
     // An admission without a scratch selection never inherits later operator configuration.
     if (!admission?.startsWith("scratch:")) {
-      return { runtime: admission };
+      return { sandboxNetwork, runtime: admission };
     }
     try {
       if (!admission.startsWith("scratch:v1:")) {
@@ -16865,7 +16890,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       if (binding.namespaceId !== revision.namespaceId || binding.agentId !== revision.agentId) {
         throw new Error("Wrong scratch scope");
       }
-      return { binding, runtime: record.runtime ?? undefined };
+      return { sandboxNetwork, binding, runtime: record.runtime ?? undefined };
     } catch {
       throw new ConfigurationFailure("AgentRevision scratch volume admission is invalid.");
     }
@@ -17065,11 +17090,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.options.runtime !== undefined && this.options.executionCluster === undefined
         ? HTTP_CHAT_ADMISSION
         : "";
+    const network = this.sandboxNetworkAdmission(revision);
+    const prefix = network ? `${chat}sandbox-network:v1:${network}:` : chat;
     if (binding === undefined) {
-      return chat + (admission ?? "") || undefined;
+      return prefix + (admission ?? "") || undefined;
     }
     this.requireScratchHarness(revision);
-    const selected = `${chat}scratch:v1:${JSON.stringify({ binding: scratchVolume(binding), runtime: admission ?? null })}`;
+    const selected = `${prefix}scratch:v1:${JSON.stringify({ binding: scratchVolume(binding), runtime: admission ?? null })}`;
     if (selected.length > 1024) {
       throw new ConfigurationFailure(
         "Scratch volume selection exceeds the Compute admission size limit.",

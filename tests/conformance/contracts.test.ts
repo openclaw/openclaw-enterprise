@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
@@ -602,6 +603,11 @@ test("a wildcard ceiling limits exact additions to public addresses on the deleg
   // Credential admission removed 443 from the transport. Only overlapping surviving ports remain.
   assert.deepEqual(intersectPorts(restricted, [range(8080, 8084)]), [range(8080), range(8084)]);
   assert.deepEqual(intersectPorts([range(443)], [range(8443)]), []);
+  // Duplicate ranges in either input must not multiply the resulting grants.
+  const repeated = Array.from({ length: 512 }, () => range(80, 443));
+  const overlap = intersectPorts(repeated, [...repeated, range(1000)]);
+  assert.equal(overlap.length, 1);
+  assert.deepEqual(overlap[0], range(80, 443));
 
   // A narrower ceiling cannot authorize the frozen private part. A broader one
   // permits recovery but cannot turn the frozen public part into private access.
@@ -629,6 +635,27 @@ test("a wildcard ceiling limits exact additions to public addresses on the deleg
   assert.deepEqual(
     splitSandboxNetworkAdditions(fragmented).map((part) => part.ports),
     [alternate, Array.from({ length: 17 }, (_, i) => range(8000 + 2 * i))],
+  );
+  // The limit applies across the whole snapshot. Use just one extra interval,
+  // keeping the pre-fix allocation small enough to run under the ordinary test budget.
+  const capacity = fragmentedNetworkPolicy();
+  const full = capacity.additions.slice(0, 512);
+  const atLimit = derivePublicOnlyAdditions(full, capacity.ceiling);
+  assert.ok(atLimit);
+  assert.equal(
+    atLimit.reduce((count, part) => count + part.ports.length, 0),
+    262_144,
+  );
+  const last = { id: "extra", ports: [range(1)] };
+  const excess = [...full, { ...capacity.grant, ...last }];
+  assert.throws(
+    () => derivePublicOnlyAdditions(excess, capacity.ceiling),
+    /262144 public-only port ranges/,
+  );
+  assert.throws(
+    () =>
+      validatePublicOnlyAdditions({ additions: excess, publicOnlyAdditions: [...atLimit, last] }),
+    /262144 public-only port ranges/,
   );
 
   const part = { id: "reports", ports: [range(8080)] };

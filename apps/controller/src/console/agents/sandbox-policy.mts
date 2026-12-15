@@ -1,6 +1,7 @@
 import type {
   Agent,
   AgentRuntimeLogPageWire,
+  ANY_EXECUTABLE as anyExecutable,
   DriverConfigurationDescriptor,
   JSONSchema,
   RepositoryApiLevel,
@@ -19,7 +20,6 @@ import {
   configurationAction,
 } from "../configuration-fields.mjs";
 import { button, dismissOnBackdrop, element, field, mayReturnFocus, statusBlock } from "../dom.mjs";
-import { ANY_EXECUTABLE } from "../network-policy-definition.mjs";
 import type { NamespacePageContext } from "../namespaces.mjs";
 import {
   askForGrant,
@@ -30,6 +30,9 @@ import {
 } from "./access-reasons.mjs";
 import { namespacePath, rejectionMessage } from "./list.mjs";
 import { recordRow, visibleText } from "./logs-view.mjs";
+
+// Browser modules cannot load the Node.js contracts package at runtime.
+const ANY_EXECUTABLE: typeof anyExecutable = "/**";
 
 type Policy = SandboxPolicyViewWire["policy"];
 

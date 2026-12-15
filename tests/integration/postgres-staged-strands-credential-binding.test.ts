@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -394,6 +395,18 @@ test(
             view.revisions.findRevision(namespaceId, target.id, deployed.id),
           );
           assert.ok(revision);
+          // A replacement Worker must not use a less restrictive cluster inventory
+          // for first execution, even before the Harness has an adoption hash.
+          if (!heldStartup) {
+            const relaxed = structuredClone(config);
+            relaxed.drivers.compute.configuration.network.excludedCidrs.pop();
+            const changed = await mountStockBox(subtest, relaxed);
+            const creates = core.calls.createNamespacedSecret;
+            await assert.rejects(changed.drivers.computeDriver.prepareRevision(revision), {
+              message: /protected cluster ranges/,
+            });
+            assert.equal(core.calls.createNamespacedSecret, creates);
+          }
           const harness = await attachStagedBoxKubernetesHarness(subtest, {
             box: box.drivers,
             namespaceId,
@@ -781,6 +794,62 @@ test(
       ]);
       return sourceRef;
     }
+
+    await t.test(
+      "Box deployment refuses excessive public-only ranges after the ceiling changes",
+      async (subtest) => {
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({ providerHarness: "pod-spec" }),
+        );
+        const source = await createStaticSource(
+          "Network range budget",
+          { secret: randomUUID() },
+          box.app,
+        );
+        const agent = await createDedicatedAgent(
+          "Fragmented ceiling",
+          { configurationId: codexConfiguration.id, sourceId: source.id },
+          box.app,
+        );
+        const networking = `${base}/agents/${agent.id}/sandbox-policy/networking`;
+        const limits = "/installation/sandbox-network-policy-ceiling";
+        const original = await request("GET", limits, undefined, 200, box.app);
+        const { grant, additions, ceiling } = fragmentedNetworkPolicy();
+        // The saved grants need no splits. Only the later, more restrictive
+        // delegation requires more public-only subranges than OCC can freeze.
+        let current = await request(
+          "PUT",
+          limits,
+          { expectedVersion: original.version, rules: [grant] },
+          200,
+          box.app,
+        );
+        subtest.after(async () => {
+          await request(
+            "PUT",
+            limits,
+            { expectedVersion: current.version, rules: original.rules },
+            200,
+            box.app,
+          );
+        });
+        await request("PATCH", networking + "/editing", { enabled: true }, 200, box.app);
+        await request("PUT", networking, { expectedVersion: 1, additions }, 200, box.app);
+        current = await request(
+          "PUT",
+          limits,
+          { expectedVersion: current.version, rules: ceiling },
+          200,
+          box.app,
+        );
+        const error = await assertRefusedBoxDeploy(agent, box.app, source.id);
+        assert.partialDeepStrictEqual(error.details, [
+          { path: "/additions", code: "INVALID_VALUE" },
+        ]);
+        assert.match(error.details[0].message, /262144 public-only port ranges/);
+      },
+    );
 
     await t.test(
       "managed Box refuses credential delivery before creating a revision without a placeholder guard",

@@ -234,10 +234,12 @@
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "ownership": {
         "cases": {
+          "Box deployment refuses excessive public-only ranges after the ceiling changes": "network/enforce-egress",
           "managed Box refuses credential delivery before creating a revision without a placeholder guard": "network/enforce-egress"
         }
       },
       "expectedTests": [
+        "Box deployment refuses excessive public-only ranges after the ceiling changes",
         "managed Box refuses credential delivery before creating a revision without a placeholder guard",
         "Strands Box admitted credentials preserve exact Agent and Source authority",
         "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",

@@ -121,13 +121,16 @@ checks each port against the exact host and executable in the ceiling. It
 records the remaining ports under `publicOnlyAdditions` in the approved
 snapshot, by grant ID. A Sandbox must retain and enforce that restriction.
 A later broader ceiling cannot remove it during recovery. If the ceiling
-removes private authority, recheck it before any handoff.
+removes private authority, refuse the handoff. Refuse policies that need more
+than 262,144 public-only subranges before allocating the excess.
 
 Kubernetes Compute owns the protected cluster ranges. Expose them through
 `drivers.compute.configuration.network.excludedCidrs` independently of channel
 enablement. Use the [existing cluster inventory](../../docs/reference/drivers/kubernetes-compute/channel-egress.md#configuration)
 for Pod, Service and node addresses, including public node addresses. Preserve
-channel exclusions. Do not accept a second inventory in Box policy.
+channel exclusions. Do not accept a second inventory in Box policy. Compute
+records a digest of the sorted ranges at admission. A change prevents execution
+even if the Worker has not created the first Pod. Cleanup remains available.
 
 Derive Box Pod egress from admitted routes. Permit public ranges on hostname
 ports and specific address and port pairs for literals and private answers to
@@ -231,11 +234,23 @@ are resolved. Keep retirement available.
   gateway forwarded opaque placeholders unchanged on other allowed routes.
   The request policy cannot inspect headers to reject them.
 
-**Verification so far.** The OpenShell API and Console saved explicit selectors,
-refused stale saves and retained policy across a controller restart. A native
-Sandbox enforced distinct public and private port ranges for the same name.
-The Box gateway checks used its real policy engine and controlled receivers.
-The DNS refresh test used real DNS with a simulated Kubernetes client.
-PostgreSQL checks covered retirement with the previous Worker and preserved
-history. These results do not establish the [complete matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
-or successful model turns on either Agent.
+### Verification results
+
+- **AC-1.** The installed OpenShell API and Console at `1f91cb88b` stored
+  explicit selectors, refused stale saves and retained the same PostgreSQL
+  version across controller restart. These checks preceded the transport refusal.
+- **AC-2.** A native OpenShell Sandbox enforced distinct public and private port
+  ranges on one name. Both native gateways reached controlled HTTP and HTTPS
+  listeners. The Box DNS refresh test used real DNS with a simulated Kubernetes
+  client. It denied an unrefreshed name at another route's private pin.
+- **AC-3.** Anonymous Git clone and fetch passed on OpenShell with the default
+  and failed with `[]`. The control plane verified a read-only GitHub App
+  assignment. Managed requests remain blocked. Several existing test suites
+  expect successful credential delivery and fail at this refusal.
+- **AC-4.** PostgreSQL checks covered retirement with the previous Worker and
+  preserved history. A changed cluster inventory refused first execution of a
+  queued Box revision. Live OpenShell updates retained public-only ports.
+
+The [full matrix](../plans/0057-shared-sandbox-network-policy.md#verification)
+still requires real Agent model turns and managed repository verification.
+Native transport checks do not establish these outcomes.

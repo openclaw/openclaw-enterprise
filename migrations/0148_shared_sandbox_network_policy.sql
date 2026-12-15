@@ -292,6 +292,7 @@ DECLARE
   span jsonb;
   last_port integer;
   first_port integer;
+  total_ranges integer := 0;
 BEGIN
   IF restrictions IS NULL THEN RETURN true; END IF;
   IF jsonb_typeof(restrictions) IS DISTINCT FROM 'array'
@@ -309,6 +310,9 @@ BEGIN
       OR restriction - 'id' - 'ports' <> '{}'::jsonb
       OR jsonb_typeof(restriction->'ports') IS DISTINCT FROM 'array'
       OR restriction->'ports' = '[]'::jsonb THEN RETURN false; END IF;
+    -- Bound the whole snapshot to the editable budget of 16,384 grants × 16 ranges.
+    total_ranges := total_ranges + jsonb_array_length(restriction->'ports');
+    IF total_ranges > 262144 THEN RETURN false; END IF;
 
     SELECT range_agg(int4range((value->>'from')::int,(value->>'to')::int,'[]'))
       INTO ports FROM jsonb_array_elements(addition->'ports');

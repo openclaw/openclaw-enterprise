@@ -161,6 +161,8 @@ export function sandboxNetworkPolicyBinaries(rule: SandboxNetworkPolicyRule) {
   return binaries;
 }
 
+const maxRangesPerGrant = 16;
+
 export const SandboxNetworkGrantSchema = Type.Object(
   {
     id: Type.String({ title: "Rule ID", pattern: "^[a-z][a-z0-9-]{0,47}$" }),
@@ -181,7 +183,7 @@ export const SandboxNetworkGrantSchema = Type.Object(
         },
         { additionalProperties: false },
       ),
-      { title: "Port ranges", minItems: 1, maxItems: 16 },
+      { title: "Port ranges", minItems: 1, maxItems: maxRangesPerGrant },
     ),
   },
   { additionalProperties: false },
@@ -191,6 +193,7 @@ const grantList = {
   title: "Network rules",
   maxItems: 16_384,
 };
+export const MAX_SANDBOX_POLICY_PORT_RANGES = grantList.maxItems * maxRangesPerGrant;
 export const SandboxNetworkGrantsSchema = Type.Array(SandboxNetworkGrantSchema, grantList);
 export type SandboxNetworkGrant = Type.Static<typeof SandboxNetworkGrantSchema>;
 

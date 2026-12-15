@@ -17,6 +17,7 @@ import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
+import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 
 const grants = (count) =>
   Array.from({ length: count }, (_, i) => ({
@@ -273,6 +274,30 @@ test("HTTP policy preview and save respect the full ceiling and OpenShell policy
   const unchanged = await fixture.request("GET", path, { timeout: 30_000 });
   assert.equal(unchanged.data.policy.version, saved.data.version);
   assert.deepEqual(unchanged.data.policy.additions, additions);
+
+  // A small policy can require many disjoint public ranges. Refuse the expansion
+  // before the Driver sees it and keep the last accepted additions.
+  const owner = "/installation/sandbox-network-policy-ceiling";
+  const current = await fixture.request("GET", owner, { timeout: 30_000 });
+  assert.equal(current.status, 200);
+  const fragmented = fragmentedNetworkPolicy();
+  const replaced = await fixture.request("PUT", owner, {
+    body: { expectedVersion: current.data.version, rules: fragmented.ceiling },
+  });
+  assert.equal(replaced.status, 200);
+  const draft = { expectedVersion: saved.data.version, additions: fragmented.additions };
+  const checked = await fixture.request("POST", `${path}/validate`, { body: draft });
+  assert.equal(checked.status, 200);
+  assert.equal(checked.data.success, false);
+  const refusal = checked.data.error.details[0];
+  assert.equal(refusal.path, "/additions");
+  assert.equal(refusal.code, "INVALID_VALUE");
+  assert.match(refusal.message, /262144 public-only port ranges/);
+  const denied = await fixture.request("PUT", path, { body: draft });
+  assert.equal(denied.status, 409);
+  assert.equal(denied.body.error.message, refusal.message);
+  const after = await fixture.request("GET", path);
+  assert.deepEqual(after.data.policy, unchanged.data.policy);
 });
 
 test("ceiling interval cache keeps shared-wildcard retention bounded across hosts", async (t) => {

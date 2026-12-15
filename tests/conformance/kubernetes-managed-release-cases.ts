@@ -15,6 +15,7 @@ import {
   managedMcpRequests,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
+  ANY_EXECUTABLE,
   canonicalPluginPackageContent,
   pluginReleaseSummary,
   normalizeSecretBindings,
@@ -172,7 +173,7 @@ export function stagedManagedRelease(
     projection: { environment: "OPENAI_API_KEY" },
   };
   const modelRoute: DeploymentRequestMatch = {
-    binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0]! : "/usr/local/bin/node",
+    binary: ANY_EXECUTABLE,
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -248,14 +249,7 @@ export function stagedManagedRelease(
         implementation: sandbox.implementation,
         version: 1,
         defaults: {},
-        additions: [
-          {
-            id: "model",
-            binary: modelRoute.binary,
-            host: modelRoute.host,
-            ports: modelRoute.ports,
-          },
-        ],
+        additions: [],
       },
       credentialDeployment: {
         driver: registration.ref,

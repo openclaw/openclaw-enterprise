@@ -134,6 +134,7 @@ export {
 } from "./sandbox-policy.ts";
 export {
   derivePublicOnlyAdditions,
+  SandboxNetworkRangeLimitError,
   sandboxNetworkAuthorityRetained,
   splitSandboxNetworkAdditions,
   validatePublicOnlyAdditions,

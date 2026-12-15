@@ -35,6 +35,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { checkServerIdentity, connect as tlsConnect, createSecureContext } from "node:tls";
@@ -55,7 +56,7 @@ import type {
   Metadata,
   ServiceClientConstructor,
 } from "@grpc/grpc-js";
-import { loadSync, type PackageDefinition } from "@grpc/proto-loader";
+import type { PackageDefinition } from "@grpc/proto-loader";
 import { OpenShellOidcTokenSource } from "./openshell-oidc-token.ts";
 
 export {
@@ -1379,7 +1380,11 @@ let serializePolicy: ((policy: object) => Buffer) | undefined;
 function policyBytes(policy: RecordValue): number {
   if (!serializePolicy) {
     const path = join(dirname(fileURLToPath(import.meta.url)), "proto", "gateway.proto");
-    const definition = loadSync(path, { keepCase: true })["openshell.v1.SandboxPolicy"];
+    // Admission is synchronous. Keep the loader lazy for clients that only read policy.
+    const loader = createRequire(import.meta.url)(
+      LOADER_MODULE,
+    ) as typeof import("@grpc/proto-loader");
+    const definition = loader.loadSync(path, { keepCase: true })["openshell.v1.SandboxPolicy"];
     if (!definition || !("serialize" in definition) || typeof definition.serialize !== "function") {
       throw new OpenShellGatewayFailure("The OpenShell policy descriptor is unavailable.");
     }

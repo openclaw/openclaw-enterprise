@@ -67,6 +67,10 @@ authorize a whole-Agent addition. For conflict checks, `/**` includes curl.
 
 Each host pattern must cover the whole requested name or pattern.
 `*.example.com` covers one DNS label, excluding the apex and deeper names.
+OCC permits up to 262,144 public-only port ranges per snapshot after splitting
+exact and wildcard coverage. Preview, save and deployment refuse larger results.
+Combine duplicate additions or reduce the number of disjoint ports.
+
 A wildcard never authorizes an IP literal or a private DNS answer. For
 example, a ceiling for `*.example.com` on port 443 can authorize an exact
 addition for `docs.example.com` on 443. That addition remains limited to

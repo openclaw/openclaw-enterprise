@@ -62,8 +62,14 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   boxCluster,
   selection as stockBoxSelection,
-  stagedStockFixture,
+  stockDeploymentCandidate,
 } from "../fixtures/strands-box.ts";
+import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import {
+  KubernetesObjectApi,
+  createConfiguration,
+} from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import {
   githubCheckStatusReadRequests,
@@ -2925,13 +2931,10 @@ function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
     sourceType: "static",
     tokenServiceInstanceId: "tokens",
   };
-  const grant = {
-    binary: "/usr/local/bin/node",
+  const request = {
+    binary: ANY_EXECUTABLE,
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
-  };
-  const request = {
-    ...grant,
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
   };
   const binding = {
@@ -2961,13 +2964,13 @@ function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
       implementation: sandboxDriver.implementation,
       version: 1,
       defaults: {},
-      additions: [grant],
+      additions: [],
     },
     executionAdmission: { version: 8, mode: "standalone" },
     credentialDeployment: {
       proxyDriverId: proxyDriver.id,
       driver: original.credentialDeliveryRegistration.ref,
-      networkAccessPolicy: { allowed: [{ ...grant }] },
+      networkAccessPolicy: { allowed: [request] },
       bindings: [binding],
       injectionPolicies: [
         {
@@ -9607,9 +9610,25 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
     error instanceof OwnershipFailure &&
     /Refusing invalid immutable Kubernetes ConfigMap gateway-/.test(error.message);
   for (const scenario of cases) {
-    const { staged, deployment, sourceId, proxy, sandbox, fixture, prepare } =
-      await stagedStockFixture();
-    const revision = structuredClone(staged.revision);
+    // The first Compute pass writes the immutable Gateway document before
+    // the Gateway is ready for enrollment or the Proxy can receive a binding.
+    const { revision, deployment, sourceId, sandbox } = await stockDeploymentCandidate();
+    const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
+    const fixture = providerEndpointFixture({
+      ...stagedDriverSelection(sandbox, proxy, deployment.driver.configurationId),
+      servicePrincipalCredentials: { mode: "disabled" },
+    });
+    // The real Box Driver checks for an existing Harness Deployment before
+    // Compute grants its workspace node access to the Gateway.
+    fixture.clients.objects = Object.assign(
+      new KubernetesObjectApi(createConfiguration()),
+      fixture.clients.objects,
+    );
+    const prepare = {
+      harnessAuth: revision.harnessAuth,
+      configureCredentialDeployment: async () =>
+        assert.fail("An unready Gateway cannot receive credentials."),
+    };
     if (scenario.explicitAllowBundled !== undefined) {
       revision.configuration = {
         ...revision.configuration,
@@ -9725,15 +9744,9 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
         ? { runtimeInputs: fixture.driver.snapshotRuntimeInputs(revision) }
         : {}),
     };
-    const captured = new Error(`captured-${scenario.name}`);
-    proxy.deployProxy = async () => {
-      throw captured;
-    };
-    sandbox.provisionStagedHarness = async () => {
-      throw captured;
-    };
     const runPrepare = async () => {
-      await assert.rejects(fixture.prepare(revision, prepare), (error) => error === captured);
+      const result = await fixture.prepare(revision, prepare);
+      assert.equal(result.ready, false);
     };
     await runPrepare();
     const documentKey = [...fixture.objects.keys()].find((key) =>

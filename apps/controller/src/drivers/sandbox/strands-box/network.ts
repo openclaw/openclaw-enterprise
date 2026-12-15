@@ -108,7 +108,16 @@ export function executionGrants(
       ports.set(request.host, current);
     }
   }
-  const remaining = additions.flatMap((grant) => {
+  // Intersect a host at most once per address scope. Combining scopes would
+  // let one grant's exact approval widen another grant's public-only ports.
+  const groups = new Map<string, Destination>();
+  for (const { host, publicOnly, ports } of additions) {
+    const key = JSON.stringify([host, publicOnly]);
+    const group = groups.get(key) ?? { host, publicOnly, ports: [] };
+    group.ports.push(...ports);
+    groups.set(key, group);
+  }
+  const remaining = [...groups.values()].flatMap((grant) => {
     const allowed = intersectPorts(grant.ports, ports.get(grant.host) ?? []);
     return allowed.length ? [{ ...grant, ports: allowed }] : [];
   });
