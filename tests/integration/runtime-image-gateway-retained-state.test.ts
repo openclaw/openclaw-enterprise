@@ -66,6 +66,7 @@ test(
         id: `rev-replacement-${number}-${randomUUID()}`,
         namespaceId: namespace.id,
         agentId,
+        development: true,
         revision: number,
         backendId: null,
         configurationId: `cfg-replacement-${randomUUID()}`,
@@ -92,7 +93,6 @@ test(
     };
     const context: ComputeRevisionContext = {
       harnessAuth: { method: "runtime" },
-      secretEnvironment: [],
     };
     // Initial workspace files give the Agent its retained state and workspace
     // volumes, so each Gateway below opens the state its predecessor left.

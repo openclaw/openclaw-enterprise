@@ -3,8 +3,6 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import {
   admitRepositoryNetworkPolicy,
-  assertExecutionAdmission,
-  isSecretHarnessAuth,
   type Agent,
   type AgentRevision,
   type ComputeDriver,
@@ -12,15 +10,15 @@ import {
   type SandboxPolicySnapshot,
 } from "../../packages/contracts/src/index.ts";
 import { PostgresWorkQueue, type OpenClawController } from "../../packages/occ/src/index.ts";
-import { asRecord } from "../../packages/utils/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { insertRetiredRevision } from "../helpers/postgres-retired-revision.ts";
 import type {
   RevisionFixture,
   WorkIdentity,
 } from "../helpers/postgres-worker-refused-candidate.ts";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
-import type { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 
 interface DispatchFixture {
   admitInitialRevision: RevisionFixture["admitInitialRevision"];
@@ -31,9 +29,9 @@ interface DispatchFixture {
   compute: RevisionFixture["compute"];
   currentAgent: RevisionFixture["currentAgent"];
   expireClaim: RevisionFixture["expireClaim"];
-  installation: RevisionFixture["installation"];
   namespace: RevisionFixture["namespace"];
   observerPool: RevisionFixture["observerPool"];
+  waitForAudit: RevisionFixture["waitForAudit"];
   productionHarness: RevisionFixture["productionHarness"];
   requestStop: RevisionFixture["requestStop"];
   start: RevisionFixture["start"];
@@ -43,7 +41,6 @@ interface DispatchFixture {
     owner: Pick<Agent, "id">,
     candidate: Pick<AgentRevision, "id">,
   ): ReturnType<OpenClawController["getDeploymentStatus"]>;
-  secretDriver: Pick<ReturnType<typeof createTestSecretDriver>, "setResolveOverride">;
   work: RevisionFixture["work"];
 }
 
@@ -52,23 +49,13 @@ interface DispatchFixtures {
   setup(
     context: Pick<TestContext, "after">,
     options: {
-      secretAuthMethod?: "api_key" | "codex_pat";
       leaseDurationMs?: number;
       repoDriver?: ReturnType<typeof repositoryBoundary>["driver"];
     },
   ): Promise<DispatchFixture>;
 }
 
-type DispatchContext = Parameters<ComputeDriver["prepareRevision"]>[1];
 type ComputeEffect = "bind" | "prepare";
-
-function harnessSecretId(owner: Readonly<Agent>): string {
-  assert.ok(
-    isSecretHarnessAuth(owner.harnessAuth),
-    `Agent ${owner.id} has a Harness Secret binding`,
-  );
-  return owner.harnessAuth.source.id;
-}
 
 function observeComputeEffects(compute: ComputeDriver, effects: ComputeEffect[]): ComputeDriver {
   return {
@@ -179,44 +166,13 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         { agent: { executionMode: "dedicated" } },
       );
       const { id: namespaceId } = fixture.namespace;
-      const id = `rev_${randomUUID()}`;
+      const id = await insertRetiredRevision(fixture.observerPool, ordinary.id);
       const idempotencyKey = `agent_revision:${id}:reconcile`;
-      const driver = {
-        id: "openshell",
-        implementation: "openshell",
-        configurationId: "a".repeat(64),
-      };
-      // A selected legacy Proxy could admit a v3 plan with no credential routes.
-      // Persist that historical shape with the normal store and the exact Agent and actor.
-      const protectedRevision = await fixture.state.transactWithQueue(async (unit, queue) => {
+      await fixture.state.transactWithQueue(async (unit, queue) => {
         await unit.namespaces.lockNamespace(namespaceId);
         await unit.agents.lockAgent(namespaceId, owner.id);
-        const previous = await unit.revisions.findRevision(namespaceId, owner.id, ordinary.id);
-        assert.ok(previous);
-        const admission: AgentRevision = {
-          ...previous,
-          id,
-          revision: 2,
-          sandboxDriverId: driver.id,
-          executionAdmission: { version: 3, mode: "protected" },
-          egressPlan: {
-            id: randomUUID(),
-            generation: 1,
-            driver,
-            execution: {
-              installationId: fixture.installation.id,
-              namespaceId,
-              agentId: owner.id,
-              revisionId: id,
-              servicePrincipalId: owner.servicePrincipalId,
-              executionId: randomUUID(),
-            },
-            sandboxDriverId: driver.id,
-            egressDriverId: driver.id,
-            routes: [],
-          },
-        };
-        const revision = await unit.revisions.createRevision(admission);
+        // Replay already queued work by identity. The worker must reject it
+        // even though it can no longer load the old snapshot for execution.
         await queue.enqueue({
           idempotencyKey,
           namespaceId,
@@ -225,15 +181,13 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           actorId: fixture.actor.id,
           availableAt: new Date(0),
         });
-        return revision;
       });
-      assertExecutionAdmission(protectedRevision);
-      assert.equal(protectedRevision.executionAdmission.mode, "protected");
 
       const validated: string[] = [];
       const prepared: string[] = [];
       await fixture.start({
         ...fixture.compute,
+        requiresStoppedPredecessors: () => true,
         validateExecutionAdmission(revision) {
           validated.push(revision.executionAdmission.mode);
         },
@@ -246,51 +200,20 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       const result = await settledRevision(fixture, { id, idempotencyKey });
       assert.equal(result.state, "failed_permanent");
       assert.equal(result.reasonCode, "EXECUTION_ADMISSION_UNAVAILABLE");
+      const status = await fixture.deploymentStatus(owner, { id });
+      assert.equal(status.status, "failed");
+      assert.equal(status.error?.code, result.reasonCode);
       assert.ok(validated.length > 0);
       assert.ok(validated.every((mode) => mode === "unprotected"));
       assert.deepEqual(prepared, [ordinary.id]);
       assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, ordinary.id);
-    },
-  );
-  test(
-    "a queued scoped deployment cannot replace an unscoped revision",
-    requiresPostgres,
-    async (context) => {
-      const fixture = await setup(context, {});
-      const owner = await fixture.agent("legacy-history");
-      const previous = await fixture.revision(owner, 1);
-      await fixture.start(fixture.compute);
-      await fixture.work(previous, "succeeded");
-      await fixture.stop();
-      const { options } = await saveRepositoryPolicy(fixture, owner, []);
-      const candidate = await fixture.revision(owner, 2, options);
-      const calls: string[] = [];
-      await fixture.start({
-        ...fixture.compute,
-        requiresStoppedPredecessors: () => true,
-        async bindAgent() {
-          calls.push("bind");
-        },
-        async prepareRevision(revision, ctx) {
-          calls.push("prepare");
-          return fixture.compute.prepareRevision(revision, ctx);
-        },
-        async stopRevision() {
-          calls.push("stop");
-        },
-        async retireRevision() {
-          calls.push("retire");
-        },
-      });
-      const result = await settledRevision(fixture, candidate);
-      assert.deepEqual(calls, []);
-      assert.equal(result.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
-      assert.deepEqual((await fixture.deploymentStatus(owner, candidate)).error, {
-        code: "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE",
-        message:
-          "This Agent has deployment history without a repository network policy. Save the policy for a new Agent before its first deployment.",
-      });
-      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
+
+      // An exclusive successor must stop the real predecessor without loading
+      // the retired version as another runtime to stop.
+      const successor = await fixture.revision(owner, 3);
+      await fixture.work(successor, "succeeded");
+      assert.deepEqual(prepared, [ordinary.id, successor.id]);
+      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, successor.id);
     },
   );
   for (const deferred of [false, true]) {
@@ -329,6 +252,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         }
         await fixture.start(compute);
         const refused = await settledRevision(fixture, candidate);
+        assert.equal(refused.reasonCode, "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED");
         const evidence = await queue.findWorkAttempt(candidate.idempotencyKey);
         assert.equal(evidence?.candidateNotStarted, deferred ? undefined : true);
         assert.deepEqual(prepared, [previous.id]);
@@ -339,12 +263,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         );
         assert.ok(attempt);
         if (deferred) {
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
           assert.equal(attempt.code, "SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE");
           assert.deepEqual(prepared, [previous.id]);
         } else {
           assert.deepEqual(prepared, [previous.id, previous.id]);
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
         }
         assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
       },
@@ -385,10 +307,17 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         [previous.id, `agent_revision:${previous.id}:repository_cleanup:retire:%`],
       );
       assert.equal(cleanup.rowCount, 1);
-      const supersession = await fixture.observerPool.query(
-        `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
-        [previous.id],
+      const supersession = await waitForAuditRows(
+        fixture.waitForAudit,
+        "supersession audit record",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
+             WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
+            [previous.id],
+          );
+          return result.rows.length > 0 ? result : undefined;
+        },
       );
       assert.deepEqual(supersession.rows, [{ successor: candidate.id }]);
     },
@@ -632,11 +561,6 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           ],
         );
         const prepared: string[] = [];
-        let backendSecretReads = 0;
-        fixture.secretDriver.setResolveOverride(() => {
-          backendSecretReads++;
-          throw new Error("Worker cannot read backend Secrets.");
-        });
         await fixture.start({
           ...fixture.compute,
           async prepareRevision(revision, context) {
@@ -662,14 +586,20 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           },
         );
         assert.deepEqual(prepared, [ordinary.id]);
-        assert.equal(backendSecretReads, 0);
         assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
 
         // Audit the denied authorization itself, not merely the enclosing deploy action.
-        const denied = await fixture.observerPool.query<{ authorization: unknown }>(
-          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-           FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-          [fixture.namespace.id],
+        const denied = await waitForAuditRows(
+          fixture.waitForAudit,
+          "dispatch authorization denial audit",
+          async () => {
+            const result = await fixture.observerPool.query<{ authorization: unknown }>(
+              `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+               FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+              [fixture.namespace.id],
+            );
+            return result.rows.length > 0 ? result : undefined;
+          },
         );
         assert.deepEqual(denied.rows, [
           {
@@ -733,156 +663,6 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         code: "HARNESS_DESCRIPTOR_MISMATCH",
         message:
           "This revision's Harness or Harness version is no longer approved, for example after a controller upgrade. Deploy again to admit a revision with the approved version.",
-      });
-    },
-  );
-
-  for (const secretAuthMethod of ["api_key", "codex_pat"] as const) {
-    test(
-      `${secretAuthMethod} revision dispatch rechecks Configuration and exact harness Secret grants without backend Secret reads`,
-      requiresPostgres,
-      async (context) => {
-        const fixture = await setup(context, { secretAuthMethod });
-        const executionMode = secretAuthMethod === "codex_pat" ? "dedicated" : "embedded";
-        const [allowed, configurationDenied, actorSecretDenied, agentSecretUngranted] =
-          await Promise.all([
-            fixture.agent("allowed", { executionMode }),
-            fixture.agent("configuration-denied", { executionMode }),
-            fixture.agent("actor-secret-denied", { executionMode }),
-            fixture.agent("agent-secret-ungranted", { executionMode, grantHarnessSecret: false }),
-          ]);
-        const [
-          allowedRevision,
-          configurationDeniedRevision,
-          actorSecretDeniedRevision,
-          agentSecretUngrantedRevision,
-        ] = await Promise.all([
-          fixture.revision(allowed, 1),
-          fixture.revision(configurationDenied, 1),
-          fixture.revision(actorSecretDenied, 1),
-          fixture.revision(agentSecretUngranted, 1),
-        ]);
-        const actorDeniedSecret = harnessSecretId(actorSecretDenied);
-        const ungrantedSecret = harnessSecretId(agentSecretUngranted);
-        // Revoke actor permissions after admission and independently exercise an
-        // Agent lacking its own grant; actor authority never authorizes that Agent.
-        await fixture.observerPool.query(
-          `INSERT INTO occ.iam_restrictions
-           (id, namespace_id, action, resource_kind, resource_id, effect)
-         VALUES ($1, $2, 'read', 'configuration', $3, 'deny'),
-                ($4, $2, 'operate', 'secret', $5, 'deny')`,
-          [
-            `restriction-${randomUUID()}`,
-            fixture.namespace.id,
-            configurationDenied.configurationId,
-            `restriction-${randomUUID()}`,
-            actorDeniedSecret,
-          ],
-        );
-        const prepared: { id: AgentRevision["id"]; operationContext: DispatchContext }[] = [];
-        // Production workers have no Secret API permission. Dispatch must project
-        // authoritative OCC metadata without asking the backend owner to read values.
-        fixture.secretDriver.setResolveOverride(() => {
-          throw new Error("Worker cannot read backend Secrets.");
-        });
-        await fixture.start({
-          ...fixture.compute,
-          async prepareRevision(revision, operationContext) {
-            prepared.push({ id: revision.id, operationContext });
-            return fixture.compute.prepareRevision(revision);
-          },
-        });
-        await Promise.all([
-          fixture.work(allowedRevision, "succeeded"),
-          fixture.work(configurationDeniedRevision, "failed_permanent"),
-          fixture.work(actorSecretDeniedRevision, "failed_permanent"),
-          fixture.work(agentSecretUngrantedRevision, "failed_permanent"),
-        ]);
-        const { harnessAuth } = allowedRevision;
-        assert.ok(isSecretHarnessAuth(harnessAuth), "the admitted Harness uses a Secret");
-        const source = await fixture.state.read((view) =>
-          view.secrets.findSecret(fixture.namespace.id, harnessAuth.source.id),
-        );
-        assert.ok(source, "the admitted Secret is still stored");
-        assert.deepEqual(
-          prepared,
-          [
-            {
-              id: allowedRevision.id,
-              operationContext: {
-                secretEnvironment: [],
-                harnessAuth: { ...harnessAuth, backendRef: source.backendRef },
-              },
-            },
-          ],
-          "only the independently authorized binding reaches Compute, outside gateway environment projections",
-        );
-        const denied = await fixture.observerPool.query<{ authorization: unknown }>(
-          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-          [fixture.namespace.id],
-        );
-        const deniedResources = denied.rows
-          .map(({ authorization }) => {
-            const decision = asRecord(authorization);
-            const resource = asRecord(decision?.resource);
-            assert.ok(typeof decision?.principalId === "string", "denial has a principal");
-            assert.ok(
-              typeof resource?.kind === "string" && typeof resource.id === "string",
-              "denial has an exact resource",
-            );
-            return `${decision.principalId}:${resource.kind}:${resource.id}`;
-          })
-          .sort();
-        assert.deepEqual(
-          deniedResources,
-          [
-            `${fixture.actor.id}:configuration:${configurationDenied.configurationId}`,
-            `${fixture.actor.id}:secret:${actorDeniedSecret}`,
-            `${agentSecretUngranted.servicePrincipalId}:secret:${ungrantedSecret}`,
-          ].sort(),
-        );
-      },
-    );
-  }
-
-  revisionTest(
-    "revision dispatch refuses a different selected Secret Driver before binding or activating the Agent",
-    async (fixture) => {
-      const { owner, candidate } = await fixture.admitInitialRevision("changed-secret-owner");
-      // Installation composition changed after admission. The revision remains
-      // pinned to its admitted Secret Driver and cannot use the replacement.
-      const effects: ComputeEffect[] = [];
-      await fixture.start(observeComputeEffects(fixture.compute, effects), {
-        transformDrivers: (drivers) => ({
-          ...drivers,
-          installation: {
-            ...drivers.installation,
-            drivers: {
-              ...drivers.installation.drivers,
-              secret: { ...drivers.installation.drivers.secret, id: "secret-replacement" },
-            },
-          },
-          secretDriver: { ...drivers.secretDriver, id: "secret-replacement" },
-        }),
-      });
-      await fixture.work(candidate, "failed_permanent");
-      assert.deepEqual(effects, []);
-      const current = await fixture.currentAgent(owner);
-      assert.ok(current, "the Agent is still stored");
-      assert.equal(current.activeRevisionId, undefined);
-      const work = await fixture.observerPool.query<{ reason_code: string | null }>(
-        "SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'",
-        [candidate.id],
-      );
-      const [failure] = work.rows;
-      assert.ok(failure, "the failed reconciliation is audited");
-      assert.equal(failure.reason_code, "SECRET_DRIVER_MISMATCH");
-      // The deployment status provides recovery guidance without exposing Driver IDs (finding 828).
-      assert.deepEqual((await fixture.deploymentStatus(owner, candidate)).error, {
-        code: "SECRET_DRIVER_MISMATCH",
-        message:
-          "The Installation no longer selects the Secret Driver this revision was admitted with. Bind Secrets created through the selected Secret Driver, or remove the old Secret bindings, then deploy again.",
       });
     },
   );

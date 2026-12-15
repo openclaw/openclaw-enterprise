@@ -28,7 +28,9 @@ The operator owns the Slack app, its installation, and its tokens.
 Before provisioning or deployment, the Driver checks each enabled account.
 It skips disabled accounts. In Socket Mode, it checks the `xapp-` prefix of
 the app token locally. It does not open a socket or test the app token with
-Slack. HTTP mode skips this check.
+Slack. HTTP mode skips this app-token check. Even if deployment succeeds,
+Kubernetes Compute publishes no [public callback](../gateway-routing.md#public-domains).
+Use Socket Mode for inbound Slack messages through this setup.
 
 The bot token must start with `xoxb-`. The Driver calls
 [`auth.test`](https://docs.slack.dev/reference/methods/auth.test/) and requires a
@@ -105,7 +107,7 @@ for the other Gateway fields.
 | ---------- | -------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `botToken` | Credential reference | Required    | Bot token for each enabled account. No default token.                                                                  |
 | `appToken` | Credential reference | Optional    | Required in Socket Mode. HTTP mode omits the app-token check.                                                          |
-| `mode`     | String               | Optional    | Use `socket` for Socket Mode or `http` for HTTP. With no mode, validation requires both tokens.                        |
+| `mode`     | String               | Optional    | Use `socket` or omit for Kubernetes. Both require app and bot tokens.                                                  |
 | `enabled`  | Boolean              | Optional    | Set to `false` to skip this channel or account. Otherwise the Driver checks configured accounts.                       |
 | `accounts` | Object               | Optional    | Named accounts inherit channel fields and can override them. Omit to use the channel settings for the default account. |
 

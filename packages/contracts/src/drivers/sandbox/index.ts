@@ -1,8 +1,10 @@
+import type { SandboxDeploymentNetworkGrant } from "../../sandbox-deployment-network.ts";
 import type { RepositoryNetworkPolicy } from "../../repository-network-policy.ts";
 import type {
   CredentialDeploymentTarget,
   CredentialProjection,
 } from "../../credential-deployment.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { RepositoryWorkerRestartDisposition } from "../compute/index.ts";
 import type { Driver } from "../index.ts";
 import type {
@@ -239,8 +241,14 @@ export type HarnessExecutionModeSupport =
   | { readonly supported: false; readonly reason?: string };
 
 export interface SandboxNetworkPolicyScope {
+  /** Verified integration grants; never ordinary Agent additions. Unsupported Drivers must refuse. */
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly repositoryCredentials?: boolean;
-  /** Staged plugin downloads use this executable. Null removes the declared artifact rules. */
+  /**
+   * Staged plugin downloads use this executable. `ANY_EXECUTABLE` (`"/**"`) qualifies and keeps
+   * every declared executable in the artifact rules; `null` removes them; absent leaves defaults
+   * unchanged.
+   */
   readonly pluginArtifactConsumer?: string | null;
 }
 
@@ -253,6 +261,10 @@ export interface SandboxDriver extends Driver {
     readonly openclaw: Readonly<Record<HarnessExecutionMode, HarnessExecutionModeSupport>>;
   };
   readonly repositoryAccess?: SandboxRepositoryAccess;
+  /** A provider-owned Harness can receive plugin content inline in its workload files. */
+  readonly supportsInlinePluginFiles?: true;
+  /** Executables qualified for managed MCP credential injection, keyed by Harness ID. */
+  readonly managedMcpBinaries?: Readonly<Record<string, readonly string[]>>;
   /** Provider owns durable Harness storage and reports lifecycle through observeHarness. */
   readonly workspaceStorage?: "provider";
 
@@ -344,7 +356,8 @@ export interface SandboxDriver extends Driver {
   ): Promise<void>;
   /** Start the prepared Harness during authorized revision activation. */
   activateStagedHarness?(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">,
   ): Promise<void>;
   provisionHarness?(context: SandboxHarnessContext): Promise<SandboxResourceRef>;
   /**

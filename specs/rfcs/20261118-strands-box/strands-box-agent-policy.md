@@ -22,7 +22,7 @@ Before provisioning, OCC/API checks the full policy and selected RFC-0023 protec
 - Reject mixed `subject: "agent"` and `binary` rules, even across grants. Never widen legacy,
   ambiguous, or executable-specific grants. Preserve exact dispatch and online checks. Reject
   executable or port restrictions the Driver cannot enforce.
-- Use the [repository validator](index.md#database-entities) for whole-Agent Git and PR grants.
+- Use the [repository validator](index.md#database-entities) for Git and GitHub API grants to the whole Agent.
 - Give the model, GitHub App, and approved managed API Sources (including Connection Template
   static or OAuth Bearer endpoints) distinct `[egress.<name>]` sections, placeholders (phantoms),
   and Cedar `policy.dw` permits.
@@ -78,13 +78,16 @@ flowchart TB
 
 ### Stock Box `v0.3.3` route and GitHub rules
 
-The same GitHub App installation token serves two routes. Sandbox renders separate
-`[egress.<name>]` sections and phantoms for each.
+The same GitHub App installation token serves Git on `github.com` and REST operations on
+`api.github.com`. Sandbox renders a separate `[egress.<name>]` section and phantom for each host.
+Box admits the REST operations only when the Agent endpoint `api.github.com:443` is configured.
 
-| Client     | Route                                                | Presentation                                         |
-| ---------- | ---------------------------------------------------- | ---------------------------------------------------- |
-| Native Git | `github.com:443/{owner}/{repo}.git`                  | `placement = "basic_auth"`, `x-access-token:<token>` |
-| `gh api`   | `POST api.github.com:443/repos/{owner}/{repo}/pulls` | `Bearer`                                             |
+| Operation          | Route                                                                                                                            | Presentation                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Native Git         | `github.com:443/{owner}/{repo}.git`                                                                                              | `placement = "basic_auth"`, `x-access-token:<token>` |
+| PR creation        | `POST api.github.com:443/repos/{owner}/{repo}/pulls`                                                                             | `prefix = "token "`, `Authorization: token <token>`  |
+| Issue creation     | `POST api.github.com:443/repos/{owner}/{repo}/issues`                                                                            | Same as PR creation                                  |
+| Issue and PR reads | `GET api.github.com:443/repos/{owner}/{repo}/{issues,pulls}/**` and `GET api.github.com:443/repositories/{id}/{issues,pulls}/**` | Same as PR creation                                  |
 
 **Git.** Cedar matches `host`, `port`, `method`, `path`, and `intercepted` on `http:request`.
 Read allows `POST /git-upload-pack`. Only Write allows `POST /git-receive-pack`. Both allow
@@ -100,13 +103,37 @@ and [Credential Design 1.0](../20261124-credential-design-1-0/index.md). Require
 
 The body can name a different head repository. GitHub accepts any permitted head and base,
 non-draft creation, and conversion of an existing issue into a PR. Box cannot enforce draft-only
-publication. Exclude GraphQL, `#7482` PR readback, and `#7642` Issues. Other numeric paths, bounded
-queries, JSON bodies, and subjects require separate admission.
+publication.
+
+**Issue creation.** Follow the [issue creation rules](../../../docs/reference/repository-credentials/access-levels.md#console-managed-access).
+On a Console-managed account, Write can include issue creation. The App and Source need
+`issues:write`. Check the effective grant on **every repository on the token**, including
+Namespace limits and the Agent's reviewed selection. If any repository lacks Write or issue
+creation authority, omit the issue POST for the whole token. Keep independently eligible routes.
+GitHub processes the full request, including any parent issue link.
+
+**Issue and PR reads.** Follow the [read rules](../../../docs/reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests).
+The App, Source and Namespace must allow at least read access to both Issues and Pull requests
+on every repository on the token. The Agent's Read or Write grants must cover exactly that set.
+Admit the collections and their descendants by verified name and numeric repository ID.
+GitHub can use the ID form in pagination links.
+
+**Boundary.** Box matches the host, port, method and path. It checks the path independently
+of the query string. It does not restrict JSON fields on the two creation routes. GitHub applies
+the token's repository and permission limits. If a grant requires a query or body restriction,
+reject it unless the selected Driver can enforce that restriction.
+
+Box refuses read paths that contain `%`, `;` or `//`. After `/issues/` or `/pulls/`, it also
+refuses `..` or `.+` followed by another dot. An origin could normalize these paths across the
+repository boundary. Exclude GraphQL, other credentialed API families and other issue or PR
+writes. The separate [public metadata request](../../../docs/reference/repository-credentials/access-levels.md#public-repository-metadata)
+uses no credential.
 
 **Replacement tokens.** Before each renewal, TokenService checks the same installation and Source,
 complete repository scope, and permission ceiling against the admitted routes, current Namespace
-API limits, and Agent grants. Withhold the replacement from both routes if scope is stale, wider, or
-unverified. PR access still requires full read coverage. Git alone can serve a narrower grant.
+API limits, and Agent grants. Withhold the replacement from every route if scope is stale, wider, or
+unverified. Renewal cannot add routes to a running revision. Admit a new revision for wider access.
+PR creation still requires full read coverage. Git alone can serve a narrower grant.
 
 Each presentation expires at the earlier of token expiry and its Agent grant deadline, even offline.
 Reject finite grants if the selected profile cannot enforce that deadline. Other Agents retain their
@@ -141,9 +168,12 @@ invented sentinel on each. Neither subprocess may retrieve it.
 | Try legacy, ambiguous, executable-only, combined executable, and mixed subjects.                                                    | Reject mixed or unenforceable rules before provisioning. Never widen executable scope.                                |
 | Combine model, both GitHub App phantoms, and an approved Connection Template API.                                                   | Inject only on the matching phantom and admitted host, method, and path. Deny cross-route reuse.                      |
 | Try receive-pack discovery and push under Read, then Write.                                                                         | Record discovery reaching the origin. Permit the push POST only with Write.                                           |
-| Try C6 with partial and complete Source read coverage.                                                                              | Withhold publication without full coverage. Deny `#7482` and `#7642` routes.                                          |
-| Widen the issuer's repository scope between tokens.                                                                                 | Withhold the wider token from both routes.                                                                            |
-| Let one Agent's grant expire with Worker offline and a provider-valid token.                                                        | Refuse new Git and PR requests at the deadline. Verify a separately authorized peer can still use its grant.          |
+| Try C6 with partial and complete Source read coverage.                                                                              | Withhold PR creation without full coverage.                                                                           |
+| Compare issue creation with eligible Write grants and with a Read selection.                                                        | Admit the full POST only with Write throughout the token scope. Keep permitted Git reads.                             |
+| Read a fresh private issue through the running Agent. Request an issue outside its selection.                                       | Verify the private result and an enforced Box denial. A model refusal alone is insufficient.                          |
+| Follow a numeric pagination link. Try guarded paths, GraphQL and other issue or PR writes.                                          | Admit the selected read and refuse the excluded requests.                                                             |
+| Widen the issuer's repository scope between tokens.                                                                                 | Withhold the wider token from every route.                                                                            |
+| Let one Agent's grant expire with Worker offline and a provider-valid token.                                                        | Refuse new uses of this credential at the deadline. Verify a separately authorized peer can still use its grant.      |
 | Replace the execution on the same revision. Vary binding, Agent, route, host, port, method, or path separately.                     | Require fresh binding. Reject the predecessor and each mismatch.                                                      |
 | Revoke the binding with permissive policy. Remove Box policy separately. Run [AC-5](index.md#ac-5).                                 | Stale readback holds startup. Deny renewal while pending. Confirm the retired execution cannot send.                  |
 | Deny a request on an open proxy connection. Probe forbidden destinations, ports, direct egress, and control and release interfaces. | No denied application bytes, unauthorized injection, direct connection, disclosure, control mutation, or bad release. |

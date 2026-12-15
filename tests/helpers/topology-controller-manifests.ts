@@ -337,6 +337,9 @@ export function buildControllerTopologyManifests({
                   [
                     "NODE_ENV",
                     "OCC_CONFIG_PATH",
+                    // Public preview origins must stay outside the API's session cookie scope.
+                    "OCC_AUTH_BASE_URL",
+                    "OCC_AGENT_NATIVE_ADMIN_DOMAIN",
                     "OCC_CONTROL_PLANE_AUDIT_ENABLED",
                     "OCC_DATABASE_URL",
                     "OCC_INSTALLATION_SECRET_NAMESPACE",

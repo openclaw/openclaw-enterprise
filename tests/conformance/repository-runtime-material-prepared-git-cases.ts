@@ -46,10 +46,12 @@ test("Dedicated repository custody and networking belong only to Codex", async (
   defaults.models = {
     "codex/openai-compatible/gpt-5": recordField(defaults, "models")["codex/gpt-5"],
   };
-  const models = recordField(
+  const codexProvider = recordField(
     recordField(recordField(expectedGatewayConfiguration, "models"), "providers"),
     "codex",
-  ).models;
+  );
+  codexProvider.nativeCodexRouting = true;
+  const { models } = codexProvider;
   assert.ok(isArray(models));
   jsonRecord(models[0]).id = "openai-compatible/gpt-5";
   expectedGatewayConfiguration.skills = {

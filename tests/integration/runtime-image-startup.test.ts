@@ -123,7 +123,7 @@ test(
 );
 
 test(
-  "runtime image routes sandboxed Git through stock Codex and a development token sender",
+  "runtime image routes sandboxed Git through stock Codex and the prepared broker",
   imageTestOptions,
   (t) => verifyStockBroker(t, requiredImage(), controller, seccompOptions),
 );

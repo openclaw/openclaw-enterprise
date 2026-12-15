@@ -86,6 +86,8 @@ async function copyRepositoryTemplate(repository: string, bare: string, seed: st
 type GitFixtureOptions = {
   authorize?: (authorization: string | undefined, boundary: "git") => boolean;
   repository?: string;
+  redirectFrom?: string;
+  basicChallenge?: boolean;
   tls?: Awaited<ReturnType<typeof createTlsMaterial>>;
   observeRequest?: (method: string | undefined, url: string | undefined) => void;
 };
@@ -105,6 +107,8 @@ export async function startGitSmartHttpFixture(
   {
     authorize = () => true,
     repository = "fixture/repository",
+    redirectFrom,
+    basicChallenge = false,
     tls,
     observeRequest,
   }: GitFixtureOptions = {},
@@ -122,7 +126,15 @@ export async function startGitSmartHttpFixture(
   const server = createServer(tls, (request, response) => {
     requests++;
     observeRequest?.(request.method, request.url);
+    if (redirectFrom && request.url?.startsWith(`/${redirectFrom}.git/`)) {
+      const location = request.url.replace(`/${redirectFrom}.git/`, `/${repository}.git/`);
+      response.writeHead(301, { location }).end();
+      return;
+    }
     if (!authorize(request.headers.authorization, "git")) {
+      if (basicChallenge) {
+        response.setHeader("WWW-Authenticate", 'Basic realm="fixture"');
+      }
       response.writeHead(401).end();
       return;
     }

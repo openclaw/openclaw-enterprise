@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Page } from "playwright";
 
-import { NamespaceCallerPermissionsResponse } from "../../packages/contracts/src/api/resources.ts";
-
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
   AGENT_READ,
@@ -26,7 +24,6 @@ import {
   settledView,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
-import { fulfillPatchedJson } from "./console-patched-response.ts";
 import { confirmAgentAction, responseTo } from "./console-action-helpers.ts";
 import { createNativeConsoleFixture, nativeBrowserSupported } from "./console-native-ingress.ts";
 import {
@@ -43,7 +40,6 @@ import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import {
   AGENT_STOP_AND_DELETE_DENIED,
   GENERIC_DENIAL,
-  SECRET_CREATE_MEMBER_DENIED,
   callerDenied,
   deleteRefused,
   stopRefused,
@@ -184,7 +180,7 @@ for (const action of ["Stop", "Delete"] as const) {
 
 // An ordinary permission reread can start before an Agent page Stop or Delete refusal and
 // deliver an older "allowed" answer afterward (finding 2966). Only a read started after
-// the refusal can lift it. Refresh sharing exercises this race without holding the page.
+// the refusal can lift it. Retry exercises this race without holding the page.
 for (const action of ["Stop", "Delete"] as const) {
   test(`an older sharing permission reread keeps an Agent page ${action} refusal`, async (t) => {
     const stopping = action === "Stop";
@@ -204,16 +200,19 @@ for (const action of ["Stop", "Delete"] as const) {
     const row = page.getByRole("region", { name: `${action} Agent`, exact: true });
     const control = row.getByRole("button", { name: `${action} Agent`, exact: true });
     await waitForEnabled(control);
+    await page.route("**/iam/access-bindings?*", (route) => route.fulfill({ status: 503 }), {
+      times: 1,
+    });
     await page.getByRole("tab", { name: "Access", exact: true }).click();
     const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
-    await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+    await sharing.getByRole("alert").waitFor();
     await settlePageRequests(page);
     const reread = await holdRequests(t, page, permissionsUrl, {
       once: true,
       method: "GET",
       afterServer: true,
     });
-    await sharing.getByRole("button", { name: "Refresh sharing", exact: true }).click();
+    await sharing.getByRole("button", { name: "Retry", exact: true }).click();
     const allowed = await reread.requested;
     assert.ok(allowed, "the real API answered the reread");
     assert.equal(allowed.status(), 200);
@@ -983,46 +982,6 @@ test("Refresh drops a kept Agents list row refusal for later refocus rebuilds", 
   assert.equal(await alert.count(), 0, "the refreshed refusal stays dropped");
   assert.equal(await row.getByText("Not stopped: see above", { exact: true }).count(), 0);
   await waitForEnabled(stop);
-});
-
-// After the API refused a Create Secret, the dialog's Show value toggle was natively disabled
-// with no reason, and the page's Create Secret still offered another attempt the API would
-// refuse (r57 rows 14 and 15).
-test("a refused Create Secret explains Show value and the page's Create Secret", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Refused Secret create");
-  const member = await fixture.createNamespaceMember("secret-create-reader", namespace.id, [
-    ["read", "namespace"],
-    ["read", "secret"],
-  ]);
-  const { page } = await newPage(t, fixture, { browser });
-  // A permission answer that predates a revocation still offers creation; the API refuses it.
-  await page.route(`**/namespaces/${namespace.id}/permissions`, (route) =>
-    fulfillPatchedJson(route, NamespaceCallerPermissionsResponse, (body) => ({
-      ...body,
-      data: { ...body.data, secrets: { create: true } },
-    })),
-  );
-  await login(page, fixture, `/console/secrets?namespace=${namespace.id}`, member.credentials);
-  const create = page.getByRole("button", { name: "Create Secret", exact: true });
-  await waitForEnabled(create);
-  await create.click();
-  const dialog = page.getByRole("dialog", { name: "Create Secret" });
-  await dialog.getByLabel("Secret name").fill("Refused credential");
-  await dialog.getByLabel("Value", { exact: true }).fill("synthetic-refused-value");
-  const refused = responseTo(page, "POST", `${fixture.origin}/namespaces/${namespace.id}/secrets`);
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  assert.equal((await refused).status(), 403);
-  const alert = dialog.getByRole("alert");
-  await alert.getByText(SECRET_CREATE_MEMBER_DENIED, { exact: true }).waitFor();
-  // Show value stays in the Tab order, described by the refusal, and does not unmask.
-  const reveal = dialog.getByRole("button", { name: "Show value", exact: true });
-  await expectReachableReason(page, reveal, (await alert.textContent())?.trim() ?? "");
-  assert.equal(await reveal.getAttribute("aria-pressed"), "false");
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await dialog.waitFor({ state: "detached" });
-  // The page's Create Secret says why instead of offering another refused attempt.
-  await expectReachableReason(page, create, `${SECRET_CREATE_MEMBER_DENIED} Then select Refresh.`);
-  assert.equal(await page.getByRole("dialog").count(), 0);
 });
 
 // The member's runtime status read and workspace file reads, answered without a running Agent:

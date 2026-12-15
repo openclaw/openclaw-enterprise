@@ -21,6 +21,7 @@ export function completeSandboxRevision(
   return {
     ...fixture,
     executionAdmission: { version: 2, mode: "unprotected" },
+    development: false,
     revision: 1,
     backendId: null,
     configurationId: `cfg_${idSuffix}`,

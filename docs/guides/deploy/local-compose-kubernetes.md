@@ -34,7 +34,7 @@ rendering and applying the routing resources.
 
 ## Install routing prerequisites
 
-Download the cert-manager and Envoy Gateway versions pinned in the [Kubernetes launcher](../../../internal/occdev/gateway_k3d.go). Verify both original downloads against its SHA-256 values before installation. Install cert-manager as described in [private routing prerequisites](workspace-routing.md#requirements). Wait for its required CRDs to be `Established` and its controller rollouts to complete.
+This manual walkthrough uses the chart's default `cert-manager` mode (automatic `occ dev up` instead installs Envoy Gateway with `gatewayRouting.private.tlsMode=existingSecret` and Go-minted TLS Secrets). Download the Envoy Gateway version pinned in the [Kubernetes launcher](../../../internal/occdev/gateway_k3d.go) and the cert-manager version pinned in the [CI routing helper](../../../scripts/ci/routing.ts). Verify both original downloads against their SHA-256 values before installation. Install cert-manager as described in [private routing prerequisites](workspace-routing.md#requirements). Wait for its required CRDs to be `Established` and its controller rollouts to complete.
 
 K3s owns its Gateway API CRDs. Wait for `gatewayclasses`, `gateways`, `httproutes` and `referencegrants` under `gateway.networking.k8s.io` to be `Established`. In a private copy of the verified Envoy manifest, omit every complete `CustomResourceDefinition` document whose `metadata.name` ends in `.gateway.networking.k8s.io`. Keep all other documents intact, including Envoy's CRDs. Inspect and apply only the filtered file server-side. Wait for Envoy's required CRDs to be `Established` and its controller rollout to complete. Stop if verification, filtering or readiness fails.
 
@@ -82,13 +82,14 @@ gatewayRouting:
   enabled: true
   gatewayClassName: eg
   gatewayName: openclaw-enterprise-agent-gateways
-  hostname: "<k3d node container name>"
   serviceType: NodePort
-  apiKeySecretName: occ-private-gateway-key
-  remoteNodeCidrs:
-    - "<Compose controller IP>/32"
-    - "<Compose worker-kubernetes IP>/32"
-    - "<k3d node IP>/32"
+  private:
+    hostname: "<k3d node container name>"
+    apiKeySecretName: occ-private-gateway-key
+    remoteNodeCidrs:
+      - "<Compose controller IP>/32"
+      - "<Compose worker-kubernetes IP>/32"
+      - "<k3d node IP>/32"
 ```
 
 List only the remote source addresses. The chart refuses a `/0` prefix; see the [routing reference](../../reference/gateway-routing.md#routing-configuration).
@@ -118,6 +119,7 @@ The Docker network resolves the node container name for OCC, and k3d resolves it
 
 ## Connect OCC and provision a Namespace
 
+Compose runs OCC outside Helm, so the Installation selects the external Gateway.
 Back up `installation.yaml` and `compose.yaml` privately. Merge these fields into `drivers.compute.configuration`:
 
 ```yaml
@@ -147,7 +149,7 @@ docker compose -f "$HYBRID_STATE/compose.yaml" -p "$HYBRID_PROJECT" \
   up -d --no-deps --force-recreate controller worker-kubernetes
 ```
 
-Immediately reinspect `controller` and `worker-kubernetes` on `<project>_development`. If their permitted addresses changed, replace the stale `/32` entries in `gatewayRouting.remoteNodeCidrs` in `routing-values.yaml`, retaining the node peer. Repeat the routing render, inspection, apply and wait above. Stop if any step fails.
+Immediately reinspect `controller` and `worker-kubernetes` on `<project>_development`. If their permitted addresses changed, replace the stale `/32` entries in `gatewayRouting.private.remoteNodeCidrs` in `routing-values.yaml`, retaining the node peer. Repeat the routing render, inspection, apply and wait above. Stop if any step fails.
 
 Create a new Namespace through OCC after it recovers. Its normal provisioning installs the routing-aware policies. Do not patch an earlier Namespace's policies by hand and count that as the ordinary workflow. Confirm both standard Presets in the new Namespace, then [create and deploy](../../reference/console/create-and-deploy.md) each Agent. Dedicated Codex must complete native node enrollment and a [real model turn](../operate/model-verification.md); deployment acceptance alone is insufficient.
 

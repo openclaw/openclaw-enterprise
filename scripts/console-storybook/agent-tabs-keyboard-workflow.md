@@ -11,7 +11,7 @@ Enter to open. Use the keyboard, not the mouse.
    address keeps its `tab=`.
 3. Press End, then Enter. **Access** opens, the address shows
    `tab=access`, and the strip marks it selected. To open **Workspace files**
-   from Access, press Left four times, then Enter; the address shows `tab=workspace`.
+   from Access, press Left five times, then Enter. The address shows `tab=workspace`.
 4. Go Back once for each tab you opened. **Configuration** is selected again
    and focus moves to it.
 5. Press End, then Tab and Shift+Tab. Focus returns to the selected tab, not
@@ -20,6 +20,14 @@ Enter to open. Use the keyboard, not the mouse.
    fades while more tabs are past it, and after scrolling to the end only the
    left edge fades. Press End: the focused tab scrolls into view clear of the
    fade, and stays in view if you resize again.
+
+## Keep Refresh in view when deployment fails
+
+Open **Pages / Agent detail / Refresh stays in view when deployment fails**
+in its own tab. Follow the story at desktop and phone widths. With the pointer
+over **Plugins**, keyboard focus on **Refresh** must stay visible when the
+failure appears. Repeat with only the pointer. Click without moving to open
+**Plugins**.
 
 ## Keep keyboard focus during a Configuration save
 

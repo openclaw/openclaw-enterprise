@@ -1,4 +1,3 @@
-import type { InstalledDriver } from "./installed-driver.ts";
 import { isAbsolute } from "node:path";
 import { isIP } from "node:net";
 import type {
@@ -57,6 +56,94 @@ function backendId(value: unknown, label = "Backend ID"): string {
     );
   }
   return value;
+}
+
+const OIDC_AUTH_KEYS = [
+  "mode",
+  "tokenUrl",
+  "clientId",
+  "clientSecretPath",
+  "tokenAuth",
+  "audience",
+  "scope",
+] as const;
+
+// The token endpoint receives the client secret on every refresh. Require https, with
+// cleartext permitted only to a numeric loopback address — the same development allowance
+// the OpenShell gateway chart itself makes for its OIDC validation. Hostnames never resolve
+// to loopback here by definition, so a DNS-rebind style http endpoint cannot pass.
+function isOpenShellOidcTokenUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
+    return false;
+  }
+  if (url.protocol === "https:") {
+    return true;
+  }
+  return url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "[::1]");
+}
+
+function openShellOidcClientCredentialsAuth(
+  id: string,
+  authRecord: Record<string, unknown>,
+): NonNullable<OpenShellBackendDefinition["configuration"]["auth"]> {
+  for (const key of Object.keys(authRecord)) {
+    if (!(OIDC_AUTH_KEYS as readonly string[]).includes(key)) {
+      throw new ScopeViolationError(path(id, `configuration.auth.${key}`) + " is unsupported.");
+    }
+  }
+  if (
+    !isNonEmptyString(authRecord.tokenUrl) ||
+    !isOpenShellOidcTokenUrl(authRecord.tokenUrl as string)
+  ) {
+    throw new ScopeViolationError(
+      path(id, "configuration.auth.tokenUrl") +
+        " must be an absolute https URL without credentials, query, or fragment; http is allowed only to a numeric loopback address.",
+    );
+  }
+  if (!isNonEmptyString(authRecord.clientId)) {
+    throw new ScopeViolationError(path(id, "configuration.auth.clientId") + " is invalid.");
+  }
+  if (
+    !isNonEmptyString(authRecord.clientSecretPath) ||
+    !isAbsolute(authRecord.clientSecretPath as string)
+  ) {
+    throw new ScopeViolationError(
+      path(id, "configuration.auth.clientSecretPath") + " must be an absolute file path.",
+    );
+  }
+  if (
+    authRecord.tokenAuth !== undefined &&
+    authRecord.tokenAuth !== "client_secret_post" &&
+    authRecord.tokenAuth !== "client_secret_basic"
+  ) {
+    throw new ScopeViolationError(
+      path(id, "configuration.auth.tokenAuth") +
+        " must be client_secret_post or client_secret_basic.",
+    );
+  }
+  if (authRecord.audience !== undefined && !isNonEmptyString(authRecord.audience)) {
+    throw new ScopeViolationError(path(id, "configuration.auth.audience") + " is invalid.");
+  }
+  if (authRecord.scope !== undefined && !isNonEmptyString(authRecord.scope)) {
+    throw new ScopeViolationError(path(id, "configuration.auth.scope") + " is invalid.");
+  }
+  return {
+    mode: "oidcClientCredentials",
+    tokenUrl: authRecord.tokenUrl as string,
+    clientId: authRecord.clientId as string,
+    clientSecretPath: authRecord.clientSecretPath as string,
+    ...(authRecord.tokenAuth === undefined
+      ? {}
+      : { tokenAuth: authRecord.tokenAuth as "client_secret_post" | "client_secret_basic" }),
+    ...(authRecord.audience === undefined ? {} : { audience: authRecord.audience as string }),
+    ...(authRecord.scope === undefined ? {} : { scope: authRecord.scope as string }),
+  };
 }
 
 function validateBackendDefinition(value: unknown, index: number): BackendDefinition {
@@ -342,10 +429,12 @@ function validateOpenShellBackend(
         certificatePath: authRecord.certificatePath,
         privateKeyPath: authRecord.privateKeyPath,
       };
+    } else if (authRecord.mode === "oidcClientCredentials") {
+      auth = openShellOidcClientCredentialsAuth(id, authRecord);
     } else {
       throw new ScopeViolationError(
         path(id, "configuration.auth") +
-          " must be unauthenticated, bearerTokenFile with an absolute path, or mtls with absolute certificatePath and privateKeyPath.",
+          " must be unauthenticated, bearerTokenFile with an absolute path, mtls with absolute certificatePath and privateKeyPath, or oidcClientCredentials.",
       );
     }
   }
@@ -390,7 +479,11 @@ function validateOpenShellBackend(
   if (auth?.mode === "mtls" && !tls) {
     throw new ScopeViolationError(path(id, "configuration.auth") + " mtls requires HTTPS.");
   }
-  const protectedTransport = tls && (auth?.mode === "bearerTokenFile" || auth?.mode === "mtls");
+  const protectedTransport =
+    tls &&
+    (auth?.mode === "bearerTokenFile" ||
+      auth?.mode === "mtls" ||
+      auth?.mode === "oidcClientCredentials");
   if (!protectedTransport && insecureTransport === undefined) {
     throw new ScopeViolationError(
       path(id, "configuration") +
@@ -407,8 +500,13 @@ function validateOpenShellBackend(
       throw new ScopeViolationError(path(id, `drivers.${key}`) + " is unsupported.");
     }
   }
-  if (!isNonEmptyString(drivers.sandbox)) {
-    throw new ScopeViolationError(path(id, "drivers") + " requires a sandbox member.");
+  if (drivers.sandbox === undefined && drivers.token_service === undefined) {
+    throw new ScopeViolationError(
+      path(id, "drivers") + " requires a sandbox or token_service member.",
+    );
+  }
+  if (drivers.sandbox !== undefined && !isNonEmptyString(drivers.sandbox)) {
+    throw new ScopeViolationError(path(id, "drivers.sandbox") + " must be a Driver ID.");
   }
   return deepFreeze({
     id,
@@ -427,7 +525,7 @@ function validateOpenShellBackend(
       ...(insecureTransport === undefined ? {} : { insecureTransport }),
     },
     drivers: {
-      sandbox: drivers.sandbox,
+      ...(drivers.sandbox === undefined ? {} : { sandbox: drivers.sandbox }),
       ...(drivers.token_service === undefined
         ? {}
         : { token_service: backendId(drivers.token_service, "TokenService Driver ID") }),
@@ -436,18 +534,7 @@ function validateOpenShellBackend(
 }
 
 function backendMembers(backend: BackendDefinition): readonly string[] {
-  if (backend.type === "chatgpt") {
-    return [`service_account:${backend.drivers.service_account}`];
-  }
-  if (backend.type === "github") {
-    return [`repo:${backend.drivers.repo}`];
-  }
-  return [
-    `sandbox:${backend.drivers.sandbox}`,
-    ...(backend.drivers.token_service === undefined
-      ? []
-      : [`token_service:${backend.drivers.token_service}`]),
-  ];
+  return Object.entries(backend.drivers).map(([capability, id]) => `${capability}:${id}`);
 }
 
 export function validateBackendDefinitions(value: unknown = []): readonly BackendDefinition[] {
@@ -517,7 +604,6 @@ export function resolveAgentBackendId(
 export function validateSelectedBackendDrivers(
   backends: readonly BackendDefinition[],
   selected: Readonly<Partial<Record<DriverCapability, Driver>>>,
-  proxyOwner?: InstalledDriver,
 ): void {
   const requires = (capability: DriverCapability, id: string, label: string): void => {
     const driver = selected[capability];
@@ -531,22 +617,13 @@ export function validateSelectedBackendDrivers(
     } else if (backend.type === "chatgpt") {
       requires("service_account", backend.drivers.service_account, "ServiceAccount Driver");
     } else {
-      requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
+      if (backend.drivers.sandbox !== undefined) {
+        requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
+      }
       if (backend.drivers.token_service !== undefined) {
         requires("token_service", backend.drivers.token_service, "TokenService Driver");
       }
     }
-  }
-  const proxy = selected.credential_proxy;
-  if (
-    proxy !== undefined &&
-    (!proxyOwner ||
-      proxyOwner.require("credential_proxy") !== proxy ||
-      proxyOwner.require("sandbox") !== selected.sandbox)
-  ) {
-    throw new DriverSelectionError(
-      "The selected Credential Proxy Driver and Sandbox must come from the same registered Driver.",
-    );
   }
 }
 

@@ -13,7 +13,7 @@ import Fastify, {
 } from "../../apps/controller/node_modules/fastify/fastify.js";
 import type { AdmissionVerifier } from "../../apps/controller/src/admission/admission-verifier.ts";
 import { deriveNativeAdminHost } from "../../apps/controller/src/gateway/native-admin.ts";
-import type { AuditEventCreationInput } from "../../packages/audit/src/index.ts";
+import type { AuditEvent } from "../../packages/audit/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { nativeAdminGatewayAuth } from "../helpers/harness-configuration.ts";
@@ -89,7 +89,7 @@ export interface AccessRegistration extends Pick<
   readonly browserHeaders?: Readonly<Record<string, string>>;
   gatewayKey(): Promise<string>;
   readonly leaseIntervalMs: number | undefined;
-  readonly appendAudit: (event: AuditEventCreationInput) => Promise<void>;
+  readonly appendAudit: (event: AuditEvent) => Promise<void>;
 }
 
 interface DenialRegistration extends AccessRegistration {
@@ -233,7 +233,7 @@ export function createTransportOwner(register: (input: AccessRegistration) => vo
     const entered = Promise.withResolvers<void>();
     const auditEntered = Promise.withResolvers<void>();
     const serverClosed = Promise.withResolvers<boolean>();
-    const audits: AuditEventCreationInput[] = [];
+    const audits: AuditEvent[] = [];
     const warnings: unknown[] = [];
     const appClosed = Promise.withResolvers<void>();
     const app = Fastify({ logger: false });
@@ -343,7 +343,7 @@ export function createDenialOwner(
     const scenario = nativeAdminScenario("inst_native_admin_audit", overrides);
     const { agent, revision } = scenario;
     const denied = authorizationDenied(agent, "administer");
-    const audits: AuditEventCreationInput[] = [];
+    const audits: AuditEvent[] = [];
     const warnings: unknown[] = [];
     const upstreams: AdmissionSocket[] = [];
     const app = Fastify({ logger: false });

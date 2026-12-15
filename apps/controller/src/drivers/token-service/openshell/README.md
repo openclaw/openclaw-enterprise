@@ -11,16 +11,20 @@ Each Source has its own **Provider**. For the implementation, see
 | Confidential OAuth Client             | One Workspace Secret per Client                                                            | OCC replaces the value and keeps the Secret ID and allowed token URLs.                       |
 | Public OAuth Client                   | No Workspace Secret                                                                        | There is no client secret to rotate.                                                         |
 | Static Source, such as an API key     | One Provider and profile per Source                                                        | OCC replaces the credential in that Provider.                                                |
-| OAuth account Source                  | One Provider per account, with a refresh grant and a reference to the shared Client Secret | The Gateway renews the account token.                                                        |
+| OAuth account Source                  | Each Provider has a refresh grant. Only confidential Clients reference a Workspace Secret. | The Gateway renews the account token.                                                        |
 | Built-in Codex device login           | One Provider and refresh grant per account, with no registered Client                      | The Gateway renews the account token.                                                        |
 | GitHub App Client                     | One Workspace Secret for the App signing key                                               | OCC verifies the new key. OpenShell keeps the Secret ID and allowed token URLs.              |
 | GitHub installation Source            | One Provider per Source for the short-lived installation token                             | OpenShell signs with the shared key and renews for the saved repository IDs and permissions. |
 
-Template consent requires a manual Template and a confidential Namespace
-Client. Use OCC TokenService for public Clients and MCP-discovered
-Templates. OCC currently checks that an MCP-discovered token endpoint resolves
-only to public addresses on each token request. The Gateway resolves the host
-independently during renewal, so it cannot apply that check.
+Both manual and MCP Templates support public and confidential OAuth Clients.
+An Installation can share a public registration across Namespaces. Each
+account still has a separate Source and Provider in its own Namespace.
+Confidential Clients and GitHub Apps stay in one Namespace.
+
+Public registration needs no operator access. Reading a Provider value, such
+as an access token for authenticated MCP tool listing, still needs operator
+mTLS. See the [renewal limits](../../../../../../docs/reference/credential-sources/openshell.md#oauth-accounts)
+before selecting a token endpoint.
 
 The [Provider profile](../../../backends/openshell/backend.ts) leaves endpoints and binaries
 empty. Each Agent deployment specifies which executables may use the credential
@@ -37,7 +41,7 @@ on a credential it renews.
 
 Detaching a Sandbox keeps the stored credentials. Deleting a Source removes
 its [Provider and profile](provider.ts). Deleting the Client removes its
-[Workspace Secret](workspace-secret.ts).
+[Workspace Secret](workspace-secret.ts) if it has one.
 The [OpenShell custody guide](../../../../../../docs/reference/credential-sources/openshell.md)
 covers access requirements and interrupted deletion.
 
@@ -51,7 +55,7 @@ Provider module. The Gateway renews OAuth and GitHub installation tokens.
 | [`driver.ts`](driver.ts)                     | Implements the [TokenService Driver contract](../../../../../../packages/contracts/src/drivers/token-service/index.ts). Locks OCC records, coordinates enrollment, saves Source identities and notifies the Credential Proxy after rotation. Start here to trace a Driver call. |
 | [`provider.ts`](provider.ts)                 | Manages each Source's Provider and profile in the Gateway. Checks ownership, creates and updates credentials, configures renewal, reads status, checks readiness for delivery and removes the Provider and profile together.                                                    |
 | [`workspace-secret.ts`](workspace-secret.ts) | Manages OAuth client secrets and GitHub signing keys. Checks Secret identity and approved token URLs, rotates and removes secrets, and recovers interrupted writes.                                                                                                             |
-| [`refresh.ts`](refresh.ts)                   | Translates between OCC and OpenShell. Checks which registrations the Gateway can renew, builds refresh inputs, validates the profile declaration and translates Gateway status. These helpers make no Gateway calls.                                                            |
+| [`refresh.ts`](refresh.ts)                   | Builds refresh inputs, validates the profile declaration and translates Gateway status. These helpers make no Gateway calls.                                                                                                                                                    |
 | [`github-app.ts`](github-app.ts)             | Checks the Client and repository scope, then configures native renewal with a reference to the Workspace Secret.                                                                                                                                                                |
 
 See the [TokenService file map](../README.md) for the code both Drivers share,
@@ -59,7 +63,8 @@ including device login and Source metadata.
 
 ## How an OAuth account becomes ready
 
-1. In `createSource`, the Driver resolves the Client registration.
+1. For Template consent, `createSource` checks the selected Client's scope,
+   ID, issuer, authentication method and allowed URL, even for a public Client.
    The Provider profile declares the renewal strategy and the inputs it needs.
    The Driver saves the Provider identity on a `registering` Source and commits.
 2. In a second transaction, the Driver checks the saved identities again,
@@ -78,15 +83,15 @@ or retire the Source. Each operation still checks ownership.
 ## What the Gateway reads and writes on renewal
 
 The profile describes a credential. Its refresh strategy tells the Gateway
-how to obtain the next value. For a confidential OAuth Client, the
+how to obtain the next value. For Template OAuth, the
 [Gateway request](../../../backends/openshell/gateway-client.ts) has three groups of
 inputs and one output key.
 
 | Field                         | Example                                                                                           |
 | ----------------------------- | ------------------------------------------------------------------------------------------------- |
-| `inputs.parameters`           | The public `client_id` and the token endpoint authentication method.                              |
+| `inputs.parameters`           | The `client_id`, token endpoint authentication method and, for MCP, the saved `resource`.         |
 | `inputs.inlineSecrets`        | The account's `refresh_token`.                                                                    |
-| `inputs.workspaceSecretNames` | The name of the shared Workspace Secret that supplies `client_secret`.                            |
+| `inputs.workspaceSecretNames` | Empty for public Clients. Otherwise, the shared Workspace Secret that supplies `client_secret`.   |
 | `credentialKey`               | The field in this Provider where the Gateway writes the new access token, such as `OCE_SOURCE_…`. |
 
 For device login, Codex reads `CODEX_ACCESS_TOKEN`. At startup the

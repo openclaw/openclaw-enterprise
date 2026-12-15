@@ -10,45 +10,121 @@ const RECEIPT_TIMEOUT_MS = 180_000;
 /**
  * The trusted container owns the listener. The stock launcher mounts this
  * revision's directory read-only. Accept one peer for a single lifetime.
+ * @param {string | Buffer} certificate
+ * @param {string | { path?: string; receipt?: string; timeout?: number; signal?: AbortSignal }} [pathOrOptions]
+ * @param {string} [receipt]
+ * @param {number} [timeout]
+ * @param {AbortSignal | { signal?: AbortSignal }} [signalOrOptions]
  * @returns {Promise<import("node:net").Socket>}
  */
 export async function acceptStockControl(
   certificate,
-  path = STOCK_CONTROL_SOCKET,
+  pathOrOptions = STOCK_CONTROL_SOCKET,
   receipt = "/run/strands-receipt/certificate",
   timeout = RECEIPT_TIMEOUT_MS,
+  signalOrOptions,
 ) {
+  let path = STOCK_CONTROL_SOCKET;
+  let signal;
+  if (typeof pathOrOptions === "object" && pathOrOptions !== null) {
+    path = pathOrOptions.path ?? STOCK_CONTROL_SOCKET;
+    receipt = pathOrOptions.receipt ?? "/run/strands-receipt/certificate";
+    timeout = pathOrOptions.timeout ?? RECEIPT_TIMEOUT_MS;
+    signal = pathOrOptions.signal;
+  } else {
+    path = pathOrOptions;
+    signal =
+      signalOrOptions && typeof signalOrOptions === "object" && "signal" in signalOrOptions
+        ? signalOrOptions.signal
+        : signalOrOptions;
+  }
+  signal?.throwIfAborted();
   // Kubelet projects the immutable receipt after the worker pins one Pod.
   // A replacement gets a different key and must never open the launch socket.
   const leaf = new X509Certificate(certificate);
   const deadline = performance.now() + timeout;
   while (true) {
+    signal?.throwIfAborted();
     try {
       const pin = new X509Certificate(readFileSync(receipt));
-      if (!pin.raw.equals(leaf.raw)) throw new Error("Strands Box listener receipt mismatch");
+      if (!pin.raw.equals(leaf.raw)) {
+        throw new Error("Strands Box listener receipt mismatch");
+      }
       break;
     } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
       const remaining = deadline - performance.now();
-      if (remaining <= 0) throw new Error("Strands Box listener receipt timed out");
-      await delay(Math.min(500, remaining));
+      if (remaining <= 0) {
+        throw new Error("Strands Box listener receipt timed out");
+      }
+      try {
+        await delay(Math.min(500, remaining), undefined, { signal });
+      } catch (delayError) {
+        signal?.throwIfAborted();
+        throw delayError;
+      }
     }
   }
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    let settled = false;
+    let acceptDeadline;
+    const closeServer = () => {
+      server.on("error", () => {});
+      if (server.listening) {
+        server.close();
+      } else {
+        server.once("listening", () => server.close());
+      }
+    };
+    const cleanup = () => {
+      clearTimeout(acceptDeadline);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      closeServer();
+      reject(signal.reason);
+    };
     const server = createServer((socket) => {
-      clearTimeout(deadline);
+      if (settled) {
+        socket.destroy();
+        return;
+      }
+      settled = true;
+      cleanup();
       server.close();
       resolve(socket);
     });
-    const deadline = setTimeout(() => {
-      server.close();
+    acceptDeadline = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      closeServer();
       reject(new Error("Strands Box control connection timed out"));
     }, START_TIMEOUT_MS);
     server.maxConnections = 1;
     server.once("error", (error) => {
-      clearTimeout(deadline);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
       reject(error);
     });
+    signal?.addEventListener("abort", onAbort, { once: true });
     const priorMask = process.umask(0o117);
     try {
       server.listen(path);

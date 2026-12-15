@@ -1,14 +1,22 @@
 import { configurationLogDetails } from "./logging.ts";
 import { ConfigurationValidationError } from "@openclaw-enterprise/contracts";
-import { PostgresCertificateRejectedError } from "@openclaw-enterprise/occ";
+import {
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
+  PostgresCertificateRejectedError,
+  SecretBackendMissingError,
+} from "@openclaw-enterprise/occ";
 import { KubernetesApiUnavailableError } from "./drivers/kubernetes/client.ts";
 import {
   ChartListenerMismatchError,
   InstallationFieldError,
 } from "./composition/installation-fields.ts";
 
+export class MissingTokenServiceMarkerError extends SecretBackendMissingError {}
+
+export class MissingInstallationNetworkPolicyCeilingError extends Error {}
+
 /**
- * Log fields for a startup failure caused by an unreachable or untrusted dependency,
+ * Log fields for a startup failure caused by a missing, unreachable or untrusted dependency,
  * naming the dependency class in `code`. A Kubernetes API failure adds its address in
  * `host` and `port`; a refused database certificate adds only the TLS error code in
  * `reason`, never the certificate or the connection URL.
@@ -19,6 +27,18 @@ export function startupDependencyFailure(
   | { readonly code: string; readonly host: string; readonly port: number }
   | { readonly code: string; readonly reason: string }
   | undefined {
+  if (error instanceof MissingTokenServiceMarkerError) {
+    return {
+      code: "TOKEN_SERVICE_STORE_MARKER_MISSING",
+      reason: "Check API startup and confirm the Worker reads the same Secret store.",
+    };
+  }
+  if (error instanceof MissingInstallationNetworkPolicyCeilingError) {
+    return {
+      code: "INSTALLATION_NETWORK_POLICY_CEILING_MISSING",
+      reason: "Check API startup and confirm the Worker reads the same database.",
+    };
+  }
   if (error instanceof KubernetesApiUnavailableError) {
     return { code: "KUBERNETES_API_UNAVAILABLE", host: error.host, port: error.port };
   }
@@ -63,6 +83,10 @@ export function formatStartupConfigurationFailure(error: unknown): string | unde
 }
 
 export function installationSettingFailureCode(message: string): string | undefined {
+  // A staged revision records another Credential Proxy than the selection.
+  if (message === CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE) {
+    return "CREDENTIAL_PROXY_SELECTION_CONFLICT";
+  }
   if (
     /observability\.url (?:IPv4 host must be four decimal octets|must not contain user info|must not contain a tab|must be an absolute HTTP)/.test(
       message,

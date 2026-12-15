@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { rootCertificates } from "node:tls";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import {
   loadInstallationConfiguration,
@@ -23,9 +24,7 @@ import { createCredentialService } from "../fixtures/repository-credentials/serv
 import { GitHubNativeRepositorySender } from "../../apps/controller/src/drivers/repo/github/driver.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { createPreparedGitHubRegistryFactory } from "../../apps/controller/src/drivers/repo/github/access/warm-registry-factory.ts";
-import { validateGitHubConfiguration } from "../../apps/controller/src/drivers/repo/github/access/config.ts";
-import { createGitHubDriverFactory } from "../../apps/controller/src/drivers/repo/github/access/factory.ts";
-import { createGitHubStaticTokenOwner } from "../../apps/controller/src/drivers/repo/github/access/static-token.ts";
+import { createAlternateDriverFactory } from "../fixtures/repository-credentials/alternate.ts";
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { RepositoryServiceFactory } from "../../apps/controller/src/drivers/repo/access/backend-contracts.ts";
 import type { RepositoryCredentialBoundSessionInput } from "../../apps/controller/src/drivers/repo/access/service-contracts.ts";
@@ -34,10 +33,7 @@ import {
   seedSessionRevision,
   sessionAttempt,
 } from "../conformance/repository-sessions.contract.ts";
-import {
-  serviceConfigurationData,
-  githubTokenConfigurationData,
-} from "../fixtures/repository-credentials/builders.ts";
+import { serviceConfigurationData } from "../fixtures/repository-credentials/builders.ts";
 
 async function fixture(t: TestContext) {
   const directory = await socketDirectory(t, "native-cutover-");
@@ -359,18 +355,14 @@ test("prepared OPEN constructs only the selected route after its original reserv
   assert.throws(() => f.prepared.createPrepared(authority, selection), /INVALID_BINDING/);
 });
 
-test("a development-token peer swapped after readiness cannot serve prepared OPEN", async (t) => {
+test("an unbound peer swapped after readiness cannot serve prepared OPEN", async (t) => {
   const f = await fixture(t);
   const first = await f.serve(f.prepared);
   await f.sender.checkAdmissionReady(AbortSignal.timeout(3000));
   await first.close();
-  const authority = createGitHubStaticTokenOwner({ token: Buffer.from("gho_" + "x".repeat(36)) });
-  t.after(() => authority.close());
-  const factory = createGitHubDriverFactory({
-    authority,
-    configuration: validateGitHubConfiguration(githubTokenConfigurationData()),
+  const factory = createAlternateDriverFactory({
+    origin: "https://upstream.example.test",
     gatewayOrigin: f.config.gateway.publicOrigin,
-    limits: f.config.limits,
     clock: f.clock,
   });
   const current = await f.serve(factory);
@@ -384,7 +376,7 @@ test("a development-token peer swapped after readiness cannot serve prepared OPE
   const admissionId = `${Date.now()}-${randomUUID()}`;
   const unboundInput: Parameters<typeof current.admissions.open>[1] = {
     durationSeconds: 60,
-    profile: "git-read",
+    profile: "git-write",
   };
   const recoveryInput: Parameters<typeof current.admissions.open>[1] = { ...unboundInput };
   Object.setPrototypeOf(recoveryInput, { recoverOnly: true });
@@ -405,10 +397,6 @@ test("a development-token peer swapped after readiness cannot serve prepared OPE
   assert.equal(current.opens(), 1);
   assert.equal((await current.admissions.status(admitted.sessionId))?.state, "OPEN");
   await current.admissions.close(admitted.sessionId);
-  // The independently selected direct development tool remains supported.
-  const direct = current.service.open({ durationSeconds: 60, profile: "git-read" });
-  assert.equal(direct.session.state, "OPEN");
-  current.service.close(direct.session.sessionId);
 });
 
 test("v1 unknown recovery fences its original id without creating a replacement", async (t) => {
@@ -525,6 +513,8 @@ test("native sender startup requires explicit selection, prepared custody, and n
   const drivers = configuration.drivers as Record<string, unknown>;
   delete drivers.plugin;
   const compute = drivers.compute as { configuration: { network: Record<string, unknown> } };
+  // This standalone loader has no release to supply the example's private Gateway.
+  Object.assign(compute.configuration, { gatewayRouting });
   compute.configuration.network.gatewayTrustedProxyCidrs = ["127.0.0.1/32"];
   compute.configuration.network.repositoryCredentials = {
     namespace: "controller",

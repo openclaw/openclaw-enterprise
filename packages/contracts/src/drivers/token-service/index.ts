@@ -12,7 +12,8 @@ import type {
 } from "../../index.ts";
 import type { Driver } from "../index.ts";
 
-export type CredentialClientPurpose = CredentialClient["kind"];
+/** Public OAuth Clients use metadata only. The oauth2 entry covers confidential Clients. */
+export type CredentialClientPurpose = CredentialClient["kind"] | "oauth2-public";
 export type CredentialClientScope = "installation" | "namespace";
 export type TokenServiceClientScopes = Readonly<
   Partial<Record<CredentialClientPurpose, readonly CredentialClientScope[]>>

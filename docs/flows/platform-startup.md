@@ -122,15 +122,18 @@ container defaults before persistence. Signed zero remains valid; each request
 must also fit its limit. The shared loader parses Backend integration
 metadata but never reads an admin credential or initializes a Backend client.
 `packages/occ/src/backends.ts:validateOpenShellBackend` classifies an admitted
-HTTPS endpoint case-insensitively. Protected HTTPS uses ordinary mTLS or a bearer
-token. Operator TLS serves credential retrieval with a separate identity. HTTP
-requires the explicit NetworkPolicy boundary and cannot carry operator TLS.
+HTTPS endpoint case-insensitively. Protected HTTPS uses mTLS, a bearer token
+or OIDC client credentials. Operator TLS serves credential retrieval with a
+separate identity. HTTP requires the explicit NetworkPolicy boundary and cannot
+carry operator TLS.
 
 Helm passes its OpenShell mount layout to the installation check, API, and
 worker. `apps/controller/src/composition/installation-config.ts:requireChartOpenShellFiles`
-checks each configured path inside an active chart mount against the files and
-TLS role that mount supplies. The hook reports `CHART_LISTENER_MISMATCH` before
-migration. The validator leaves external paths unchanged and opens no TLS files.
+checks the management certificate, key and CA against the exact paths in the
+client mount. Bearer tokens and OIDC client secrets need separate mounts.
+The hook reports `CHART_LISTENER_MISMATCH` before migration for a wrong client
+filename. Startup also checks the separate operator pair. These
+checks leave external management paths unchanged and open no TLS files.
 
 Production requires the startup file. Development may omit it: the API then
 uses PostgreSQL plus the filesystem Configuration Driver rooted at

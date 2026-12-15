@@ -58,10 +58,18 @@ import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
 
+const namedProvider = {
+  key: "partner",
+  route: "oidc/partner",
+  label: "Partner SSO",
+  authorizationUrl: "https://partner.example.test/authorize",
+};
+
 test("a pending sign-in keeps keyboard focus without taking it back after a refusal", async (t) => {
   const fixture = await createConsoleAppFixture(t);
-  for (const attempt of ["password", "provider", "move", "late OIDC"] as const) {
-    const provider = attempt === "provider";
+  for (const attempt of ["password", "provider", "named", "move", "late OIDC"] as const) {
+    const named = attempt === "named";
+    const provider = attempt === "provider" || named;
     const lateDiscovery = attempt === "late OIDC";
     const { page } = await newPage(t, fixture, {
       browser,
@@ -76,10 +84,21 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
       outsideOrigins.push(origin);
       return route.abort();
     });
-    // Only discovery is simulated. The local Controller refuses Google start with no provider
-    // configured, and it rejects the wrong password through the real sign-in route.
+    // Model named discovery and its start refusal. The Controller still handles
+    // the unconfigured Google route and wrong passwords.
     await page.route("**/api/auth/providers", (route) =>
-      route.fulfill({ json: { data: { password: true, google: true }, meta: {} } }),
+      route.fulfill({
+        json: {
+          data: {
+            password: true,
+            google: true,
+            oidc: false,
+            oidcProviders: [namedProvider],
+            sessionBinding: true,
+          },
+          meta: {},
+        },
+      }),
     );
     const discovery = lateDiscovery
       ? await holdRequests(t, page, `${fixture.origin}/api/auth/providers`, {
@@ -117,24 +136,36 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     if (provider) {
       await page.keyboard.press("Tab");
     }
-    const trigger = provider ? google : submit;
+    const partner = page.getByRole("button", { name: "Continue with Partner SSO", exact: true });
+    if (named) {
+      await page.keyboard.press("Tab");
+    }
+    const providerButton = named ? partner : google;
+    const trigger = provider ? providerButton : submit;
     const sibling = provider ? submit : google;
     assert.equal(await hasFocus(trigger), true, `${attempt}: keyboard reaches the control`);
 
-    const path = provider ? "/api/auth/providers/google/start" : "/api/auth/sign-in/email";
+    const providerRoute = named ? "oidc/partner" : "google";
+    const path = provider
+      ? `/api/auth/providers/${providerRoute}/start`
+      : "/api/auth/sign-in/email";
     const url = `${fixture.origin}${path}`;
     const requests = apiRequests(page, fixture.origin);
     const held = await holdRequests(t, page, url, {
       once: true,
       method: "POST",
-      afterServer: true,
+      ...(named
+        ? { fulfill: apiErrorResponse(403, "FORBIDDEN", "Partner SSO sign-in is unavailable.") }
+        : { afterServer: true }),
     });
     const answered = responseTo(page, "POST", url);
     await page.keyboard.press("Enter");
     const upstream = await held.requested;
-    assert.ok(upstream, "the real Controller must answer before the hold");
     const expectedStatus = provider ? 403 : 401;
-    assert.equal(upstream.status(), expectedStatus);
+    if (!named) {
+      assert.ok(upstream, "the real Controller must answer before the hold");
+      assert.equal(upstream.status(), expectedStatus);
+    }
     assert.equal(await hasFocus(trigger), true, `${attempt}: focus stays during the request`);
     const oidc = page.getByRole("button", { name: "Continue with Example SSO", exact: true });
     if (discovery) {
@@ -146,6 +177,9 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     }
     assert.equal(await trigger.getAttribute("aria-disabled"), "true");
     assert.notEqual(await sibling.getAttribute("disabled"), null);
+    if (named) {
+      assert.notEqual(await google.getAttribute("disabled"), null);
+    }
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     if (attempt === "move") {
@@ -156,12 +190,15 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     held.release();
     assert.equal((await answered).status(), expectedStatus);
     const refusal = provider
-      ? "Google sign-in is unavailable. Try again or use your password."
+      ? `${named ? "Partner SSO" : "Google"} sign-in is unavailable. Try again or use your password.`
       : "Could not sign in. Check your email and password.";
     await page.getByText(refusal, { exact: true }).waitFor();
     assert.equal(await hasFocus(attempt === "move" ? password : trigger), true);
     assert.equal(await trigger.isEnabled(), true);
     assert.equal(await sibling.isEnabled(), true);
+    if (named) {
+      assert.equal(await google.isEnabled(), true);
+    }
     if (discovery) {
       assert.equal(await oidc.isEnabled(), true);
     }
@@ -1682,7 +1719,13 @@ test("recovery-only discovery preserves explicitly opened recovery sign-in", asy
     fulfill: {
       status: 200,
       json: {
-        data: { google: true, password: false, sessionBinding: true },
+        data: {
+          google: false,
+          oidc: false,
+          oidcProviders: [namedProvider],
+          password: false,
+          sessionBinding: true,
+        },
         meta: { requestId: "req_00000000-0000-4000-8000-000000000001" },
       },
     },
@@ -1696,14 +1739,13 @@ test("recovery-only discovery preserves explicitly opened recovery sign-in", asy
   assert.equal(await email.isVisible(), false);
   await page.getByRole("button", { name: "Recovery sign-in", exact: true }).click();
   assert.equal(await hasFocus(email), true);
-  assert.equal(await email.inputValue(), "");
+  await page.keyboard.type("recovery@example.com");
 
   discovery.release();
   assert.equal((await response).status(), 200);
-  await page.getByRole("button", { name: "Continue with Google", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Continue with Partner SSO", exact: true }).waitFor();
   assert.equal(await hasFocus(email), true);
   await page.getByText("Use the recovery account's email.", { exact: true }).waitFor();
-  await page.keyboard.type("recovery@example.com");
   assert.equal(await email.inputValue(), "recovery@example.com");
   assert.equal(
     requests.some(({ method, path }) => method === "POST" && path === "/api/auth/sign-in/email"),
@@ -2388,23 +2430,26 @@ test("a failed sharing refresh retains permissions confirmed on Agent refocus", 
   assert.equal(await viewTag(page), "kept");
   await save.click({ trial: true });
 
+  await page.route("**/iam/access-bindings?*", (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
   await page.getByRole("tab", { name: "Access", exact: true }).click();
   const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
-  const refresh = sharing.getByRole("button", { name: "Refresh sharing", exact: true });
-  await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+  const retry = sharing.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor();
   await waitForIdleFetches(page);
   assert.equal(readCount(permissionsPath), 1);
 
   // Only the Agent permission summary probes Delete. The Controller reports that decision's
-  // outage while Refresh sharing runs as an ordinary reread after foreground admission.
+  // outage while Retry runs as an ordinary reread after foreground admission.
   await fixture.withIamOutage(
     ({ action, resource }) =>
       action === "delete" && resource.kind === "agent" && resource.id === agent.id,
     async () => {
       const reread = responseTo(page, "GET", permissionsUrl);
-      await refresh.click();
+      await retry.click();
       assert.equal((await reread).status(), 503);
-      await waitForEnabled(refresh);
+      await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
       await waitForIdleFetches(page);
     },
   );

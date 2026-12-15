@@ -1,4 +1,13 @@
 import {
+  gatewaySourceWorkerFixture,
+  removeSourceGrant,
+  sourceWorkerInstallation,
+} from "./postgres-worker-credential-scenarios.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
+import { callbackGatewayFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -12,6 +21,7 @@ import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { RevisionSnapshotConflict } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import {
   ActivationFailedError,
@@ -22,6 +32,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import {
   assertFailedDeployment,
   runRuntimeFailureCases,
@@ -47,6 +58,7 @@ import {
   assertGatewayLabelRefusal,
   assertGatewayPolicyRefusal,
   assertSecretWriteRefusal,
+  assertSnapshotConflictRefusal,
   assertUnsupportedSandboxRefusal,
   maintenanceRefusalCases,
 } from "./postgres-worker-agent-revision-refusal-cases.ts";
@@ -447,11 +459,18 @@ revisionTest(
     const secondActive = await fixture.activePointer(normal);
     assert.equal(secondActive.rows[0].active_revision_id, second.id);
 
-    const denial = await fixture.observerPool.query(
-      `SELECT kind, action, resource_id, outcome
-       FROM occ.audit_events
-       WHERE resource_id = $1 AND kind = 'authorization_denial'`,
-      [denied.id],
+    const denial = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revoked revision denial audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT kind, action, resource_id, outcome
+           FROM occ.audit_events
+           WHERE resource_id = $1 AND kind = 'authorization_denial'`,
+          [denied.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
     );
     assert.deepEqual(denial.rows, [
       {
@@ -461,12 +480,19 @@ revisionTest(
         outcome: "denied",
       },
     ]);
-    const activation = await fixture.observerPool.query(
-      `SELECT resource_id, details->>'previousRevisionId' AS previous
-       FROM occ.audit_events
-       WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'
-       ORDER BY occurred_at`,
-      [fixture.namespace.id],
+    const activation = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revision activation audits",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT resource_id, details->>'previousRevisionId' AS previous
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'
+           ORDER BY occurred_at`,
+          [fixture.namespace.id],
+        );
+        return result.rows.length >= 2 ? result : undefined;
+      },
     );
     assert.deepEqual(activation.rows, [
       { resource_id: first.id, previous: null },
@@ -1085,12 +1111,19 @@ for (const scenario of [
   revisionTest(scenario.name, async (fixture) => {
     const [{ candidate }] = await runRuntimeFailureCases(fixture, [scenario]);
     if (scenario.label === "rejected-runtime") {
-      const evidence = await fixture.observerPool.query(
-        `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-         WHERE resource_id = $1 AND details->>'reasonCode' IN
-           ('REVISION_INCOMPLETE', 'RUNTIME_AUTHENTICATION_FAILED')
-         ORDER BY occurred_at`,
-        [candidate.id],
+      const evidence = await waitForAuditRows(
+        fixture.waitForAudit,
+        "rejected runtime audit records",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+             WHERE resource_id = $1 AND details->>'reasonCode' IN
+               ('REVISION_INCOMPLETE', 'RUNTIME_AUTHENTICATION_FAILED')
+             ORDER BY occurred_at`,
+            [candidate.id],
+          );
+          return result.rows.length >= 2 ? result : undefined;
+        },
       );
       assert.deepEqual(
         evidence.rows.map(({ reason }) => reason),
@@ -1258,6 +1291,11 @@ revisionTest(
 revisionTest(
   "a Kubernetes 403 on a private Secret write fails deployment on the first attempt",
   assertSecretWriteRefusal,
+);
+
+revisionTest(
+  "a changed immutable revision snapshot fails deployment on the first attempt",
+  assertSnapshotConflictRefusal,
 );
 
 revisionTest(
@@ -1491,6 +1529,22 @@ for (const refusal of [
     },
     cause: "KubernetesSecretWriteForbiddenError",
   },
+  {
+    // Issue 8494: activation and a published revision's next preparation reconcile immutable
+    // snapshots too, so a conflict there must not wait for the convergence deadline either.
+    label: "that meets a changed immutable revision snapshot",
+    slug: "activation-snapshot-conflict",
+    failure: () =>
+      new RevisionSnapshotConflict(
+        "Refusing invalid immutable Kubernetes ConfigMap harness-trust-fixture: its data differs from this revision's current rendering.",
+      ),
+    error: {
+      code: "REVISION_SNAPSHOT_CONFLICT",
+      message:
+        "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+    },
+    cause: "RevisionSnapshotConflict",
+  },
 ]) {
   for (const pendingPasses of [0, 1]) {
     revisionTest(
@@ -1585,6 +1639,7 @@ function withBothPluginDrivers(drivers) {
 
 const {
   missingPinnedPluginDriver,
+  codexImportedSkills,
   pluginStartupWarnings,
   pluginWarningsAfterPointer,
   foreignPluginWarnings,
@@ -1597,6 +1652,11 @@ const {
 revisionTest(
   "a worker with a missing pinned Plugin Driver keeps the previous revision active",
   missingPinnedPluginDriver,
+);
+
+revisionTest(
+  "a dedicated Codex worker loads imported skills and rejects a mixed native selection",
+  codexImportedSkills,
 );
 
 revisionTest(
@@ -1678,6 +1738,7 @@ test(
     );
     const active = await fixture.currentAgent(owner);
     assert.equal(active.activeRevisionId, undefined);
+    await fixture.waitForAudit();
     const evidence = await fixture.observerPool.query(
       `SELECT details->>'reasonCode' AS code FROM occ.audit_events
        WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
@@ -1731,10 +1792,17 @@ test(
       },
     });
     await fixture.work(candidate, "failed_permanent");
-    const failure = await fixture.observerPool.query(
-      `SELECT details->>'reasonCode' AS code FROM occ.audit_events
-       WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
-      [candidate.id],
+    const failure = await waitForAuditRows(
+      fixture.waitForAudit,
+      "the denied revision's reconciliation audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT details->>'reasonCode' AS code FROM occ.audit_events
+           WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
+          [candidate.id],
+        );
+        return result.rows.length === 0 ? undefined : result;
+      },
     );
     assert.deepEqual(failure.rows, [{ code: "AUTHORIZATION_DENIED" }]);
     assert.equal(repository.calls.filter(({ operation }) => operation === "open").length, 1);
@@ -1757,14 +1825,8 @@ registerRevisionDispatchCases({
 revisionTest(
   "runtime auth persists only its method and worker reauthorizes deployment without resolving credentials",
   async (fixture) => {
-    const owner = await fixture.agent("runtime-owner", {
-      grantHarnessSecret: false,
-      auth: "runtime",
-    });
-    const denied = await fixture.agent("runtime-denied", {
-      grantHarnessSecret: false,
-      auth: "runtime",
-    });
+    const owner = await fixture.agent("runtime-owner");
+    const denied = await fixture.agent("runtime-denied");
     const admitted = await fixture.revision(owner, 1);
     const deniedRevision = await fixture.revision(denied, 1);
     // Revoke deployment after admission: runtime does not bypass worker reauthorization.
@@ -1774,29 +1836,14 @@ revisionTest(
       [`restriction-${randomUUID()}`, fixture.namespace.id, denied.id],
     );
     const prepared = [];
-    await fixture.start(
-      {
-        ...fixture.compute,
-        async prepareRevision(revision, dispatch) {
-          assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
-          assert.deepEqual(dispatch.secretEnvironment, []);
-          prepared.push(revision.id);
-          return fixture.compute.prepareRevision(revision, dispatch);
-        },
+    await fixture.start({
+      ...fixture.compute,
+      async prepareRevision(revision, dispatch) {
+        assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
+        prepared.push(revision.id);
+        return fixture.compute.prepareRevision(revision, dispatch);
       },
-      {
-        pool: fixture.workerPool,
-        transformDrivers: (drivers) => ({
-          ...drivers,
-          secretDriver: {
-            ...drivers.secretDriver,
-            resolve() {
-              assert.fail("runtime must not resolve an OCC credential");
-            },
-          },
-        }),
-      },
-    );
+    });
     await fixture.work(admitted, "succeeded");
     await fixture.work(deniedRevision, "failed_permanent");
     assert.ok(prepared.includes(admitted.id));
@@ -1823,5 +1870,159 @@ revisionTest(
         (error) => error.code === "23514",
       );
     }
+  },
+);
+
+revisionTest(
+  "revision dispatch rechecks Configuration access and both exact model Source grants",
+  async (fixture, t) => {
+    const { controller, namespaceId, enroll, compute, runtime } = await gatewaySourceWorkerFixture(
+      fixture,
+      t,
+    );
+    const expected = [];
+    const revisions = [];
+    for (const denied of ["configuration", "deployer", "agent"]) {
+      const model = await enroll();
+      const configuration = await controller.createConfiguration(fixture.actor.id, {
+        namespaceId,
+        kind: "agent",
+        values: createHarnessConfiguration("codex", "gpt-5"),
+      });
+      const agent = await controller.createAgent(
+        fixture.actor.id,
+        {
+          namespaceId,
+          name: denied,
+          configurationId: configuration.id,
+          executionMode: "dedicated",
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+        },
+        resolveApprovedHarness,
+      );
+      revisions.push(
+        await controller.deployAgent(
+          fixture.actor.id,
+          { development: true, namespaceId, agentId: agent.id },
+          resolveApprovedHarness,
+        ),
+      );
+      // Revoke one admitted permission after queueing, before the Worker starts.
+      const [action, kind, id] =
+        denied === "configuration"
+          ? ["read", "configuration", configuration.id]
+          : ["operate", "credential_source", model.id];
+      if (denied === "agent") {
+        await removeSourceGrant(fixture, agent, model.id);
+      } else {
+        await fixture.observerPool.query(
+          `INSERT INTO occ.iam_restrictions
+             (id, namespace_id, action, resource_kind, resource_id, effect)
+           VALUES ($1, $2, $3, $4, $5, 'deny')`,
+          [`restriction-${randomUUID()}`, namespaceId, action, kind, id],
+        );
+      }
+      expected.push({
+        principalId: denied === "agent" ? agent.servicePrincipalId : fixture.actor.id,
+        action,
+        resource: { kind, id, namespaceId },
+      });
+    }
+    const prepare = t.mock.method(compute, "prepareRevision");
+    await fixture.start(compute, { transformDrivers: () => runtime });
+    for (const { id } of revisions) {
+      await fixture.work(
+        { id, idempotencyKey: `agent_revision:${id}:reconcile` },
+        "failed_permanent",
+      );
+    }
+    assert.equal(prepare.mock.callCount(), 0);
+    // The Worker commits the failed claims before it queues their audit events.
+    const denied = await waitForAuditRows(
+      fixture.waitForAudit,
+      "the revision authorization denials",
+      async () => {
+        const { rows } = await fixture.observerPool.query(
+          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+           FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+          [namespaceId],
+        );
+        return rows.length >= expected.length ? rows : undefined;
+      },
+    );
+    assert.deepEqual(new Set(denied.map(({ authorization }) => authorization)), new Set(expected));
+  },
+);
+
+revisionTest(
+  "Agent deployment publishes a declared callback and Stop withdraws it",
+  async (fixture, t) => {
+    const {
+      actor,
+      namespace: { id: namespaceId },
+    } = fixture;
+    const agent = await fixture.agent("callback", { executionMode: "dedicated" });
+    const transport = callbackGatewayFixture(t, { namespaceId, agentId: agent.id });
+    const { driver, objects, namespace, channelDrivers } = transport;
+    const { controller, runtime, enroll } = await sourceWorkerInstallation(fixture, t, {
+      compute: driver,
+    });
+    const model = await enroll();
+    transport.clients.version = { getCode: async () => ({ gitVersion: "v1.35.0" }) };
+    transport.clients.apps.listNamespacedDeployment = async () => ({
+      items: [...objects.values()].filter((o) => o.kind === "Deployment"),
+    });
+    controller.installChannelDrivers(channelDrivers);
+    const saved = await controller.createConfiguration(actor.id, {
+      namespaceId,
+      kind: "agent",
+      values: {
+        ...transport.revision.configuration,
+        ...createHarnessConfiguration("codex", "gpt-5"),
+        channels: { example: { enabled: true } },
+      },
+    });
+    const target = { namespaceId, agentId: agent.id };
+    await controller.updateAgent(
+      actor.id,
+      {
+        ...target,
+        configurationId: saved.id,
+        gatewayManagedMode: true,
+        harnessAuth: { method: "credential_source", sourceId: model.id },
+        credentialSources: [{ sourceId: model.id }],
+      },
+      resolveApprovedHarness,
+    );
+    const revision = await controller.deployAgent(
+      actor.id,
+      { ...target, development: true },
+      resolveApprovedHarness,
+    );
+    await fixture.start(driver, {
+      transformDrivers: () => ({ ...runtime, channelDrivers }),
+    });
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await fixture.currentAgent(agent)).activeRevisionId, revision.id);
+    const name = "gateway-" + digest(agent.id);
+    const snapshot = objects.get(`ConfigMap:${namespace}:${name}-rev-${digest(revision.id)}`);
+    assert.deepEqual(JSON.parse(snapshot.data["openclaw.json"]).channels.example, {
+      enabled: true,
+    });
+    const route = () => objects.get("HTTPRoute:" + namespace + ":" + name + "-channels");
+    const policy = () => objects.get("SecurityPolicy:" + namespace + ":" + name + "-channels");
+    assert.equal(
+      route().spec.rules[0].matches[0].path.value,
+      `/namespaces/${namespaceId}/agents/${agent.id}/channels/example`,
+    );
+    assert.equal(policy().metadata.ownerReferences[0].uid, route().metadata.uid);
+    const stop = await fixture.requestStop(agent);
+    await fixture.work(stop, "succeeded");
+    assert.equal(route(), undefined);
+    assert.equal(policy(), undefined);
   },
 );

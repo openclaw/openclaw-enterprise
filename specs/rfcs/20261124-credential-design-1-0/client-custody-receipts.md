@@ -65,9 +65,10 @@ for [Providers](https://github.com/ai-openshell/openshell/issues/5931),
 protection and can ship later. If the deployment cannot enforce these conditions,
 disable affected operations until the runtime provides equivalent guarantees.
 
-OpenShell can advertise Namespace scope for each supported Client purpose.
-Installation scope still needs Installation-wide storage. The same OAuth scope
-capability covers public and confidential Clients.
+OpenShell stores OAuth Client secrets and GitHub App signing keys in the
+Namespace's Workspace. A public OAuth Client has no secret, so an administrator
+can register it for one Namespace or the Installation. See
+[Client registration scopes](oauth-client-associations.md#secret-scope-and-custody).
 
 ## Recover an interrupted registration
 

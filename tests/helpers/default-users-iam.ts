@@ -34,7 +34,6 @@ const NAMESPACE_ACTIONS = {
   configuration: ["create", "read", "update", "delete"],
   preset: ["create", "read", "update", "delete"],
   service_account: ["create", "read", "update", "delete"],
-  secret: ["create", "read", "update", "delete", "operate"],
   credential_source: ["create", "read", "update", "delete", "operate"],
   namespace: ["read", "delete"],
 } satisfies Partial<Record<ResourceKind, readonly PermissionAction[]>>;
@@ -53,7 +52,6 @@ export function defaultUsersIAM({
         permissions: [
           "agent:create",
           "configuration:create",
-          "secret:create",
           "credential_source:create",
           "namespace:read",
           "preset:read",
