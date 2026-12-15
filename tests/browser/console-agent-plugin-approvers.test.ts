@@ -996,9 +996,20 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   });
   controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
   const { page } = await newPage(t, fixture, { browser });
+  const namespacePermissions = responseTo(
+    page,
+    "GET",
+    `${fixture.origin}/namespaces/${namespace.id}/permissions`,
+  );
   await login(page, fixture, new URL("/console/namespaces", fixture.origin).href);
-  await page.getByRole("button", { name: "Import plugin into Import sources" }).click();
-  const dialog = page.getByRole("dialog", { name: "Import plugin into Import sources" });
+  assert.equal((await namespacePermissions).status(), 200);
+  await nextFrames(page);
+  assert.equal(await page.getByRole("button", { name: /Import plugin/ }).count(), 0);
+  await page.getByRole("link", { name: "Plugins", exact: true }).click();
+  await page.getByLabel("Namespace", { exact: true }).selectOption(namespace.id);
+  await page.getByRole("button", { name: "Import plugin", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Import plugin", exact: true });
+  await dialog.getByLabel("Publish to", { exact: true }).selectOption("namespace");
   const source = dialog.getByLabel("Import from");
   const publish = dialog.getByRole("button", { name: "Publish to Namespace" });
   const base = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases`;
@@ -1281,15 +1292,23 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     ]),
   );
   const { page: publishPage } = await newPage(t, fixture, { browser });
+  const namespacePermissions = responseTo(
+    publishPage,
+    "GET",
+    `${fixture.origin}/namespaces/${namespace.id}/permissions`,
+  );
   await login(
     publishPage,
     fixture,
     new URL("/console/namespaces", fixture.origin).href,
     record(publisher.credentials),
   );
-  await publishPage
-    .getByRole("button", { name: "Import plugin into Namespace plugin import" })
-    .click();
+  assert.equal((await namespacePermissions).status(), 200);
+  await nextFrames(publishPage);
+  assert.equal(await publishPage.getByRole("button", { name: /Import plugin/ }).count(), 0);
+  await publishPage.getByRole("link", { name: "Plugins", exact: true }).click();
+  await publishPage.getByLabel("Namespace", { exact: true }).selectOption(namespace.id);
+  await publishPage.getByRole("button", { name: "Import plugin", exact: true }).click();
   const archive = await importedPluginPackage(t, "readable marker", {
     executable: false,
     mcpUrl: "https://reports.example.com/mcp",

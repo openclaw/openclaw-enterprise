@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/9f84640b-92f5-4389-a242-7f858a86deff"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d"
 ---
 
 # Agent repository credential flow
@@ -242,13 +242,9 @@ retains fences and original-broker disposal evidence after pruning; transport fa
 Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
 `apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts:sessionQuery`
-require protocol 3 with `preparedOnly` for native release.
-A different selected Git Driver can prepare after a disposed standing predecessor
-passes both bounds. `sessionQuery` checks immutable admission and preserves prior custody.
-
-`apps/controller/src/drivers/repo/access/protected-repository-git-installation.ts:selectedRepositoryGrantSql`
-shares per-member selection, Driver and expiry checks between production and
-withdrawal. Frozen identities reject session replacement. Transaction locks remain.
+require protocol 3 for prepared native Git. The broker checks for an open
+`git-write` session on the active `unprotected` v2 revision. It cannot issue
+from a historical protected session. Source-backed Git uses TokenService.
 
 ### 4. Deliver and retain one complete runtime generation
 
@@ -409,6 +405,8 @@ and Pod generation without printing credentials.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 12:22: Restrict prepared Git to native sessions. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 
 - 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
 

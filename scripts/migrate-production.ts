@@ -112,6 +112,7 @@ try {
       expectEmpty,
       requireCurrent,
       installationId,
+      reportCleanup: (line) => process.stderr.write(`${line}\n`),
     });
   } finally {
     migrationFinished = true;

@@ -1154,7 +1154,7 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   await page.unroute(`${policyPath}/roles`, reject);
 
   // The Role is created, then its binding is rejected: the outcome is partial, so generic text.
-  await panel.getByRole("button", { name: "Refresh sharing" }).click();
+  await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
   await page.route(`${policyPath}/access-bindings`, reject);
   await panel.getByRole("checkbox").check();
@@ -1165,7 +1165,7 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   assert.equal(list(roles.data).length, 1);
 
   // The discovery Role now exists, so its rejected binding is the first write: reason shown.
-  await panel.getByRole("button", { name: "Refresh sharing" }).click();
+  await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
   await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
@@ -1174,7 +1174,7 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   await page.unroute(`${policyPath}/access-bindings`, reject);
 
   // A rejected binding removal also shows its reason.
-  await panel.getByRole("button", { name: "Refresh sharing" }).click();
+  await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
   await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();

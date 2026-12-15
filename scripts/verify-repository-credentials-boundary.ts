@@ -27,13 +27,11 @@ const credentialDirectories = [
 ];
 const sharedConfigurationFields = "composition/installation-fields.ts";
 const sharedJsonMembers = "drivers/json-members.ts";
-const openShellEvidence = "drivers/repo/access/openshell-repository-git-evidence.ts";
 const processEntrypoint = "repository-credentials.ts";
 const requiredEntrypoints = [
   processEntrypoint,
   sharedConfigurationFields,
   sharedJsonMembers,
-  openShellEvidence,
   "composition/repository-credentials/check-config.ts",
   "composition/repository-credentials/projected-inputs.ts",
   "composition/repository-credentials/probe.ts",
@@ -51,20 +49,6 @@ const sourceExtensions = new Set([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", 
 
 // Adding an I/O owner or member requires security review; see the owning test guide.
 const reviewedImports: ReviewedModules = {
-  // Pure recipient SQL only: no adapter, loader, material or I/O authority.
-  [openShellEvidence]: {
-    "@openclaw-enterprise/contracts": ["repositoryGitRecipientFields"],
-    "./protected-repository-git-installation.ts": [
-      "admittedAuthorization",
-      "recipientAuthorization",
-      "peerKey",
-      "recipient",
-      "registeredGitSelection",
-      "installationGitAdoption",
-      "selectedGitAdoption",
-      "protectedGitAdoption",
-    ],
-  },
   [sharedConfigurationFields]: {
     "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],
     "node:path": ["isAbsolute"],
@@ -189,15 +173,7 @@ const reviewedImports: ReviewedModules = {
     "node:crypto": ["createCipheriv", "createDecipheriv", "randomBytes", "randomUUID"],
     "node:util": ["isDeepStrictEqual"],
   },
-  // The prepared Git owner and route observation must compare the same recipient fields. No I/O.
-  "drivers/repo/access/protected-repository-git-installation.ts": {
-    "@openclaw-enterprise/contracts": ["repositoryGitRecipientFields"],
-  },
   "drivers/repo/github/access/prepared-repository-git.ts": {
-    // Existing stateful helper on the caller's transaction, not general OCC access.
-    "@openclaw-enterprise/occ": ["CredentialDeliveries"],
-    // Process-local identity for the existing recipient-delivery worker.
-    "node:crypto": ["randomUUID"],
     "node:util": ["isDeepStrictEqual"],
   },
   // Worker only: the Installation's read-only App and custody mounts, public key
@@ -272,12 +248,6 @@ const ordinaryBuiltins = new Set([
 // Restrict imports and re-exports inside scanned credential source. The worker
 // entrypoint is outside that source; packaging and runtime tests cover that boundary.
 const capabilityConsumers: ReviewedModules = {
-  [openShellEvidence]: {
-    "composition/repository-credentials/custody-selection.ts": [
-      "openShellGitRecipientEvidence",
-      "openShellPreviewEnded",
-    ],
-  },
   "backends/repository-credentials/control-socket.ts": {
     "backends/repository-credentials/private-request-server.ts": ["prepareControlSocket"],
     "drivers/repo/access/server.ts": ["prepareControlSocket"],
@@ -536,18 +506,10 @@ function inspectSource(
     if (typeof source !== "string") {
       throw new TypeError("Expected a TypeScript import source string");
     }
-    if (
-      ordinaryBuiltins.has(source) &&
-      file !== sharedConfigurationFields &&
-      file !== openShellEvidence
-    ) {
+    if (ordinaryBuiltins.has(source) && file !== sharedConfigurationFields) {
       continue;
     }
-    if (
-      source.startsWith(".") &&
-      file !== sharedConfigurationFields &&
-      file !== openShellEvidence
-    ) {
+    if (source.startsWith(".") && file !== sharedConfigurationFields) {
       const target = relativeSource(path, root, source, sources);
       const restricted =
         target === sharedConfigurationFields ||
@@ -587,19 +549,6 @@ function inspectSource(
       return;
     }
     const reviewed = reviewedImports[file]?.[specifier];
-    // Like the shared field owner, this pure module must not inherit general
-    // relative-source or ordinary-builtin access (including credential material).
-    if (file === openShellEvidence) {
-      if (kind === "import" && allReviewed(names, reviewed)) {
-        // Continue through the source and capability checks for relative imports.
-        if (!specifier.startsWith(".")) {
-          return;
-        }
-      } else {
-        deny(node, `unreviewed OpenShell evidence ${kind} from ${specifier}`);
-        return;
-      }
-    }
     // The pure owner and its consumers admit only exact module spellings and symbols.
     // Do not inherit ordinary builtin or relative-source permissions here.
     if (
