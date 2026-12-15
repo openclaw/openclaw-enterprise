@@ -92,6 +92,8 @@ checks profile, images and HEAD. `profile_input` requires colocated profile/rece
 Operators authenticate receipts; resume and migration apply recover journaled
 digests. Preview shows target/CA; apply and resume recheck approval.
 
+After both marker scans, `report_status` compares `os.fstat(fd)` with `path.lstat()`.
+
 Entrypoints refuse active kubectl preferences (exec plugins must disable them),
 and private snapshots reject built-in `auth-provider`. Profiled recovery rechecks
 target, CA and parameters under lock.
@@ -107,19 +109,22 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+and live mappings. The helper disables Bash `nocasematch` for case-sensitive
+cache keys and comparisons. [Check Bash before resuming older upgrades](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
+Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
-before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
+before plan, apply or preflight. A changed controller reference also blocks
+`stockLauncher.agentGrants` in either Strands Box Installation.
+`scripts/upgrade-gateway-routing.py:validated_baseline` checks routing
+equivalence on copies, preserving originals for recovery.
 An `openai-curated` registration requires a `hosted` candidate. Other exceptions
 cover registration wrapping and retired `agentNativeAdmin.sharedCookieDomain`.
 Immutable switches require string keys.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime
-selection on the local baseline; `check_stock_box_images` checks before evidence
-allocation and after matching the live Secret. Controller-only upgrades and
-prepared recovery continue. Preparation rejects extra active Deployments or
+For separate stock Strands Box images, `preview_inputs` blocks fresh runtime
+selection locally. `check_stock_box_images` checks before evidence allocation
+and after matching the live Secret. This guard skips controller-only upgrades
+and prepared recovery. Preparation rejects extra active Deployments or
 StatefulSets matching the drain selector.
 
 `read_restart_inventory` requires complete authorized inventory without
@@ -225,9 +230,10 @@ recorded predecessor and revision; switches recheck Secret UIDs and data.
 checks leave stopped writers down; a verified candidate or recovery successor
 skips Helm submission.
 
-For pending mutable Installation Secret writes, preparation and resume call
-`check_installation_update_access` before stopping Agents or writers (denials
-block; inconclusive reviews warn).
+Unchanged Installations permit equivalent YAML. A new checksum binds candidate
+bytes. Only the original bytes permit replacement before Helm intent. For a
+pending write, preparation and resume call `check_installation_update_access`
+before stopping Agents or writers. Denials block. Inconclusive reviews warn.
 
 Before retry preparation or preflight, verify the submitted migration mode. At
 the original separate revision, check handoff identities, ownership labels, zero
@@ -241,6 +247,10 @@ manifest namespaces and release ownership. `check-recovery` checks the original
 attempt before preflight and both application identities before rollback. Repeat
 admission before exclusive intent/dispatch; accepted or uncertain recovery allows
 readback only.
+
+Kubernetes can omit an empty `value` on an environment entry. `pod_matches` and
+`verify_workload_changes` treat that omission as `""`. Removing the entry can
+expose a value from `envFrom`. The initializer also requires the original order.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
 `verify_workload_changes` checks retired entries/placements before rollback and
@@ -284,6 +294,8 @@ After drain, run `verify_pair_nodes`. Helm status drift blocks writes except liv
 Helm v4 `.info.resources`. Replace settings atomically; resource-version checks
 preserve unrelated Secret data, and switches retain both Secrets while selecting
 the successor and checksum in both writer templates.
+`verify_changed_installation` rereads the selected bytes before Helm, after
+rollout and before completion.
 
 `upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values, passing
 `installation.upgradeAttemptId` to hooks and initializers; `record_submission`
@@ -399,10 +411,19 @@ requires no Agents or Secrets.
 
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
+- 2026-12-11 19:39: Check retired Box grants. (authoring-run/fca778a8-408b-4a61-99b7-e040b25c14fd - cc6a0d8ce2bfd9bb81610db8b5ee51bebcd768c5)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
 - 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 
 - 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
+
+- 2026-12-07 22:56: Recheck the run directory. (authoring-run/dfe91d90-d549-46bf-8d83-c1cd1d654dd6 - 5ce686733db72428e47ebf5463d77c98e08c14d5)
+
+- 2026-12-07 19:00: Link Bash prerequisites. (authoring-run/a0eb1bd3-b07d-49a9-b98d-4bd7589d397e - 05e929a7471626c5fed146aa25c9f904c02de1fb)
+
+- 2026-12-07 16:30: Keep YAML comparisons case-sensitive. (authoring-run/609cc6fe-5cb3-40af-bcde-ad38f0836523 - cdf084cd9894a6ee37da411de13b249b88014dd1)
+
+- 2026-12-07 11:08: Verify changed Installation bytes. (authoring-run/cf626f33-37da-4cc2-bd5e-11a3fa91bcd1 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
 
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
 
@@ -414,42 +435,10 @@ requires no Agents or Secrets.
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
+- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
+
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
-
-- 2026-12-03 16:46: Check routing equivalence before stopping writers. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
-
-- 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)
-
-- 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
-
-- 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
-
-- 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
-
-- 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
-
-- 2026-12-02 01:18: Trace fleet read timeouts and recovery. (authoring-run/312190b3-82c8-42d6-9e6b-9e7787bbc921 - a72d6803853e6dc7467d279a24b375de99486914)
-
-- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
-
-- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a748-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
-
-- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
-
-- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
-
-- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
-
-- 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
-
-- 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-24 03:54: Preserve writer stop evidence. (authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4 - 7f069277c2659c8f2fc5f46b702e6062a852c3b0)
-
-- 2026-11-24 03:23: Guard separate apply. (authoring-run/12c5a182-c126-478a-a686-f210351f21be - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
 
 [History](coordinated-production-upgrade/history.md)
