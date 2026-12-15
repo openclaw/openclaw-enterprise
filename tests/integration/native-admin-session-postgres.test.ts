@@ -60,11 +60,13 @@ async function createSessionTarget(
   api: Awaited<ReturnType<typeof createApi>>,
   session: Awaited<ReturnType<typeof signIn>>,
   upstream: Awaited<ReturnType<typeof startNativeHttpsUpstream>>,
+  gitCoauthor = false,
 ) {
   const { namespace, agent, revision, native, principal }: RawNativeAgent = await createNativeAgent(
     api,
     session,
     upstream,
+    gitCoauthor,
   );
   assert.ok(Check(NamespaceSchema, namespace), "the fixture must create a Namespace");
   assert.ok(isNativeAccess(native), "native access must return an origin");
@@ -158,6 +160,7 @@ test(
       apiA,
       session,
       upstream,
+      true,
     );
     assert.equal(native.activeRevisionId, revision.id);
     assert.ok(isNonEmptyString(native.url), "native access must return a URL");
@@ -178,6 +181,49 @@ test(
     assert.equal(request.headers.origin, native.origin);
     assert.equal(request.headers["x-api-key"], nativeGatewayApiKey);
     assert.equal(request.headers.cookie, undefined);
+
+    const contributor = await createAgentPermissionSession(
+      apiA,
+      namespace.id,
+      agent.id,
+      "git-credit",
+      ["operate"],
+    );
+    const browserHeaders = {
+      host: new URL(native.origin).host,
+      origin: native.origin,
+      cookie: contributor.session.cookie,
+      "x-occ-git-coauthor-name": "Forged Name",
+      "x-occ-git-coauthor-email": "forged@example.test",
+      "x-occ-git-coauthor-email-verified": "true",
+    };
+    const assertCredit = async (expected?: { name: string; email: string }) => {
+      const response = await inject(apiB.app, "GET", "/settings/profile", {
+        headers: browserHeaders,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      const received = upstream.requests.at(-1)?.headers;
+      assert.ok(received);
+      assert.equal(received["x-occ-git-coauthor-name"], expected?.name);
+      assert.equal(received["x-occ-git-coauthor-email"], expected?.email);
+      assert.equal(received["x-occ-git-coauthor-email-verified"], expected && "true");
+    };
+
+    // Exercise both states explicitly because the account fixture provisions
+    // verified users. The same browser values must never supply either pair.
+    const unverified = await apiA.pool.query(
+      'UPDATE occ."user" SET email_verified = false WHERE email = $1',
+      [contributor.credentials.email],
+    );
+    assert.equal(unverified.rowCount, 1);
+    await assertCredit();
+    const contributorName = "José Example";
+    const verified = await apiA.pool.query(
+      'UPDATE occ."user" SET name = $1, email_verified = true WHERE email = $2',
+      [contributorName, contributor.credentials.email],
+    );
+    assert.equal(verified.rowCount, 1);
+    await assertCredit({ name: contributorName, email: contributor.credentials.email });
 
     const keyOnly = await inject(apiB.app, "GET", "/", {
       headers: {

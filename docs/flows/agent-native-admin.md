@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
-updated: 2026-12-08
-last_updated_session: authoring-run/7496ae2a-37c5-4617-9200-4874909f270e
+updated: 2026-12-15
+last_updated_session: authoring-run/326eb673-332d-4b34-887e-33e07f6ecd94
 ---
 
 # Agent Native Admin UI Flow
@@ -68,7 +68,7 @@ graph TD
   R -->|no| S["Reject request; audit exact-Agent authorization denial"]
   R -->|yes| T["Resolve current version, native config and Compute owner"]
   T -->|owner mismatch| RF["Refuse before key lookup or gateway connection"]
-  T -->|matching owner| U["Replace browser identity and credentials;<br/>send delegated subject and scope"]
+  T -->|matching owner| U["Replace browser identity and credentials;<br/>send delegated scope and opted-in credit details"]
   U --> EN{"Envoy matches delegated subject<br/>and accepts service key?"}
   EN -->|no| DEN["No browser access"]
   EN -->|yes, protected HTTP| NP["Gateway checks revision credential,<br/>scope and native profile"]
@@ -242,25 +242,26 @@ For HTTP admission refusals, `http.completed` records a fixed `nativeAdmissionRe
 without URLs, cookies, identities or error text. Early guards and post-admission
 failures may omit it.
 
-See [navigation and sign-in rules](../reference/agent-native-admin.md#authorization-and-availability)
-for Console redirects, **Sign in**, and **Agent version changed**. Version
-refusals preserve cookies without relaunch. Permission refusals link to
-public-origin `/console/agents` or name the required permission in JSON, omitting
-Agent identity like unknown-host refusals.
+[Navigation and sign-in rules](../reference/agent-native-admin.md#authorization-and-availability)
+govern redirects, **Sign in**, and **Agent version changed**.
 
-Status and proxy checks share one Better Auth lookup for identity, expiry and
-attribution. Every WebSocket lease rechecks the original session, mode and Agent.
-After lifecycle/configuration checks, admission verifies both Compute owner
-fields. Mismatch returns HTTP `403` or closes an upgrading socket without an HTTP
-response before gateway-key lookup; failed leases close both sockets.
+Status and proxy checks share a Better Auth lookup for identity and expiry.
+Admission verifies both Compute owner fields. A mismatch returns HTTP `403`
+or closes an upgrading socket before gateway-key lookup.
 
 `apps/controller/src/gateway/native-admin-proxy.ts:proxyNativeAdminHttp`
 
-The HTTP proxy normalizes URLs up to 4,096 characters, checks exact Agent
-`Origin` (optional for GET/HEAD), and strips cookies, service keys and forwarding,
-identity, and scope headers. Over private HTTPS it preserves surviving
-`Content-Length`; otherwise, it uses chunked framing only when inbound headers
-specify framing.
+The HTTP proxy checks URLs up to 4,096 characters and exact Agent `Origin`
+(optional for GET/HEAD). It strips browser credentials and identity headers.
+It preserves surviving `Content-Length` and uses chunked encoding only for
+requests with inbound framing.
+
+`apps/controller/src/gateway/native-admin-git-coauthor.ts:nativeAdminGitCoauthor`
+
+Both proxy paths discard browser credit headers. For a revision configured for
+[Git co-author credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details),
+OCC sends the account's name and verified email from the admitted session or
+the host-only handle's parent session.
 
 Envoy requires the service key and delegated subject format. OpenClaw
 verifies the revision credential and scope before profile access.
@@ -350,6 +351,7 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-15 12:13: Send verified account details for opted-in Git co-author credit. (authoring-run/326eb673-332d-4b34-887e-33e07f6ecd94 - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 - 2026-12-08 20:49: Refuse browser transport until activation publishes the browser rules for the selected Agent revision. Accompanying uncommitted changes. (authoring-run/7496ae2a-37c5-4617-9200-4874909f270e - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-04 00:56: Trace delegated subject matching before native authentication. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-03 16:46: Trace public preview publication and withdrawal. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)

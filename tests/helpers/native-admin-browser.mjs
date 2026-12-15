@@ -719,6 +719,19 @@ async function nativeRpc(page, method, params = {}) {
   );
 }
 
+async function assertOrganizationCredit(page, name, email) {
+  const { response } = await nativeRpc(page, "users.prefs.get", {
+    keys: ["git.coauthor.organization", "git.coauthor.enabled"],
+  });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.equal(response.payload.status, "ok");
+  const entries = response.payload.entries;
+  // Read the preference from the actual Gateway after delegated WebSocket admission.
+  assert.equal(entries["git.coauthor.organization"]?.name, name);
+  assert.equal(entries["git.coauthor.organization"]?.email, email);
+  assert.notEqual(entries["git.coauthor.enabled"], true, "credit requires the user's consent");
+}
+
 async function nativeProfile(page, scope) {
   const { auth, response } = await nativeRpc(page, "users.self");
   assert.equal(response.ok, true, JSON.stringify(response.error));
@@ -2121,6 +2134,14 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   // Agent's browser profile, with its own model binding.
   const values = structuredClone(topology.secretApi.configuration.values);
   delete values.gateway.auth.password;
+  values.gateway.auth.trustedProxy = {
+    ...values.gateway.auth.trustedProxy,
+    gitCoauthor: {
+      nameHeader: "x-occ-git-coauthor-name",
+      emailHeader: "x-occ-git-coauthor-email",
+      emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+    },
+  };
   const configuration = await ownerRequest("POST", `${namespacePath}/configurations`, {
     kind: "agent",
     values,
@@ -2164,6 +2185,7 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   await ownerPage.goto(detailUrl);
   const ownerNativePage = await openNativeAdminConsole(ownerPage, ownerStatus.data.origin);
   const ownerProfile = await nativeProfile(ownerNativePage, "operator.admin");
+  await assertOrganizationCredit(ownerNativePage, "Alice Test", "alice@example.test");
   const ownerMarker = `oidc-owner-${randomUUID()}`;
   const ownerReply = await recordNativeChatTurn(
     ownerNativePage,
@@ -2351,6 +2373,7 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   const nativePage = await openNativeAdminConsole(operatorPage, status.data.origin, "chat");
   const operatorProfile = await nativeProfile(nativePage, "operator.sessions.write");
   assert.notEqual(operatorProfile.id, ownerProfile.id, "OIDC users have separate native people");
+  await assertOrganizationCredit(nativePage, "Carol Test", "carol@example.test");
   const { initialMarker, initialReply } = await outcome(
     "A shared OIDC operator stops and resumes native chat",
     async () => {

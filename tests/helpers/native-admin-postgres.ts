@@ -345,6 +345,7 @@ export async function createNativeAgent(
   api: NativeApi,
   session: NativeSession,
   upstream: NativeUpstream,
+  gitCoauthor = false,
 ) {
   const adminAccount = await api.pool.query(`SELECT id FROM occ."user" WHERE email = $1 LIMIT 1`, [
     adminEmail,
@@ -403,18 +404,26 @@ export async function createNativeAgent(
     agent.id,
     api.origin,
   );
+  const values = withNativeAdminGateway(
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+    nativeOrigin,
+  );
+  if (gitCoauthor) {
+    Object.assign(values.gateway.auth.trustedProxy, {
+      gitCoauthor: {
+        nameHeader: "x-occ-git-coauthor-name",
+        emailHeader: "x-occ-git-coauthor-email",
+        emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+      },
+    });
+  }
   const compatibleConfiguration = await inject(
     api.app,
     "PATCH",
     `/namespaces/${namespace.id}/configurations/${configuration.id}`,
     {
       session,
-      body: {
-        values: withNativeAdminGateway(
-          createHarnessConfiguration("openclaw", "gpt-4.1"),
-          nativeOrigin,
-        ),
-      },
+      body: { values },
     },
   );
   assert.equal(compatibleConfiguration.statusCode, 200, compatibleConfiguration.body);

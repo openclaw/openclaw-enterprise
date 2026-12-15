@@ -21,6 +21,7 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { AdmissionFailure, type AdmittedCaller } from "../admission/admission-verifier.ts";
 import { hostnameMatchesSharedCookieDomain, type ControllerAuth } from "../auth/index.ts";
+import { nativeAdminGitCoauthor } from "../gateway/native-admin-git-coauthor.ts";
 import {
   proxyNativeAdminWebSocket,
   proxyNativeAdminHttp as streamNativeAdminHttp,
@@ -93,6 +94,7 @@ interface NativeAdminProxyResolution {
   readonly target: NativeAdminTarget;
   readonly gatewayBase: string;
   readonly trustedHeaders: Readonly<Record<string, string>>;
+  readonly gitCoauthorHeadersToStrip: readonly string[];
   readonly nativeSubject: string;
 }
 
@@ -830,6 +832,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         agentOrigin: resolution.target.origin,
         apiKey,
         trustedHeaders: resolution.trustedHeaders,
+        gitCoauthorHeadersToStrip: resolution.gitCoauthorHeadersToStrip,
       };
     } catch {
       return undefined;
@@ -1529,6 +1532,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
             id: access.parent.id,
             userId: access.parent.userId,
             expiresAt: access.parent.expiresAt.toISOString(),
+            accountProfile: access.parent.accountProfile,
           },
         };
       } else {
@@ -1536,6 +1540,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
           requestId: `nar_${randomUUID()}`,
           method: request.method ?? "GET",
           routeId: "nativeAdminProxy",
+          includeAccountProfile: true,
           requestedScope: { installationId },
           transport: {
             remoteAddress: request.socket.remoteAddress ?? "127.0.0.1",
@@ -1630,6 +1635,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
       if (requestAuthority !== new URL(resolved.target.origin).host.toLowerCase()) {
         return nativeAdminProxyDenial("session_invalid");
       }
+      const gitCoauthor = nativeAdminGitCoauthor(resolved.revision, session.accountProfile);
       return {
         parentSessionId: session.id,
         mode: resolved.mode,
@@ -1641,7 +1647,8 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         revisionId: resolved.revision.id,
         target: resolved.target,
         gatewayBase: resolved.gatewayBase,
-        trustedHeaders: resolved.trustedHeaders,
+        trustedHeaders: { ...resolved.trustedHeaders, ...gitCoauthor.headers },
+        gitCoauthorHeadersToStrip: gitCoauthor.strip,
         nativeSubject: resolved.nativeSubject,
       };
     } catch (error) {

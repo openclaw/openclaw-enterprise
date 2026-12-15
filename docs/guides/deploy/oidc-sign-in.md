@@ -110,6 +110,33 @@ expect `oidc: true` and `oidcSignIn` for flat settings, or every key and
 in `oidcProviders` for named providers. Verify a fresh sign-in through each
 route and test the recovery password before restricting password access.
 
+## Import Git co-author details
+
+To supply organization Git co-author credit, merge this object into the
+Agent Configuration at `gateway.auth.trustedProxy`, then deploy the Agent.
+Use an OpenClaw runtime that supports
+[organization co-author defaults](https://docs.openclaw.ai/gateway/trusted-proxy-auth#organization-co-author-defaults).
+
+```json
+{
+  "gitCoauthor": {
+    "nameHeader": "x-occ-git-coauthor-name",
+    "emailHeader": "x-occ-git-coauthor-email",
+    "emailVerifiedHeader": "x-occ-git-coauthor-email-verified"
+  }
+}
+```
+
+On an authorized Agent browser request, OCC supplies the signed-in account's
+name and verified email. When enrollment creates the account, these values
+come from the identity provider's signed claims. A usable pair needs a name
+distinct from the email and characters that fit the runtime's Latin-1 HTTP
+header format. Incomplete or unverified pairs yield no organization credit.
+
+In the Agent UI, open **Settings → Profile** to check the organization pair.
+Each user enables **Git co-author credit** to allow the address in commit
+history. The pair supplies attribution for that user.
+
 ## Trust a private IdP CA
 
 First ensure the database uses its own approved CA Secret and DNS-based
