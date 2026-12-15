@@ -6865,6 +6865,7 @@ export async function renderAgentDetail(
           return;
         }
         applyUpdateDenial(agentSaveReason());
+        syncUnsavedAuthentication();
       });
       let savedAuthentication = retained?.savedAuthentication ?? null;
       let grantProblem = retained?.grantProblem ?? null;

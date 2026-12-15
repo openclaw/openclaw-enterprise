@@ -47,6 +47,7 @@ import {
   pathRequests,
   recordLayoutShifts,
   revealNativeConfiguration,
+  revokeAdministratorGrant,
   revokeMemberGrant,
   settlePageRequests,
   statusTone,
@@ -922,8 +923,8 @@ test("the Agent Network proxy editor sends a Source reference and refuses URL cr
 // Proxy placement still needs an explicit exact Source grant to the Agent principal. The
 // TokenService and IAM routes use the selected production Drivers; Kubernetes and the Gateway
 // client are fixtures, so these cases do not establish a running proxy or a model turn.
-async function proxyHarnessFixture(t: TestContext, name: string) {
-  const { fixture, namespace } = await createProxyModelFixture(t, name);
+async function proxyHarnessFixture(t: TestContext, name: string, stateOwnedIAM = false) {
+  const { fixture, namespace } = await createProxyModelFixture(t, name, { stateOwnedIAM });
   async function enroll(name: string) {
     const result = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
       body: {
@@ -1103,6 +1104,39 @@ test("a Proxy member saves a Source without probing IAM; an administrator can gr
     }),
     [[agent.servicePrincipalId, "credential_source", replacement.id]],
   );
+});
+
+test("Credentials refreshes the missing Source grant warning when Deploy is revoked", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Deploy advice",
+    true,
+  );
+  const source = await enroll("Saved model");
+  const agent = await createAgent("Deploy advice", source);
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  const warning = page.getByText(
+    /^This Agent lacks access to its authentication Credential Source/,
+  );
+  await warning.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+
+  // Returning to the window rechecks Deploy while the same reader can still edit the Source.
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  const refreshed = responseTo(
+    page,
+    "GET",
+    fixture.origin + `/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+  );
+  await refocus(page);
+  const { data } = wireBody(
+    fixture,
+    AgentCallerPermissionsResponse,
+    await (await refreshed).json(),
+  );
+  assert.equal(data.deploy, false);
+  assert.equal(data.update, true);
+  await warning.filter({ hasText: "Ask someone who can deploy this Agent" }).waitFor();
 });
 
 test("the Proxy missing-grant warning follows the saved Source across tab and selection changes", async (t) => {

@@ -104,6 +104,7 @@ type CredentialScenario = Pick<
   configurationChangedElsewhere?: boolean | { afterReads: number; values: Configuration["values"] };
   deployed?: boolean;
   harnessGrantMissing?: boolean;
+  revokeDeployOnRefresh?: boolean;
   oauthPending?: boolean;
   oauthPollCreateDenied?: boolean;
   observabilityDenied?: boolean;
@@ -655,10 +656,11 @@ export function credentialsScenarios({
       name: "Authentication Source without an Agent grant",
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
+      revokeDeployOnRefresh: true,
       description:
         "An Installation administrator opens a managed Proxy Agent whose saved Source has no exact Agent grant. Deploy can grant access. Save authentication source grants it immediately.",
       steps: [
-        "Check that Deploy new version is available, then select Save authentication source and check that the warning clears.",
+        "Check that the warning suggests deployment. Switch to another window and return. The fixture revokes Deploy on the next permission read. Check that the warning now suggests asking someone who can deploy, then select Save authentication source and check that the warning clears.",
       ],
     },
     authSourceGrantParked: {

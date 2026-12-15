@@ -44,6 +44,11 @@
     },
     {
       "path": "tests/browser/console-agent-detail.test.ts",
+      "ownership": {
+        "cases": {
+          "Credentials refreshes the missing Source grant warning when Deploy is revoked": "drivers/iam/grant-access"
+        }
+      },
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
