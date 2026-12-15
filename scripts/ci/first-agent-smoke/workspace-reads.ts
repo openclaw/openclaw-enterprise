@@ -20,6 +20,99 @@ function readCounts() {
   return { confirmed: 0, unconfirmed: 0, mismatch: 0, statuses };
 }
 
+type ReadCounts = { confirmed: number; unconfirmed: number; mismatch: number };
+type PhaseSamples = {
+  during: ReadCounts;
+  after: ReadCounts;
+  lastMatchMs: number;
+  firstUnconfirmedMs: number;
+  nextMatchMs: number;
+};
+type PeerCheck = {
+  outcome: keyof ReadCounts | "failed";
+  withinAction: boolean;
+  completedMs: number;
+};
+export type WorkspaceReadSummary = Partial<Record<ObservedDeployment, PhaseSamples | string>> & {
+  peer?:
+    | string
+    | {
+        read: PeerCheck | undefined;
+        save: PeerCheck | undefined;
+        after: string;
+      };
+};
+
+function reported(value: number) {
+  return value === maxReportedNumber ? `≥${value}` : String(value);
+}
+
+function recoverySample({ lastMatchMs, firstUnconfirmedMs, nextMatchMs }: PhaseSamples) {
+  if (firstUnconfirmedMs < 0) {
+    return "No unconfirmed read observed.";
+  }
+  const last =
+    lastMatchMs < 0 ? "the baseline before timing began" : `at ${reported(lastMatchMs)} ms`;
+  const first = `The previous match was ${last}. The first unconfirmed read finished at ${reported(firstUnconfirmedMs)} ms.`;
+  if (nextMatchMs < 0) {
+    return `${first} No later match observed.`;
+  }
+  const interval =
+    firstUnconfirmedMs === maxReportedNumber || nextMatchMs === maxReportedNumber
+      ? "unavailable (offset capped)"
+      : `${nextMatchMs - firstUnconfirmedMs} ms`;
+  return `${first} The next match finished at ${reported(nextMatchMs)} ms (interval ${interval}).`;
+}
+
+function peerCheck(check?: PeerCheck) {
+  if (!check) {
+    return "not attempted";
+  }
+  const when = check.withinAction ? "during move" : "after move (late)";
+  return `${check.outcome} ${when} at ${reported(check.completedMs)} ms`;
+}
+
+export function workspaceReadSummaryLines(summary: WorkspaceReadSummary) {
+  const rows: string[] = [];
+  const details: string[] = [];
+  for (const [phase, label] of [
+    [initialDeploy, "Joint deployment"],
+    [moveDeploy, "Solo move"],
+  ] as const) {
+    const samples = summary[phase];
+    if (!samples || typeof samples === "string") {
+      details.push(`- A (${label}) — ${samples ?? "not observed"}`);
+      continue;
+    }
+    for (const [when, counts] of [
+      ["During", samples.during],
+      ["After", samples.after],
+    ] as const) {
+      rows.push(
+        `| ${label} | ${when} | ${reported(counts.confirmed)} | ${reported(counts.unconfirmed)} | ${reported(counts.mismatch)} |`,
+      );
+    }
+    details.push(`- A (${label}) — baseline confirmed. ${recoverySample(samples)}`);
+  }
+  const peer = summary.peer;
+  const peerDetail =
+    peer && typeof peer !== "string"
+      ? `baseline confirmed. Read ${peerCheck(peer.read)}. Save and readback ${peerCheck(peer.save)}. Post-move read ${peer.after}.`
+      : (peer ?? "not observed");
+  const lines = ["#### Workspace read samples", ""];
+  if (rows.length) {
+    lines.push(
+      "| Agent A | Read started | Confirmed | Unconfirmed | Mismatched |",
+      "| --- | --- | ---: | ---: | ---: |",
+      ...rows,
+      "",
+      "Times show when each check finished, measured from the start of sampling for that deployment. The gap between samples cannot establish continuous downtime.",
+      "",
+    );
+  }
+  return [...lines, ...details, `- B (A's move) — ${peerDetail}`];
+}
+
 export function observeChannelProxyWorkspaceReads(
   smokeStep: SmokeStep,
   stack: Pick<SmokeStack, "api" | "namespaceId" | "kubeconfig" | "context">,
@@ -28,6 +121,7 @@ export function observeChannelProxyWorkspaceReads(
   { intervalMs = 2_000, report = log } = {},
 ) {
   const completed = new Set<ObservedDeployment>();
+  const summary: WorkspaceReadSummary = {};
   const read = async (
     { agent, savedEdit }: WorkspaceTarget,
     onStatus?: (status: number) => void,
@@ -39,6 +133,7 @@ export function observeChannelProxyWorkspaceReads(
     const phase = move ? moveDeploy : initialDeploy;
     const baseline = await read(target);
     if (baseline !== "confirmed") {
+      summary[phase] = `baseline ${baseline}, deployment not started`;
       throw new Error(`${phase}: workspace read baseline ${baseline}`);
     }
     const gatewaySamples: (string | Promise<string>)[] = [];
@@ -46,6 +141,8 @@ export function observeChannelProxyWorkspaceReads(
       // This edit was written before the paired deployment.
       const peerBaseline = await read(peer);
       if (peerBaseline !== "confirmed") {
+        summary[phase] = "baseline confirmed, deployment not started";
+        summary.peer = `baseline ${peerBaseline}, deployment not started`;
         throw new Error(`${phase}: peer workspace read baseline ${peerBaseline}`);
       }
       // Finish the baseline before starting the move or its clock.
@@ -57,6 +154,7 @@ export function observeChannelProxyWorkspaceReads(
     const during = readCounts();
     const after = readCounts();
     // A missing observation has no completion offset.
+    let lastMatchMs = -1;
     let firstUnconfirmedReadCompletedMs = -1;
     let firstConfirmedAfterUnconfirmedReadCompletedMs = -1;
     async function sample(counts: typeof during) {
@@ -68,6 +166,9 @@ export function observeChannelProxyWorkspaceReads(
       });
       const completedMs = elapsed();
       counts[outcome] = Math.min(counts[outcome] + 1, maxReportedNumber);
+      if (outcome === "confirmed" && firstUnconfirmedReadCompletedMs < 0) {
+        lastMatchMs = completedMs;
+      }
       if (outcome === "unconfirmed") {
         counts.statuses[status] = Math.min((counts.statuses[status] ?? 0) + 1, maxReportedNumber);
         if (firstUnconfirmedReadCompletedMs < 0) {
@@ -86,7 +187,11 @@ export function observeChannelProxyWorkspaceReads(
 
     const stop = new AbortController();
     let peerSave:
-      | { outcome: "confirmed-inside-action" | "confirmed-late" | "failed"; completedMs: number }
+      | {
+          outcome: "confirmed-inside-action" | "confirmed-late" | "failed";
+          withinAction: boolean;
+          completedMs: number;
+        }
       | undefined;
     async function samplePeer() {
       const outcome = await read(peer).catch(() => "unconfirmed" as const);
@@ -98,8 +203,13 @@ export function observeChannelProxyWorkspaceReads(
           () => true,
           () => false,
         );
-        const completion = stop.signal.aborted ? "confirmed-late" : "confirmed-inside-action";
-        peerSave = { outcome: saved ? completion : "failed", completedMs: elapsed() };
+        const withinAction = !stop.signal.aborted;
+        const completion = withinAction ? "confirmed-inside-action" : "confirmed-late";
+        peerSave = {
+          outcome: saved ? completion : "failed",
+          withinAction,
+          completedMs: elapsed(),
+        };
       }
       return sample;
     }
@@ -194,6 +304,23 @@ export function observeChannelProxyWorkspaceReads(
     } finally {
       const samples = await Promise.all(gatewaySamples);
       try {
+        summary[phase] = {
+          during,
+          after,
+          lastMatchMs,
+          firstUnconfirmedMs: firstUnconfirmedReadCompletedMs,
+          nextMatchMs: firstConfirmedAfterUnconfirmedReadCompletedMs,
+        };
+        if (phase === moveDeploy) {
+          summary.peer = {
+            read: peerDuring,
+            save: peerSave && {
+              ...peerSave,
+              outcome: peerSave.outcome === "failed" ? "failed" : "confirmed",
+            },
+            after: peerAfter === "not-attempted" ? "not attempted" : peerAfter,
+          };
+        }
         report(
           `${phase} workspace reads baselineConfirmed=1 duringConfirmed=${during.confirmed} ` +
             `duringUnconfirmed=${during.unconfirmed} duringMismatch=${during.mismatch} ` +
@@ -239,6 +366,7 @@ export function observeChannelProxyWorkspaceReads(
     move<T>(namespace: string, operation: () => T | PromiseLike<T>) {
       return observe(operation, { namespace });
     },
+    summary,
     assertComplete() {
       if (!completed.has(initialDeploy) || !completed.has(moveDeploy)) {
         throw new Error("Channel proxy deployment workspace reads did not exercise both phases");
