@@ -175,7 +175,10 @@ import {
 } from "./composition/token-service.ts";
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
 import { ComputeCleanupFailedError } from "./drivers/compute/cleanup-failure.ts";
-import { ConfigurationFailure as ComputeConfigurationFailure } from "./drivers/compute/configuration-failure.ts";
+import {
+  ConfigurationFailure as ComputeConfigurationFailure,
+  RevisionGatewayConfigurationError,
+} from "./drivers/compute/configuration-failure.ts";
 import {
   OwnershipFailure as ComputeOwnershipFailure,
   RevisionSnapshotConflict,
@@ -6058,7 +6061,10 @@ export class ControllerWorker {
           error instanceof KubernetesSecretWriteForbiddenError ||
           // Issue 8494: Compute refused this revision's immutable snapshot, which no retry
           // changes. Fail now with its code instead of spending the attempt budget.
-          error instanceof RevisionSnapshotConflict
+          error instanceof RevisionSnapshotConflict ||
+          // Issue 8792: Compute refused this revision's immutable Gateway tool, skill, or agents
+          // setting, which no retry changes. Fail now instead of retrying as unavailable.
+          error instanceof RevisionGatewayConfigurationError
         ) {
           result = { outcome: "permanent", code: error.code };
         } else if (error instanceof CredentialDeploymentFailedError) {
@@ -6309,7 +6315,10 @@ export class ControllerWorker {
         (error instanceof KubernetesSecretWriteForbiddenError && !maintenance) ||
         // Issue 8494: so does a changed immutable snapshot. A maintenance pass keeps the
         // running revision's chain, whose Pods still mount the snapshot they started with.
-        (error instanceof RevisionSnapshotConflict && !maintenance)
+        (error instanceof RevisionSnapshotConflict && !maintenance) ||
+        // Issue 8792: so does a malformed stored Gateway tool, skill, or agents setting.
+        // A maintenance pass keeps the running revision's chain.
+        (error instanceof RevisionGatewayConfigurationError && !maintenance)
       ) {
         await this.finalizeRevision(
           claim,
@@ -8207,7 +8216,8 @@ export class ControllerWorker {
           claim,
           error instanceof ActivationFailedError ||
             error instanceof KubernetesSecretWriteForbiddenError ||
-            error instanceof RevisionSnapshotConflict
+            error instanceof RevisionSnapshotConflict ||
+            error instanceof RevisionGatewayConfigurationError
             ? { outcome: "permanent", code: error.code }
             : activationPendingResult(error),
           revisionFailureLogFields(error),

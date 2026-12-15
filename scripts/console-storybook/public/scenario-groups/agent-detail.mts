@@ -3417,6 +3417,27 @@ export function createAgentDetailScenarios({
         ],
         gap: "This simulated failure proves Console presentation and navigation, not credential delivery.",
       },
+      // Issue 8792.
+      deploymentFailedGatewayConfiguration: {
+        group: "Pages/Agent detail",
+        name: "New version failed, invalid Gateway configuration",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "INVALID_GATEWAY_CONFIGURATION",
+          message:
+            "This version's saved Configuration has a tools, skills or agents setting Compute cannot apply, so the controller did not retry. Fix the setting, then deploy a new version; a new deploy or the worker log names the setting.",
+        },
+        description:
+          "v7 failed because an already stored revision had a Gateway tools, skills or agents setting Compute cannot apply. OCC's step table routes this code to change, so recovery tells the operator to fix the setting without offering Deploy again.",
+        steps: [
+          "At 1440 and 390 wide, confirm INVALID_GATEWAY_CONFIGURATION and the saved-Configuration remedy appear without horizontal scrolling or appended generic logs advice.",
+          "Confirm the recovery block offers Open v7 Logs without Deploy again.",
+          "Select Open v7 Logs and confirm v7 remains selected as the Logs tab opens, with no deployment submitted.",
+        ],
+        gap: "The failure and logs are simulated; this story proves Console presentation and navigation, not live deployment refusal or worker logs.",
+      },
       deploymentFailedStoredInconsistent: {
         group: "Pages/Agent detail",
         name: "New version failed, stored records inconsistent",

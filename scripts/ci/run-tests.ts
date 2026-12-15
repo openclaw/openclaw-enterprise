@@ -373,6 +373,7 @@ async function runFile(
           relativePath,
           laneName: lane.name,
           expectedTests: file.expectedTests,
+          ownership: file.ownership,
           env,
           focused: testName !== undefined,
         },

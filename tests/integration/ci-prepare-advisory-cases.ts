@@ -229,6 +229,52 @@ export function registerAdvisoryCases(repo: string) {
     assert.match(result.stdout, /Required interface sketches: .*1 skipped/);
   });
 
+  test("CI keeps owners for installed tests without loading unused registration helpers", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    await writeFile(join(source, "scripts/ci/baseline-direct.json"), "{}");
+    const manifest = join(source, "scripts/ci/test-suites.json");
+    const path = "tests/integration/installed.test.ts";
+    await mkdir(dirname(join(source, path)), { recursive: true });
+    await writeFile(
+      join(source, path),
+      `import {title, otherTitle} from "./helper.ts";
+      import test from "node:test"; test(title,()=>{}); test(otherTitle,()=>{});`,
+    );
+    await writeFile(
+      join(source, "tests/integration/helper.ts"),
+      `import test from "node:test";
+      export const title="create";
+      export const otherTitle="remove";
+      export function other() {test("unrelated",()=>{});}`,
+    );
+    const register = async (ownership?: object) => {
+      const files = [{ path, expectedTests: ["create"], ownership }];
+      await writeFile(
+        manifest,
+        JSON.stringify({ groups: { ci: ["postgres"] }, lanes: { postgres: { files } } }),
+      );
+    };
+    // A pre-existing file with no owner must fail even without a source edit.
+    await register();
+    git(source, "add", ".");
+    git(source, "commit", "-m", "unassigned");
+    checkOwnership(repo, source, /missing scenario ownership/);
+    await register({ cases: { remove: "installation/remove-namespace" } });
+    checkOwnership(repo, source, /missing owner for create/);
+    await register({
+      cases: { create: "installation/create-namespace", remove: "installation/remove-namespace" },
+    });
+    checkOwnership(repo, source);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "assigned");
+    await register({ scenario: "installation/create-namespace" });
+    checkOwnership(repo, source, /keep case owners/);
+    // Editing a helper must not let an imported second flow lose its owner.
+    const helper = join(source, "tests/integration/helper.ts");
+    await writeFile(helper, (await readFile(helper, "utf8")) + "\n// Still exports both titles.\n");
+    checkOwnership(repo, source, /keep case owners/);
+  });
+
   test("CI requires baseline owners even when only the map changes", async (t) => {
     const { source, git } = await advisorySource(repo, await fixture(t));
     const check = (failure?: RegExp) => checkOwnership(repo, source, failure);

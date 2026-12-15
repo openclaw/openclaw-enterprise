@@ -26,6 +26,7 @@
   "files": [
     {
       "path": "tests/integration/occ-metrics.test.ts",
+      "ownership": { "scenario": "observability/dashboard" },
       "expectedTests": [
         "API metrics follow real authenticated routes and keep replica registries isolated",
         "metrics settings reject exposed development binds and disabled stray settings",
@@ -36,6 +37,7 @@
     },
     {
       "path": "tests/integration/postgres-native-iam-policy-barrier.test.ts",
+      "ownership": { "scenario": "drivers/iam/grant-access" },
       "expectedTests": [
         "xid8 comparison preserves the tuple transaction ID across epochs",
         "native IAM barrier fixture rejects unsafe connection targets before connecting",
@@ -44,6 +46,72 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision.test.mjs",
+      "ownership": {
+        "cases": {
+          "worker revalidates admitted repository selections through the concrete GitHub Driver and Unix control": "drivers/repo/manage-session",
+          "the revision worker activates admitted candidates, retires predecessors, and rejects revoked, malformed, and wrong-owner effects": "agent/deploy",
+          "a transient failure at the convergence deadline still retires an OAuth bootstrap last seen running": "agent/deploy",
+          "a restarted worker refuses a historical deny-all policy without preparing the revision": "agent/deploy",
+          "a persisted protected execution revision is refused before Compute": "agent/deploy",
+          "a prior deferred scoped attempt fences shared predecessor maintenance after refusal": "agent/deploy",
+          "shared predecessor maintenance can repair after a scoped candidate was never started": "agent/deploy",
+          "ordinary exclusive replacement still transfers Repository retirement during predecessor maintenance": "drivers/repo/manage-session",
+          "Repository predecessor maintenance keeps its runtime with a historical scoped successor (queued)": "agent/deploy",
+          "Repository predecessor maintenance keeps its runtime with a historical scoped successor (missing work)": "agent/deploy",
+          "Repository predecessor maintenance keeps its runtime with a historical scoped successor (mismatched work)": "agent/deploy",
+          "Repository predecessor maintenance keeps its runtime with a historical scoped successor (stopping)": "agent/deploy",
+          "a historical scoped successor with a held runtime fences predecessor maintenance": "agent/deploy",
+          "a historical scoped successor with a recovering runtime fences predecessor maintenance": "agent/deploy",
+          "a held ordinary successor still allows active predecessor maintenance": "agent/deploy",
+          "queued repository policy refuses revoked sandbox_policy read before Compute": "drivers/iam/grant-access",
+          "queued repository policy refuses revoked sandbox_policy update before Compute": "drivers/iam/grant-access",
+          "queued repository policy refuses revoked agent manage_policy before Compute": "drivers/iam/grant-access",
+          "one worker reconciles embedded OpenClaw and dedicated Codex but rejects unapproved pinned Harnesses": "agent/deploy",
+          "revision dispatch rechecks Configuration access and both exact model Source grants": "agent/deploy",
+          "a Kubernetes 403 on a private Secret write fails deployment on the first attempt": "agent/deploy",
+          "a changed immutable revision snapshot fails deployment on the first attempt": "agent/deploy",
+          "invalid stored Gateway settings fail deployment on the first attempt": "agent/deploy",
+          "a yielded stop preserves the Gateway setting refusal without preparing the candidate again": "agent/deploy",
+          "a mutable proxy credential error still retries after its configuration diagnostic": "agent/deploy",
+          "a Kubernetes 403 on a private Secret write during maintenance preparation keeps the maintenance chain": "agent/deploy",
+          "a Kubernetes 403 on a private Secret write during maintenance activation keeps the maintenance chain": "agent/deploy",
+          "invalid stored Gateway settings during maintenance preparation keep the maintenance chain": "agent/deploy",
+          "invalid stored Gateway settings during maintenance activation keep the maintenance chain": "agent/deploy",
+          "the revision worker logs closed diagnostics from genuine OpenShell gRPC failures": "observability/read-controller-logs",
+          "the revision worker emits bounded Driver diagnostics for failed Compute preparation": "observability/read-controller-logs",
+          "repository convergence exhaustion durably retires a returned incomplete runtime": "drivers/repo/manage-session",
+          "a deploy denial during repository admission leaves a first deployment's runtime untouched": "agent/deploy",
+          "deployment progress names Compute's pending reason and old pending work rechecks less often": "agent/deploy",
+          "rejected runtime credentials fail deployment before the convergence deadline": "agent/deploy",
+          "a CPU-starved startup model probe fails deployment before the convergence deadline": "agent/deploy",
+          "a refused workspace setup fails deployment before the convergence deadline": "agent/deploy",
+          "held runtime probe and login failures fail deployment before the convergence deadline": "agent/deploy",
+          "a replacement that fails after pointer publication stays the Agent's active revision": "agent/deploy",
+          "a Sandbox Driver that cannot run the revision fails deployment without retrying": "agent/deploy",
+          "a Sandbox gateway that refuses the Harness Pod labels fails deployment without retrying": "agent/deploy",
+          "a Sandbox gateway that rejects the sandbox policy fails deployment without retrying": "agent/deploy",
+          "an activation pass that a failed private Secret write ends logs the API status and reason": "observability/read-controller-logs",
+          "an activation failure logs only an HTTP status and a one-word Status reason": "observability/read-controller-logs",
+          "an activation the Gateway refuses as unauthorized fails deployment at once (after 0 pending passes)": "agent/deploy",
+          "an activation the Gateway refuses as unauthorized fails deployment at once (after 1 pending passes)": "agent/deploy",
+          "an activation that discovers incompatible Codex permission policy fails deployment at once (after 0 pending passes)": "agent/deploy",
+          "an activation that discovers incompatible Codex permission policy fails deployment at once (after 1 pending passes)": "agent/deploy",
+          "an activation whose private Secret write Kubernetes refuses with 403 fails deployment at once (after 0 pending passes)": "agent/deploy",
+          "an activation whose private Secret write Kubernetes refuses with 403 fails deployment at once (after 1 pending passes)": "agent/deploy",
+          "an activation that meets a changed immutable revision snapshot fails deployment at once (after 0 pending passes)": "agent/deploy",
+          "an activation that meets a changed immutable revision snapshot fails deployment at once (after 1 pending passes)": "agent/deploy",
+          "an activation that refuses invalid stored Gateway settings fails deployment at once (after 0 pending passes)": "agent/deploy",
+          "an activation that refuses invalid stored Gateway settings fails deployment at once (after 1 pending passes)": "agent/deploy",
+          "a worker with a missing pinned Plugin Driver keeps the previous revision active": "agent/deploy",
+          "a dedicated Codex worker loads imported skills and rejects a mixed native selection": "agent/install-skill",
+          "plugin startup warnings complete deployment and remain visible in status": "agent/deploy",
+          "plugin warnings after active-pointer publication still activate the ready revision": "agent/deploy",
+          "foreign plugin warnings remain generic invalid Compute observations": "agent/deploy",
+          "revision dispatch refuses a different selected Compute Driver with a fixed status message": "agent/deploy",
+          "runtime auth persists only its method and worker reauthorizes deployment without resolving credentials": "agent/deploy",
+          "Agent deployment publishes a declared callback and Stop withdraws it": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "worker revalidates admitted repository selections through the concrete GitHub Driver and Unix control",
         "the revision worker activates admitted candidates, retires predecessors, and rejects revoked, malformed, and wrong-owner effects",
@@ -67,12 +135,20 @@
         "revision dispatch rechecks Configuration access and both exact model Source grants",
         "a Kubernetes 403 on a private Secret write fails deployment on the first attempt",
         "a changed immutable revision snapshot fails deployment on the first attempt",
+        "invalid stored Gateway settings fail deployment on the first attempt",
+        "a yielded stop preserves the Gateway setting refusal without preparing the candidate again",
+        "a mutable proxy credential error still retries after its configuration diagnostic",
+        "an activation that refuses invalid stored Gateway settings fails deployment at once (after 0 pending passes)",
+        "an activation that refuses invalid stored Gateway settings fails deployment at once (after 1 pending passes)",
         "a Kubernetes 403 on a private Secret write during maintenance preparation keeps the maintenance chain",
-        "a Kubernetes 403 on a private Secret write during maintenance activation keeps the maintenance chain"
+        "a Kubernetes 403 on a private Secret write during maintenance activation keeps the maintenance chain",
+        "invalid stored Gateway settings during maintenance preparation keep the maintenance chain",
+        "invalid stored Gateway settings during maintenance activation keep the maintenance chain"
       ]
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-lifecycle.test.ts",
+      "ownership": { "scenario": "agent/deploy" },
       "expectedTests": [
         "an older revision retry is superseded without preparing or retiring a newer active revision",
         "a stop orders the running revision by the database clock, not the controller clock",
@@ -81,6 +157,34 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-convergence.test.ts",
+      "ownership": {
+        "cases": {
+          "an expired claim keeps a started deployment running under any controller clock": "agent/deploy",
+          "revision cleanup status reads queued until claimed, running between attempts and its result once recorded": "agent/deploy",
+          "real PostgreSQL preserves the failure budget while an Agent runtime converges": "agent/deploy",
+          "terminal Compute preparation persists failure and resumes exact cleanup after worker restart": "agent/deploy",
+          "an overdue Agent runtime fails closed without activating its incomplete revision": "agent/deploy",
+          "an OAuth bootstrap still running at the convergence deadline retires its revision with the failure": "agent/deploy",
+          "the convergence deadline judges work age by the database clock, not the controller clock": "agent/deploy",
+          "a running native repository version's maintenance ignores a quarantined token renewal": "drivers/token-service/renew",
+          "deployment progress distinguishes deferred work and isolates each work item's evidence": "agent/deploy",
+          "real PostgreSQL rechecks a not-ready runtime on a short fixed delay after transient failures": "agent/deploy",
+          "a Gateway route that lags its Ready Pod is retried within the deadline, not the attempt budget": "agent/deploy",
+          "a Sandbox gateway outage longer than the attempt budget waits, then the deployment activates": "agent/deploy",
+          "an activation wait or a lagging Gateway route keeps its own code, not REVISION_FINALIZATION_INCOMPLETE": "agent/deploy",
+          "a dependency still failing at the convergence deadline fails deployment with its own code (Kubernetes API)": "agent/deploy",
+          "a dependency still failing at the convergence deadline fails deployment with its own code (OpenShell admission limit)": "agent/deploy",
+          "a dependency still failing at the convergence deadline fails deployment with its own code (Sandbox gateway)": "agent/deploy",
+          "a new Agent's native repository deployment waits for its first GitHub token, then handles a ready token": "agent/deploy",
+          "a new Agent's native repository deployment waits for its first GitHub token, then handles a quarantined token": "agent/deploy",
+          "a new Agent's native repository deployment waits for its first GitHub token, then handles a pending token": "agent/deploy",
+          "a existing Agent's native repository deployment waits for its first GitHub token, then handles a quarantined token": "agent/deploy",
+          "a existing Agent's native repository deployment waits for its first GitHub token, then handles a pending token": "agent/deploy",
+          "a stopped-before-activation Agent's native repository deployment waits for its first GitHub token, then handles a quarantined token": "agent/deploy",
+          "an existing Agent's native repository version that waits at WORKSPACE_NODE_PENDING with a pending token fails at the convergence deadline and is retired": "agent/deploy",
+          "an existing Agent's native repository version that waits at REPOSITORY_GIT_MATERIAL_PENDING with a ready token fails at the convergence deadline and is retired": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "an expired claim keeps a started deployment running under any controller clock",
         "revision cleanup status reads queued until claimed, running between attempts and its result once recorded",
@@ -93,6 +197,7 @@
     },
     {
       "path": "tests/integration/postgres-worker-repository-roles.test.ts",
+      "ownership": { "scenario": "drivers/repo/manage-session" },
       "expectedTests": [
         "retained protocol 1 consumes committed disposal with lost session ID and no sender",
         "retained protocol 1 consumes committed disposal with saved session ID and no sender",
@@ -111,6 +216,39 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-credential-sources.test.ts",
+      "ownership": {
+        "cases": {
+          "embedded OpenClaw refuses an authorized OAuth model Source before queuing deployment": "credentials/start-gateway",
+          "an embedded Gateway stages its static model Source per revision and confirms withdrawal after Stop": "credentials/start-gateway",
+          "queued model provisioning rechecks the caller grant on replay and the Template before Worker effects": "credentials/manage-source",
+          "guided provisioning admits a dedicated model Source through the Worker handoff": "credentials/manage-source",
+          "Slack Sources validate app and bot and bind Gateway-only fields during provisioning and deployment": "drivers/channel/deliver",
+          "Slack Source provisioning refuses unsupported Harness topology and delivery before custody": "drivers/channel/deliver",
+          "Slack Source provisioning rechecks exact grants after custody": "drivers/channel/deliver",
+          "Slack Source provisioning rechecks target authority before custody and provider use": "drivers/channel/deliver",
+          "Slack Source provisioning refuses a Source deleted during custody before provider use": "drivers/channel/deliver",
+          "Slack Source deployment fences embedded topology and changed Configuration": "drivers/channel/deliver",
+          "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy": "credentials/manage-source",
+          "standalone activation commits the prepared revision and delivers an active Source PATCH": "credentials/manage-source",
+          "standalone activation refuses a source grant removed during preparation": "credentials/manage-source",
+          "the Worker activates an eligible OAuth grant but refuses expired custody without renewing it": "credentials/manage-source",
+          "the Worker denies reuse of a staged Gateway credential after Source authority is revoked": "credentials/start-gateway",
+          "the Worker permanently refuses Gateway credentials that exceed one Kubernetes Secret": "credentials/start-gateway",
+          "the Worker rechecks the exact Source grant after OCC TokenService reads custody and before Gateway launch": "credentials/start-gateway",
+          "the Worker removes an abandoned Gateway Source copy after Deployment retries and Pod termination": "credentials/start-gateway",
+          "the Worker resumes direct Harness delivery when a newer deployment loses access before preparation": "credentials/start-gateway",
+          "the Worker resumes direct Harness delivery when a newer deployment loses access during preparation": "credentials/start-gateway",
+          "the Worker reports a withdrawn Gateway Source before resolving or staging credentials": "credentials/start-gateway",
+          "the Worker refuses Gateway launch when the Envoy Source is withdrawn after preparation": "credentials/start-gateway",
+          "Deploy rechecks the proxy grant and Stop settles a late model withdrawal": "drivers/credential-proxy/authorize",
+          "the Worker reports an OAuth reconnect requirement during activation": "credentials/manage-source",
+          "the Worker reports an OAuth reconnect requirement during preparation": "credentials/manage-source",
+          "the Worker retains failed-preparation cleanup while an abandoned Gateway Source revision cannot be read": "credentials/start-gateway",
+          "Worker contract keeps a published revision active on maintenance credential failure when the Credential Proxy does not require runtime retirement": "drivers/credential-proxy/authorize",
+          "Worker fails closed before prepareRevision on retained maintenance with a non-retiring Proxy and substitute ComputeDriver": "drivers/credential-proxy/authorize",
+          "standalone predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "embedded OpenClaw refuses an authorized OAuth model Source before queuing deployment",
         "an embedded Gateway stages its static model Source per revision and confirms withdrawal after Stop",
@@ -142,18 +280,89 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-health.test.mjs",
+      "ownership": {
+        "cases": {
+          "worker fixture disposal preserves another database's live claim and activation": "tooling/select-tests",
+          "worker fixture teardown names a pool that never ends and still drops the database": "tooling/select-tests",
+          "worker fixture teardown ignores the error of an ended pool's session the drop ends": "tooling/select-tests",
+          "an abandoned teardown step that holds its process open does not keep the file alive": "tooling/select-tests",
+          "a teardown step abandoned by a later root after hook does not keep the file alive": "tooling/select-tests",
+          "a later root after hook that fails after an abandoned step does not keep the file alive": "tooling/select-tests",
+          "a later root after hook that abandons a step and fails does not keep the file alive": "tooling/select-tests",
+          "a revision pass learns when another Agent's Work is waiting for the serial worker": "agent/deploy",
+          "worker readiness remains available when repository credentials are disabled": "installation/initialize",
+          "a worker abandons a query on a silent database connection and resumes work": "installation/initialize",
+          "worker progress continues through a database outage and stops when the loop is stuck": "installation/initialize",
+          "worker readiness and fresh Agent admission require the broker capability": "installation/initialize",
+          "worker health remains current while a Compute operation holds a renewed PostgreSQL lease": "agent/deploy",
+          "failed readiness updates do not abort Compute or spend its retry budget": "agent/deploy",
+          "a dependency that has not passed yet warns during the startup window, then errors": "observability/read-controller-logs",
+          "a dependency that passed once errors when it fails inside the startup window": "observability/read-controller-logs",
+          "worker shutdown waits for the health check in flight before it removes readiness and closes parts": "installation/initialize",
+          "worker shutdown waits for a claim's background health check before it removes readiness": "installation/initialize",
+          "slow health update 1 does not block Compute or PostgreSQL lease renewal": "agent/deploy",
+          "slow health update 2 does not block Compute or PostgreSQL lease renewal": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "worker fixture disposal preserves another database's live claim and activation"
       ]
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-refused-stop.test.ts",
+      "ownership": { "scenario": "agent/deploy" },
       "expectedTests": [
         "a refused candidate whose stop keeps failing shows the refusal in deployment status"
       ]
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-replacement.test.ts",
+      "ownership": {
+        "cases": {
+          "exclusive replacement blocks overlap, supersedes old maintenance and recovers through a new revision": "agent/deploy",
+          "a stop during preparation prevents activation before a later deployment": "agent/deploy",
+          "a predecessor that comes back after the sweep is stopped again": "agent/deploy",
+          "a refused candidate's wait survives failures reading its stored refusal": "agent/deploy",
+          "an authorization refusal lifted past the deadline stops its candidate": "agent/deploy",
+          "an older exclusive version with repository credentials superseded by a refused newer exclusive version closes its sessions before its own stop": "drivers/repo/manage-session",
+          "a pre-stop record does not reprepare the predecessor with changed Driver configuration": "agent/deploy",
+          "new admission cannot revive a legacy predecessor after its replacement stopped it": "agent/deploy",
+          "exclusive replacement stops each predecessor once across pending passes and maintenance": "agent/deploy",
+          "a Sandbox gateway outage during an exclusive predecessor's stop waits, then the redeploy activates": "agent/deploy",
+          "a revoked exclusive candidate is stopped when its deployment fails": "agent/deploy",
+          "a revoked exclusive candidate is stopped when its deployment fails after 1 failed stops": "agent/deploy",
+          "a unsupported exclusive candidate is stopped when its deployment fails after 1 failed stops": "agent/deploy",
+          "a revoked exclusive candidate is stopped when its deployment fails after 3 failed stops": "agent/deploy",
+          "a held exclusive candidate stays for diagnosis when its deployment fails": "agent/deploy",
+          "a late exclusive candidate stays for diagnosis when its deployment fails": "agent/deploy",
+          "a retried exclusive candidate stays for diagnosis when its deployment fails": "agent/deploy",
+          "a revoked first deployment on embedded Kubernetes-style Compute is stopped": "agent/deploy",
+          "a revoked first deployment on embedded Kubernetes-style Compute is stopped after 1 failed stop": "agent/deploy",
+          "a revoked redeploy on embedded Kubernetes-style Compute is not stopped": "agent/deploy",
+          "a revoked first deployment on undeclared (Docker or SSH) Compute is stopped": "agent/deploy",
+          "an unsupported first deployment on undeclared (Docker or SSH) Compute is stopped": "agent/deploy",
+          "a revoked redeploy on undeclared (Docker or SSH) Compute is not stopped": "agent/deploy",
+          "an older shared version overtaken by a newer version that fails is superseded at once": "agent/deploy",
+          "an older shared version waits while the newer version is pending and ends superseded once it activates": "agent/deploy",
+          "an older shared version is not superseded through a held version that is not the newest": "agent/deploy",
+          "an older shared version still activates after a newer version is refused before Compute": "agent/deploy",
+          "an older shared version still activates after a newer first deployment is refused and stopped": "agent/deploy",
+          "an older shared version still activates after a newer version with Git fails with a held code and is retired": "agent/deploy",
+          "an older exclusive version overtaken by a newer version that fails is superseded at once": "agent/deploy",
+          "an older exclusive version waits while the newer version is pending and ends superseded once it activates": "agent/deploy",
+          "an older exclusive version is not superseded through a held version that is not the newest": "agent/deploy",
+          "an older exclusive version still activates after a newer version is refused before Compute": "agent/deploy",
+          "an older exclusive version still activates after a newer first deployment is refused and stopped": "agent/deploy",
+          "an older exclusive version still activates after a newer version with Git fails with a held code and is retired": "agent/deploy",
+          "an active exclusive version keeps its maintenance when a newer embedded version fails with a held code": "agent/deploy",
+          "an older exclusive first deployment superseded by a newer exclusive version refused before Compute stops its own runtime": "agent/deploy",
+          "an older exclusive redeploy superseded by a newer exclusive version refused before Compute stops its own runtime": "agent/deploy",
+          "an older exclusive first deployment superseded by a newer exclusive version refused before Compute stops its own runtime after a failed stop": "agent/deploy",
+          "an active exclusive version's maintenance superseded by a refused newer exclusive version keeps its runtime": "agent/deploy",
+          "an older shared version superseded by a refused newer exclusive version is not stopped beside an active version": "agent/deploy",
+          "an older exclusive version swept by a pending newer exclusive version stops once and leaves the newer runtime": "agent/deploy"
+        }
+      },
       "expectedTests": [
         "exclusive replacement blocks overlap, supersedes old maintenance and recovers through a new revision",
         "a stop during preparation prevents activation before a later deployment"
@@ -161,6 +370,7 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-yielded-redeploy.test.ts",
+      "ownership": { "scenario": "agent/deploy" },
       "expectedTests": [
         "a redeploy's predecessor stop yields during its Gateway drain and the replacement starts after it",
         "a newer deployment admitted while a predecessor stop is yielded supersedes it and starts last",
@@ -176,12 +386,14 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-refused-wait.test.ts",
+      "ownership": { "scenario": "agent/deploy" },
       "expectedTests": [
         "a refused candidate superseded while its stop fails is stopped before it completes"
       ]
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-cleanup-failure.test.ts",
+      "ownership": { "scenario": "agent/deploy" },
       "expectedTests": [
         "a refusal whose Compute cleanup also failed fails deployment on the first attempt",
         "a Kubernetes API outage whose Compute cleanup also failed waits past the attempt budget, then the deployment activates",
@@ -193,6 +405,49 @@
     },
     {
       "path": "tests/integration/postgres-worker-agent-revision-teardown.test.ts",
+      "ownership": {
+        "cases": {
+          "a stopped first deployment keeps reporting repository disposal after replacement activates": "drivers/repo/manage-session",
+          "repository service outage during Agent stop still stops Compute and retains durable closing work": "drivers/repo/manage-session",
+          "worker restart resumes repository maintenance and repairs only Compute's exact missing subset once": "drivers/repo/manage-session",
+          "finite Git removal survives a restarted Compute refusing new repository admission": "drivers/repo/git-access",
+          "the original deployment withdraws finite Git after losing its activation reply": "drivers/repo/git-access",
+          "the original deployment handles Stop after losing its activation reply": "agent/deploy",
+          "repository admission persists its opening request before dispatch and session ID before Compute": "drivers/repo/manage-session",
+          "an expired repository open reply is disposed before a fresh session reaches Compute": "drivers/repo/manage-session",
+          "a missing never-delivered repository opening can recover without inventing disposal": "drivers/repo/manage-session",
+          "exhausted repository maintenance during a dependency outage keeps the active runtime": "drivers/repo/manage-session",
+          "a repository authority check that fails before the pointer commit logs its cause": "observability/read-controller-logs",
+          "an expired exhausted repository maintenance claim keeps the active runtime": "drivers/repo/manage-session",
+          "repeated missing repository material fails the observation after one repair and cannot activate": "drivers/repo/manage-session",
+          "terminal repository retirement survives repeated Compute failures and restart without reopening authority": "drivers/repo/manage-session",
+          "repository stop rechecks locked intent after a newer deployment commits while cleanup waits": "drivers/repo/manage-session",
+          "repository cleanup rereads obligations added while its external close is outstanding": "drivers/repo/manage-session",
+          "a PostgreSQL claim lost during repository admission aborts its signal and rejects late material": "drivers/repo/manage-session",
+          "a dropped repository-open response recovers and closes its admission before opening fresh material": "drivers/repo/manage-session",
+          "a dropped repository-open response preserves recovered disposal after service pruning": "drivers/repo/manage-session",
+          "a deployment whose lease expires on its last attempt after publishing its revision gets one more attempt": "agent/deploy",
+          "a published deployment that loses its lease again fails without retiring the active runtime": "agent/deploy",
+          "a published deployment whose extra attempt fails ends without retiring the active runtime": "agent/deploy",
+          "a new Agent's recovered native deployment fails and retires when its Git token is quarantined": "agent/deploy",
+          "a new Agent's recovered native deployment whose extra attempt fails retires without a Git token": "agent/deploy",
+          "an exhausted deployment of the published active revision logs its failure (maintenance declared)": "observability/read-controller-logs",
+          "an exhausted deployment of the published active revision logs its failure": "observability/read-controller-logs",
+          "repository missing refuses replacement after exposure and retains refusal across worker restart": "drivers/repo/manage-session",
+          "repository closed-repair waits across worker restart and replaces material only after disposal": "drivers/repo/manage-session",
+          "an unfinished repository admission cannot reopen after its revision is revoked": "drivers/repo/manage-session",
+          "an unfinished repository admission cannot reopen after its revision is stopped": "drivers/repo/manage-session",
+          "an unfinished repository admission cannot reopen after its revision is expired": "drivers/repo/manage-session",
+          "an unfinished repository admission cannot reopen after its revision is superseded": "drivers/repo/manage-session",
+          "scheduled maintenance at the admitted Git deadline: withdrawn": "drivers/repo/git-access",
+          "scheduled maintenance at the admitted Git deadline: pending then stop": "drivers/repo/git-access",
+          "scheduled maintenance at the admitted Git deadline: pending then superseded": "drivers/repo/git-access",
+          "scheduled maintenance at the admitted Git deadline: unconfirmed then withdrawn": "drivers/repo/git-access",
+          "scheduled maintenance at the admitted Git deadline: lost maintenance claim": "drivers/repo/git-access",
+          "scheduled maintenance at the admitted Git deadline: retire-runtime": "drivers/repo/git-access",
+          "scheduled maintenance at the admitted Git deadline: unsupported": "drivers/repo/git-access"
+        }
+      },
       "expectedTests": [
         "a stopped first deployment keeps reporting repository disposal after replacement activates",
         "repository service outage during Agent stop still stops Compute and retains durable closing work",
@@ -206,7 +461,58 @@
       "path": "tests/integration/postgres-worker-agent-revision-stop.test.ts",
       "ownership": {
         "cases": {
-          "retained repository cleanup refuses a different sender after Agent deletion and recovers with its owner": "drivers/repo/git-access"
+          "deployment inventory survives retained completed repository cleanup and preserves deployment guards": "agent/deploy",
+          "Agent deletion completes with unresolved repository sessions retained as evidence": "agent/deploy",
+          "Agent stop clears only the exact active pointer after Compute shutdown and retries safely": "agent/deploy",
+          "a stop admitted after the last running check waits for the claimed revision work, then stops the Agent": "agent/deploy",
+          "ordinary activation retains maintenance when a later failed deployment supersedes Stop": "agent/deploy",
+          "Agent stop cleans a terminal candidate without an active revision": "agent/deploy",
+          "Agent stop reauthorizes the recorded actor before Compute mutation": "agent/deploy",
+          "Agent delete reauthorizes the recorded actor before Compute mutation": "agent/deploy",
+          "a deployment during active cleanup supersedes the remaining Agent stop effects": "agent/deploy",
+          "a deployment during candidate cleanup supersedes the remaining Agent stop effects": "agent/deploy",
+          "maintenance retains its real lease across consecutive short predecessor retirements": "agent/deploy",
+          "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup": "installation/remove-namespace",
+          "a Namespace whose Compute ensure completed keeps participant cleanup when the participant ensure failed": "installation/remove-namespace",
+          "a ready Namespace still runs participant cleanup before Compute teardown": "installation/remove-namespace",
+          "a delete that lands during participant setup keeps the durable participants-ran stamp": "installation/remove-namespace",
+          "a delete that lands before the participants-ran stamp settles the ensure work as superseded": "installation/remove-namespace",
+          "a blocked delete of a ready Namespace stays permanent and records its bounded reason": "installation/remove-namespace",
+          "Namespace reads keep persistence-only participant facts internal": "installation/remove-namespace",
+          "an Agent stop yields to due work during its Gateway drain, across a restart and a second stop": "agent/deploy",
+          "an Agent stop older than the convergence deadline keeps its full Gateway wait": "agent/deploy",
+          "a repository cleanup stuck on an invalidated attempt logs its cause once and backs off": "observability/read-controller-logs",
+          "retained repository cleanup refuses a different sender after Agent deletion and recovers with its owner": "drivers/repo/git-access",
+          "deployment inventory allows a no-repository revision only while Compute owns its Namespace": "agent/deploy",
+          "Agent deletion retries teardown, removes owned state, and preserves sibling resources": "agent/deploy",
+          "repeating Agent deletion recovers exhausted teardown without resetting an active claim": "agent/deploy",
+          "another authorized actor takes over failed Agent deletion once the initiator loses permission": "agent/deploy",
+          "a failed Namespace logs the Compute refusal reason while status and audit keep only the failure": "observability/read-controller-logs",
+          "Agent deletion fails closed when a credential-provisioning Driver cannot delete credentials": "agent/deploy",
+          "a deployment admitted after stop supersedes stale stop work before Compute mutation": "agent/deploy",
+          "a stopped Agent's candidate work and its multi-revision stop both yield during the drain": "agent/deploy",
+          "two Agents stopping at once do not take turns during their drains": "agent/deploy",
+          "a draining stop that keeps yielding to real Work logs its first yield only": "observability/read-controller-logs",
+          "a redeploy while an Agent stop is yielded supersedes the stop": "agent/deploy",
+          "a deletion while an Agent stop is yielded supersedes the stop": "agent/deploy",
+          "a deployment whose Agent stops during its preparation yields that stop during the drain": "agent/deploy",
+          "a deployment whose Agent stops during its commit yields that stop during the drain": "agent/deploy",
+          "a deployment whose Agent stops during its activation yields that stop during the drain": "agent/deploy",
+          "fresh worker binds SSH ownership before Agent stop": "drivers/compute/manage-host",
+          "fresh worker binds SSH ownership before stopped revision recovery": "drivers/compute/manage-host",
+          "fresh worker binds SSH ownership before Agent deletion": "drivers/compute/manage-host",
+          "repeating Namespace deletion recovers a teardown that exceeded its convergence deadline": "installation/remove-namespace",
+          "Namespace teardown audits one pending pass and the terminal pass, not every pass": "installation/remove-namespace",
+          "Namespace teardown records the same waiting state again after a retry in between": "installation/remove-namespace",
+          "another authorized actor takes over failed Namespace deletion once the initiator loses permission": "installation/remove-namespace",
+          "Agent deletion finalization rejects an expired lease without removing state": "agent/deploy",
+          "deleting the last Agent releases its Namespace for ordinary offboarding": "installation/remove-namespace",
+          "the application role can finalize Agent deletion without direct table deletion grants": "agent/deploy",
+          "active revision maintenance defers shutdown to the separately authorized Agent stop work": "agent/deploy",
+          "a stopped revision never starts again under its own ID; the next start is a new revision": "agent/deploy",
+          "a stop accepted during revision preparation prevents the candidate from becoming active": "agent/deploy",
+          "a stop committed after the last running check never publishes the candidate": "agent/deploy",
+          "a stop admitted immediately after publication retires the predecessor before completion": "agent/deploy"
         }
       },
       "expectedTests": [
@@ -233,6 +539,7 @@
     },
     {
       "path": "tests/integration/auth-maintain.test.ts",
+      "ownership": { "scenario": "identity/sign-in" },
       "expectedTests": [
         "auth:maintain requires an explicit writers-stopped claim for every change",
         "auth:maintain rejects undeclared commands before configuration",
@@ -241,6 +548,18 @@
     },
     {
       "path": "tests/integration/postgres-worker-harness-exposure.test.ts",
+      "ownership": {
+        "cases": {
+          "the worker withdraws native Harness exposures of revisions that get no preparation pass": "agent/deploy",
+          "a native candidate that fails for good has its Harness exposure withdrawn by the sweep": "agent/deploy",
+          "a stop, deletion or deployment refused as unauthenticated retries before failing with the code": "agent/deploy",
+          "a candidate failing after the start listing ran out of attempts is still handed to the sweep": "agent/deploy",
+          "the exposure hand-over skips active, Codex and unknown revisions and repeats idempotently": "agent/deploy",
+          "a stop or deletion the Sandbox gateway refuses to confirm fails with SANDBOX_GATEWAY_UNAUTHORIZED": "agent/deploy",
+          "a saturated queue still gets a sweep step after five claimed passes": "agent/deploy",
+          "a target gone between the sweep's read and delete is logged unconfirmed": "observability/read-controller-logs"
+        }
+      },
       "expectedTests": [
         "the worker withdraws native Harness exposures of revisions that get no preparation pass",
         "a native candidate that fails for good has its Harness exposure withdrawn by the sweep"
