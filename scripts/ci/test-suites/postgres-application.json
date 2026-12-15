@@ -319,6 +319,9 @@
       "path": "tests/integration/postgres-worker-agent-revision-replacement.test.ts",
       "ownership": {
         "cases": {
+          "Platform detach denied when deferred before stop": "drivers/platform/customize-gateway",
+          "Platform detach denied when published": "drivers/platform/customize-gateway",
+          "Platform detach denied when activation retry": "drivers/platform/customize-gateway",
           "exclusive replacement blocks overlap, supersedes old maintenance and recovers through a new revision": "agent/deploy",
           "a stop during preparation prevents activation before a later deployment": "agent/deploy",
           "a predecessor that comes back after the sweep is stopped again": "agent/deploy",

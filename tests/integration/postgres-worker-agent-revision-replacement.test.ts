@@ -1,8 +1,16 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  KubernetesManifestPlatformDriver,
+  digest,
+} from "../../apps/controller/src/drivers/platform/manifest.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { after, type TestContext, type TestOptions } from "node:test";
 import type { Agent, ComputeDriver } from "../../packages/contracts/src/index.ts";
 import {
+  ActivationPendingError,
   SandboxGatewayUnavailableError,
   SandboxRevisionUnsupportedError,
   type ControllerWorkState,
@@ -1695,3 +1703,130 @@ revisionTest(
     }
   },
 );
+
+// The transport pauses activation. The real controller and PostgreSQL Worker
+// own authorization, publication, claim recovery, and exact revision cleanup.
+for (const phase of ["deferred before stop", "published", "activation retry"] as const) {
+  test(`Platform detach denied when ${phase}`, requiresPostgres, async (t) => {
+    const fixture = await setup(t);
+    const owner = await fixture.agent("platform-detach", { executionMode: "dedicated" });
+    const { controller, namespace, actor } = fixture;
+    const target = { namespaceId: namespace.id, agentId: owner.id };
+    if (phase === "activation retry") {
+      // Give the fixture's IAM Principal a guarded human account. Disabling
+      // it leaves all bindings intact, so a deploy-only check would pass.
+      await fixture.observerPool.query(
+        `INSERT INTO occ."user" (id,name,email,created_at,updated_at)
+         VALUES ($1,'Deployer',$2,clock_timestamp(),clock_timestamp())`,
+        [actor.subject, `deployer-${randomUUID()}@example.test`],
+      );
+      await fixture.observerPool.query(
+        `INSERT INTO occ.human_authentication_accounts(user_id,installation_id,principal_id)
+         SELECT $1,id,$2 FROM occ.installation`,
+        [actor.subject, actor.id],
+      );
+    }
+    const directory = mkdtempSync(join(tmpdir(), "platform-detach-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const manifestPath = join(directory, "reports.yaml");
+    writeFileSync(
+      manifestPath,
+      "version: 1\ngateway:\n  env:\n    - {name: REPORT_REGION, value: east}\n",
+      { mode: 0o600 },
+    );
+    const registration = new KubernetesManifestPlatformDriver({ id: "reports", manifestPath });
+    controller.installPlatformDrivers([registration]);
+    await controller.ensurePlatform(namespace, registration, t.signal);
+    const driver = countingExclusiveCompute(fixture);
+    let reachedPublication = false;
+    const compute: ComputeDriver = {
+      ...driver.compute,
+      id: "platform-replacement",
+      validatePlatform() {},
+      async admitPlatform(_namespaceId, inputs) {
+        return inputs.map((input) => ({
+          ...input,
+          digest: digest(input.manifest),
+          configMaps: [],
+        }));
+      },
+      async activateRevision(revision, context) {
+        if (revision.revision === 2 && !reachedPublication) {
+          assert.equal(await activeRevisionId(fixture, owner), revision.id);
+          reachedPublication = true;
+          if (phase === "activation retry") {
+            const disabled = await fixture.observerPool.query(
+              "UPDATE occ.human_authentication_accounts SET disabled=true WHERE principal_id=$1",
+              [actor.id],
+            );
+            assert.equal(disabled.rowCount, 1);
+            throw new ActivationPendingError(
+              "WORKSPACE_NODE_BINDING_PENDING",
+              "Waiting for the workspace node.",
+            );
+          }
+          await denyDeploy(fixture, owner);
+          await context?.authorizePlatform?.();
+        }
+        await driver.compute.activateRevision?.(revision, context);
+      },
+    };
+    controller.registerDriver(compute);
+    controller.selectDriver("compute", compute.id);
+    const configuration = await controller.createConfiguration(actor.id, {
+      namespaceId: namespace.id,
+      kind: "agent",
+      values: createHarnessConfiguration("codex", "gpt-4.1"),
+    });
+    const deploy = async (platformDrivers: string[]) => {
+      await controller.updateAgent(actor.id, {
+        ...target,
+        configurationId: configuration.id,
+        platformDrivers,
+      });
+      const revision = await controller.deployAgent(
+        actor.id,
+        { ...target, development: true },
+        resolveApprovedHarness,
+      );
+      return { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
+    };
+    const start = () =>
+      fixture.start(compute, {
+        transformDrivers: (drivers) => ({ ...drivers, platformDrivers: [registration] }),
+      });
+    const first = await deploy([registration.id]);
+    await start();
+    await fixture.work(first, "succeeded");
+    await fixture.stop();
+    const detach = await deploy([]);
+    if (phase === "deferred before stop") {
+      // The original claim lost its first-attempt marker during an outage.
+      const queue = new fixture.PostgresWorkQueue(fixture.observerPool);
+      const claim = required(await queue.claim(), "first detach claim");
+      assert.equal(claim.idempotencyKey, detach.idempotencyKey);
+      await queue.defer(claim, { code: "PLATFORM_AUTHORITY_PENDING" }, { delayMs: 1 });
+      await denyDeploy(fixture, owner);
+    }
+    await start();
+    await fixture.work(detach, "failed_permanent");
+    assert.equal(
+      (await fixture.workResult(detach)).rows[0]?.reason_code,
+      phase === "activation retry" ? "ACTOR_REVOKED" : "AUTHORIZATION_DENIED",
+    );
+    if (phase === "deferred before stop") {
+      const before = driver.preparations(first);
+      await fixture.work(await enqueueMaintenance(fixture, owner, first), "succeeded");
+      assert.ok(driver.preparations(first) > before);
+      assert.equal(await activeRevisionId(fixture, owner), first.id);
+      assert.equal(driver.count(first), 0);
+    } else {
+      assert.ok(reachedPublication);
+      await waitFor("denied published detach to drain", async () =>
+        (await activeRevisionId(fixture, owner)) === null ? true : undefined,
+      );
+      assert.equal(driver.running.has(detach.id), false);
+      assert.equal((await fixture.currentAgent(owner))?.desiredRuntimeState, "stopped");
+    }
+  });
+}

@@ -162,7 +162,15 @@ and invokes each saved registration. `servingPlatformRevision` requires
 a matching active revision and a successful deployment record. Publishing
 the pointer can precede activation. The original claim still checks
 `deploy`. A pending detach also checks the caller before stopping the
-Gateway. A refused successor that never started lets maintenance resume.
+Gateway. `beforePlatformStop` uses the exact predecessor and candidate in
+the durable `pre-stop` record when an earlier deferral consumed the first
+attempt. A refusal before that boundary lets maintenance resume. Once
+stopping has started, that exception cannot restart the predecessor.
+
+`commitRevisionTransition` saves `publishedDetach` with the new active
+pointer. A retry can then recognize the pending detach even though its
+selection is empty. A confirmed denial queues release of that revision
+and conditionally clears its pointer. A successor keeps its own pointer.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:writeGatewayDeployment`
 uses `preparePlatform` during preparation, activation and repair.
 `apps/controller/src/drivers/platform/gateway-policy.ts:GatewayPlatformPolicy.confine`

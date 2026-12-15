@@ -17,6 +17,8 @@ import type {
 import type { RepositoryRevisionOwner } from "./repository-sessions.ts";
 
 export interface PlatformAgentState {
+  /** Last published detach. Its empty selection cannot identify a pending activation retry. */
+  readonly publishedDetach?: string;
   readonly withdrawn: readonly string[];
   readonly cleaned: readonly string[];
 }

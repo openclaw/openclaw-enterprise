@@ -2953,7 +2953,10 @@ export class ControllerWorker {
     }
     const denied = await this.checkPlatformAuthorization(claim, agent, revision);
     if (denied) {
-      if (revision.platform?.length && denied.outcome === "permanent") {
+      if (
+        (revision.platform?.length || saved.publishedDetach === revision.id) &&
+        denied.outcome === "permanent"
+      ) {
         await this.withdrawPlatform(claim, revision);
       }
       this.requireDeploymentAuthorization(claim, revision, denied);
@@ -3031,7 +3034,9 @@ export class ControllerWorker {
         await this.queue.complete(claim, { code: "AGENT_DELETED" });
         return;
       }
-      if (!revision?.platform?.length) {
+      // A published detach has no registrations. The recorded withdrawal
+      // above still authorizes cleanup of that exact candidate.
+      if (!revision) {
         throw new Error("Invalid withdrawal.");
       }
       await this.closeRevisionCredentials(claim, revision);
@@ -6014,7 +6019,15 @@ export class ControllerWorker {
                 claim.agentId!,
                 agent.activeRevisionId,
               );
-        return { namespace, agent, revision, previous };
+        const platform =
+          revision &&
+          (revision.platform?.length ||
+            (isCandidateDeployment(claim) &&
+              agent?.activeRevisionId === revision.id &&
+              revision.revision > 1))
+            ? await view.agents.platformState(revision.namespaceId, revision.agentId)
+            : undefined;
+        return { namespace, agent, revision, previous, platform };
       });
       if (resources === "retired") {
         // Retired snapshots have no runnable configuration or runtime to clean up.
@@ -6024,7 +6037,7 @@ export class ControllerWorker {
         });
         return;
       }
-      const { namespace, agent, revision, previous } = resources;
+      const { namespace, agent, revision, previous, platform } = resources;
       claimAgent = agent;
       if (namespace === undefined || agent === undefined || revision === undefined) {
         await this.finalizeRevision(claim, {
@@ -6035,16 +6048,20 @@ export class ControllerWorker {
       }
       await this.readRefusalWait(claim, agent, revision.id);
       refusalWaitRead = true;
+      const detaching =
+        !revision.platform?.length &&
+        (Boolean(previous?.platform?.length) || platform?.publishedDetach === revision.id);
+      const platformChange = Boolean(revision.platform?.length) || detaching;
       // Only explicit admission decisions before runtime handoff may certify an untouched candidate.
       const refuseAdmission = async (result: RevisionDispatchResult) => {
-        // A shared candidate refused on its first claim also leaves no runtime to stop.
+        const untouched =
+          this.untouchedCandidate === claim &&
+          (platformChange ||
+            isScopedDeployment(claim, revision) ||
+            this.compute.requiresStoppedPredecessors?.(revision) !== true);
         if (
           result.outcome === "permanent" &&
-          this.untouchedCandidate === claim &&
-          (revision.platform?.length ||
-            previous?.platform?.length ||
-            isScopedDeployment(claim, revision) ||
-            this.compute.requiresStoppedPredecessors?.(revision) !== true)
+          (untouched || (platformChange && (await this.beforePlatformStop(claim, agent, revision))))
         ) {
           await this.finalizeRevision(claim, { ...result, candidateNotStarted: true });
         } else {
@@ -6149,23 +6166,18 @@ export class ControllerWorker {
       // Like maintenance, unfinished activation withdraws instead of readmitting Git; cleanup
       // cannot complete setup, publish activation success or retire its predecessors.
       if (!withdrawnExecutionWork) {
-        if (
-          revision.platform?.length &&
-          (await this.state.read(async (v) =>
-            (
-              await v.agents.platformState(revision.namespaceId, revision.agentId)
-            ).withdrawn.includes(revision.id),
-          ))
-        ) {
+        if (platform?.withdrawn.includes(revision.id)) {
           await this.finalizeRevision(claim, { outcome: "permanent", code: "PLATFORM_WITHDRAWN" });
           return;
         }
-        const denied =
-          revision.platform?.length || previous?.platform?.length
-            ? await this.checkPlatformAuthorization(claim, agent, revision)
-            : await this.authorizeRevision(claim, agent, revision, "reconcile");
+        const denied = platformChange
+          ? await this.checkPlatformAuthorization(claim, agent, revision)
+          : await this.authorizeRevision(claim, agent, revision, "reconcile");
         if (denied !== undefined) {
-          if (revision.platform?.length && denied.outcome === "permanent") {
+          if (
+            (revision.platform?.length || platform?.publishedDetach === revision.id) &&
+            denied.outcome === "permanent"
+          ) {
             await this.withdrawPlatform(claim, revision);
           }
           await refuseAdmission(denied);
@@ -6297,10 +6309,9 @@ export class ControllerWorker {
         this.withGatewayStartupCredentials(claim, revision, {
           ...secretContext.context,
           // Detaching the last registration still replaces a protected Gateway.
-          ...(previous?.platform?.length &&
-            !revision.platform?.length && {
-              authorizePlatform: () => this.authorizePlatform(claim, revision),
-            }),
+          ...(detaching && {
+            authorizePlatform: () => this.authorizePlatform(claim, revision),
+          }),
         }),
       );
       if (activeMaintenance && revision.repositoryCredentials?.standingApprovalId) {
@@ -7017,6 +7028,27 @@ export class ControllerWorker {
           revision.id,
           sourceId,
         )) !== undefined,
+    );
+  }
+
+  private async beforePlatformStop(claim: ClaimedWork, agent: Agent, revision: AgentRevision) {
+    if (
+      !isCandidateDeployment(claim) ||
+      !agent.activeRevisionId ||
+      agent.activeRevisionId === revision.id ||
+      !this.compute.requiresStoppedPredecessors?.(revision)
+    ) {
+      return false;
+    }
+    // Deferral loses the first-claim marker. An exclusive candidate cannot
+    // prepare before the durable transition to stopping, which never reverses.
+    const replacement = await this.state.read((view) =>
+      view.agents.findPredecessorReplacement(agent.namespaceId, agent.id),
+    );
+    return (
+      replacement?.phase === "pre-stop" &&
+      replacement.predecessorRevisionId === agent.activeRevisionId &&
+      replacement.candidateRevisionId === revision.id
     );
   }
 
@@ -8790,6 +8822,16 @@ export class ControllerWorker {
             resolved.revision.id,
           );
           if (activeAgent !== undefined) {
+            if (resolved.previous?.platform?.length && !resolved.revision.platform?.length) {
+              // After commit, previous is the candidate itself. Persist its
+              // identity in the same transaction as the pointer so a crash
+              // cannot turn an unfinished detach into an ordinary repair.
+              const saved = await unit.agents.platformState(claim.namespaceId, current.id);
+              await unit.agents.savePlatformState(claim.namespaceId, current.id, {
+                ...saved,
+                publishedDetach: resolved.revision.id,
+              });
+            }
             return { kind: "published", revision: resolved.revision };
           }
         }
