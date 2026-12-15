@@ -262,6 +262,25 @@ export async function installTokenServiceDriver(
   const resolveBinding = (input: Parameters<typeof resolveGitHubRepositorySourceBinding>[1]) =>
     resolveGitHubRepositorySourceBinding(drivers.repositoryRegistry, input);
 
+  // Both Proxies reauthorize each recipient before resolving a credential and
+  // before updating its copy. Keep retirement independent of this delivery check.
+  const currentSandboxNetwork = (revision: Readonly<AgentRevision>): boolean => {
+    const compute = drivers.computeDriver;
+    if (
+      !(compute instanceof KubernetesComputeDriver) ||
+      compute.id !== revision.compute.id ||
+      controller.selectedDriver("compute") !== compute
+    ) {
+      return false;
+    }
+    try {
+      compute.validateSandboxNetworkAdmission(revision);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // A repository can lose a route while the shared token's aggregate permissions stay
   // the same. Recompute the allowed requests before each delivery to a running revision.
   async function repositoryDeliveryApproved(
@@ -477,6 +496,9 @@ export async function installTokenServiceDriver(
             return refuseRenewal("repository_policy_changed", warningEvent);
           }
         }
+        if (!currentSandboxNetwork(revision)) {
+          return refuseRenewal("sandbox_network_changed", warningEvent);
+        }
         // Recheck live operate only on the pushed Source; any pending withdrawal on this revision
         // is already refused above.
         if (!(await authority.authorize(agent.servicePrincipalId, [pushedBinding]))) {
@@ -677,6 +699,9 @@ export async function installTokenServiceDriver(
           }
         } else {
           refuseDelivery("revision_or_source_invalid", warningEvent);
+        }
+        if (!currentSandboxNetwork(resolved.revision)) {
+          refuseDelivery("sandbox_network_changed", warningEvent);
         }
         // A static or OAuth push checks only the pushed Source: a recipient's lost grant on
         // another Source is that Source's withdrawal, not a reason to stop its peers' rotation.

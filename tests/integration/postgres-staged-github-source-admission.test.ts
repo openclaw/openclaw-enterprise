@@ -6540,8 +6540,20 @@ for (const scenario of actionsAdmissionCases) {
           return options;
         }
         const admit = options.repositoryCredentialAdmission!;
+        const supports = options.supportsCredentialDeployment!;
         return {
           ...options,
+          // Replay the historical admission input. The earlier controller
+          // qualified credentials before it assembled an Agent revision.
+          // Today's controller must refuse this 141-host policy for new
+          // deployments. The recovery check below uses the persisted grants.
+          supportsCredentialDeployment: (input: Parameters<typeof supports>[0]) => {
+            if (scenario.sandbox !== "openshell" || !input.deploymentGrants?.length) {
+              return supports(input);
+            }
+            const { revision: _laterInput, ...prior } = input;
+            return supports(prior);
+          },
           repositoryCredentialAdmission: (input: Parameters<typeof admit>[0]) => {
             const result = admit(input);
             const first = result?.deploymentNetworkGrants?.[0];
@@ -6915,6 +6927,24 @@ for (const scenario of actionsAdmissionCases) {
           unit.revisions.findRevision(namespaceId, osAgentId, osDeployRes.json().data.id),
         );
         assert.ok(osRev?.credentialDeployment);
+        if (scenario.legacyInventory) {
+          const supports = installationControllerOptions(
+            openShellDefault.runtime,
+          ).supportsCredentialDeployment!;
+          const reasons: string[] = [];
+          assert.equal(
+            supports({
+              sandbox: openShellDefault.occ.selectedDriver("sandbox"),
+              proxy: openShellDefault.occ.selectedDriver("credential_proxy"),
+              policy: osRev.credentialDeployment,
+              revision: osRev,
+              deploymentGrants: osRev.sandboxPolicy?.deploymentGrants,
+              explain: (reason) => reasons.push(reason),
+            }),
+            false,
+          );
+          assert.match(reasons.join(" "), /262144 bytes/);
+        }
         assertActionsApi(osRev, !scenario.legacyInventory);
         if (!scenario.legacyInventory) {
           await assertActionsPersistence(osRev);

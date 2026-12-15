@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-15"
-last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
+last_updated_session: "authoring-run/1d2a62a8-4ce6-4b82-8421-be2f45a394c5"
 ---
 
 # Agent sandbox policy flow
@@ -117,21 +117,24 @@ and Agent. A stale version or refused edit leaves the policy unchanged.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:sandboxNetworkAdmission`
-pins the sorted exclusion list. `validateExecutionAdmission` checks it before
-predecessor Stop, launch, live apply and recovery. Cleanup uses the saved inputs.
+pins the sorted exclusions. `validateExecutionAdmission` checks them before
+predecessor Stop, launch, live apply and recovery. Both Proxies refuse renewal
+when `validateSandboxNetworkAdmission` detects a changed digest.
+Stop and withdrawal can still reduce access without widening retained routes.
 
-Deployment rechecks authority. `admitCredentialPolicy` requires exact
-ceiling coverage for exact Plugin hosts. The preset or Template approves
-model and direct requests. Repository grants authorize the metadata GET. `requireCredentialPolicySupport` checks the
-combined policy before saving nonempty edits or admitting deployment.
+`buildCredentialPolicy` requires exact ceiling coverage for exact Plugin hosts.
+The preset or Template approves model and direct requests.
+`requireCredentialPolicySupport` checks nonempty edits and deployments.
 Unsupported credential delivery returns a refusal without preview restrictions.
+Before OCC queues deployment, OpenShell's `credentialPolicyRefusal` checks for
+protected destinations and measures the combined network policy with its address lists.
 
 `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` derives
 repository access from verified Sources and grants. The integration declares
 GET-only storage rules. `packages/occ/src/sandbox-policy-admission.ts:checkedSandboxPolicySnapshot`
 submits them through `admitNetworkPolicy`, separately from Agent additions, and
 rejects changed or omitted results. The revision freezes the approved policy.
-`admitCredentialPolicy` checks overlap after all credential bindings contribute.
+`buildCredentialPolicy` checks overlaps across bindings.
 
 `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
 checks the saved scope before rendering. It tracks binding ownership for
@@ -200,12 +203,10 @@ inspected GitHub reads, even without a Git credential.
 For a saved repository policy and a bound Channel Secret,
 `packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
 deployment admission before handing the Secret to the Channel provider.
-The Channel handoff and final deployment admission use Read Committed and
-take the shared Installation ceiling lock before the Namespace lock.
-`admitPreparedDeployment` takes the lock for final admission. The policy preview
-reuses the Channel handoff transaction and its lock. The IAM reads after the
-lock wait see permission changes committed by the
-previous lock holder, even when the connection defaults to Repeatable Read.
+Preview shares the Channel handoff transaction. Both handoff and final
+admission (`admitPreparedDeployment`) use Read Committed and lock the ceiling
+before the Namespace. IAM sees changes committed during the wait, even on
+connections that default to Repeatable Read.
 A platform dependency failure returns a retryable `503 DEPENDENCY_UNAVAILABLE`
 with bounded request diagnostics. An incompatible Compute topology
 returns `409 RESOURCE_CONFLICT` with recovery
@@ -221,6 +222,11 @@ CLI `--file` sends checked JSON.
 
 ### 3. Reconcile provider effects
 
+`apps/controller/src/worker.ts:holdNetworkAuthority` rechecks saved additions
+and frozen Plugin requests under the shared ceiling lock before dispatch and
+publication. Losing exact authority blocks a queued Plugin even without
+additions. The repository grant still authorizes its exact metadata GET.
+
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
 same lifecycle owners and rechecks current authority, ceiling, Driver identity,
 and Compute placement. `sandboxNetworkAuthorityRetained` requires exact ceiling coverage
@@ -229,21 +235,17 @@ pending request. The Worker rechecks Driver admission, records the provider
 version and reuses it with the operation ID. The claim lease bounds reads
 and writes. Transaction failure rolls back the pass.
 
-`apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
-ownership, preserves the Sandbox's static policy and generated access, and uses
-native status/UpdateConfig RPCs. A full candidate match plus loaded active version
-is required for `applied`. If the current resource version already differs from the
-pinned version and the policy does not match, the worker fails before it sends a write.
-After a refused write, the worker reads the provider again and confirms its lease.
-A matching policy still loading is deferred within the deadline, `applied` is recorded
-only for a loaded active match, and a changed resource version with a nonmatch fails as
-`SANDBOX_POLICY_PROVIDER_FAILED` (the pinned version cannot succeed). Worker shutdown during
-that read rolls back so the next worker recovers the claim; other outcomes retry within limits;
-exhausted abandoned claims become unconfirmed failures. The worker calls
-`failAbandonedSandboxPolicies` inside the same `transactWithQueue` that recovers
-exhausted work, so the queue and application failures commit together or
-remain recoverable after interruption. [Audit delivery](audit-ledger.md) follows commit. A failed live request does
-not deploy another revision. Last confirmed live evidence is retained separately.
+`apps/controller/src/drivers/sandbox/openshell/driver.ts` checks ownership and
+preserves static policy and generated access. Before `UpdateConfig`, a changed
+resource version with a different policy fails as `SANDBOX_POLICY_PROVIDER_FAILED`.
+After a refused write, the Worker reads status again and confirms its lease.
+The same version and policy check applies to this read.
+Only a loaded active match counts as `applied`. Loading can continue until
+the deadline. Shutdown during readback rolls back the pass for recovery.
+When abandoned claims exhaust retries, `failAbandonedSandboxPolicies` records
+the queue and application failures together in `transactWithQueue`. [Audit delivery](audit-ledger.md)
+follows commit. Failure preserves the last confirmed evidence and cannot
+deploy a new revision.
 
 ### 4. Read contextual evidence
 
@@ -350,6 +352,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-15 23:14: Trace Plugin authority, policy size and renewal after exclusion changes. (authoring-run/1d2a62a8-4ce6-4b82-8421-be2f45a394c5 - 2a7d1ba08e5f8892e3a41781ebdcf330f64dbe6d)
 
 - 2026-12-15 22:57: Trace combined policy admission and explicit stored selectors. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 

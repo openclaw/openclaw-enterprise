@@ -211,6 +211,8 @@ interface PreparedModelCredentialDeployment {
 }
 
 export type SupportsCredentialDeployment = (input: {
+  /** Available at deployment, when the selected pair can render the complete policy. */
+  readonly revision?: Readonly<AgentRevision> | undefined;
   readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[] | undefined;
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
@@ -427,6 +429,76 @@ function narrowCredentialPorts(
     }
   }
   return { baseNetwork, restrictions };
+}
+
+function pluginNetworkRefusal(
+  requests: readonly DeploymentRequestMatch[],
+  ceiling: readonly SandboxNetworkGrant[],
+): string | undefined {
+  if (!requests.length) {
+    return undefined;
+  }
+  if (!sandboxNetworkGrantsWithinCeiling(requests, ceiling)) {
+    return "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy.";
+  }
+  // A Plugin route has no saved addition ID to carry a public-only restriction.
+  if (
+    !sandboxNetworkGrantsWithinCeiling(
+      requests.filter(({ host }) => !host.includes("*")),
+      ceiling.filter(({ host }) => !host.includes("*")),
+    )
+  ) {
+    return "An exact Plugin destination needs an exact hostname in the Installation network ceiling.";
+  }
+  return undefined;
+}
+
+/** Recheck the frozen Plugin requests without resolving a Source or consulting the draft. */
+export function pluginNetworkAuthorityRetained(
+  revision: Readonly<AgentRevision>,
+  ceiling: readonly SandboxNetworkGrant[],
+  repositoryMetadata: readonly DeploymentRequestMatch[],
+): boolean {
+  const deployment = revision.credentialDeployment;
+  if (!deployment || !revision.plugins) {
+    return true;
+  }
+  const { bindings, injectionPolicies, networkAccessPolicy } = deployment;
+  const pluginBindings = new Set(
+    bindings
+      .filter(({ consumer }) => consumer.kind === "plugin")
+      .map(({ bindingRef }) => bindingRef),
+  );
+  // Public Plugin requests have no binding. Identify them by removing the exact
+  // contributions of the other authorities from the same union admission built.
+  const { baseNetwork } = narrowCredentialPorts(
+    revision.sandboxPolicy?.additions ?? [],
+    bindings,
+    injectionPolicies,
+  );
+  const known = new Set(
+    [
+      ...baseNetwork,
+      ...sandboxDeploymentNetworkRequests(revision.sandboxPolicy?.deploymentGrants ?? []),
+      ...repositoryMetadata,
+    ].map(canonicalProvisioningJson),
+  );
+  const requests: DeploymentRequestMatch[] = [];
+  for (const { bindingRef, allowedRequests } of injectionPolicies) {
+    for (const rule of allowedRequests) {
+      const request = injectionRequestMatch(rule);
+      known.add(canonicalProvisioningJson(request));
+      if (pluginBindings.has(bindingRef)) {
+        requests.push(request);
+      }
+    }
+  }
+  for (const request of networkAccessPolicy.allowed) {
+    if (!known.has(canonicalProvisioningJson(request))) {
+      requests.push(request);
+    }
+  }
+  return pluginNetworkRefusal(requests, ceiling) === undefined;
 }
 
 function expandEnvironmentNames(rawName: string): readonly string[] {
@@ -726,7 +798,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       secretBindings,
     );
     if (stagedModel) {
-      admitCredentialPolicy(
+      const { deployment } = buildCredentialPolicy(
         stagedModel,
         stagedModel,
         new Map(),
@@ -734,6 +806,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         [],
         await dependencies.sandboxNetworkPolicyCeiling(),
       );
+      requireCredentialPolicySupport(stagedModel, deployment);
     }
   }
 
@@ -799,7 +872,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     };
   }
 
-  function admitCredentialPolicy(
+  function buildCredentialPolicy(
     delivery: ReturnType<typeof prepareCredentialDelivery>,
     stagedModel: PreparedModelCredentialDeployment | undefined,
     descriptions: ReadonlyMap<string, PluginDeploymentDescription>,
@@ -967,24 +1040,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         })),
       });
     }
-    if (pluginNetwork.length) {
-      if (!sandboxNetworkGrantsWithinCeiling(pluginNetwork, ceiling)) {
-        throw new ResourceStateConflictError(
-          "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy.",
-        );
-      }
-      // A Plugin's exact route has no saved addition ID to carry a public-only restriction.
-      // A wildcard ceiling alone must never authorize private DNS answers on that route.
-      if (
-        !sandboxNetworkGrantsWithinCeiling(
-          pluginNetwork.filter(({ host }) => !host.includes("*")),
-          ceiling.filter(({ host }) => !host.includes("*")),
-        )
-      ) {
-        throw new ResourceStateConflictError(
-          "An exact Plugin destination needs an exact hostname in the Installation network ceiling.",
-        );
-      }
+    const pluginRefusal = pluginNetworkRefusal(pluginNetwork, ceiling);
+    if (pluginRefusal) {
+      throw new ResourceStateConflictError(pluginRefusal);
     }
     const { baseNetwork, restrictions } = narrowCredentialPorts(additions, bindings, injections);
     const network: DeploymentRequestMatch[] = [...baseNetwork, ...extraNetwork];
@@ -1014,7 +1072,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         };
       }),
     };
-    requireCredentialPolicySupport(delivery, policy, repository?.deploymentNetworkGrants);
     return {
       deployment: immutableCopy({
         ...policy,
@@ -1028,8 +1085,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   function requireCredentialPolicySupport(
     delivery: ReturnType<typeof prepareCredentialDelivery>,
     policy: DeploymentPolicy,
-    deploymentGrants?: readonly SandboxDeploymentNetworkGrant[],
+    revision?: Readonly<AgentRevision>,
   ) {
+    const deploymentGrants = revision?.sandboxPolicy?.deploymentGrants;
     let supported = false;
     let refusal: string | undefined;
     try {
@@ -1038,6 +1096,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
+          revision,
           ...(deploymentGrants?.length && { deploymentGrants }),
           explain: (reason) => {
             refusal ??= reason;
@@ -1120,8 +1179,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       return [];
     }
     // Qualify the selections without creating grants or resolving a token.
-    return admitCredentialPolicy(
-      model ?? prepareCredentialDelivery(sandbox),
+    const delivery = model ?? prepareCredentialDelivery(sandbox);
+    const { deployment, restrictions } = buildCredentialPolicy(
+      delivery,
       model,
       new Map(),
       new Map(),
@@ -1129,7 +1189,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       [],
       undefined,
       directBindings,
-    ).restrictions;
+    );
+    requireCredentialPolicySupport(delivery, deployment);
+    return restrictions;
   }
 
   function authorizeDeploymentConfiguration(
@@ -1931,7 +1993,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           lockedAgent.id,
           resolvedRepositoryCredentials,
         );
-      let stagedRepository: Parameters<typeof admitCredentialPolicy>[6];
+      let stagedRepository: Parameters<typeof buildCredentialPolicy>[6];
       if (stagedRepositorySource) {
         if (
           !admittedRepository?.stagedAdmission ||
@@ -2022,7 +2084,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const credentialDeployment =
         delivery === undefined
           ? undefined
-          : admitCredentialPolicy(
+          : buildCredentialPolicy(
               delivery,
               stagedModel && hostedAccountRequests
                 ? { ...stagedModel, hostedAccountRequests }
@@ -2179,6 +2241,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         servicePrincipalId: lockedAgent.servicePrincipalId,
         createdAt,
       };
+      if (delivery && credentialDeployment) {
+        requireCredentialPolicySupport(delivery, credentialDeployment, revisionDraft);
+      }
       if (
         revisionDraft.gatewayManagedMode === true &&
         compute.supportsGatewayManagedMode !== true

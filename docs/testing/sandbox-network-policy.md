@@ -35,15 +35,19 @@ scenario uses two real model turns per Driver. Hosted jobs do not select it.
 ## Run both cases
 
 From the repository root, run the OpenShell case with the private input file.
+Use a new [private attempt directory](ci/run-lanes.md#run-a-complete-local-attempt)
+for each run.
 
 ```sh
 OCC_TEST_QA_INSTALLATION=kubernetes OCC_TEST_QA_PRESET=Codex \
 OCC_TEST_QA_SCENARIOS=sandbox-network-policy OCC_TEST_QA_SANDBOX_DRIVER=openshell \
 OCC_TEST_SANDBOX_NETWORK_INPUT_FILE=/absolute/private/network.json \
-  node scripts/ci/run-tests.ts run qa-matrix --lifecycle complete
+  node scripts/ci/run-tests.ts run qa-matrix --lifecycle complete \
+    --attempt "$HOME/oce-openshell-network-attempt-1"
 ```
 
-Repeat with `OCC_TEST_QA_SANDBOX_DRIVER=strands-box` and its input file.
+Repeat with `OCC_TEST_QA_SANDBOX_DRIVER=strands-box`, its input file and
+`--attempt "$HOME/oce-box-network-attempt-1"`.
 
 ## Verify the result and clean up
 

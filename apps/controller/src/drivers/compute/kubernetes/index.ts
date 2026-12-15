@@ -7097,14 +7097,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     assertExecutionAdmission(revision);
     // Admission starts with the draft. Every later handoff, including live application,
     // must check the frozen exclusions before touching the provider or stopping a predecessor.
-    if (
-      source === "stored" &&
-      "compute" in revision &&
-      this.scratchAdmission(revision).sandboxNetwork !== this.sandboxNetworkAdmission(revision)
-    ) {
-      throw new ConfigurationFailure(
-        "The protected cluster ranges changed after admission. Deploy a new Agent revision.",
-      );
+    if (source === "stored" && "compute" in revision) {
+      this.validateSandboxNetworkAdmission(revision);
     }
     if (revision.executionAdmission.mode === "standalone") {
       const proxy = this.credentialDeploymentProxyDriver;
@@ -16931,6 +16925,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
             provider.supportsStandaloneWebSearch === true,
           ]),
         );
+  }
+
+  // Credential renewal can retain a running revision across unrelated Driver
+  // changes, but its Pod still enforces the cluster ranges frozen at admission.
+  validateSandboxNetworkAdmission(revision: Readonly<AgentRevision>): void {
+    if (this.scratchAdmission(revision).sandboxNetwork !== this.sandboxNetworkAdmission(revision)) {
+      throw new ConfigurationFailure(
+        "The protected cluster ranges changed after admission. Deploy a new Agent revision.",
+      );
+    }
   }
 
   // The Sandbox cannot rely on an existing Pod's adoption hash before its first launch.

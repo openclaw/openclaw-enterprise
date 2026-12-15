@@ -112,10 +112,14 @@ each endpoint. It rejects overlapping rules that require different address
 ranges for the same hostname and port, even for different executables.
 Use separate ports or remove the overlap. See [wildcard delegation](../settings/installation-network-policy-ceiling.md).
 
+OpenShell excludes the [IETF-reserved IPv6 blocks](https://www.iana.org/assignments/ipv6-address-space)
+`::/8` and `100::/8`, including IPv4-mapped aliases and translation addresses.
 The generated address ranges count toward the
 [262,144-byte limit on a serialized OpenShell policy](https://github.com/ai-openshell/openshell/blob/v0.1.11/crates/openshell-policy/src/lib.rs#L2628-L2663).
-If admission rejects an oversized policy, reduce the number of destinations
-or port ranges. Keep the cluster exclusions intact.
+Deployment checks the combined network rules, including managed and anonymous
+requests, before queuing the revision. If admission rejects an oversized
+policy, reduce the destinations, port ranges or repository grants. Keep
+the cluster exclusions intact.
 
 - Omit `tls` for automatic TLS inspection. `tls: terminate` compiles identically.
   `tls: skip` bypasses inspection. The gateway rejects explicit `terminate`

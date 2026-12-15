@@ -1,6 +1,7 @@
 import {
   executablesOverlap,
   pathCovered,
+  type AgentRevision,
   type DeploymentPolicy,
 } from "@openclaw-enterprise/contracts";
 import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
@@ -17,17 +18,20 @@ export function supportsOpenShellCredentialDeployment({
   proxy,
   policy,
   explain,
+  revision,
 }: {
   sandbox: OpenShellSandboxDriver;
   proxy: OpenShellCredentialProxyDriver;
   policy: DeploymentPolicy;
+  revision?: Readonly<AgentRevision> | undefined;
   explain?: ((reason: string) => void) | undefined;
 }): boolean {
   try {
     const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
-      sandbox.admitNetworkPolicy([], 1).defaults,
+      revision?.sandboxPolicy?.defaults ?? sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
+      revision,
     );
     // OCC already intersected the requests with each Source Template. In OpenShell
     // a denial wins across endpoints, so a narrower HEAD grant could be ineffective.
@@ -47,6 +51,13 @@ export function supportsOpenShellCredentialDeployment({
             deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
         )
       ) {
+        return false;
+      }
+    }
+    if (revision) {
+      const refusal = sandbox.credentialPolicyRefusal(revision, credentialRoutes);
+      if (refusal) {
+        explain?.(refusal);
         return false;
       }
     }

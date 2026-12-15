@@ -776,6 +776,10 @@ test("Agent network review shows the approved requests on protected ports and sa
   await action("Review changes").click();
   assert.equal((await preview).status(), 200);
   await dialog.getByText("Restricted ports", { exact: true }).waitFor();
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: /OpenShell can add credentials to matching plaintext HTTP requests/ })
+    .waitFor();
   assert.deepEqual((await dialog.getByRole("listitem").allTextContents()).sort(), [
     "api.openai.com:443 · POST /v1/responses",
     "reports.example.test:443 · GET /reports/**",

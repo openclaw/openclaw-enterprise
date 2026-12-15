@@ -445,14 +445,16 @@ export function admitGitHubRepositoryCredentials(
     ].map(githubCredentialRule);
     return {
       credentialRequests,
-      publicRepositoryMetadataRequests: input.grants.map(({ repository }) =>
-        githubRepositoryMetadataRequest(repository),
-      ),
+      publicRepositoryMetadataRequests: publicRepositoryMetadataRequests(input.grants),
       ...(downloads && { deploymentNetworkGrants: githubActionsDownloadGrants(actionsBinary) }),
     };
   } catch {
     return undefined;
   }
+}
+
+export function publicRepositoryMetadataRequests(grants: readonly RepositoryNetworkGrant[]) {
+  return grants.map(({ repository }) => githubRepositoryMetadataRequest(repository));
 }
 
 /** Recheck the frozen routes before Worker recovery and before every token renewal. */

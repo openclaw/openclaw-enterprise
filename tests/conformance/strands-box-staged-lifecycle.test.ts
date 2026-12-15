@@ -3444,6 +3444,7 @@ test("staged Box accepts a 64 KiB refresh and keeps it when renewal grows by one
 async function createBoxRenewalAuthorizerFixture(
   t: TestContext,
   replacementDefaults?: readonly SandboxNetworkPolicyRule[],
+  excludedCidrs: readonly string[] = managedBoxSelection.excludedCidrs,
 ) {
   const installationId = "ins_" + randomUUID();
   const installation = {
@@ -3455,12 +3456,18 @@ async function createBoxRenewalAuthorizerFixture(
   await store.transact((unit) => unit.installations.createInstallation(installation));
   const secretDriver = createTestSecretDriver();
   const base = createInstallationDriverConfiguration();
-  const drivers = await loadInstallationFile(t, {
-    ...base,
-    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
-  });
-  assert.ok(drivers);
-  const runtime = { ...drivers, secretDriver };
+  async function loadCompute(ranges: readonly string[]) {
+    const settings = structuredClone(base);
+    Object.assign(settings.drivers.compute.configuration.network, { excludedCidrs: ranges });
+    const drivers = await loadInstallationFile(t, {
+      ...settings,
+      drivers: { ...settings.drivers, token_service: { id: "occ", configuration: {} } },
+    });
+    assert.ok(drivers);
+    return drivers;
+  }
+  const originalCompute = (await loadCompute(managedBoxSelection.excludedCidrs)).computeDriver;
+  const runtime = { ...(await loadCompute(excludedCidrs)), secretDriver };
   const bootstrap = new OpenClawController(installation, { state: store });
   await installTokenServiceDriver(bootstrap, runtime, store);
   const owner = bootstrap.selectedDriver("token_service");
@@ -3583,7 +3590,10 @@ async function createBoxRenewalAuthorizerFixture(
     });
   });
 
-  function registerBox(networkPolicies: readonly SandboxNetworkPolicyRule[]) {
+  function registerBox(
+    networkPolicies: readonly SandboxNetworkPolicyRule[],
+    ranges: readonly string[],
+  ) {
     const configuration = {
       ...stagedOptions,
       kubernetes: {
@@ -3594,17 +3604,22 @@ async function createBoxRenewalAuthorizerFixture(
     };
     const sandbox = new StrandsBoxSandboxDriver(configuration, {
       ...managedBoxSelection,
+      excludedCidrs: ranges,
       id: driver.id,
       sandboxNetworkPolicyDefaults: [],
     });
     const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
     const registration = new InstalledDriver(
-      { id: sandbox.id, implementation: sandbox.implementation, configuration },
+      {
+        id: sandbox.id,
+        implementation: sandbox.implementation,
+        configuration: { ...configuration, excludedCidrs: [...ranges].sort() },
+      },
       { capabilities: { sandbox, credential_proxy: proxy } },
     );
     return { sandbox, proxy, registration };
   }
-  const original = registerBox([]);
+  const original = registerBox([], managedBoxSelection.excludedCidrs);
   const { sandbox: grantDriver, proxy: grantProxy, registration } = original;
 
   const authorization = { header: "authorization" as const };
@@ -3692,6 +3707,12 @@ async function createBoxRenewalAuthorizerFixture(
       },
     ],
   };
+
+  // Freeze the original Kubernetes exclusions before loading the replacement owner.
+  Object.assign(combinedRevision.compute, {
+    id: originalCompute.id,
+    admission: originalCompute.admitRevision!(combinedRevision),
+  });
 
   // Validate the deployment and revision through Strands Box's production admission path
   // before exercising renewal authorization and withdrawal checks.
@@ -3784,7 +3805,7 @@ async function createBoxRenewalAuthorizerFixture(
     sandbox: currentDriver,
     proxy: currentProxy,
     registration: currentRegistration,
-  } = replacementDefaults ? registerBox(replacementDefaults) : original;
+  } = replacementDefaults ? registerBox(replacementDefaults, excludedCidrs) : original;
   const renewalBinding = t.mock.method(currentProxy, "bindRenewalAuthorizer");
   const controller = new OpenClawController(installation, {
     state: store,
@@ -3841,6 +3862,8 @@ async function createBoxRenewalAuthorizerFixture(
     ),
     ["iam"],
   );
+  controller.registerDriver(runtime.computeDriver);
+  controller.selectDriver("compute", runtime.computeDriver.id);
   controller.installDriver(currentRegistration, ["sandbox", "credential_proxy"]);
   await installTokenServiceDriver(
     controller,
@@ -4142,9 +4165,12 @@ test("Strands Box notifyCredentialUpdated scopes delivery to recipient when prov
 });
 
 test("Strands Box renewal preserves the frozen policy across a change to ordinary defaults", async (t) => {
-  const fixture = await createBoxRenewalAuthorizerFixture(t, [
-    { name: "docs", endpoints: [{ host: "docs.example.com", ports: [8443] }] },
-  ]);
+  const reordered = [...managedBoxSelection.excludedCidrs].reverse();
+  const fixture = await createBoxRenewalAuthorizerFixture(
+    t,
+    [{ name: "docs", endpoints: [{ host: "docs.example.com", ports: [8443] }] }],
+    reordered,
+  );
   const { store, namespaceId, agentId, revisionId, authorize, oauthRef, combinedRevision } =
     fixture;
   assert.notEqual(
@@ -4160,6 +4186,14 @@ test("Strands Box renewal preserves the frozen policy across a change to ordinar
   );
   assert.deepEqual(retained?.sandboxPolicy?.defaults, {});
   assert.deepEqual(retained?.credentialDeployment, combinedRevision.credentialDeployment);
+
+  // An existing Pod still enforces its original list. A DNS grant could now
+  // resolve to a newly protected address, even though the hostname is unchanged.
+  const drift = await createBoxRenewalAuthorizerFixture(t, [], [...reordered, "192.168.57.200/32"]);
+  assert.equal(
+    await drift.authorize(drift.oauthRef, drift.agentId, drift.revisionId, t.signal),
+    false,
+  );
 });
 
 test("staticUpdateGuard bounds hung Kubernetes probes with DependencyUnavailableError and OCCTokenServiceDriver skips redundant static push when requiresRuntimeRetirementForStaticUpdate is true", async (t) => {

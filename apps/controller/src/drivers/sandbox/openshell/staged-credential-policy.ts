@@ -130,13 +130,16 @@ export function stagedCredentialPolicies(
     snapshot.additions,
     snapshot.publicOnlyAdditions,
   ) as Record<string, unknown>;
-  const original = { ...additions };
+  // A split addition can keep its original name on an unrelated port
+  // while the protected port came from its public-only sibling.
+  const replaced = new Set<string>();
   for (const [name, rule] of Object.entries(additions)) {
     const desired = withoutHttpRoutes(rule);
     if (sameOpenShellPolicy(rule, desired)) {
       continue;
     }
     delete additions[name];
+    replaced.add(name);
     if (desired !== undefined) {
       const extraName = `${extraPrefix}${sha256Hex(name, 12)}${openShellPublicOnlyRule(name) ? OPEN_SHELL_PUBLIC_SUFFIX : ""}`;
       if (Object.hasOwn(defaults, extraName) || Object.hasOwn(additions, extraName)) {
@@ -305,9 +308,7 @@ export function stagedCredentialPolicies(
               ),
           );
     const name =
-      originalName !== undefined &&
-      matchingRoutes.length === 1 &&
-      Object.hasOwn(original, originalName)
+      originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
         ? originalName
         : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
     if (Object.hasOwn(admitted, name)) {
@@ -363,9 +364,7 @@ export function stagedCredentialPolicies(
                 ),
             );
       name =
-        originalName !== undefined &&
-        matchingRoutes.length === 1 &&
-        Object.hasOwn(original, originalName)
+        originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
           ? originalName
           : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
     } else {

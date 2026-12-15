@@ -64,6 +64,12 @@ async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
         host: "catalog.example.org",
         ports: [{ from: 8080, to: 8080 }],
       },
+      {
+        id: "model",
+        binary: "/**",
+        host: "api.openai.com",
+        ports: [{ from: 443, to: 443 }],
+      },
     ],
   });
   assert.ok(
@@ -363,7 +369,16 @@ test("Managed Box refuses public Git conflicts and saves whole-Agent rules for d
   await host.fill("catalog.example.org");
   await dialog.getByLabel("Start port", { exact: true }).fill("8080");
   await dialog.getByLabel("End port", { exact: true }).fill("8080");
+  await action("Back to rules").click();
+  // The model binding restricts only its own port and keeps Box's HTTPS requirement.
+  await action("Add rule").click();
+  await host.fill("api.openai.com");
+  await action("Add Port ranges").click();
+  await dialog.getByLabel("Start port", { exact: true }).fill("443");
+  await dialog.getByLabel("End port", { exact: true }).fill("443");
   await action("Review changes").click();
+  await dialog.getByText("api.openai.com:443 · POST /v1/responses", { exact: true }).waitFor();
+  await dialog.getByText(/Strands Box adds credentials only to matching HTTPS requests/).waitFor();
   await dialog
     .getByText("catalog.example.org:8080", { exact: true })
     .filter({ visible: true })
@@ -376,7 +391,10 @@ test("Managed Box refuses public Git conflicts and saves whole-Agent rules for d
   const saved = await state.read((view) => view.sandboxPolicies.find(namespaceId, created.id));
   assert.partialDeepStrictEqual(saved, {
     version: 2,
-    additions: [{ binary: "/**", host: "catalog.example.org", ports: [{ from: 8080, to: 8080 }] }],
+    additions: [
+      { binary: "/**", host: "catalog.example.org", ports: [{ from: 8080, to: 8080 }] },
+      { binary: "/**", host: "api.openai.com", ports: [{ from: 443, to: 443 }] },
+    ],
   });
   assert.equal(saved?.application, undefined);
 });

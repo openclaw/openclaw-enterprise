@@ -117,9 +117,11 @@ test(
       ports: [{ from: 443, to: 443 }],
     };
     const wildcard = { ...catalog, id: "billing", host: "*.billing.example.org" };
+    const alternate = { from: 8443, to: 8443 };
     const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
     await controller.updateInstallationSandboxNetworkPolicyCeiling(principal.id, ceiling.version, [
-      catalog,
+      { ...catalog, host: "*.example.org" },
+      { ...catalog, id: "alternate", ports: [alternate] },
       wildcard,
     ]);
     const templateFor = (host: string) => ({
@@ -175,12 +177,51 @@ test(
         credentialSources: attached ? [modelSelection, selection] : [modelSelection],
       });
     await editDraft(true);
+    // The base Sandbox fits. The selected Template adds enough inspected
+    // endpoints to exceed OpenShell's serialized policy limit on deployment.
+    await request("PATCH", `/connection-templates/${template.id}`, {
+      mode: "static",
+      destinations: Array.from({ length: 64 }, (_, index) => ({
+        method: "GET",
+        host: `catalog-${index}.example.org`,
+        port: 443,
+        path: "/items",
+      })),
+    });
+    const tooLarge = await fixture.inject("POST", `${agentPath}/deploy`, {}, app);
+    assert.equal(tooLarge.statusCode, 409);
+    assert.match(tooLarge.json().error.message, /262144 bytes/);
+    assert.deepEqual(
+      await state.read((view) => view.revisions.listRevisionMetadata(namespace.id, agent.id)),
+      [],
+    );
+    await request("PATCH", `/connection-templates/${template.id}`, templateFor(catalog.host));
+    // Only 443 has a public-only ceiling. Its managed GET must coexist
+    // with the independent exact grant on 8443 under the same saved ID.
+    await request("PATCH", `${policy}/editing`, { enabled: true });
+    const initial = await request("PUT", policy, {
+      expectedVersion: 1,
+      additions: [{ ...catalog, ports: [...catalog.ports, alternate] }],
+    });
     const deployment = await request("POST", `${agentPath}/deploy`, {}, 202);
     // Select the admitted revision so the API can request withdrawal.
     // An edit during withdrawal must leave this revision unchanged.
     const active = await state.transact(async (unit) => {
       const stored = await unit.revisions.findRevision(namespace.id, agent.id, deployment.id);
       assert.ok(stored?.credentialDeployment);
+      assert.deepEqual(stored.sandboxPolicy?.publicOnlyAdditions, [
+        { id: catalog.id, ports: catalog.ports },
+      ]);
+      assert.ok(
+        stored.credentialDeployment.networkAccessPolicy.allowed.some(
+          (rule) =>
+            rule.host === catalog.host &&
+            !rule.requestPolicy &&
+            rule.ports.length === 1 &&
+            rule.ports[0]?.from === alternate.from &&
+            rule.ports[0].to === alternate.to,
+        ),
+      );
       const direct = stored.credentialDeployment.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === `credential_source:${source.id}`,
       );
@@ -202,7 +243,6 @@ test(
       assert.equal(selected?.activeRevisionId, stored.id);
       return stored;
     });
-    await request("PATCH", `${policy}/editing`, { enabled: true });
     const withdrawal = await request(
       "POST",
       `${agentPath}/credential-sources/${source.id}/withdraw`,
@@ -213,7 +253,7 @@ test(
     await editDraft(false);
     // After detachment, the next deployment would grant ordinary access. Never show the
     // active revision's GET restriction or apply the broad addition to the running workload.
-    const edit = { expectedVersion: 1, additions: [catalog] };
+    const edit = { expectedVersion: initial.version, additions: [catalog] };
     const preview = await request("POST", `${policy}/validate`, edit);
     assert.deepEqual(preview.data, { additions: [catalog], restrictions: [] });
     const saved = await request("PUT", policy, edit);

@@ -25,6 +25,7 @@ import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellBindingProviderName,
+  type OpenShellCredentialRoute,
 } from "./credential-policy.ts";
 
 import { randomUUID } from "node:crypto";
@@ -154,6 +155,7 @@ import {
 } from "../../../backends/openshell/backend.ts";
 import {
   confirmSandboxAbsent,
+  openShellWithdrawalRequest,
   gatewayIdentityRefusal,
   openShellSandboxLogReader,
   openShellSandboxObserver,
@@ -3064,6 +3066,41 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     });
   }
 
+  // Each credential and anonymous route adds its own address filters to
+  // the serialized policy. Check the final form before OCC queues the work.
+  credentialPolicyRefusal(
+    revision: Readonly<AgentRevision>,
+    routes: readonly OpenShellCredentialRoute[],
+  ): string | undefined {
+    const snapshot = revision.sandboxPolicy;
+    if (!snapshot) {
+      credentialPolicyFailure();
+    }
+    const baseline = { version: 1, network_policies: snapshot.defaults };
+    const policy = routes.some(({ binding }) => binding.consumer.kind === "repository")
+      ? openShellRepositoryDeploymentPolicy(
+          revision,
+          baseline,
+          narrowOpenShellRepositoryRoutes(revision, routes),
+          this.nativeSourceOwner,
+        ).combined
+      : stagedCredentialPolicies(baseline, revision, snapshot, undefined, this.nativeSourceOwner)
+          .admitted;
+    const networks = asRecord(policy.network_policies);
+    if (!networks) {
+      credentialPolicyFailure();
+    }
+    try {
+      requireOpenShellNetworkCapacity(networks, this.addresses);
+      return undefined;
+    } catch (error) {
+      if (error instanceof OpenShellSandboxConfigurationFailure) {
+        return "The OpenShell credential policy includes a protected destination.";
+      }
+      return "OpenShell cannot encode the combined network policy within 262144 bytes. Reduce destinations or repository grants.";
+    }
+  }
+
   private async policyTarget(context: SandboxLogContext) {
     if (
       context.revision.namespaceId !== context.namespace.id ||
@@ -3121,7 +3158,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       undefined,
       this.nativeSourceOwner,
     ).credentialRoutes;
-    const { client, request, sandbox } = await this.policyTarget(context);
+    const { client, sandbox } = await this.policyTarget(context);
     if (sandbox.id !== sandboxId) {
       throw new OpenShellSandboxConfigurationFailure(
         "The staged credential route belongs to a different Sandbox.",
@@ -3130,6 +3167,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The staged Sandbox policy cannot be reduced.");
     }
+    const request = openShellWithdrawalRequest(sandbox);
     const baseline = await this.networkPolicyBaseline(
       client,
       request,
@@ -3182,6 +3220,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       request.workspace,
       request.sandbox,
       context.signal,
+      request,
     );
     const effectiveNetworks = asRecord(asRecord(effective.policy)?.network_policies);
     if (

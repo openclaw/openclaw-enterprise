@@ -85,6 +85,7 @@ import {
   stagedCredentialPolicies,
 } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { openShellEndpointAddresses } from "../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts";
 import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { ANY_EXECUTABLE, pathCovered } from "../../packages/contracts/src/index.ts";
@@ -244,6 +245,7 @@ async function fixture(
   workspaceNamespace: string = namespace.name,
   namespaceId: string = namespace.id,
   workspaceStorage?: "provider",
+  sandboxAddresses?: ReturnType<typeof openShellEndpointAddresses>,
 ) {
   const placedNamespace = { ...namespace, id: namespaceId, name: workspaceNamespace };
   const sandbox = {
@@ -272,7 +274,7 @@ async function fixture(
     creates: [] as Wire[],
     updates: [] as Wire[],
     policyUpdates: [] as Wire[],
-    policyUpdateReadback: "normal" as "normal" | "widened",
+    policyUpdateReadback: "normal" as "normal" | "widened" | "widened-addresses",
     attaches: [] as Wire[],
     detaches: [] as Wire[],
     detachReceipts: new Map<string, Wire>(),
@@ -582,6 +584,12 @@ async function fixture(
             }
           }
         }
+        if (state.policyUpdateReadback === "widened-addresses") {
+          const rule = record(record(effective.network_policies).baseline);
+          const endpoint = (rule.endpoints as Wire[])[0]!;
+          assert.ok(Array.isArray(endpoint.allowed_ips));
+          endpoint.allowed_ips.push("192.168.10.0/24");
+        }
         if (state.policyUpdateReadback === "widened") {
           record(effective.network_policies).unexpected_github = {
             name: "unexpected_github",
@@ -879,6 +887,7 @@ async function fixture(
   const port = await bindWireServer(server);
   const client = new GrpcOpenShellGatewayClient({
     endpoint: `127.0.0.1:${port}`,
+    ...(sandboxAddresses && { sandboxAddresses }),
   });
   t.after(() => {
     client.close();
@@ -1135,6 +1144,7 @@ async function fixture(
   return {
     backend,
     client,
+    endpoint: `127.0.0.1:${port}`,
     proxy,
     createProxy,
     context,
@@ -3500,7 +3510,11 @@ function managedDelivery(f: Awaited<ReturnType<typeof fixture>>, proxyId: string
 
 test("Kubernetes Stop detaches native Git and model Providers from a retained managed Sandbox", async (t) => {
   const kubernetesNamespace = kubernetesNamespaceName(namespace.id);
-  const f = await fixture(t, kubernetesNamespace);
+  const original = openShellEndpointAddresses(["10.42.0.0/16"]);
+  let inventory = original;
+  const f = await fixture(t, kubernetesNamespace, namespace.id, "provider", (...args) =>
+    inventory(...args),
+  );
   const { sandboxOptions, sandbox, proxy } = managedDelivery(f, "openshell-delivery");
   proxy.bindSourceVersionResolver(async (source) =>
     source.id === binding.sourceRef.id ? "source-v1" : "git-v1",
@@ -3608,9 +3622,13 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   target.metadata.name = sandbox.harnessResource(context).resourceName;
   target.metadata.annotations["openclaw.dev/managed-policy-baseline-v1"] =
     openShellPolicyBaselineDigest(baseline);
-  target.spec.policy = structuredClone(baseline);
+  const creation = structuredClone(baseline);
+  Object.assign(creation.network_policies.baseline.endpoints[0]!, {
+    allowed_ips: original("example.com"),
+  });
+  target.spec.policy = creation;
   f.state.policyStatus = {
-    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
+    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: creation },
     active_version: 1,
   };
   await proxy.configureDeployment(context, {
@@ -3628,7 +3646,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   assert.equal(providers.length, 2);
   assert.ok(providers.every((provider) => policyUsesProvider(target.spec.policy, provider)));
   // OpenShell retains the original creation policy separately from its latest pushed policy.
-  target.spec.policy = structuredClone(baseline);
+  target.spec.policy = creation;
   const runtimeProvider = sandbox.gitRuntimeProviderName(revision);
   target.spec.providers.push(runtimeProvider);
   target.status.phase = "SANDBOX_PHASE_READY";
@@ -3655,7 +3673,14 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   assert.ok(Reflect.set(compute, "apiClients", Promise.resolve(k8s.clients)));
   await compute["credentialDeploymentTarget"](revision, targetNamespace, target.metadata.id);
 
+  // A stricter cluster inventory blocks execution but must not strand the
+  // stopped Sandbox or its Providers. Keep the retained default byte-for-byte.
+  const policyTarget = { workspace: kubernetesNamespace, sandbox: target.metadata.name };
+  inventory = openShellEndpointAddresses(["10.42.0.0/16", "192.168.10.0/24"]);
+  await assert.rejects(f.client.getPolicyStatus(policyTarget, t.signal), /addresses differ/);
   await compute.stopRevision(revision);
+  await assert.rejects(f.client.getPolicyStatus(policyTarget, t.signal), /addresses differ/);
+  inventory = original;
 
   const stopped = await f.client.getSandbox(
     { workspace: kubernetesNamespace, name: target.metadata.name },
@@ -4229,6 +4254,41 @@ async function repositoryDelivery(t: TestContext, retained = false, publicReads 
   };
 }
 
+// Reopen a loaded policy under a different Installation. Use the real gateway
+// encoder for the old limits and a separate client for the changed inventory.
+async function changedOpenShellInventory(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
+  const client = (excluded: string[]) => {
+    const gateway = new GrpcOpenShellGatewayClient({
+      endpoint: f.endpoint,
+      sandboxAddresses: openShellEndpointAddresses(excluded),
+    });
+    t.after(() => gateway.close());
+    return gateway;
+  };
+  const original = client(["10.42.0.0/16", "192.168.10.0/24"]);
+  const changed = client(["10.42.0.0/16"]);
+  const { workspace, name, resource_version } = f.sandbox.metadata;
+  const request = { workspace, sandbox: name };
+  const { policy } = await f.client.getPolicyStatus(request, t.signal);
+  await original.updatePolicy(
+    { ...request, policy, expectedResourceVersion: resource_version, requestId: randomUUID() },
+    t.signal,
+  );
+  await assert.rejects(changed.getPolicyStatus(request, t.signal), /addresses differ/);
+  const backend = {
+    ...f.backend,
+    client: new OpenShellGateway({ serviceName: "openshell" }, { gatewayClient: changed }),
+  };
+  return {
+    ...managedDelivery({ ...f, backend }, f.proxy.id),
+    async retained() {
+      // Withdrawal cannot grant access to addresses that are no longer excluded.
+      await assert.rejects(changed.getPolicyStatus(request, t.signal), /addresses differ/);
+      return (await original.getPolicyStatus(request, t.signal)).policy;
+    },
+  };
+}
+
 for (const publicReads of [true, false]) {
   test(`managed replacement turns public Git reads ${publicReads ? "on" : "off"} through delivery, renewal and withdrawal`, async (t) => {
     const { f, context, input, repository, baseline, resolutions } = await repositoryDelivery(
@@ -4292,12 +4352,25 @@ for (const publicReads of [true, false]) {
       t.signal,
     );
     assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
-    await proxy.removeDeployment(context, {
-      targetRef: configuration.targetRef,
-      bindingRefs: [repository.bindingRef],
-    });
+    const changed = await changedOpenShellInventory(t, f);
+    const remove = () =>
+      changed.proxy.removeDeployment(context, {
+        targetRef: configuration.targetRef,
+        bindingRefs: [repository.bindingRef],
+      });
+    if (publicReads) {
+      // A widened effective readback blocks detach, even after a successful CAS.
+      f.state.policyUpdateReadback = "widened-addresses";
+      const detaches = f.state.detaches.length;
+      await assert.rejects(remove(), DependencyUnavailableError);
+      assert.equal(f.state.detaches.length, detaches);
+      f.state.policyUpdateReadback = "normal";
+      // The supervisor converges to the stored policy before the retry.
+      f.state.config!.policy = structuredClone(record(f.state.policyStatus!.revision).policy);
+    }
+    await remove();
     assert.deepEqual(f.sandbox.spec.providers, []);
-    assert.deepEqual(record(f.state.policyStatus!.revision).policy, baseline);
+    assert.deepEqual(await changed.retained(), baseline);
   });
 }
 
@@ -4454,6 +4527,45 @@ test("withdrawStagedCredentialRoute succeeds for a non-repo binding when public 
     .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
     .filter((endpoint) => endpoint.host === "graph.microsoft.com");
   assert.deepEqual(pluginEndpoints, []);
+
+  // Repeat the original withdrawal on a second Gateway with real address
+  // filters. A new Installation may have fewer exclusions than this revision.
+  const previous = await fixture(t);
+  previous.sandbox.metadata = structuredClone(f.sandbox.metadata);
+  previous.sandbox.spec.providers = [...f.sandbox.spec.providers];
+  previous.state.policyStatus = {
+    active_version: 1,
+    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: loadedPolicy },
+  };
+  previous.state.config = {
+    workspace: namespace.name,
+    version: 1,
+    configuration_admitted: true,
+    policy: structuredClone(loadedPolicy),
+  };
+  const changed = await changedOpenShellInventory(t, previous);
+  const remove = () =>
+    changed.sandbox.withdrawStagedCredentialRoute(
+      withdrawContext,
+      previous.sandbox.metadata.id,
+      pluginBinding.bindingRef,
+    );
+  const current = record(record(previous.state.policyStatus.revision).policy);
+  const fixed = record(record(current.network_policies).baseline);
+  const endpoint = (fixed.endpoints as Wire[])[0]!;
+  const approved = endpoint.allowed_ips;
+  assert.ok(Array.isArray(approved));
+  // A missing address guard, a protected range or a different live set cannot
+  // be copied into a reduction. The last case adds an otherwise routable range.
+  const writes = previous.state.policyUpdates.length;
+  for (const invalid of [[], ["0.0.0.0/0"], [...approved, "192.168.10.0/24"]]) {
+    endpoint.allowed_ips = invalid;
+    await assert.rejects(remove(), /OpenShell|address/);
+    assert.equal(previous.state.policyUpdates.length, writes);
+  }
+  endpoint.allowed_ips = approved;
+  await remove();
+  assert.deepEqual((await changed.retained()).network_policies, remaining);
 });
 
 test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {

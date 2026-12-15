@@ -2650,7 +2650,7 @@ test(
     const slackSource = await createStaticSource("Slack withdrawal Source", {
       connectionTemplateId: slackTemplate.id,
     });
-    const twoSourceAgent = await createDedicatedAgent("Shared withdrawal claim", {
+    const withSlack = {
       plugins: {
         [slack.id]: {
           enabled: true,
@@ -2662,7 +2662,8 @@ test(
           },
         },
       },
-    });
+    };
+    const twoSourceAgent = await createDedicatedAgent("Shared withdrawal claim", withSlack);
     const twoSourcePath = `${base}/agents/${twoSourceAgent.id}`;
     await setNetworkingAdditions(twoSourceAgent.id, [grant], 1, true);
     const twoSourceDeployment = await request("POST", `${twoSourcePath}/deploy`, {}, 202);
@@ -2674,6 +2675,11 @@ test(
       twoSourceRevision.credentialDeployment.bindings.map(({ sourceRef }) => sourceRef.id),
       [nativeSource.id, slackSource.id],
     );
+    // Queue a separate Slack revision with no saved additions before switching
+    // the Kubernetes transport from admission to Worker operations.
+    const queuedPlugin = await createDedicatedAgent("Queued Slack policy", withSlack);
+    const queuedPath = `${base}/agents/${queuedPlugin.id}`;
+    const queuedRevision = await request("POST", `${queuedPath}/deploy`, {}, 202);
 
     // Simulate an admitted deployment that reached staged delivery. The retained ConfigMap and
     // native Provider are transport state, not substitutes for withdrawal or Proxy decisions.
@@ -2817,6 +2823,41 @@ test(
       },
       storeIdentity,
     );
+    // A wildcard still covers the name but removes the Plugin's authority
+    // to reach private DNS answers. The queued revision must not start.
+    const approved = await nativeController.getInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+    );
+    const changed = await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      approved.version,
+      approved.rules.map((rule) =>
+        rule.id === slackGrant.id ? { ...rule, host: "*.slack.com" } : rule,
+      ),
+    );
+    const preparePlugin = t.mock.method(runtime.computeDriver, "prepareRevision");
+    try {
+      const key = `agent_revision:${queuedRevision.id}:reconcile`;
+      const refused = await withWorker({ ...runtime, pluginDrivers: [pluginDriver] }, () =>
+        waitFor("the queued Plugin ceiling refusal", async () => {
+          const work = await state.read((view) => view.operations.findWork(key));
+          assert.equal(
+            preparePlugin.mock.calls.some(({ arguments: [r] }) => r.id === queuedRevision.id),
+            false,
+            "a revision outside the current Plugin ceiling reached Compute",
+          );
+          return work?.state === "failed_permanent" ? work : undefined;
+        }),
+      );
+      assert.equal(refused.reasonCode, "SANDBOX_POLICY_CEILING_CHANGED");
+    } finally {
+      preparePlugin.mock.restore();
+      await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+        principal.id,
+        changed.version,
+        approved.rules,
+      );
+    }
     const custodyBeforeStop = structuredClone([...core.secrets]);
     const withdrawalPath = (id: string, sourceId = nativeSource.id) =>
       `${base}/agents/${id}/credential-sources/${sourceId}`;
@@ -6151,44 +6192,50 @@ test(
 
         // 12. AC-2 production OpenShell bindSourceRevisionResolver live IAM, consent, and withdrawal
         // checks against real PostgreSQL 18.6 for direct OAuth and static Credential Sources.
-        const openShellController = new OpenClawController(controller.installation, {
-          state,
-          ...installationControllerOptions(directRuntime),
-          oauthIssuer,
-          credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
-          namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
-          backends: directRuntime.installation.backend,
-          recordOperations: true,
-        });
-        for (const capability of ["iam", "configuration", "secret"] as const) {
-          const selected = controller.selectedDriver(capability);
-          openShellController.registerDriver(selected);
-          openShellController.selectDriver(capability, selected.id);
+        async function startDelivery(drivers: typeof directRuntime) {
+          const openShellController = new OpenClawController(controller.installation, {
+            state,
+            ...installationControllerOptions(drivers),
+            oauthIssuer,
+            credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+            namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
+            backends: drivers.installation.backend,
+            recordOperations: true,
+          });
+          for (const capability of ["iam", "configuration", "secret"] as const) {
+            const selected = controller.selectedDriver(capability);
+            openShellController.registerDriver(selected);
+            openShellController.selectDriver(capability, selected.id);
+          }
+          openShellController.registerDriver(drivers.computeDriver);
+          openShellController.selectDriver("compute", drivers.computeDriver.id);
+          installSelectedSandboxDrivers(openShellController, drivers);
+          openShellController.installPluginDrivers([new OCCPluginDriver()]);
+          const deliveryLogs: unknown[] = [];
+          await installTokenServiceDriver(openShellController, withCustody(drivers), state, {
+            logger: createOccLogger({
+              component: "direct-source-delivery-test",
+              destination: jsonLineDestination(deliveryLogs),
+            }),
+          });
+          const openShellProxy = openShellController.selectedDriver("credential_proxy");
+          const sourceRevisionResolver = Reflect.get(
+            openShellProxy as object,
+            "sourceRevisionResolver",
+          ) as
+            | ((
+                sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
+                agentId: string,
+                revisionId: string,
+                signal: AbortSignal,
+              ) => Promise<{ revision: AgentRevision; activeBindingRefs: ReadonlySet<string> }>)
+            | undefined;
+          assert.equal(typeof sourceRevisionResolver, "function");
+
+          return { openShellController, deliveryLogs, sourceRevisionResolver };
         }
-        openShellController.registerDriver(directRuntime.computeDriver);
-        openShellController.selectDriver("compute", directRuntime.computeDriver.id);
-        installSelectedSandboxDrivers(openShellController, directRuntime);
-        openShellController.installPluginDrivers([new OCCPluginDriver()]);
-        const deliveryLogs: unknown[] = [];
-        await installTokenServiceDriver(openShellController, withCustody(directRuntime), state, {
-          logger: createOccLogger({
-            component: "direct-source-delivery-test",
-            destination: jsonLineDestination(deliveryLogs),
-          }),
-        });
-        const openShellProxy = openShellController.selectedDriver("credential_proxy");
-        const sourceRevisionResolver = Reflect.get(
-          openShellProxy as object,
-          "sourceRevisionResolver",
-        ) as
-          | ((
-              sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
-              agentId: string,
-              revisionId: string,
-              signal: AbortSignal,
-            ) => Promise<{ revision: AgentRevision; activeBindingRefs: ReadonlySet<string> }>)
-          | undefined;
-        assert.equal(typeof sourceRevisionResolver, "function");
+        const { openShellController, deliveryLogs, sourceRevisionResolver } =
+          await startDelivery(directRuntime);
 
         const target = {
           installationId: controller.installation.id,
@@ -6328,6 +6375,35 @@ test(
           resolvedStatic.activeBindingRefs.has(`credential_source:${crmSource.id}`),
           true,
         );
+
+        // Reload with unchanged bindings and an additional protected address.
+        // The original Sandbox still enforces its previous exclusions.
+        const changedInstallation = structuredClone(directInstallation);
+        changedInstallation.drivers.compute.configuration.network.excludedCidrs.push(
+          "192.168.57.200/32",
+        );
+        const changedRuntime = await loadSelectedOpenShellAgentInstallation(sub, {
+          installation: changedInstallation,
+          computeId: directRuntime.computeDriver.id,
+          tokenServiceId: "occ",
+          proxyId: proxy.id,
+          core,
+          gatewayClient: directTransport.client,
+        });
+        const changed = await startDelivery(changedRuntime);
+        await assert.rejects(
+          changed.sourceRevisionResolver!(
+            billingSourceRef,
+            openclawAgent.id,
+            admittedOpenClaw.id,
+            sub.signal,
+          ),
+          DependencyUnavailableError,
+        );
+        assert.partialDeepStrictEqual(changed.deliveryLogs.at(-1), {
+          reason: "sandbox_network_changed",
+          revisionId: admittedOpenClaw.id,
+        });
 
         // Revoking Agent servicePrincipalId credential_source:operate immediately refuses renewal.
         const openShellIam = openShellController.selectedDriver("iam");
@@ -6766,7 +6842,7 @@ test(
         "named providers resolve a Namespace key into a frozen model route",
         async () => {
           const host = "inference.models.svc.cluster.local";
-          const nextHost = "10.42.0.12";
+          const nextHost = "192.168.57.12";
           const destinations = [post(host, 443, "/v1/**"), post(nextHost, 8443, "/v1/**")];
           const template = await createTemplate("Inference", undefined, destinations);
           const source = await createStaticSource("Inference key", {
@@ -7124,10 +7200,11 @@ test(
             unceilingedRoute,
           ]);
 
-          // A private Template host (a cluster-local Service) is rendered for every process too.
+          // Exact private destinations remain usable outside the protected inventory.
           const privateHost = "model.tenant.svc.cluster.local";
           const privateTemplate = await createTemplate("Private Codex", namespaceId, [
             post(privateHost, 443, "/v1/responses"),
+            post("192.168.57.12", 8443, "/v1/responses"),
             post("10.42.0.12", 8443, "/v1/responses"),
           ]);
           const privateSource = await createStaticSource("Private Codex key", {
@@ -7137,6 +7214,20 @@ test(
             configurationId: config.id,
             sourceId: privateSource.id,
           });
+          // Even an explicit Template approval cannot override a cluster exclusion.
+          const before = await deploymentEffects(privateSource.id, privateAgent);
+          const denied = remember(
+            await inject(
+              "POST",
+              `${base}/agents/${privateAgent.id}/deploy`,
+              responses("https://10.42.0.12:8443/v1"),
+              nativeApp,
+            ),
+          );
+          assert.equal(denied.statusCode, 409, denied.body);
+          assert.match(denied.json().error.message, /protected destination/);
+          assert.deepEqual(await deploymentEffects(privateSource.id, privateAgent), before);
+
           const privateRevision = await deploy(
             privateAgent.id,
             responses(`https://${privateHost}/v1`),
@@ -7153,8 +7244,11 @@ test(
           ]);
 
           // A numeric destination must match the Template as precisely as a Service name.
-          const ipRevision = await deploy(privateAgent.id, responses("https://10.42.0.12:8443/v1"));
-          const ipRoute = modelRequest(ANY_EXECUTABLE, "10.42.0.12", 8443, "/v1/responses");
+          const ipRevision = await deploy(
+            privateAgent.id,
+            responses("https://192.168.57.12:8443/v1"),
+          );
+          const ipRoute = modelRequest(ANY_EXECUTABLE, "192.168.57.12", 8443, "/v1/responses");
           assert.deepEqual(ipRevision.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
@@ -7162,8 +7256,8 @@ test(
             },
           ]);
           assert.deepEqual(ipRevision.credentialDeployment?.networkAccessPolicy.allowed, [ipRoute]);
-          await assertRefused(privateAgent.id, responses("https://10.42.0.13:8443/v1"));
-          await assertRefused(privateAgent.id, responses("https://10.42.0.12/v1"));
+          await assertRefused(privateAgent.id, responses("https://192.168.57.13:8443/v1"));
+          await assertRefused(privateAgent.id, responses("https://192.168.57.12/v1"));
         },
       );
 
@@ -7273,7 +7367,7 @@ test(
             "Shared custom OpenAI-compatible inference",
             undefined,
             [
-              post("172.20.0.8", 9443, "/v1/responses"),
+              post("192.168.58.8", 9443, "/v1/responses"),
               post("model.tenant.svc.cluster.local", 8443, "/v1/chat/completions"),
             ],
           );
@@ -7345,15 +7439,15 @@ test(
 
           const agentPath = `${base}/agents/${agent.id}`;
           await request("PATCH", agentPath, { configurationId }, 200);
-          const override = responses("https://172.20.0.8:9443/v1");
-          await assertRefused(agent.id, responses("https://172.20.0.8:8443/v1"));
+          const override = responses("https://192.168.58.8:9443/v1");
+          await assertRefused(agent.id, responses("https://192.168.58.8:8443/v1"));
           const overridden = await deploy(agent.id, override);
           assert.deepEqual(overridden.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(ANY_EXECUTABLE, "172.20.0.8", 9443, "/v1/responses"),
+                  ...modelRequest(ANY_EXECUTABLE, "192.168.58.8", 9443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7361,7 +7455,7 @@ test(
           ]);
 
           const completionsOnly = await createTemplate("Completions only", namespaceId, [
-            post("172.20.0.8", 9443, "/v1/chat/completions"),
+            post("192.168.58.8", 9443, "/v1/chat/completions"),
           ]);
           const restricted = await createStaticSource("Completions only key", {
             connectionTemplateId: completionsOnly.id,

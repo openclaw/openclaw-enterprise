@@ -263,7 +263,7 @@ function ruleScope(
 }
 
 // Show only the request details that OCC returned for this caller.
-function restrictionPreview(value: unknown) {
+function restrictionPreview(value: unknown, implementation: string) {
   if (!Array.isArray(value)) {
     return undefined;
   }
@@ -289,12 +289,20 @@ function restrictionPreview(value: unknown) {
       ),
     );
   }
-  return rows.length
-    ? statusBlock("info", "Restricted ports", [
-        "Only approved HTTPS requests can use these destinations. Saving keeps the original port ranges.",
-        element("ul", {}, ...rows),
-      ])
-    : null;
+  if (!rows.length) {
+    return null;
+  }
+  const openShell = implementation === "openshell";
+  return statusBlock(openShell ? "warning" : "info", "Restricted ports", [
+    "On deployment, these ports allow only approved methods and paths. Saving keeps the original port ranges.",
+    element("ul", {}, ...rows),
+    openShell
+      ? "Use HTTPS. OpenShell can add credentials to matching plaintext HTTP requests, even on port 443."
+      : null,
+    implementation === "strands-box"
+      ? "Strands Box adds credentials only to matching HTTPS requests."
+      : null,
+  ]);
 }
 
 function grantText(grant: SandboxNetworkGrant) {
@@ -1809,7 +1817,10 @@ export function renderAgentSandboxPolicy(
           return;
         }
         const rules = responseFields(data).additions;
-        restrictions = restrictionPreview(responseFields(data).restrictions);
+        restrictions = restrictionPreview(
+          responseFields(data).restrictions,
+          configuration.implementation,
+        );
         if (success !== true || !readableRules(rules) || restrictions === undefined) {
           validationDetails = requestErrorDetails(error);
           feedback.textContent =

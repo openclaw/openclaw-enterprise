@@ -1,5 +1,6 @@
 import {
   admitGitHubRepositoryCredentials,
+  publicRepositoryMetadataRequests,
   resolveGitHubRepositorySourceBinding,
   stagedRepositoryAccessApproved,
 } from "./composition/github-repository-admission.ts";
@@ -43,6 +44,7 @@ import {
 } from "./composition/installation-config.ts";
 import {
   checkedSandboxPolicySnapshot,
+  pluginNetworkAuthorityRetained,
   DriverConfigurationRegistry,
   type DriverConfigurationRegistration,
 } from "@openclaw-enterprise/occ";
@@ -348,20 +350,33 @@ function isScopedDeployment(claim: ClaimedWork, revision: Readonly<AgentRevision
   );
 }
 
-function hasNetworkAdditions(revision: Readonly<AgentRevision>): boolean {
-  return !!revision.sandboxPolicy?.additions.length;
+function needsNetworkAuthority(revision: Readonly<AgentRevision>): boolean {
+  return !!(
+    revision.sandboxPolicy?.additions.length ||
+    (revision.credentialDeployment && revision.plugins)
+  );
 }
 
 // Hold the same ceiling lock as admission through each handoff. A DNS wildcard
 // cannot replace the exact authority that allowed a private answer at deployment.
 async function holdNetworkAuthority(unit: PlatformUnitOfWork, revision: Readonly<AgentRevision>) {
   const policy = revision.sandboxPolicy;
-  if (!policy?.additions.length) {
+  if (!needsNetworkAuthority(revision)) {
     return true;
   }
   await unit.installations.holdSandboxNetworkPolicyCeiling("shared");
   const ceiling = await unit.installations.getSandboxNetworkPolicyCeiling();
-  return ceiling !== undefined && sandboxNetworkAuthorityRetained(policy, ceiling.rules);
+  return (
+    ceiling !== undefined &&
+    (!policy || sandboxNetworkAuthorityRetained(policy, ceiling.rules)) &&
+    pluginNetworkAuthorityRetained(
+      revision,
+      ceiling.rules,
+      policy?.repositoryNetworkPolicy && isNativeStagedRepositoryRevision(revision)
+        ? publicRepositoryMetadataRequests(policy.repositoryNetworkPolicy.grants)
+        : [],
+    )
+  );
 }
 
 // A newly selected Driver must preserve the public-only restrictions of an earlier admission.
@@ -2430,7 +2445,7 @@ export class ControllerWorker {
   ): Promise<T> {
     if (
       !isScopedDeployment(claim, revision) &&
-      !hasNetworkAdditions(revision) &&
+      !needsNetworkAuthority(revision) &&
       !(this.repositoryAdmission?.live && revision.repositoryCredentials)
     ) {
       return this.withClaimHeartbeat(claim, () => effect(Promise.resolve()));
@@ -2626,7 +2641,7 @@ export class ControllerWorker {
     } else if (
       operation === "activateRevision" &&
       (revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
-        hasNetworkAdditions(revision))
+        needsNetworkAuthority(revision))
     ) {
       await this.withRevisionDispatch(claim, revision, () => applyStage());
     } else {
@@ -2866,7 +2881,7 @@ export class ControllerWorker {
       ),
   ): Promise<void> {
     const scopedCandidate =
-      candidate && (isScopedDeployment(claim, candidate) || hasNetworkAdditions(candidate))
+      candidate && (isScopedDeployment(claim, candidate) || needsNetworkAuthority(candidate))
         ? candidate
         : undefined;
     const queueOptions = scopedCandidate
@@ -6753,7 +6768,7 @@ export class ControllerWorker {
       operation === "reconcile" &&
       agent.desiredRuntimeState !== "stopped" &&
       isCandidateDeployment(claim) &&
-      hasNetworkAdditions(revision)
+      revision.sandboxPolicy?.additions.length
     ) {
       // Deploying saved additions requires policy read, independent of edit permission.
       return this.checkGrant(driver, {
@@ -8344,7 +8359,7 @@ export class ControllerWorker {
     // that commits during that wait can insert work without changing those rows.
     // Read its marker after the lock, even on Repeatable Read pools.
     return readCommitted ||
-      revision?.sandboxPolicy?.additions.length ||
+      (revision && needsNetworkAuthority(revision)) ||
       (this.repositoryAdmission?.live && revision?.repositoryCredentials)
       ? { ...this.queueOptions, readCommitted: true }
       : this.queueOptions;

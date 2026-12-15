@@ -277,10 +277,10 @@ export function createAgentDetailPolicyScenarios({
                   },
                 ],
                 description:
-                  "A managed model binding limits HTTPS on port 443 to the Responses API. The saved rule can include another port.",
+                  "A managed model binding limits port 443 to the Responses API. OpenShell can add credentials to a matching plaintext request.",
                 steps: [
                   "Open Manage rules and edit the saved rule. Keep Whole Agent. Add a port range with 8443 for both ports.",
-                  "Choose Review changes. Check that only POST /v1/responses appears for api.openai.com:443. The saved rule includes 443 and 8443.",
+                  "Choose Review changes. Check the plaintext HTTP warning and confirm that api.openai.com:443 allows only POST /v1/responses. The saved rule includes 443 and 8443.",
                   "Choose Save for later. Live application is unavailable. Reopen Manage rules and check both ports.",
                 ],
               }
@@ -288,6 +288,12 @@ export function createAgentDetailPolicyScenarios({
           ...(state === "box"
             ? {
                 policyCeiling: [
+                  {
+                    id: "model",
+                    binary: "/**",
+                    host: "api.openai.com",
+                    ports: [{ from: 443, to: 443 }],
+                  },
                   {
                     id: "catalog",
                     binary: "/**",
@@ -301,6 +307,7 @@ export function createAgentDetailPolicyScenarios({
                   "Open Manage rules, then Add rule. Check that Whole Agent appears without an executable selector.",
                   "Enter catalog.example.org and add a port range with 8080 for both ports. Choose Review changes.",
                   "Choose Save for later. Confirm the current version keeps its access until deployment.",
+                  "Add a rule for api.openai.com on port 443. Review changes and check that Strands Box sends credentials only over HTTPS for POST /v1/responses.",
                 ],
               }
             : {}),

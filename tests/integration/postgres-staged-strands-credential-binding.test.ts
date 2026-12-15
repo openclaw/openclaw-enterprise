@@ -2326,7 +2326,6 @@ test(
           assert.ok(service instanceof OCCTokenServiceDriver);
           return service;
         };
-        const service = await startOwner();
         const linearRef = {
           kind: "credential_source" as const,
           namespaceId,
@@ -2351,6 +2350,38 @@ test(
             tokens: payload.tokens,
           };
         };
+        // A restarted API sees the same deployed Pod and bindings, but a newly
+        // protected address is missing from the Pod's frozen network policy.
+        const protectedConfig = structuredClone(sharedConfig);
+        protectedConfig.drivers.compute.configuration.network.excludedCidrs.push(
+          "192.168.57.200/32",
+        );
+        const replacement = await mountStockBox(subtest, protectedConfig, admissionClients, issuer);
+        const retained = await attachStagedBoxKubernetesHarness(subtest, {
+          box: replacement.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: directBoxAgent.id,
+          revision,
+          core,
+          retainedObjects: harness.retainedObjects,
+          retainedPods: harness.pods,
+        });
+        const deniedPush = await request(
+          "POST",
+          `${directAgentPath}/credentials/push`,
+          { sources: [linearSource.id] },
+          200,
+          replacement.app,
+        );
+        assert.deepEqual(deniedPush.results, [
+          { sourceId: linearSource.id, outcome: "delivery_failed" },
+        ]);
+        assert.equal(readRefreshSecret(retained), undefined);
+
+        const service = await startOwner();
         const source = { sourceRef: linearRef, tokenServiceInstanceId: instanceId };
         const schedule = () =>
           state.read((view) =>

@@ -223,10 +223,13 @@ export function registerPolicyCases(): void {
       assert.equal(ranges.check("10.24.37.66"), host === "example.org");
       assert.equal(ranges.check("fd09::1", "ipv6"), host === "example.org");
       assert.equal(ranges.check("89.1.1.13"), true);
+      assert.equal(ranges.check("2606:4700:4700::1111", "ipv6"), true);
       for (const denied of ["10.42.0.10", "89.1.1.12", "127.0.0.1", "169.254.169.254"]) {
         assert.equal(ranges.check(denied), false);
       }
-      assert.equal(ranges.check("fd00:ec2::254", "ipv6"), false);
+      for (const denied of ["fd00:ec2::254", "::ffff:10.42.0.10", "64:ff9b::a2a:a", "100::1"]) {
+        assert.equal(ranges.check(denied, "ipv6"), false);
+      }
       if (host === "example.org") {
         expectedEndpoint.allowed_ips = ips;
         const read = await guarded.getPolicyStatus(target, AbortSignal.timeout(2000));

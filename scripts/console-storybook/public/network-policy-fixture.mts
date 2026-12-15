@@ -158,7 +158,8 @@ export function createNetworkPolicyFixture(
   let policyReads = 0;
   let policyEditing = scenario.policyState !== "disabled";
   const repositoryLimits = scenario.policyState === "repositoryLimits";
-  const protectedExecution = scenario.policyState === "protected" || box || repositoryLimits;
+  const managedModel = scenario.policyState === "protected" || box;
+  const protectedExecution = managedModel || repositoryLimits;
   const repositoryCeiling: readonly RepositoryNetworkGrant[] = repositoryLimits
     ? [
         { repository: "example/application", access: "read" },
@@ -272,6 +273,9 @@ export function createNetworkPolicyFixture(
         },
       },
     };
+    if (managedModel) {
+      policyDescriptor.implementation = box ? "strands-box" : "openshell";
+    }
     if (scenario.policyState === "alternate") {
       policyDescriptor.implementation = "another-sandbox-driver";
       policyDescriptor.configurationSchema = structuredClone(networkPolicySchema);
@@ -345,7 +349,7 @@ export function createNetworkPolicyFixture(
         return response(checked);
       }
       const restricted =
-        scenario.policyState === "protected" &&
+        managedModel &&
         checked.data.additions.some(
           (rule) =>
             rule.host === "api.openai.com" &&
