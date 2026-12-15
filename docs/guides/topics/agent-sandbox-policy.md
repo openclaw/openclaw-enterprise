@@ -3,8 +3,9 @@
 ## Repository access
 
 For native OpenShell Git, open the Agent draft's **Repositories** settings.
-Select its GitHub App Client, repositories, and **Read-only Git** or
-**Read/write Git** for each. Save the draft, then stop any active managed
+Select its GitHub App Client, repositories, and Git access level. For
+Console-managed accounts, one **Read-only Git** or **Read/write Git** choice
+applies to all selected repositories. Save the draft, then stop any active managed
 revision before deploying. OCC derives the Git rules from those choices.
 Clear the selections to withdraw managed Git access. Network policy may
 still allow public Git reads.
