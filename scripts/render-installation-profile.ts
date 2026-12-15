@@ -28,6 +28,7 @@ import {
   baseUrlRewritesIpv4,
   ipv4HostRewritten,
   stripUrlEdges,
+  writtenUrlHost,
   writtenUserinfo,
 } from "../packages/utils/src/index.ts";
 import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
@@ -553,12 +554,6 @@ function sharedModelProvider(runtime: InputRecord, diagnostics: Diagnostics) {
   };
 }
 
-// Profiles reject user info separately. An @ after a backslash belongs to the
-// path, so it must not hide the written host from preflight.
-function writtenProfileHost(stripped: string): string | undefined {
-  return /^[a-z][a-z\d+.-]*:\/\/([^/?#:]+)/i.exec(stripped)?.[1];
-}
-
 // The API and the bootstrap Job accept only an absolute HTTP(S) origin (validHttpBaseURL).
 // Like the chart, this also refuses spellings URL parsing repairs: https:host, /. and /%2e,
 // and other Unicode spaces or invisible characters at either end (NBSP, U+3000, U+FEFF,
@@ -597,7 +592,7 @@ function httpOrigin(value: string) {
   } catch {
     return false;
   }
-  const writtenHost = writtenProfileHost(stripped);
+  const writtenHost = writtenUrlHost(stripped, "no-userinfo");
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
     url.username.length !== 0 ||
@@ -2267,7 +2262,10 @@ function buildRendered(
   const rewrittenObservabilityIpv4 =
     typeof rawObservabilityUrl === "string" &&
     parsedObservability !== undefined &&
-    ipv4HostRewritten(parsedObservability, writtenProfileHost(stripUrlEdges(rawObservabilityUrl)));
+    ipv4HostRewritten(
+      parsedObservability,
+      writtenUrlHost(stripUrlEdges(rawObservabilityUrl), "no-userinfo"),
+    );
   // A tab or newline is deleted. A backslash before the query becomes a slash. A backslash
   // in the query does not change the host. Userinfo already has its own message, including
   // when a tab sits in `http:\t//@host`.
