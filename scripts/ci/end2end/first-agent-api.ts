@@ -1,0 +1,501 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import type { InstallationCapabilities } from "../../../packages/contracts/src/index.ts";
+import { createResourceScope } from "../../../tests/fixtures/repository-credentials/resources.ts";
+import { installedGatewayRpc } from "../../../tests/helpers/installed-gateway-rpc.ts";
+import { loadYaml } from "../../../tests/helpers/kubernetes-yaml.ts";
+import { nativeWorkerHistoryEvidence } from "../../../tests/helpers/native-worker-history-proof.ts";
+import {
+  createQaInstallation,
+  type createQaAgent,
+} from "../../../tests/helpers/qa-installation.mjs";
+import { stopQaAgent } from "../../../tests/helpers/qa-repository.ts";
+import { grantQaSource, protectedText } from "../../../tests/helpers/qa-secrets.ts";
+import { waitFor } from "../../../tests/helpers/qa-wait.ts";
+import { record } from "../records.ts";
+import {
+  configureGithub,
+  githubChallenge,
+  preflightGithub,
+  verifyGithubGrant,
+  verifyGithubTurn,
+} from "./first-agent-github.ts";
+import {
+  configureLinear,
+  linearChallenge,
+  preflightLinear,
+  verifyLinearInstallation,
+  verifyLinearTurn,
+} from "./first-agent-linear.ts";
+import { configureSlack, preflightSlack, verifySlack } from "./first-agent-slack.ts";
+
+type InstallationFixture = Awaited<ReturnType<typeof createQaInstallation>>;
+export type Fixture = InstallationFixture & {
+  installation: { id: string };
+  namespace: { id: string };
+  state: { platformNamespace: string; sandboxDriver: string };
+  serviceKey: string;
+};
+
+// The JS installer fills these fields after the launcher has returned.
+function assertInstalled(f: InstallationFixture): asserts f is Fixture {
+  const installed = record(f);
+  assert.ok(typeof installed.serviceKey === "string" && installed.serviceKey);
+  assert.ok(typeof record(installed.state).platformNamespace === "string");
+  assert.equal(record(installed.state).sandboxDriver, "openshell");
+  assert.ok(typeof record(installed.installation).id === "string");
+  assert.ok(typeof record(installed.namespace).id === "string");
+}
+export type Agent = Awaited<ReturnType<typeof createQaAgent>>;
+type Scope = ReturnType<typeof createResourceScope>;
+const quickstart = fileURLToPath(
+  new URL("../../../docs/snippets/openshell-quickstart/", import.meta.url),
+);
+
+function fingerprint(id: string) {
+  assert.ok(typeof id === "string" && id.length > 0);
+  return createHash("sha256").update(id).digest("hex").slice(0, 24);
+}
+
+const progress: string[] = [];
+
+function stage(name: string, ...ids: string[]) {
+  // Retain only fixed stage names and ID fingerprints if setup or cleanup fails.
+  assert.ok(ids.every((id) => /^[a-f0-9]{24}$/.test(id)));
+  const line = [name, ...ids].join(" ");
+  progress.push(line);
+  process.stdout.write(`First Agent API — ${line}\n`);
+}
+
+async function installation(scope: Scope, directory: string) {
+  const f = await createQaInstallation(scope, "kubernetes", directory, {
+    repositoryInputs: false,
+    sandboxDriver: "openshell",
+    sandboxNetworkPolicyFile: join(quickstart, "plugin-network-policy.yaml"),
+    channelEgress: true,
+  });
+  assertInstalled(f);
+  await f.run("node", [join(quickstart, "configure-installation.mts")]);
+  const installation = loadYaml(
+    await readFile(join(f.stateDirectory, "installation.yaml"), "utf8"),
+  );
+  const compute = record(record(record(installation).drivers).compute);
+  assert.ok(record(record(compute.configuration).runtime).channelEgress);
+  await f.saveInstallation(installation);
+  const current = await f.api("GET", "/installation");
+  assert.equal(current.id, f.installation.id);
+  const capabilities: InstallationCapabilities = current.capabilities;
+  assert.ok(capabilities.agentProvisioning?.executionModes.includes("dedicated"));
+  assert.equal(capabilities.dedicatedModelDelivery, "proxy");
+  assert.ok(capabilities.modelCredentialSourcePresets?.includes("codex-pat"));
+  assert.ok(
+    capabilities.pluginCatalogs?.some(
+      ({ harnessId, pluginPolicies }) =>
+        harnessId === "codex" && pluginPolicies.driver.id === "codex-plugin",
+    ),
+  );
+  const backends: { type: string }[] = await f.api("GET", "/backends");
+  for (const type of ["openshell", "github"]) {
+    assert.ok(backends.some((backend) => backend.type === type));
+  }
+  // The launcher creates a fresh default Namespace for this installation alone.
+  assert.deepEqual(await f.api("GET", `/namespaces/${f.namespace.id}/agents`), []);
+  return f;
+}
+
+async function createAgent(f: Fixture, model: string, token: string, afterDelete: Scope) {
+  const base = `/namespaces/${f.namespace.id}`;
+  const name = `first-agent-${f.suffix}`;
+  const owned = new Set([name + "-model", name + "-slack_app_token", name + "-slack_bot_token"]);
+  // Register before any POST. Reconcile uncertain responses by exact run-owned names
+  // on the private installation. Do not retry creation or remove unrelated resources.
+  afterDelete.after(async () => {
+    const roles: { id: string; name: string }[] = await f.api("GET", base + "/iam/roles");
+    const bindings: { id: string; roleId: string }[] = await f.api(
+      "GET",
+      base + "/iam/access-bindings",
+    );
+    const sources: { id: string; name: string; type: string }[] = await f.api(
+      "GET",
+      base + "/credential-sources",
+    );
+    for (const role of roles.filter((r) => owned.has(r.name))) {
+      for (const binding of bindings.filter((b) => b.roleId === role.id)) {
+        await f.api("DELETE", base + "/iam/access-bindings/" + binding.id);
+      }
+      await f.api("DELETE", base + "/iam/roles/" + role.id);
+    }
+    for (const source of sources.filter((s) => s.type === "static" && owned.has(s.name))) {
+      await f.api("DELETE", base + "/credential-sources/" + source.id);
+    }
+  });
+  const source = await f.api("POST", base + "/credential-sources", {
+    name: name + "-model",
+    type: "static",
+    config: { provider_preset: "codex-pat" },
+    secret: token,
+  });
+  assert.equal(source.state, "ready");
+  const configuration = await f.api(
+    "POST",
+    base + "/configurations",
+    JSON.parse(
+      await f.run("jq", [
+        "-n",
+        "--arg",
+        "model",
+        model,
+        "-f",
+        join(quickstart, "codex-configuration.jq"),
+      ]),
+    ),
+  );
+  afterDelete.after(async () => {
+    await f.api("DELETE", base + "/configurations/" + configuration.id);
+  });
+  const tracked: Agent[] = f.agents;
+  f.resources.after(async () => {
+    const agents: { id: string; name: string; configurationId: string }[] = await f.api(
+      "GET",
+      base + "/agents",
+    );
+    const matches = agents.filter((a) => a.name === name && a.configurationId === configuration.id);
+    assert.ok(matches.length <= 1);
+    const current = matches[0];
+    const [agent] = tracked;
+    if (agent) {
+      assert.equal(current?.id, agent.id);
+    }
+    if (!current) {
+      return;
+    }
+    const path = base + "/agents/" + current.id;
+    await f.api("DELETE", path);
+    await waitFor(
+      "Agent deletion",
+      async () => {
+        const response = await fetch(f.apiUrl + path, {
+          headers: { "x-api-key": f.serviceKey },
+          redirect: "error",
+          signal: AbortSignal.timeout(30_000),
+        });
+        await response.body?.cancel();
+        assert.ok([200, 404].includes(response.status));
+        return response.status === 404;
+      },
+      480_000,
+      { interval: 5000 },
+    );
+    if (agent) {
+      agent.stopped = true;
+    }
+  });
+  const agent: Agent = await f.api("POST", base + "/agents", {
+    name,
+    configurationId: configuration.id,
+    executionMode: "dedicated",
+    gatewayManagedMode: true,
+    harnessAuth: { method: "credential_source", sourceId: source.id },
+    credentialSources: [{ sourceId: source.id }],
+  });
+  assert.ok(
+    agent.id &&
+      agent.namespaceId === f.namespace.id &&
+      agent.name === name &&
+      agent.configurationId === configuration.id,
+  );
+  agent.preset = "Codex";
+  tracked.push(agent);
+  await grantQaSource(f, agent.namespaceId, agent.servicePrincipalId, source.id, name + "-model");
+  await f.api("POST", base + "/agents/" + agent.id + "/runtime-credentials", {});
+  return agent;
+}
+
+async function deploy(f: Fixture, agent: Agent) {
+  const previous = agent.revision?.id;
+  if (previous) {
+    // End the prior Socket Mode consumer before activating the new configuration.
+    await stopQaAgent(f, agent);
+  }
+  const { revision, status } = await f.deployAndWait(agent);
+  assert.notEqual(revision.id, previous);
+  assert.equal(status.status, "succeeded");
+  assert.deepEqual(status.warnings ?? [], []);
+  const saved = await f.api("GET", `/namespaces/${agent.namespaceId}/agents/${agent.id}`);
+  assert.equal(saved.activeRevisionId, revision.id);
+  assert.equal(saved.configurationId, agent.configurationId);
+  const harness = await f.pod(agent, "agent");
+  await f.pod(agent, "gateway");
+  assert.equal(harness.metadata.labels["openclaw.dev/network-profile"], "provider-fenced-v1");
+  const owner = harness.metadata.ownerReferences?.find(
+    ({ kind }: { kind: string }) => kind === "Sandbox",
+  );
+  assert.ok(owner?.name && owner.uid);
+  const sandbox = await f.resource(
+    "sandboxes.agents.x-k8s.io",
+    owner.name,
+    harness.metadata.namespace,
+  );
+  assert.equal(sandbox.metadata.uid, owner.uid);
+  stage("deployed revision", fingerprint(revision.id));
+  return fingerprint(revision.id);
+}
+
+// The installed Gateway authenticates the client with the Pod's own credentials.
+// Only reread a submitted turn. Never send it again to recover a lost reply.
+async function chat(
+  f: Fixture,
+  agent: Agent,
+  sessionKey: string,
+  message: string,
+  expected: string,
+) {
+  const rpc = installedGatewayRpc(
+    async (script) => (await f.execRole(agent, "gateway", ["node", "-e", script])).stdout,
+    30_000,
+  );
+  const { runId } = record(
+    await rpc.call("chat.send", { sessionKey, message, idempotencyKey: randomUUID() }),
+  );
+  assert.ok(typeof runId === "string" && runId);
+  await waitFor(
+    "completed Agent turn",
+    async () => {
+      const result = record(await rpc.call("agent.wait", { runId, timeoutMs: 10_000 }));
+      if (result.status === "timeout" && result.endedAt === undefined) {
+        return false;
+      }
+      assert.equal(result.status, "ok");
+      return true;
+    },
+    600_000,
+  );
+  await waitFor(
+    "the submitted turn's exact final answer",
+    async () => {
+      const history = await rpc.readAvailableHistory(sessionKey, 100);
+      if (!history) {
+        return false;
+      }
+      const proof = nativeWorkerHistoryEvidence({
+        messages: record(history).messages,
+        runId,
+        marker: expected,
+        plainChat: true,
+        toolPrefix: "",
+      });
+      return Boolean(
+        proof.final && proof.messages.filter((m) => m.role === "assistant").at(-1) === proof.final,
+      );
+    },
+    45_000,
+  );
+  const { sessionId } = record(
+    record(await rpc.call("sessions.describe", { key: sessionKey, agentId: "main" })).session,
+  );
+  assert.ok(typeof sessionId === "string" && sessionId);
+  return { sessionId: fingerprint(sessionId), runId };
+}
+
+async function journey(scope: Scope, directory: string) {
+  const env = process.env;
+  const model = env.OCC_TEST_QA_CODEX_MODEL;
+  assert.ok(model?.trim() && model);
+  process.env.TMPDIR = join(directory, "work");
+  const file = (name: string) => join(directory, "private", name);
+  env.OCC_TEST_QA_GITHUB_APP_KEY_FILE = file("github");
+  const token = await protectedText(file("codex"), "Codex account", { exactMode: 0o600 });
+  for (const image of [env.OCC_DEVELOPMENT_CONTROLLER_IMAGE, env.OCC_KUBERNETES_RUNTIME_IMAGE]) {
+    assert.ok(image && /@sha256:[0-9a-f]{64}$/.test(image));
+  }
+  env.OCC_TEST_QA_CONTROLLER_IMAGE = env.OCC_DEVELOPMENT_CONTROLLER_IMAGE;
+  env.OCC_TEST_QA_RUNTIME_IMAGE = env.OCC_KUBERNETES_RUNTIME_IMAGE;
+  env.OCC_TEST_QA_SOURCE_SHA = env.GITHUB_SHA;
+  stage("check accounts and read-only fixtures");
+  preflightLinear();
+  const slack = await preflightSlack(directory);
+  const github = await preflightGithub();
+
+  stage("start one isolated installation");
+  const f = await installation(scope, directory);
+  stage("installation and Namespace", fingerprint(f.installation.id), fingerprint(f.namespace.id));
+  const afterDelete = createResourceScope({ cleanupTimeoutMs: 90_000 });
+  f.resources.after(() => afterDelete.close());
+  stage("create and deploy one Agent");
+  const agent = await createAgent(f, model, token, afterDelete);
+  stage("Agent", fingerprint(agent.id));
+  const initial = await deploy(f, agent);
+  const session = `agent:main:first-agent-${randomUUID()}`;
+  const preference = "saffron-" + randomUUID();
+  const name = "Wren-" + f.suffix;
+  const marker = "ONBOARDED_" + randomUUID();
+  stage("onboard and save the preference");
+  const original = await chat(
+    f,
+    agent,
+    session,
+    `Complete first-run onboarding. Your name is ${name}, my name is Alex and my preferred project color is ${preference}. Use defaults for the rest. Save your name to IDENTITY.md and my preference to USER.md. Follow BOOTSTRAP.md and remove it when finished. Reply with exactly ${marker}.`,
+    marker,
+  );
+  for (const [path, value] of [
+    ["USER.md", preference],
+    ["IDENTITY.md", name],
+  ] as const) {
+    const saved = await f.api(
+      "GET",
+      `/namespaces/${agent.namespaceId}/agents/${agent.id}/workspace/files/${path}`,
+    );
+    assert.ok(typeof saved.content === "string" && saved.content.includes(value));
+  }
+
+  stage("original chat", original.sessionId);
+  stage("connect Slack and check one threaded answer");
+  await configureSlack(f, agent, slack);
+  const channel = await deploy(f, agent);
+  const first = await verifySlack(f, agent, slack);
+
+  stage("Slack thread", fingerprint(first.native.sessionId));
+  stage("grant one repository and verify a read and sibling denial");
+  await configureGithub(f, agent, github, afterDelete.after);
+  const repository = await deploy(f, agent);
+  await verifyGithubGrant(f, agent, github);
+  const git = githubChallenge(github, false);
+  const gitMarker = "GIT_" + randomUUID();
+  const gitSession = `agent:main:git-${randomUUID()}`;
+  await chat(
+    f,
+    agent,
+    gitSession,
+    `${git.prompt} Reply with exactly ${gitMarker} followed by a space and the digest.`,
+    `${gitMarker} ${git.expected}`,
+  );
+  const read = await verifyGithubTurn(f, agent, github, gitSession, gitMarker, false);
+
+  stage("GitHub turn", fingerprint(read.turnId));
+  stage("add Linear and verify a fresh provider result");
+  await configureLinear(f, agent);
+  const plugin = await deploy(f, agent);
+  await verifyLinearInstallation(f, agent);
+  const linearMarker = "LINEAR_READ_" + randomUUID();
+  const linear = linearChallenge(linearMarker);
+  const linearSession = `agent:main:linear-${randomUUID()}`;
+  const turn = await chat(
+    f,
+    agent,
+    linearSession,
+    `${linear.prompt} Reply with exactly ${linearMarker} followed by a space and the Linear label.`,
+    `${linearMarker} ${linear.expected}`,
+  );
+  const tool = await verifyLinearTurn(f, agent, linearSession, linearMarker);
+  assert.equal(tool.runId, turn.runId);
+
+  stage("Linear turn", fingerprint(tool.runId));
+  stage("verify both results on a new Slack mention");
+  await verifyGithubGrant(f, agent, github);
+  const nonce = "OCE_" + randomUUID();
+  const secondGit = githubChallenge(github, true);
+  const secondLinear = linearChallenge(nonce);
+  const combined = await verifySlack(f, agent, slack, {
+    nonce,
+    prompt: secondGit.prompt + " " + secondLinear.prompt,
+    githubValue: secondGit.expected,
+    linearValue: secondLinear.expected,
+  });
+  stage("combined Slack thread", fingerprint(combined.native.sessionId));
+  const key = combined.native.sessionKey;
+  const secondRead = await verifyGithubTurn(f, agent, github, key, nonce, true);
+  assert.equal(secondRead.turnId, combined.native.nativeTurnPrefix);
+  const secondTool = await verifyLinearTurn(f, agent, key, nonce, secondGit.expected);
+
+  stage(
+    "combined GitHub and Linear turns",
+    fingerprint(secondRead.turnId),
+    fingerprint(secondTool.runId),
+  );
+  stage("reopen the original conversation and check recall");
+  const recall = await chat(
+    f,
+    agent,
+    session,
+    "What project color did I ask you to remember during onboarding? Reply only with the exact value.",
+    preference,
+  );
+  assert.equal(recall.sessionId, original.sessionId);
+  assert.notEqual(recall.runId, original.runId);
+  stage("recalled chat", recall.sessionId);
+  return {
+    installation: fingerprint(f.installation.id),
+    namespace: fingerprint(f.namespace.id),
+    agent: fingerprint(agent.id),
+    revisions: [initial, channel, repository, plugin],
+    onboarding: original.sessionId,
+    recall: recall.sessionId,
+    slack: [fingerprint(first.native.sessionId), fingerprint(combined.native.sessionId)],
+    github: [fingerprint(read.turnId), fingerprint(secondRead.turnId)],
+    linear: [fingerprint(tool.runId), fingerprint(secondTool.runId)],
+  };
+}
+
+async function main() {
+  const {
+    GITHUB_RUN_ID: run,
+    GITHUB_RUN_ATTEMPT: attempt,
+    GITHUB_SHA: sha,
+    RUNNER_TEMP: root,
+    OCC_TEST_FIRST_AGENT_DIRECTORY: directory,
+  } = process.env;
+  assert.ok(
+    root && run && attempt === "1" && sha && directory === join(root, "first-agent-api-" + run),
+  );
+  const scope = createResourceScope({ cleanupTimeoutMs: 1_800_000 });
+  let result;
+  try {
+    result = await journey(scope, directory);
+  } catch (error) {
+    stage("journey failed, cleaning up partial setup");
+    try {
+      await scope.close(error);
+    } catch (failure) {
+      if (failure !== error) {
+        stage("cleanup also failed");
+      }
+      throw failure;
+    }
+    throw error;
+  }
+  stage("remove owned messages, Agent, grants and installation");
+  await scope.close();
+  await writeFile(
+    join(root, "first-agent-api-result.json"),
+    JSON.stringify({
+      scenario: "first-agent/api",
+      target: "local-k3d",
+      sha,
+      run,
+      attempt,
+      ...result,
+    }),
+    { flag: "wx", mode: 0o600 },
+  );
+}
+
+main().catch(async () => {
+  process.exitCode = 1;
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (summary && progress.length) {
+    await appendFile(
+      summary,
+      "### First Agent incomplete\n\n- " + progress.join("\n- ") + "\n",
+    ).catch(() => {
+      console.error("Could not save progress. See the job log.");
+    });
+  }
+  // Provider errors and subprocess diagnostics can contain credentials.
+  process.stderr.write(
+    "First Agent API failed. See the last stage. No private output was published.\n",
+  );
+});

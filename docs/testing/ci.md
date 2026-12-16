@@ -92,7 +92,8 @@ workflows have their own triggers.
   records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
-- [End2End](#run-a-bootstrap-check) runs one bootstrap check on an approved manual request.
+- End2End runs [one bootstrap](#run-a-bootstrap-check) or [First Agent by API](#run-first-agent-by-api)
+  on an approved manual request.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
@@ -124,6 +125,55 @@ step results and verified namespace UIDs. Private logs stay on the runner.
 Missing proof or failed cleanup fails this check. It cannot block a merge
 or qualify a release. Both [direct calls](../../scripts/ci/direct-test-callers.json)
 have empty run tags. The existing quickstart still checks onboarding, Linear and recall.
+
+### Run First Agent by API
+
+Select `first-agent/api` and `local-k3d` in [End2End](../../.github/workflows/end2end.yml).
+Use protected `main` and [approve your dispatch](ci/configuration.md#environments).
+The job shares the Slack Live queue. It uses one fresh k3d installation,
+one Namespace and one dedicated Codex Agent with OpenShell. It has no
+merge or release tag. It does not replace First Agent Smoke or the quickstart.
+
+Prepare these test accounts in `integration-main` before approval.
+Use secrets for tokens and private keys. Use variables for the other settings.
+
+- **Codex and Linear** — Use `OCE_QUICKSTART_CODEX_PAT` for a test account with
+  a connected Linear test team. Set `OCC_TEST_QA_CODEX_MODEL` and
+  `OCC_TEST_LINEAR_TEAM_ID` for the approved model and the team with key `OCE`.
+  Set `OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES=1` and
+  `OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED=1` only after you verify the account
+  allows the required profile and has access to that team. These settings
+  confirm prerequisites. The run still requires a successful model turn and
+  a matching Linear tool result.
+- **Slack** — Reserve the [Socket Mode app and separate sender](slack.md#slack).
+  Set `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_SENDER_TOKEN` and
+  `OCC_TEST_QA_SLACK_CHANNEL_ID`. Both bots must be able to read the thread
+  and delete their own test messages. The run posts two real mentions.
+  Keep other consumers offline until cleanup finishes.
+- **GitHub** — Use a dedicated App with one installation and read access to
+  contents and metadata only. Select exactly two private test repositories
+  in the same account. Set `OCE_FIRST_AGENT_GITHUB_APP_KEY`,
+  `OCE_FIRST_AGENT_GITHUB_APP_ID`, `OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID`,
+  `OCE_FIRST_AGENT_GITHUB_REPOSITORY` and `OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY`.
+  The first repository needs `oce-api.txt` and `oce-slack.txt` on its default
+  branch. Give each file a different synthetic value consisting of
+  `oce-fixture-`, 32 lowercase hexadecimal digits and a line feed. Use no
+  private data in either repository. The observer checks both. The Agent
+  receives read access to the first only.
+
+The job saves a preference and checks a reply in Slack. It then verifies
+a Git read, denial for the second repository and a Linear team lookup.
+A new Slack thread must return a fresh Git digest and a synthetic Linear
+label. Both need matching tool evidence. The original chat must recall
+the preference after redeployment.
+
+Check the summary for the commit, attempt, cleanup and ID fingerprints.
+If the runner stops the journey, the cleanup step checks for the cluster
+and removes messages that match the recorded sender, bot and test marker.
+On failure, check the last stage. Confirm the test threads, grants and
+installation are gone before starting a new dispatch. An interrupted
+cleanup or missing evidence fails the job. Never copy private runner
+files into an issue.
 
 ## Setup and execution
 

@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: Bootstrap scenario
+        description: End2End scenario
         required: true
         type: choice
-        options: [bootstrap/k3d, bootstrap/k8s]
+        options: [bootstrap/k3d, bootstrap/k8s, first-agent/api]
       target:
-        description: "Choose local-k3d for k3d or standalone-k3s for k8s"
+        description: "Choose local-k3d for k3d or first-agent/api, standalone-k3s for k8s"
         required: true
         type: choice
         options: [local-k3d, standalone-k3s]
@@ -18,7 +18,7 @@ permissions: {}
 
 jobs:
   select:
-    name: Validate the bootstrap request
+    name: Validate the End2End request
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -36,8 +36,8 @@ jobs:
             exit 1
           }
           case "$SCENARIO:$TARGET" in
-            bootstrap/k3d:local-k3d|bootstrap/k8s:standalone-k3s) ;;
-            *) echo "::error::Unsupported bootstrap scenario or target."; exit 1 ;;
+            bootstrap/k3d:local-k3d|bootstrap/k8s:standalone-k3s|first-agent/api:local-k3d) ;;
+            *) echo "::error::Unsupported End2End scenario or target."; exit 1 ;;
           esac
 
   approve:
@@ -81,6 +81,7 @@ jobs:
     uses: ./.github/workflows/ci-runtime-artifact.yml
 
   bootstrap:
+    if: inputs.scenario == 'bootstrap/k3d' || inputs.scenario == 'bootstrap/k8s'
     name: End2End (${{ inputs.scenario }} on ${{ inputs.target }})
     needs: runtime-artifact
     runs-on: ubuntu-24.04
@@ -88,7 +89,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
+    env: &runtime
       CI: "1"
       OCC_TEST_BROWSER_EXECUTABLE: /opt/google/chrome/chrome
       OCC_CI_RUNTIME_ARTIFACT_SHA256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
@@ -96,7 +97,8 @@ jobs:
       OCC_CI_RUNTIME_ARTIFACT_RUN_ID: ${{ needs.runtime-artifact.outputs.run-id }}
       OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: ${{ needs.runtime-artifact.outputs.producer-attempt }}
     steps:
-      - name: Reject reruns and artifacts outside this dispatch
+      - &artifact-gate
+        name: Reject reruns and artifacts outside this dispatch
         env:
           ARTIFACT_ID: ${{ needs.runtime-artifact.outputs.artifact-id }}
         run: |
@@ -106,31 +108,39 @@ jobs:
              "$OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA" == "$GITHUB_SHA" &&
              "$OCC_CI_RUNTIME_ARTIFACT_RUN_ID" == "$GITHUB_RUN_ID" &&
              "$OCC_CI_RUNTIME_ARTIFACT_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.22.1"
           package-manager-cache: false
-      - name: Prepare hosted disk for source images
+      - &disk
+        name: Prepare hosted disk for source images
         env:
           OPENCLAW_CI_HEADROOM_LANE: k3d-quickstart
         run: node scripts/ci/repository-platform-headroom.ts
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
           cache: false
-      - uses: ./.github/actions/setup-pnpm-store-cache
-      - name: Configure Docker mirror before starting containers
+      - &pnpm
+        uses: ./.github/actions/setup-pnpm-store-cache
+      - &mirror
+        name: Configure Docker mirror before starting containers
         run: bash scripts/ci/docker-hub-mirror.sh setup
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - &buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
         with:
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
-      - name: Install bootstrap prerequisites
+      - &tools
+        name: Install bootstrap prerequisites
         run: |
           set -euo pipefail
           bash scripts/ci/setup-tools.sh k3d
@@ -143,7 +153,8 @@ jobs:
             sudo modprobe br_netfilter
           fi
           sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
-      - name: Download the same-run runtime image
+      - &download
+        name: Download the same-run runtime image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.runtime-artifact.outputs.artifact-id }}
@@ -152,7 +163,8 @@ jobs:
           run-id: ${{ needs.runtime-artifact.outputs.run-id }}
           path: ${{ runner.temp }}/runtime-artifact
           merge-multiple: true
-      - name: Prepare the matching image pair
+      - &pair
+        name: Prepare the matching image pair
         id: pair
         timeout-minutes: 35
         env:
@@ -178,7 +190,8 @@ jobs:
         if: always() && steps.k8s.outcome != 'skipped' && steps.k8s.outcome != ''
         timeout-minutes: 20
         run: bash scripts/ci/end2end/k8s.sh teardown
-      - name: Remove the run-owned image registry
+      - &registry
+        name: Remove the run-owned image registry
         id: registry
         if: always() && steps.pair.outcome != 'skipped' && steps.pair.outcome != ''
         run: |
@@ -203,3 +216,71 @@ jobs:
           CLUSTER_CLEANUP: ${{ steps.cluster_cleanup.outcome }}
           REGISTRY: ${{ steps.registry.outcome }}
         run: bash scripts/ci/end2end/result.sh
+
+  first-agent-api:
+    name: End2End (first-agent/api on local-k3d, dedicated Codex, OpenShell)
+    needs: runtime-artifact
+    if: inputs.scenario == 'first-agent/api' && inputs.target == 'local-k3d' && github.run_attempt == '1'
+    environment: integration-main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 260
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: full-integration-slack-live
+      cancel-in-progress: false
+      queue: max
+    env: *runtime
+    steps:
+      - *artifact-gate
+      - *checkout
+      - *node
+      - *disk
+      - *go
+      - *pnpm
+      - *mirror
+      - *buildx
+      - *tools
+      - *download
+      - *pair
+      - name: Build the local installer
+        run: go build -trimpath -o bin/occ ./cmd/occ
+      - name: Stage the approved test accounts
+        id: accounts
+        env:
+          CODEX_PAT: ${{ secrets.OCE_QUICKSTART_CODEX_PAT }}
+          SLACK_APP_TOKEN: ${{ secrets.SLACK_APP_TOKEN }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_SENDER_TOKEN: ${{ secrets.SLACK_SENDER_TOKEN }}
+          REPOSITORY_APP_KEY: ${{ secrets.OCE_FIRST_AGENT_GITHUB_APP_KEY }}
+        run: bash scripts/ci/end2end/first-agent.sh stage
+      - name: Onboard one Agent and verify Slack, GitHub, Linear and recall
+        id: journey
+        timeout-minutes: 165
+        env:
+          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ vars.OCC_TEST_QA_SLACK_CHANNEL_ID }}
+          OCC_TEST_QA_CODEX_MODEL: ${{ vars.OCC_TEST_QA_CODEX_MODEL }}
+          OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: ${{ vars.OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES }}
+          OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED: ${{ vars.OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED }}
+          OCC_TEST_LINEAR_TEAM_ID: ${{ vars.OCC_TEST_LINEAR_TEAM_ID }}
+          OCE_FIRST_AGENT_GITHUB_APP_ID: ${{ vars.OCE_FIRST_AGENT_GITHUB_APP_ID }}
+          OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID: ${{ vars.OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID }}
+          OCE_FIRST_AGENT_GITHUB_REPOSITORY: ${{ vars.OCE_FIRST_AGENT_GITHUB_REPOSITORY }}
+          OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY: ${{ vars.OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY }}
+        run: node scripts/ci/end2end/first-agent-api.ts
+      - name: Check cluster removal, recover Slack threads and clear private inputs
+        id: cleanup
+        if: always() && steps.accounts.outcome != 'skipped' && steps.accounts.outcome != ''
+        timeout-minutes: 15
+        env:
+          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ vars.OCC_TEST_QA_SLACK_CHANNEL_ID }}
+        run: bash scripts/ci/end2end/first-agent.sh teardown
+      - *registry
+      - name: Verify First Agent evidence and cleanup
+        if: always()
+        env:
+          JOURNEY: ${{ steps.journey.outcome }}
+          CLEANUP: ${{ steps.cleanup.outcome }}
+          REGISTRY: ${{ steps.registry.outcome }}
+        run: node scripts/ci/end2end/first-agent-result.ts

@@ -674,6 +674,167 @@ test("End2End accepts only approved bootstrap pairs and requires matching proof 
   }
 });
 
+test("End2End limits the live First Agent journey to its approved target and fresh evidence", async (t) => {
+  const { jobs } = await readWorkflow("end2end");
+  const job = present(jobs["first-agent-api"]);
+  const bootstrap = present(jobs.bootstrap);
+  const selection = text(present(present(jobs.select).steps)[0]?.run);
+  const steps = present(job.steps);
+  const directory = await temporaryDirectory(t, "api-evidence-");
+  const request = {
+    ...mainRun,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_WORKFLOW_SHA: "a".repeat(40),
+    SCENARIO: "first-agent/api",
+    TARGET: "local-k3d",
+    RUNNER_TEMP: directory,
+    GITHUB_STEP_SUMMARY: join(directory, "summary"),
+    JOURNEY: "success",
+    CLEANUP: "success",
+    REGISTRY: "success",
+  };
+  function run(program: string, change: NodeJS.ProcessEnv = {}) {
+    const child = spawnSync("bash", ["-c", program], {
+      cwd: repositoryRoot,
+      env: { PATH: process.env.PATH, ...request, ...change },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(child.error);
+    return child.status;
+  }
+  assert.equal(run(selection), 0);
+  const context = {
+    inputs: { scenario: request.SCENARIO, target: request.TARGET },
+    github: { run_attempt: "1" },
+  };
+  assert.equal(workflowCondition(job.if, context), true);
+  assert.equal(workflowCondition(bootstrap.if, context), false);
+  assert.equal(workflowCondition(job.if, { ...context, github: { run_attempt: "2" } }), false);
+  for (const [scenario, target] of [
+    ["bootstrap/k3d", "local-k3d"],
+    ["bootstrap/k8s", "standalone-k3s"],
+  ]) {
+    const other = { ...context, inputs: { scenario, target } };
+    assert.equal(workflowCondition(job.if, other), false);
+    assert.equal(workflowCondition(bootstrap.if, other), true);
+  }
+  for (const change of [
+    { TARGET: "standalone-k3s" },
+    { SCENARIO: "first-agent/console" },
+    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_RUN_ATTEMPT: "2" },
+    { GITHUB_REF_PROTECTED: "false" },
+  ]) {
+    assert.notEqual(run(selection, change), 0);
+  }
+  // A concurrent Socket Mode client could consume a mention for another installation.
+  const full = await readWorkflow("full-integration-execution");
+  assert.equal(job.environment, "integration-main");
+  assert.equal(job.needs, "runtime-artifact");
+  assert.deepEqual(job.concurrency, present(full.jobs.slack).concurrency);
+  assert.deepEqual(job.concurrency, {
+    group: "full-integration-slack-live",
+    "cancel-in-progress": false,
+    queue: "max",
+  });
+  const accounts = present(steps.find((step) => step.id === "accounts"));
+  const cleanup = present(steps.find((step) => step.id === "cleanup"));
+  const journey = present(steps.find((step) => step.id === "journey"));
+  assert.equal(run(text(accounts.run)), 1, "missing credentials must stop setup");
+  for (const outcome of ["success", "failure", "cancelled", "skipped"]) {
+    assert.equal(
+      workflowCondition(cleanup.if, { always: () => true, steps: { accounts: { outcome } } }),
+      outcome !== "skipped",
+    );
+  }
+  const env = join(directory, "env");
+  const staged = {
+    GITHUB_ENV: env,
+    CODEX_PAT: "codex",
+    SLACK_APP_TOKEN: "app",
+    SLACK_BOT_TOKEN: "bot",
+    SLACK_SENDER_TOKEN: "sender",
+    REPOSITORY_APP_KEY: "key",
+  };
+  assert.equal(run(text(accounts.run), staged), 0);
+  const root = join(directory, "first-agent-api-" + request.GITHUB_RUN_ID);
+  const owned = { OCC_TEST_FIRST_AGENT_DIRECTORY: root };
+  for (const file of ["codex", "slack-app", "slack-bot", "slack-sender", "github"]) {
+    assert.equal((await stat(join(root, "private", file))).mode & 0o777, 0o600);
+  }
+  // With no confirmed permission profile, the real entry point must stop before dev up.
+  assert.notEqual(
+    run(text(journey.run), {
+      ...owned,
+      OCC_TEST_QA_CODEX_MODEL: "test-model",
+      OCC_KUBERNETES_RUNTIME_IMAGE: "runtime@sha256:" + "c".repeat(64),
+      OCC_DEVELOPMENT_CONTROLLER_IMAGE: "controller@sha256:" + "d".repeat(64),
+      OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
+    }),
+    0,
+  );
+  await assert.rejects(stat(join(root, "kubernetes-ownership.json")), { code: "ENOENT" });
+  assert.match(
+    await readFile(request.GITHUB_STEP_SUMMARY, "utf8"),
+    /check accounts and read-only fixtures/,
+  );
+  assert.equal(run(text(cleanup.run), owned), 0);
+  await assert.rejects(stat(root), { code: "ENOENT" });
+  // A pending send after interruption requires recovery. Unverified ownership
+  // must fail cleanup without disclosing or retaining the account files.
+  assert.equal(run(text(accounts.run), staged), 0);
+  await writeFile(join(root, "private", "OCE_" + randomUUID()), "{}");
+  assert.notEqual(run(text(cleanup.run), owned), 0);
+  await assert.rejects(stat(root), { code: "ENOENT" });
+  // These are inputs for the workflow's result verifier, never live provider proof.
+  const result = text(steps.at(-1)?.run);
+  assert.notEqual(run(result), 0);
+  const id = () => randomUUID().replaceAll("-", "").slice(0, 24);
+  const valid = {
+    scenario: request.SCENARIO,
+    target: request.TARGET,
+    sha: request.GITHUB_SHA,
+    run: request.GITHUB_RUN_ID,
+    attempt: "1",
+    installation: id(),
+    namespace: id(),
+    agent: id(),
+    revisions: [id(), id(), id(), id()],
+    slack: [id(), id()],
+    github: [id(), id()],
+    linear: [id(), id()],
+    onboarding: id(),
+  };
+  const receipt = join(directory, "first-agent-api-result.json");
+  const write = (patch: Record<string, unknown>) =>
+    writeFile(receipt, JSON.stringify({ ...valid, recall: valid.onboarding, ...patch }));
+  for (const bad of [
+    { sha: "e".repeat(40) },
+    { run: "456" },
+    { attempt: "2" },
+    { scenario: "bootstrap/k3d" },
+    { target: "standalone-k3s" },
+    { agent: "raw private data" },
+    { recall: id() },
+    { revisions: valid.revisions.slice(1) },
+    { github: [valid.github[0], valid.github[0]] },
+    { linear: [] },
+    { slack: [id()] },
+  ]) {
+    await write(bad);
+    assert.notEqual(run(result), 0);
+  }
+  await write({});
+  assert.equal(run(result), 0);
+  for (const step of ["JOURNEY", "CLEANUP", "REGISTRY"]) {
+    assert.notEqual(run(result, { [step]: "failure" }), 0);
+  }
+  assert.ok(!(await readFile(request.GITHUB_STEP_SUMMARY, "utf8")).includes("raw private data"));
+});
+
 test("manual dev-up workflow prepares the complete lane and aggregates its exact source", async (t) => {
   const read = (path: string) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
   const dispatcher = await readWorkflow("full-integration");

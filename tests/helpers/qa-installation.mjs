@@ -75,8 +75,9 @@ export async function createQaInstallation(
   {
     repositoryInputs = true,
     sandboxDriver: sandbox = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none",
-    sandboxNetworkPolicyFile = undefined,
+    sandboxNetworkPolicyFile = /** @type {string | undefined} */ (undefined),
     disableNativeAdmin = false,
+    channelEgress = false,
   } = {},
 ) {
   assert.ok(["compose", "kubernetes"].includes(controlPlane));
@@ -110,6 +111,7 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
     OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubePort),
     OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "900",
+    ...(channelEgress ? { OCC_DEVELOPMENT_CHANNEL_EGRESS: "1" } : {}),
   };
   if (engine === "podman") {
     env.PODMAN_COMPOSE_PROVIDER = "podman-compose";
