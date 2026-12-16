@@ -8,6 +8,10 @@ owns author, review, and merge permissions.
 
 - [ ] **Scope:** The diff implements the requested outcome through its owning
       primitive, stays within approved milestones, and preserves unrelated work.
+- [ ] **Driver behavior:** [Compare the same request](../SKILL.md#keep-one-contract-per-driver-capability)
+      across implementations. For each real backend, report the defaults,
+      what succeeded, what was denied and what happened on retry and cleanup.
+      Identify unsupported cases and any gaps in verification.
 - [ ] **Documentation:** Affected current references, guides, cheat sheets, and
       navigation agree with the change. Non-trivial runtime changes update their
       source-backed flow; trivial maintenance records why no flow update is needed.

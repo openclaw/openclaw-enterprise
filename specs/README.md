@@ -16,24 +16,23 @@ New RFCs use `yyyymmdd-title`. Numeric RFCs retain their names and links.
 
 ## RFCs
 
-Each row shows the RFC's `implementation_status`. The author owns the RFC.
-The separate `status` field records the design decision.
+The author owns the RFC. Each row shows `implementation_status`. The RFC's
+`status` records the separate design decision. See the notes for verification limits.
 
-- ✅ **Implemented** means the code delivers the agreed scope. Later phases can
-  have their own RFCs. Check the notes for limits on runtime verification.
-- 🟡 **Partially implemented** means some of the proposed behavior is available.
-  The notes identify what remains.
-- ❌ **Not implemented** means the proposed capability is absent from `main`.
+- ✅ **Implemented** covers the agreed scope.
+- 🟡 **Partially implemented** covers some of the scope. The notes identify gaps.
+- ❌ **Not implemented** means the capability is absent from `main`.
 
 The original audit covered [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
 on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 42 implemented · 🟡 29 partially implemented · ❌ 13 not implemented.**
+**✅ 43 implemented · 🟡 29 partially implemented · ❌ 14 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261216-driver-contract-parity: One contract per Driver capability](rfcs/20261216-driver-contract-parity.md) | ❌ | Proposes a common review checklist based on [Sandbox policy](rfcs/20261215-shared-sandbox-network-policy.md). | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261215-shared-sandbox-network-policy](rfcs/20261215-shared-sandbox-network-policy.md) | ✅ | [#8805](https://github.com/openclaw/openclaw-enterprise/pull/8805) shares [network policy](../docs/reference/sandbox-policies.md). [Provider limits and live checks](rfcs/20261215-shared-sandbox-network-policy.md#delivery-and-verification) at `3330e6c36`. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261214-oidc-group-claim-mapping](rfcs/20261214-oidc-group-claim-mapping.md) | ✅ | Provider [`groupMappings`](../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups) set memberships at OIDC sign-in ([#8815](https://github.com/openclaw/openclaw-enterprise/pull/8815)). Fixture IdP proof only. | [@EmilienM](https://github.com/EmilienM) |
 | [RFC-20261214-agent-plugin-selections](rfcs/20261214-agent-plugin-selections.md) | ✅ | [#8718](https://github.com/openclaw/openclaw-enterprise/pull/8718) pins [selected releases](../docs/reference/namespace-plugin-releases.md). | [@stevenlee-oai](https://github.com/stevenlee-oai) |

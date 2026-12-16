@@ -7,6 +7,10 @@ you are changing.
 
 ## 1. Choose the contract
 
+Use the [proposed Driver contract checklist](../../specs/rfcs/20261216-driver-contract-parity.md#review-a-new-implementation)
+to compare configuration, defaults, failure behavior and verification across
+implementations of the same capability.
+
 The shared TypeScript contracts define the methods and data each Driver exchanges
 with OCC. The [base Driver types](../../packages/contracts/src/drivers/index.ts) are
 separate from each capability's `drivers/<capability>/index.ts`. Each reference links its
