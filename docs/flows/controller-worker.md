@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-16
-last_updated_session: authoring-run/f9585022-ec97-4655-89a6-574d56b5765e
+last_updated_session: authoring-run/53d248a3-66f5-45d9-8e6b-ac1b92296d66
 ---
 
 # Controller Worker Flow
@@ -214,6 +214,9 @@ version on another Compute fails closed. Each shutdown rechecks ownership and
 stopped desired state. Partial failures retry idempotently, retaining the pointer
 and workspace. Before the deadline, Gateway drains yield to due work as
 `AGENT_STOP_YIELDED`, refunding the attempt.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.waitForRevisionPodsToTerminate`
+uses a monotonic clock for the Pod termination deadline and the interval between
+checks for due work.
 
 Before shutdown or retirement, including stopped-version recovery, the worker
 binds the server-owned Namespace and Agent after IAM and exact-resource checks.
@@ -431,6 +434,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 18:39: Use elapsed time for Pod termination and yield checks. (authoring-run/53d248a3-66f5-45d9-8e6b-ac1b92296d66 - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 

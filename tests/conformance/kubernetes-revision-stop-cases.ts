@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import type { TestContext } from "node:test";
 
 import {
   KubernetesComputeDriver,
@@ -876,6 +877,46 @@ export async function checkGatewayDrainYield() {
     yielded,
   );
   assert.deepEqual(fixture.events, ["delete Agent Deployment", "list agent Pods"]);
+}
+
+export async function checkGatewayDrainClockRollback(t: TestContext) {
+  const fixture = stopOrderFixture("revision-stop-clock-rollback");
+  const { driver, revision } = fixture;
+  // Work arrives after the first poll. A clock correction must not delay the next check.
+  fixture.gatewayPodsLeft = 15;
+  const now = Date.now;
+  let due = false;
+  await assert.rejects(
+    withComputeWorkWaiting(
+      async () => {
+        if (due) {
+          return true;
+        }
+        t.mock.method(Date, "now", () => now() - 60_000);
+        due = true;
+        return false;
+      },
+      () => withYieldingGatewayDrain(() => driver.stopRevision(revision)),
+    ),
+    ComputeStopYieldedError,
+  );
+  assert.equal(fixture.deploymentPresent, true);
+}
+
+export async function checkGatewayDrainClockAdvance(t: TestContext) {
+  const fixture = stopOrderFixture("revision-stop-clock-advance");
+  const { driver, revision } = fixture;
+  // The second poll still sees a live Pod. Advancing the wall clock must not time out the stop.
+  fixture.gatewayPodsLeft = 2;
+  const now = Date.now;
+  await withComputeWorkWaiting(
+    async () => {
+      t.mock.method(Date, "now", () => now() + 600_000);
+      return false;
+    },
+    () => withYieldingGatewayDrain(() => driver.stopRevision(revision)),
+  );
+  assert.equal(fixture.deploymentPresent, false);
 }
 
 export async function checkProviderStopTermination() {

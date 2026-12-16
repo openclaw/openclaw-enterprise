@@ -694,6 +694,8 @@
           "a workload termination wait refuses a Pod of another revision": "agent/deploy",
           "a refused candidate's stop deletes its Harness before the Gateway drains": "agent/deploy",
           "an Agent stop's Gateway drain yields to due work and keeps the Harness until it ends": "agent/deploy",
+          "a Gateway drain yields to new work after the wall clock moves back": "agent/deploy",
+          "a Gateway drain completes after the wall clock moves forward": "agent/deploy",
           "stopping a provider-owned Kubernetes revision waits for Sandbox workload termination": "agent/deploy",
           "stop and retirement end credential-source access through Sandbox cleanup": "credentials/start-gateway",
           "retiring a running embedded revision waits for gateway Pods and removes owned artifacts": "agent/deploy",
