@@ -1058,6 +1058,13 @@
       "when": 1787000000153,
       "tag": "0153_credential_deployment_bindings",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1787000000154,
+      "tag": "0154_shared_sandbox_network_policy",
+      "breakpoints": true
     }
   ]
 }

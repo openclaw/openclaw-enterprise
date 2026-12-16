@@ -1,11 +1,13 @@
-import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
+  publicRepositoryMetadataRequests,
   resolveGitHubRepositorySourceBinding,
-  stagedRepositoryRequestsApproved,
+  stagedRepositoryAccessApproved,
 } from "./composition/github-repository-admission.ts";
-import { sandboxDeploymentNetworkRequests } from "@openclaw-enterprise/contracts";
-import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  isNativeStagedRepositoryRevision,
+  sandboxNetworkAuthorityRetained,
+} from "@openclaw-enterprise/contracts";
 import {
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
@@ -41,6 +43,8 @@ import {
   installationDriverConfigurations,
 } from "./composition/installation-config.ts";
 import {
+  checkedSandboxPolicySnapshot,
+  pluginNetworkAuthorityRetained,
   DriverConfigurationRegistry,
   type DriverConfigurationRegistration,
 } from "@openclaw-enterprise/occ";
@@ -344,6 +348,72 @@ function isScopedDeployment(claim: ClaimedWork, revision: Readonly<AgentRevision
   return (
     isCandidateDeployment(claim) && revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined
   );
+}
+
+function approvedRepositoryMetadata(revision: Readonly<AgentRevision>) {
+  const policy = revision.sandboxPolicy?.repositoryNetworkPolicy;
+  return policy && isNativeStagedRepositoryRevision(revision)
+    ? publicRepositoryMetadataRequests(policy.grants)
+    : [];
+}
+
+function needsNetworkAuthority(revision: Readonly<AgentRevision>): boolean {
+  if (revision.sandboxPolicy?.additions.length) {
+    return true;
+  }
+  if (!revision.credentialDeployment) {
+    return false;
+  }
+  // A missing Plugin section cannot exempt an orphan request. Bypass the
+  // ceiling lock only if independent authorities cover every request.
+  return (
+    !!revision.plugins ||
+    !pluginNetworkAuthorityRetained(revision, [], approvedRepositoryMetadata(revision))
+  );
+}
+
+// Hold the same ceiling lock as admission through each handoff. A DNS wildcard
+// cannot replace the exact authority that allowed a private answer at deployment.
+async function holdNetworkAuthority(unit: PlatformUnitOfWork, revision: Readonly<AgentRevision>) {
+  const policy = revision.sandboxPolicy;
+  if (!needsNetworkAuthority(revision)) {
+    return true;
+  }
+  await unit.installations.holdSandboxNetworkPolicyCeiling("shared");
+  const ceiling = await unit.installations.getSandboxNetworkPolicyCeiling();
+  return (
+    ceiling !== undefined &&
+    (!policy || sandboxNetworkAuthorityRetained(policy, ceiling.rules)) &&
+    pluginNetworkAuthorityRetained(revision, ceiling.rules, approvedRepositoryMetadata(revision))
+  );
+}
+
+// A newly selected Driver must preserve the public-only restrictions of an earlier admission.
+function supportsFrozenNetworkLimits(
+  sandbox: SandboxDriver | undefined,
+  revision: Readonly<AgentRevision>,
+): boolean {
+  const snapshot = revision.sandboxPolicy;
+  if (!snapshot?.publicOnlyAdditions) {
+    return true;
+  }
+  if (
+    !sandbox?.admitNetworkPolicy ||
+    sandbox.id !== snapshot.driverId ||
+    sandbox.implementation !== snapshot.implementation
+  ) {
+    return false;
+  }
+  try {
+    checkedSandboxPolicySnapshot(sandbox, snapshot.additions, snapshot.version, snapshot.defaults, {
+      publicOnlyAdditions: snapshot.publicOnlyAdditions,
+      ...(snapshot.deploymentGrants && { deploymentGrants: snapshot.deploymentGrants }),
+      repositoryCredentials: revision.repositoryCredentials !== undefined,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function matchesRevisionDeployment(
@@ -789,6 +859,7 @@ class CredentialDeploymentAuthorizationError extends BaseCredentialDeploymentAut
 }
 
 type RevisionTransition =
+  | { readonly kind: "network-refused" }
   // `resolved` is set when the failing transaction replaced the observed result.
   | { readonly kind: "attempt-recorded"; readonly resolved?: RevisionDispatchResult }
   | {
@@ -2337,6 +2408,13 @@ export class ControllerWorker {
     revision: Readonly<AgentRevision>,
   ): Promise<Readonly<Agent>> {
     await unit.installations.holdIAMConfiguration("shared");
+    if (!(await holdNetworkAuthority(unit, revision))) {
+      throw new ScopedDeploymentRefusal({
+        outcome: "permanent",
+        code: "SANDBOX_POLICY_CEILING_CHANGED",
+        ...(this.untouchedCandidate === claim && { candidateNotStarted: true }),
+      });
+    }
     const namespace = await unit.namespaces.lockNamespace(revision.namespaceId);
     const agent = await unit.agents.lockAgent(revision.namespaceId, revision.agentId);
     if (
@@ -2374,6 +2452,7 @@ export class ControllerWorker {
   ): Promise<T> {
     if (
       !isScopedDeployment(claim, revision) &&
+      !needsNetworkAuthority(revision) &&
       !(this.repositoryAdmission?.live && revision.repositoryCredentials)
     ) {
       return this.withClaimHeartbeat(claim, () => effect(Promise.resolve()));
@@ -2568,7 +2647,8 @@ export class ControllerWorker {
       );
     } else if (
       operation === "activateRevision" &&
-      revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined
+      (revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
+        needsNetworkAuthority(revision))
     ) {
       await this.withRevisionDispatch(claim, revision, () => applyStage());
     } else {
@@ -2808,7 +2888,9 @@ export class ControllerWorker {
       ),
   ): Promise<void> {
     const scopedCandidate =
-      candidate && isScopedDeployment(claim, candidate) ? candidate : undefined;
+      candidate && (isScopedDeployment(claim, candidate) || needsNetworkAuthority(candidate))
+        ? candidate
+        : undefined;
     const queueOptions = scopedCandidate
       ? { ...this.queueOptions, readCommitted: true }
       : this.queueOptions;
@@ -5871,6 +5953,8 @@ export class ControllerWorker {
       let refusal: string | undefined;
       if (exposure) {
         refusal = "DEVELOPMENT_MODE_REQUIRED";
+      } else if (!supportsFrozenNetworkLimits(sandbox, revision)) {
+        refusal = "SANDBOX_POLICY_VALIDATION_FAILED";
       } else if (
         placement &&
         (revision.sandboxDriverId !== sandbox?.id ||
@@ -6683,6 +6767,22 @@ export class ControllerWorker {
           return refusal;
         }
       }
+    } else if (
+      operation === "reconcile" &&
+      agent.desiredRuntimeState !== "stopped" &&
+      isCandidateDeployment(claim) &&
+      revision.sandboxPolicy?.additions.length
+    ) {
+      // Deploying saved additions requires policy read, independent of edit permission.
+      return this.checkGrant(driver, {
+        principalId: claim.actorId,
+        action: "read",
+        resource: {
+          kind: "sandbox_policy",
+          id: `sbp_${agent.id.slice(4)}`,
+          namespaceId: agent.namespaceId,
+        },
+      });
     }
 
     return undefined;
@@ -7315,7 +7415,11 @@ export class ControllerWorker {
       agent.servicePrincipalId !== revision.servicePrincipalId ||
       newest?.id !== revision.id ||
       current?.configurationId !== revision.configurationId ||
-      !isDeepStrictEqual(current.credentialDeployment, policy)
+      !isDeepStrictEqual(current.credentialDeployment, policy) ||
+      !isDeepStrictEqual(
+        current.plugins?.publicNetworkRequests,
+        revision.plugins?.publicNetworkRequests,
+      )
     ) {
       throw new DependencyUnavailableError("The staged Agent revision is no longer current.");
     }
@@ -7371,15 +7475,9 @@ export class ControllerWorker {
       harness: current.harness,
       source: model,
     });
-    const usesAgentSubject =
-      policy.networkAccessPolicy.allowed.some(({ subject }) => subject === "agent") ||
-      policy.bindings.some(({ injectionPolicy: { allowedRequests } }) =>
-        allowedRequests.some(({ subject }) => subject === "agent"),
-      );
     if (
-      (agentGrant || usesAgentSubject) &&
-      (!agentGrant ||
-        !isDeepStrictEqual(current, revision) ||
+      agentGrant &&
+      (!isDeepStrictEqual(current, revision) ||
         !this.sandbox ||
         !this.credentialDeploymentProxy ||
         !supportsStrandsBoxCredentialDeployment({
@@ -7510,17 +7608,8 @@ export class ControllerWorker {
             this.tokenServiceDrivers?.repositoryRegistry,
             repositoryInput,
           );
-      const matches = admittedRepository?.credentialRequests;
-      const savedActionsDownloads = sandboxDeploymentNetworkRequests(
-        revision.sandboxPolicy?.deploymentGrants ?? [],
-      );
-      const approvedActionsDownloads = sandboxDeploymentNetworkRequests(
-        admittedRepository?.deploymentNetworkGrants ?? [],
-      );
-
       if (
-        !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
+        !stagedRepositoryAccessApproved(revision, repositoryBinding.bindingRef, admittedRepository)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }
@@ -8092,6 +8181,14 @@ export class ControllerWorker {
     outcome: Outcome,
     failureLogFields?: Readonly<Record<string, string | number>>,
   ): Promise<void> {
+    if (transition.kind === "network-refused") {
+      // Finish outside the admission locks so normal failed-candidate teardown can run.
+      await this.finalizeRevision(claim, {
+        outcome: "permanent",
+        code: "SANDBOX_POLICY_CEILING_CHANGED",
+      });
+      return;
+    }
     if (transition.kind === "stopped") {
       const stoppedCandidate = transition.revision;
       await this.closeRevisionCredentials(claim, stoppedCandidate);
@@ -8264,7 +8361,9 @@ export class ControllerWorker {
     // The heartbeat runs before the Namespace and Agent locks. A withdrawal
     // that commits during that wait can insert work without changing those rows.
     // Read its marker after the lock, even on Repeatable Read pools.
-    return readCommitted || (this.repositoryAdmission?.live && revision?.repositoryCredentials)
+    return readCommitted ||
+      (revision && needsNetworkAuthority(revision)) ||
+      (this.repositoryAdmission?.live && revision?.repositoryCredentials)
       ? { ...this.queueOptions, readCommitted: true }
       : this.queueOptions;
   }
@@ -8320,6 +8419,9 @@ export class ControllerWorker {
         }
         await this.appendRevisionSuperseded(unit, claim, resolved.supersededBy);
       } else if (resolved.revision !== undefined && resolved.outcome === "success") {
+        if (!(await holdNetworkAuthority(unit, resolved.revision))) {
+          return { kind: "network-refused" };
+        }
         const current = await this.lockClaimAgent(unit, claim);
         if (
           current !== undefined &&

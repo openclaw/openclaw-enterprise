@@ -199,7 +199,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
       limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
     };
-    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -215,21 +214,26 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         environment,
         command,
         resources,
-        filesystem: {
-          ...filesystem,
-          read_only: [
-            ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
-            BOOTSTRAP,
-          ],
-          read_write: [
-            ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
-            "/sandbox",
-            RUNTIME_PARENT,
-          ],
-        },
+        filesystem: this.workspaceFilesystemPolicy(),
       },
       mcpPolicies,
     );
+  }
+
+  protected override workspaceFilesystemPolicy() {
+    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+    return {
+      ...filesystem,
+      read_only: [
+        ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
+        BOOTSTRAP,
+      ],
+      read_write: [
+        ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
+        "/sandbox",
+        RUNTIME_PARENT,
+      ],
+    };
   }
 
   protected override async ensureRuntimeProvider(
@@ -610,14 +614,19 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (client.getPolicyStatus === undefined) {
       throw new Error("Managed replacement requires current Sandbox policy observation.");
     }
-    const current = await client.getPolicyStatus(request, context.signal);
+    const replacing = stopped(existing) && existing.annotations[REVISION] !== context.revision.id;
+    const current = await client.getPolicyStatus(
+      request,
+      context.signal,
+      replacing ? "replace-stopped" : undefined,
+    );
     if (
       !sameOpenShellPolicy(fixedPolicy(existing.spec?.policy), fixedPolicy(desired.policy)) ||
       !sameOpenShellPolicy(fixedPolicy(current.policy), fixedPolicy(desired.policy))
     ) {
       throw new Error("Managed replacement cannot change static policy or middleware bindings.");
     }
-    if (sameOpenShellPolicy(current.policy, desired.policy)) {
+    if (!current.requiresReplacement && sameOpenShellPolicy(current.policy, desired.policy)) {
       return existing;
     }
     if (!stopped(existing)) {

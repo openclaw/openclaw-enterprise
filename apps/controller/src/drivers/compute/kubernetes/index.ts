@@ -20,6 +20,7 @@ import {
   channelEgressConfigurationSchema,
   requireSupportedChannelDestinations,
   validateChannelEgressOptions,
+  validateClusterExclusions,
   type ChannelEgressOptions,
 } from "./channel-egress-policy.ts";
 import {
@@ -650,6 +651,7 @@ export interface KubernetesComputeDriverOptions {
   readonly network: {
     readonly dns: KubernetesWorkloadPeer;
     readonly gatewayPort: number;
+    readonly excludedCidrs?: readonly string[];
     readonly gatewayTrustedProxyCidrs: readonly string[];
     readonly gatewayClients?: readonly KubernetesWorkloadPeer[];
     readonly pluginStatusProxySourceCidrs?: readonly string[];
@@ -4012,6 +4014,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         properties: {
           dns: WORKLOAD_PEER_SCHEMA,
           gatewayPort: { type: "integer" },
+          excludedCidrs: { type: "array", minItems: 1, maxItems: 128, items: { type: "string" } },
           gatewayTrustedProxyCidrs: { type: "array", items: { type: "string" } },
           gatewayClients: { type: "array", items: WORKLOAD_PEER_SCHEMA },
           pluginStatusProxySourceCidrs: { type: "array", items: { type: "string" } },
@@ -4288,6 +4291,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
       if (asRecord(options.network) === undefined) {
         throw configurationConstraintFailure("Network policy is required.", "/network");
+      }
+      if (options.network.excludedCidrs !== undefined) {
+        try {
+          validateClusterExclusions(options.network.excludedCidrs);
+        } catch {
+          throw configurationConstraintFailure(
+            "Supply unique, canonical cluster CIDRs for Pod, Service and node addresses.",
+            "/network/excludedCidrs",
+          );
+        }
       }
       validatePeer(options.network.dns, "DNS peer", "/network/dns");
       validatePort(options.network.gatewayPort, "Gateway port", "/network/gatewayPort");
@@ -4576,6 +4589,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
           }
           try {
             validateChannelEgressOptions(channelEgress);
+            if (
+              options.network.excludedCidrs &&
+              !isDeepStrictEqual(
+                new Set(options.network.excludedCidrs),
+                new Set(channelEgress.excludedCidrs),
+              )
+            ) {
+              throw new Error("Channel and cluster exclusions must cover the same CIDRs.");
+            }
           } catch {
             throw configurationConstraintFailure(
               "Managed channel egress configuration is invalid.",
@@ -7020,10 +7042,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   validateExecutionAdmission(
-    revision: ExecutionAdmissionRevision,
+    revision: ExecutionAdmissionRevision | Readonly<AgentRevision>,
     source?: SelectedDriverRegistration | "stored",
   ): void {
     assertExecutionAdmission(revision);
+    // Draft admission has no frozen Compute snapshot. Recheck the cluster
+    // exclusions before any stored handoff, including live application.
+    if (source === "stored" && "compute" in revision) {
+      this.validateSandboxNetworkAdmission(revision);
+    }
     if (revision.credentialDeployment !== undefined) {
       const auth = revision.harnessAuth;
       if (
@@ -15155,15 +15182,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
       )?.injectionPolicy;
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [];
       const publicationAllowed = grants.some(({ repository }) => {
-        const publication = githubPullRequestCreationRequest(repository, { binary: "/**" });
-        const agentPublication = githubPullRequestCreationRequest(repository, { subject: "agent" });
-        return injection?.allowedRequests.some((rule) => {
-          const request = injectionRequestMatch(rule);
-          return (
-            isDeepStrictEqual(currentRepositoryRequest(request), publication) ||
-            isDeepStrictEqual(request, agentPublication)
-          );
-        });
+        const publication = githubPullRequestCreationRequest(repository);
+        return injection?.allowedRequests.some((rule) =>
+          isDeepStrictEqual(currentRepositoryRequest(injectionRequestMatch(rule)), publication),
+        );
       });
       nativeConfiguration = repositoryRestSkillConfiguration(
         nativeConfiguration,
@@ -16714,7 +16736,30 @@ export class KubernetesComputeDriver implements ComputeDriver {
         );
   }
 
+  // Credential renewal can retain a running revision across unrelated Driver
+  // changes, but its Pod still enforces the cluster ranges frozen at admission.
+  validateSandboxNetworkAdmission(revision: Readonly<AgentRevision>): void {
+    if (this.scratchAdmission(revision).sandboxNetwork !== this.sandboxNetworkAdmission(revision)) {
+      throw new ConfigurationFailure(
+        "The protected cluster ranges changed after admission. Deploy a new Agent revision.",
+      );
+    }
+  }
+
+  // The Sandbox cannot rely on an existing Pod's adoption hash before its first launch.
+  // Bind the Compute-owned exclusions even when there is no Credential Proxy registration.
+  private sandboxNetworkAdmission(revision: Readonly<AgentRevision>): string | undefined {
+    const implementation = revision.sandboxPolicy?.implementation;
+    if (implementation !== "openshell" && implementation !== "strands-box") {
+      return undefined;
+    }
+    const exclusions =
+      this.options.network.excludedCidrs ?? this.options.runtime?.channelEgress?.excludedCidrs;
+    return exclusions && sha256Hex(JSON.stringify([...exclusions].sort()));
+  }
+
   private scratchAdmission(revision: Readonly<AgentRevision>): {
+    readonly sandboxNetwork: string | undefined;
     readonly binding?: KubernetesScratchVolume;
     readonly runtime: string | undefined;
   } {
@@ -16722,12 +16767,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (saved?.startsWith("http-chat:") && !saved.startsWith(HTTP_CHAT_ADMISSION)) {
       throw new ConfigurationFailure("AgentRevision HTTP chat admission is unsupported.");
     }
-    const admission = saved?.startsWith(HTTP_CHAT_ADMISSION)
+    const input = saved?.startsWith(HTTP_CHAT_ADMISSION)
       ? saved.slice(HTTP_CHAT_ADMISSION.length) || undefined
       : saved;
+    // Stop and cleanup still need to decode the original workload after a configuration change.
+    const network = /^sandbox-network:v1:([a-f0-9]{64}):/.exec(input ?? "");
+    if (input?.startsWith("sandbox-network:") && !network) {
+      throw new ConfigurationFailure("AgentRevision Sandbox network admission is invalid.");
+    }
+    const sandboxNetwork = network?.[1];
+    const admission = network ? input?.slice(network[0].length) || undefined : input;
     // An admission without a scratch selection never inherits later operator configuration.
     if (!admission?.startsWith("scratch:")) {
-      return { runtime: admission };
+      return { sandboxNetwork, runtime: admission };
     }
     try {
       if (!admission.startsWith("scratch:v1:")) {
@@ -16750,7 +16802,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       if (binding.namespaceId !== revision.namespaceId || binding.agentId !== revision.agentId) {
         throw new Error("Wrong scratch scope");
       }
-      return { binding, runtime: record.runtime ?? undefined };
+      return { sandboxNetwork, binding, runtime: record.runtime ?? undefined };
     } catch {
       throw new ConfigurationFailure("AgentRevision scratch volume admission is invalid.");
     }
@@ -16997,11 +17049,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.options.runtime !== undefined && this.options.executionCluster === undefined
         ? HTTP_CHAT_ADMISSION
         : "";
+    const network = this.sandboxNetworkAdmission(revision);
+    const prefix = network ? `${chat}sandbox-network:v1:${network}:` : chat;
     if (binding === undefined) {
-      return chat + (admission ?? "") || undefined;
+      return prefix + (admission ?? "") || undefined;
     }
     this.requireScratchHarness(revision);
-    const selected = `${chat}scratch:v1:${JSON.stringify({ binding: scratchVolume(binding), runtime: admission ?? null })}`;
+    const selected = `${prefix}scratch:v1:${JSON.stringify({ binding: scratchVolume(binding), runtime: admission ?? null })}`;
     if (selected.length > 1024) {
       throw new ConfigurationFailure(
         "Scratch volume selection exceeds the Compute admission size limit.",

@@ -248,8 +248,13 @@ for (const width of [1440, 390]) {
     const dialog = page.getByRole("dialog");
     await tabTo(dialog.getByRole("button", { name: "Add rule", exact: true }));
     await page.keyboard.press("Enter");
-    const executable = dialog.getByRole("textbox", { name: "Executable path", exact: true });
-    assert.equal(await isFocused(executable), true, "Add rule focuses Executable path");
+    const scope = dialog.getByRole("combobox", { name: "Applies to", exact: true });
+    assert.equal(await isFocused(scope), true, "Add rule focuses its scope");
+    assert.equal(await scope.locator("option:checked").innerText(), "Whole Agent");
+    assert.equal(await dialog.getByRole("textbox", { name: "Executable path" }).count(), 0);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    assert.equal(await isFocused(dialog.getByRole("textbox", { name: "Executable path" })), true);
     const add = dialog.getByRole("button", { name: "Add Port ranges", exact: true });
     const starts = dialog.getByRole("spinbutton", { name: "Start port", exact: true });
     const ends = dialog.getByRole("spinbutton", { name: "End port", exact: true });
@@ -331,14 +336,8 @@ test("Agent policy ceiling rejection is announced in view and preserves unsaved 
   await page.getByRole("button", { name: "Back to rules", exact: true }).click();
   await page.getByLabel("Actions for network rule 1", { exact: true }).click();
   await page.getByRole("button", { name: "Remove rule", exact: true }).click();
-  assert.equal(
-    await page.getByRole("textbox", { name: "Executable path", exact: true }).count(),
-    0,
-  );
+  assert.equal(await page.getByRole("combobox", { name: "Applies to", exact: true }).count(), 0);
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
-  await page
-    .getByRole("textbox", { name: "Executable path", exact: true })
-    .fill("/usr/bin/python3.11");
   await page
     .getByRole("textbox", { name: "Destination hostname", exact: true })
     .fill("outside.example.org");
@@ -757,6 +756,9 @@ test("Agent policy proposals save separately or atomically request application t
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
   await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
+  await page
     .getByRole("textbox", { name: "Executable path", exact: true })
     .fill(delegatedPolicyGrant.binary);
   await page
@@ -891,7 +893,10 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
     body: { expectedVersion: initial.version, additions: [grant] },
   });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
-  assert.deepEqual(accepted.data, { success: true, data: { additions: [grant] } });
+  assert.deepEqual(accepted.data, {
+    success: true,
+    data: { additions: [grant], restrictions: [] },
+  });
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -903,6 +908,9 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
   await page.getByRole("button", { name: "Add Port ranges", exact: true }).click();
   await page.getByRole("spinbutton", { name: "Start port", exact: true }).fill("443");
   await page.getByRole("spinbutton", { name: "End port", exact: true }).fill("443");
+  await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
   const executable = page.getByRole("textbox", { name: "Executable path", exact: true });
   await executable.click();
   // Keyboard insertion exercises native maxlength handling; fill() can bypass it.
@@ -922,7 +930,7 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
   assert.equal(previewResponse.status(), 200);
   assert.deepEqual(record(await previewResponse.json()).data, {
     success: true,
-    data: { additions: [grant] },
+    data: { additions: [grant], restrictions: [] },
   });
   const saved = page.waitForResponse(
     (response) => response.request().method() === "PUT" && response.url().endsWith(base),
@@ -2941,6 +2949,9 @@ test("Agent policy combined save preserves the original policy when the revision
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
   await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
+  await page
     .getByRole("textbox", { name: "Executable path", exact: true })
     .fill(delegatedPolicyGrant.binary);
   await page
@@ -2988,30 +2999,31 @@ test("Agent policy combined save preserves the original policy when the revision
 });
 
 test("Agent policy conflict reload retains the draft and revalidates the new version", async (t) => {
+  const grant = { ...delegatedPolicyGrant, binary: "/**" };
   const {
     fixture,
     namespace: rawNamespace,
     agent: rawAgent,
     base,
-  }: PolicyConsoleFixture = await createPolicyConsole(t, [delegatedPolicyGrant]);
+  }: PolicyConsoleFixture = await createPolicyConsole(t, [grant]);
   const namespace = resource(rawNamespace);
   const agent = agentFields(rawAgent);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "policy"));
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
-  await page.getByRole("textbox", { name: "Rule ID", exact: true }).fill(delegatedPolicyGrant.id);
-  await page
-    .getByRole("textbox", { name: "Executable path", exact: true })
-    .fill(delegatedPolicyGrant.binary);
-  await page
-    .getByRole("textbox", { name: "Destination hostname", exact: true })
-    .fill(delegatedPolicyGrant.host);
+  await page.getByRole("textbox", { name: "Rule ID", exact: true }).fill(grant.id);
+  await page.getByRole("textbox", { name: "Destination hostname", exact: true }).fill(grant.host);
   await page.getByRole("button", { name: "Add Port ranges", exact: true }).click();
   await page.getByRole("spinbutton", { name: "Start port", exact: true }).fill("443");
   await page.getByRole("spinbutton", { name: "End port", exact: true }).fill("443");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save for later", exact: true }).waitFor();
+  await page
+    .getByRole("dialog")
+    .getByText("Whole Agent", { exact: true })
+    .filter({ visible: true })
+    .waitFor();
   // A separate supported API save advances the version after this browser's successful preview.
   assert.equal(
     (await fixture.request("PUT", base, { body: { expectedVersion: 1, additions: [] } })).status,
@@ -3019,17 +3031,20 @@ test("Agent policy conflict reload retains the draft and revalidates the new ver
   );
   await page.getByRole("button", { name: "Save for later", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "The policy changed" }).waitFor();
+  const current = record(record((await fixture.request("GET", base)).data).policy);
+  assert.equal(current.version, 2);
+  assert.deepEqual(current.additions, []);
   await page.getByRole("button", { name: "Refresh policy", exact: true }).click();
   await page.getByText(/Policy v2 reloaded. Your draft is retained/).waitFor();
   assert.equal(
     await page.getByRole("textbox", { name: "Rule ID", exact: true }).inputValue(),
-    delegatedPolicyGrant.id,
+    grant.id,
   );
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save for later", exact: true }).click();
   await page.getByText(/Policy v3 saved/).waitFor();
   assert.deepEqual(record(record((await fixture.request("GET", base)).data).policy).additions, [
-    delegatedPolicyGrant,
+    grant,
   ]);
 });
 

@@ -734,6 +734,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         // and owns Harness identity, so Compute must not project ServicePrincipals.
         compute.servicePrincipalCredentials = { mode: "disabled" };
         const { backend, drivers } = createCredentialProxyInstallationConfiguration();
+        compute.network.excludedCidrs = drivers.compute.configuration.network.excludedCidrs;
         openShellTestToken = join(directory, "openshell-test-token");
         await writeFile(openShellTestToken, "fixture-only");
         // The image runs as a different user. Only this synthetic file is mounted.

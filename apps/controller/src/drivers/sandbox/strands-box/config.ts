@@ -1,9 +1,7 @@
-import { isLabelGlob } from "@openclaw-enterprise/contracts";
-import { githubGitOperations } from "../../repo/github/access/registry.ts";
-import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  isLabelGlob,
   injectionRequestMatch,
   isCanonicalRepositoryGrantList,
   bindingUsesHeader,
@@ -14,173 +12,14 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
 import {
+  githubGitOperations,
   isGitHubApiReadRequest,
   isGitHubRepositoryWriteRequest,
 } from "../../repo/github/access/registry.ts";
-import type { StrandsBoxOptions } from "./driver.ts";
+import { PUBLIC_ANSWER, blockedAddressRules, type Destination } from "./network.ts";
 
 // Box's Shell names a path under the operator home (/home/node) as ~/...
 const SHELL_SKILLS = BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "~");
-
-function parseIpv4Value(address: string): bigint | undefined {
-  const parts = address.split(".");
-  if (parts.length !== 4) {
-    return undefined;
-  }
-  let value = 0n;
-  for (const part of parts) {
-    if (!/^(?:0|[1-9][0-9]{0,2})$/u.test(part)) {
-      return undefined;
-    }
-    const octet = Number(part);
-    if (octet > 255) {
-      return undefined;
-    }
-    value = (value << 8n) | BigInt(octet);
-  }
-  return value;
-}
-
-function parseIpv6Groups(address: string): number[] | undefined {
-  const lower = address.toLowerCase();
-  const halves = lower.split("::");
-  if (halves.length > 2) {
-    return undefined;
-  }
-  const parseSide = (side: string): number[] | undefined => {
-    if (side === "") {
-      return [];
-    }
-    const parts = side.split(":");
-    const groups: number[] = [];
-    for (let index = 0; index < parts.length; index++) {
-      const part = parts[index]!;
-      if (part.includes(".")) {
-        if (index !== parts.length - 1) {
-          return undefined;
-        }
-        const ipv4 = parseIpv4Value(part);
-        if (ipv4 === undefined) {
-          return undefined;
-        }
-        groups.push(Number((ipv4 >> 16n) & 0xffffn), Number(ipv4 & 0xffffn));
-      } else {
-        if (!/^[0-9a-f]{1,4}$/u.test(part)) {
-          return undefined;
-        }
-        groups.push(parseInt(part, 16));
-      }
-    }
-    return groups;
-  };
-  const left = parseSide(halves[0]!);
-  const right = halves.length === 2 ? parseSide(halves[1]!) : [];
-  if (!left || !right) {
-    return undefined;
-  }
-  if (halves.length === 1) {
-    return left.length === 8 ? left : undefined;
-  }
-  const missing = 8 - left.length - right.length;
-  if (missing < 1) {
-    return undefined;
-  }
-  return [...left, ...Array<number>(missing).fill(0), ...right];
-}
-
-function formatCanonicalIpv6(groups: readonly number[]): string {
-  let bestStart = -1;
-  let bestLength = 0;
-  let currentStart = -1;
-  let currentLength = 0;
-  for (let index = 0; index < groups.length; index++) {
-    if (groups[index] === 0) {
-      if (currentStart === -1) {
-        currentStart = index;
-        currentLength = 1;
-      } else {
-        currentLength += 1;
-      }
-      if (currentLength > bestLength) {
-        bestStart = currentStart;
-        bestLength = currentLength;
-      }
-    } else {
-      currentStart = -1;
-      currentLength = 0;
-    }
-  }
-  if (bestLength < 2) {
-    return groups.map((group) => group.toString(16)).join(":");
-  }
-  const left = groups
-    .slice(0, bestStart)
-    .map((group) => group.toString(16))
-    .join(":");
-  const right = groups
-    .slice(bestStart + bestLength)
-    .map((group) => group.toString(16))
-    .join(":");
-  return `${left}::${right}`;
-}
-
-/** Validate a strict-subset IPv4 or IPv6 CIDR (canonical network address with zero host bits). */
-export function parseStrandsBoxExcludedCidr(
-  value: unknown,
-): { readonly family: 4 | 6; readonly canonical: string } | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const slash = value.indexOf("/");
-  if (slash <= 0 || slash !== value.lastIndexOf("/")) {
-    return undefined;
-  }
-  const address = value.slice(0, slash);
-  const prefixText = value.slice(slash + 1);
-  if (!/^[1-9][0-9]{0,2}$/u.test(prefixText)) {
-    return undefined;
-  }
-  const prefix = Number(prefixText);
-  const family = isIP(address);
-  if (family === 4) {
-    if (prefix < 1 || prefix > 32) {
-      return undefined;
-    }
-    const ipv4 = parseIpv4Value(address);
-    if (ipv4 === undefined) {
-      return undefined;
-    }
-    const hostMask = (1n << BigInt(32 - prefix)) - 1n;
-    if ((ipv4 & hostMask) !== 0n) {
-      return undefined;
-    }
-    return { family: 4, canonical: `${address}/${prefix}` };
-  }
-  if (family === 6) {
-    if (prefix < 1 || prefix > 128) {
-      return undefined;
-    }
-    const groups = parseIpv6Groups(address);
-    if (!groups) {
-      return undefined;
-    }
-    // Kubernetes validates IPv4-mapped IPv6 CIDRs (::ffff:0:0/96 and subsets) as IPv4 and
-    // rejects them under ::/0; exclude IPv4 ranges using IPv4 CIDR notation instead.
-    if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
-      return undefined;
-    }
-    let ipv6 = 0n;
-    for (const group of groups) {
-      ipv6 = (ipv6 << 16n) | BigInt(group);
-    }
-    const hostMask = (1n << BigInt(128 - prefix)) - 1n;
-    if ((ipv6 & hostMask) !== 0n) {
-      return undefined;
-    }
-    return { family: 6, canonical: `${formatCanonicalIpv6(groups)}/${prefix}` };
-  }
-  return undefined;
-}
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
 // credentials as Authorization: Bearer <key> unless configured otherwise.
@@ -194,7 +33,6 @@ export const OPENAI_RESPONSES = {
 } as const;
 
 export const GITHUB_GIT_ENV = "OCE_GITHUB_GIT_AUTH";
-export const STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME = "oce-public-git-reads";
 
 // Box removes dot segments before policy, so `..` and `/./` never reach these
 // predicates. It keeps `//`, which GitHub collapses, and escapes such as `%2f`.
@@ -231,7 +69,7 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
 type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryFamily?: boolean };
 
 /** Cedar's * crosses dots. The negative match fixes the number of DNS labels. */
-function hostPredicate(host: string): string {
+function hostPredicate(host: string, connect = false): string {
   if (!isLabelGlob(host)) {
     throw new Error("Strands Box grants require supported DNS-label globs.");
   }
@@ -239,7 +77,8 @@ function hostPredicate(host: string): string {
     return `context.input.host == ${JSON.stringify(host)}`;
   }
   const extraLabel = Array.from({ length: host.split(".").length + 1 }, () => "*").join(".");
-  return `(context.input.host like ${JSON.stringify(host)} && !(context.input.host like ${JSON.stringify(extraLabel)}))`;
+  const dns = `context.input.host like ${JSON.stringify(host)} && !(context.input.host like ${JSON.stringify(extraLabel)}) && !(context.input.host like "*:*")`;
+  return connect ? `(${dns} && ${PUBLIC_ANSWER})` : `(${dns})`;
 }
 
 function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
@@ -247,7 +86,7 @@ function endpointPermit(index: number, host: string, port: number, requestScope:
   return `// Installation-approved destination, including its HTTP authorization.
 @id("connect_${index}_${port}")
 permit (principal, action == Box::Action::"net:connect", resource)
-when { ${endpoint} };
+when { ${hostPredicate(host, true)} && context.input.port == ${port} };
 @id("request_${index}_${port}")
 permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
@@ -260,13 +99,16 @@ function multiHostEndpointPermit(
   requestScope: string,
 ): string {
   const destinations = hosts.some((host) => host.includes("*"))
-    ? `(${hosts.map(hostPredicate).join(" || ")})`
+    ? `(${hosts.map((host) => hostPredicate(host)).join(" || ")})`
     : `${JSON.stringify(hosts)}.contains(context.input.host)`;
   const endpoint = `${destinations} && context.input.port == ${port}`;
+  const connections = hosts.some((host) => host.includes("*"))
+    ? `(${hosts.map((host) => hostPredicate(host, true)).join(" || ")})`
+    : destinations;
   return `// Installation-approved destinations, including their HTTP authorization.
 @id("connect_${index}_${port}")
 permit (principal, action == Box::Action::"net:connect", resource)
-when { ${endpoint} };
+when { ${connections} && context.input.port == ${port} };
 @id("request_${index}_${port}")
 permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
@@ -328,7 +170,7 @@ function requestScopePredicate(
 }
 
 /** Keep request predicates and Box's prefix destinations derived from the same operations.
- * The caller must first authorize the entire subject and credential. This only renders transport. */
+ * The caller must first authorize whole-Agent access and the credential. This only renders transport. */
 export function interceptedEndpoint(
   index: number,
   host: string,
@@ -493,6 +335,7 @@ export function compileStockRoutes(
   policy: DeploymentPolicy,
   credentialSources?: readonly CredentialSourceSnapshot[],
   publicGitReads = false,
+  ordinary: readonly Destination[] = [],
 ): {
   readonly routes: readonly {
     readonly policy: string;
@@ -515,6 +358,9 @@ export function compileStockRoutes(
     { host: string; port: number; requests: StockHttpRequest[] }
   >();
   for (const match of policy.networkAccessPolicy.allowed) {
+    if (match.requestPolicy === undefined) {
+      continue;
+    }
     const port = match.ports[0]?.from;
     const req = match.requestPolicy;
     if (port === undefined || req?.type !== "http" || !STOCK_HTTP_METHODS.has(req.method)) {
@@ -544,7 +390,7 @@ export function compileStockRoutes(
       }),
     ),
   );
-  const policies: string[] = [];
+  const policies = ordinaryPermits(ordinary);
   let endpointIndex = 0;
   const uncredentialedGroups = new Map<
     string,
@@ -747,10 +593,10 @@ export function compileStockRoutes(
     policies.push(
       `@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == ${JSON.stringify(SHELL_SKILLS)} || context.input.path like ${JSON.stringify(`${SHELL_SKILLS}/*`)} };`,
     );
-  } else if (publicGitReads || hasDirectApi) {
+  } else if (publicGitReads || hasDirectApi || ordinary.length > 0) {
     const programs = [
       ...(publicGitReads ? ["/usr/bin/git"] : []),
-      ...(hasDirectApi ? ["/usr/bin/curl"] : []),
+      ...(hasDirectApi || ordinary.length > 0 ? ["/usr/bin/curl"] : []),
     ];
     const spawnMatch = programs
       .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
@@ -774,11 +620,14 @@ export function compileStockPolicy(
   workspace = "/home/node/workspace",
   credentialSources?: readonly CredentialSourceSnapshot[],
   publicGitReads = false,
+  ordinary: readonly Destination[] = [],
+  excludedCidrs: readonly string[] = [],
 ): string {
-  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads);
+  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads, ordinary);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,
+    excludedCidrs,
   );
 }
 
@@ -822,10 +671,27 @@ secret.inject = "phantom"
   };
 }
 
-export function receiverEndpointPermits(network: StrandsBoxOptions["policy"]["network"]): string[] {
-  return network.endpoints.flatMap(({ host, ports }, index) =>
-    ports.map((port) => endpointPermit(index, host, port, "")),
-  );
+/** HTTP and intercepted HTTPS share the approved ports, independent of scheme. */
+export function ordinaryPermits(grants: readonly Destination[]): string[] {
+  return grants.map(({ host, ports, publicOnly }, index) => {
+    const connect = hostPredicate(host, true);
+    const destination =
+      publicOnly && !host.includes("*") ? `(${connect} && ${PUBLIC_ANSWER})` : connect;
+    const portCheck = cedarAlternatives(
+      ports.map(({ from, to }) =>
+        from === to
+          ? `context.input.port == ${from}`
+          : `context.input.port >= ${from} && context.input.port <= ${to}`,
+      ),
+      true,
+    );
+    return `@id("ordinary_connect_${index}")
+permit (principal, action == Box::Action::"net:connect", resource)
+when { ${destination} && ${portCheck} };
+@id("ordinary_request_${index}")
+permit (principal, action == Box::Action::"http:request", resource)
+when { ${hostPredicate(host)} && ${portCheck} };`;
+  });
 }
 
 function grantRoots(paths: readonly string[]): string[] {
@@ -844,9 +710,14 @@ function assertUniquePolicyIds(policy: string): void {
   }
 }
 
-export function workspacePolicy(permits: readonly string[], workspace: string): string {
+export function workspacePolicy(
+  permits: readonly string[],
+  workspace: string,
+  excludedCidrs: readonly string[] = [],
+): string {
   const shellWorkspace = workspace.replace(/^\/home\/node(?=\/)/u, "~");
   const policy = [
+    ...blockedAddressRules(excludedCidrs),
     ...permits,
     '@id("workspace_shell")\npermit (principal, action == Box::Action::"shell:exec", resource);',
     `@id("workspace_files")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write", Box::Action::"fs:delete"], resource)\nwhen { context.input.path == ${JSON.stringify(shellWorkspace)} || context.input.path like ${JSON.stringify(`${shellWorkspace}/*`)} };`,
@@ -868,6 +739,7 @@ export function boxConfigFiles({
   exec,
   agentEnv,
   network,
+  excludedCidrs,
 }: {
   name: string;
   state: string;
@@ -878,6 +750,7 @@ export function boxConfigFiles({
   write: readonly string[];
   exec: readonly string[];
   agentEnv?: Readonly<Record<string, string>>;
+  excludedCidrs?: readonly string[];
   network:
     | {
         routes: readonly {
@@ -910,7 +783,7 @@ export function boxConfigFiles({
       : "";
   const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n${envTable}`;
   return {
-    "policy.dw": workspacePolicy(permits, workspace),
+    "policy.dw": workspacePolicy(permits, workspace, excludedCidrs),
     "box.toml": toml + (stock ? network.routes.map((route) => route.egress).join("") : ""),
   };
 }

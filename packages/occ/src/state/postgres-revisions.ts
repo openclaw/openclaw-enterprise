@@ -7,7 +7,7 @@ import type {
   CredentialSource,
   CredentialSourceReference,
 } from "@openclaw-enterprise/contracts";
-import { validPluginApprovers, validPluginRevisionState } from "@openclaw-enterprise/contracts";
+import { validPluginApprovers } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 import {
   DependencyUnavailableError,
@@ -22,6 +22,7 @@ import {
   credentialSourcesMatch,
   harnessAuthMatches,
   revisionCredentialSnapshotIssue,
+  validRevisionPlugins,
 } from "./platform-state.ts";
 import {
   boolean,
@@ -117,13 +118,17 @@ function revisionSummaryFromRow(row: PostgresRow): Readonly<AgentRevisionSummary
   });
 }
 
-// A retired revision has only summary metadata and cannot be decoded as runtime input.
-const retiredRevision = `r.admitted_spec ? 'retired'`;
+// Preserve immutable history, but never hand retired execution modes or
+// superseded network selectors to the Worker, even for predecessor cleanup.
+const retiredRevision = `r.admitted_spec ? 'retired' OR NOT occ.sandbox_revision_network_is_current(r.admitted_spec)`;
 const runtimeFilter = `AND NOT (${retiredRevision})`;
 
 export class RetiredRevisionError extends SavedConfigurationReadError {
   constructor() {
-    super("configuration", "This AgentRevision uses a retired execution mode.");
+    super(
+      "configuration",
+      "This AgentRevision uses a retired execution mode or sandbox network policy.",
+    );
   }
 }
 
@@ -227,7 +232,7 @@ function revisionFromRow(
       "Persisted AgentRevision Gateway credential owner is inconsistent.",
     );
   }
-  if (!validPluginRevisionState(admitted.plugins)) {
+  if (!validRevisionPlugins(admitted.plugins, admitted.credential_deployment, "read")) {
     throw new SavedConfigurationReadError(
       "plugins",
       "Persisted AgentRevision plugin state is invalid.",
@@ -429,6 +434,7 @@ export function postgresRevisions(
              SELECT 1
              FROM occ.agent_revisions AS r
              WHERE r.admitted_spec ? 'credential_deployment'
+               ${runtimeFilter}
                AND ($1::text IS NULL OR
                  (r.admitted_spec #>> '{credential_deployment,driver,id}',
                   r.admitted_spec #>> '{credential_deployment,driver,implementation}')
@@ -610,7 +616,7 @@ export function postgresRevisions(
         secretBindings,
         revision.gatewayTokenServiceInstanceId,
       );
-      if (!validPluginRevisionState(revision.plugins)) {
+      if (!validRevisionPlugins(revision.plugins, revision.credentialDeployment, "write")) {
         throw new ScopeViolationError("The AgentRevision plugin state is invalid.");
       }
       if (!validPluginApprovers(revision.pluginApprovers)) {

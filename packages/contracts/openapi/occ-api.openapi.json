@@ -2138,11 +2138,6 @@
                     "type": "string"
                   },
                   {
-                    "const": "SANDBOX_POLICY_PROTECTED_EXECUTION",
-                    "description": "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
-                    "type": "string"
-                  },
-                  {
                     "const": "REPOSITORY_GIT_SENDER_UNQUALIFIED",
                     "description": "Deploy is refused because the selected Credential Proxy has no qualified enforcement for the Agent's git-write repository binding; the version could never start.",
                     "type": "string"
@@ -21998,15 +21993,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -22153,7 +22148,7 @@
                     "expectedVersion": 1,
                     "rules": [
                       {
-                        "binary": "/usr/bin/python3.11",
+                        "binary": "/**",
                         "host": "service.example.com",
                         "id": "approved-service",
                         "ports": [{ "from": 443, "to": 443 }]
@@ -22171,15 +22166,15 @@
                       "additionalProperties": false,
                       "properties": {
                         "binary": {
-                          "description": "Absolute path of the executable receiving access.",
+                          "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                           "maxLength": 512,
                           "minLength": 2,
-                          "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                          "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                           "title": "Executable path",
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                          "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                           "maxLength": 253,
                           "minLength": 1,
                           "pattern": "^[a-z0-9*.-]+$",
@@ -22244,7 +22239,7 @@
                         "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
                         "rules": [
                           {
-                            "binary": "/usr/bin/python3.11",
+                            "binary": "/**",
                             "host": "service.example.com",
                             "id": "approved-service",
                             "ports": [{ "from": 443, "to": 443 }]
@@ -22270,15 +22265,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -22456,7 +22451,7 @@
                     "expectedVersion": 1,
                     "rules": [
                       {
-                        "binary": "/usr/bin/python3.11",
+                        "binary": "/**",
                         "host": "service.example.com",
                         "id": "approved-service",
                         "ports": [{ "from": 443, "to": 443 }]
@@ -22490,7 +22485,7 @@
                         "data": {
                           "rules": [
                             {
-                              "binary": "/usr/bin/python3.11",
+                              "binary": "/**",
                               "host": "service.example.com",
                               "id": "approved-service",
                               "ports": [{ "from": 443, "to": 443 }]
@@ -45329,15 +45324,15 @@
                                 "additionalProperties": false,
                                 "properties": {
                                   "binary": {
-                                    "description": "Absolute path of the executable receiving access.",
+                                    "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                     "maxLength": 512,
                                     "minLength": 2,
-                                    "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                    "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                     "title": "Executable path",
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                    "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                     "maxLength": 253,
                                     "minLength": 1,
                                     "pattern": "^[a-z0-9*.-]+$",
@@ -46067,9 +46062,21 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "capability": null,
-                        "ceiling": [],
-                        "defaults": null,
+                        "capability": {
+                          "distinguishesExecutable": true,
+                          "live": true,
+                          "portRanges": true,
+                          "wildcards": true
+                        },
+                        "ceiling": [
+                          {
+                            "binary": "/**",
+                            "host": "service.example.com",
+                            "id": "approved-service",
+                            "ports": [{ "from": 443, "to": 443 }]
+                          }
+                        ],
+                        "defaults": {},
                         "editingEnabled": true,
                         "policy": {
                           "additions": [],
@@ -46097,11 +46104,20 @@
                             {
                               "additionalProperties": false,
                               "properties": {
+                                "distinguishesExecutable": {
+                                  "description": "When false, the Sandbox supports only whole-Agent additions (/**).",
+                                  "type": "boolean"
+                                },
                                 "live": { "type": "boolean" },
                                 "portRanges": { "type": "boolean" },
                                 "wildcards": { "type": "boolean" }
                               },
-                              "required": ["wildcards", "portRanges", "live"],
+                              "required": [
+                                "distinguishesExecutable",
+                                "wildcards",
+                                "portRanges",
+                                "live"
+                              ],
                               "type": "object"
                             }
                           ]
@@ -46111,15 +46127,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -46312,15 +46328,15 @@
                                 "additionalProperties": false,
                                 "properties": {
                                   "binary": {
-                                    "description": "Absolute path of the executable receiving access.",
+                                    "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                     "maxLength": 512,
                                     "minLength": 2,
-                                    "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                    "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                     "title": "Executable path",
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                    "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                     "maxLength": 253,
                                     "minLength": 1,
                                     "pattern": "^[a-z0-9*.-]+$",
@@ -46679,7 +46695,16 @@
               "examples": {
                 "example": {
                   "summary": "Example request",
-                  "value": { "additions": [], "expectedVersion": 1 }
+                  "value": {
+                    "additions": [
+                      {
+                        "host": "service.example.com",
+                        "id": "approved-service",
+                        "ports": [{ "from": 443, "to": 443 }]
+                      }
+                    ],
+                    "expectedVersion": 1
+                  }
                 }
               },
               "schema": {
@@ -46690,15 +46715,15 @@
                       "additionalProperties": false,
                       "properties": {
                         "binary": {
-                          "description": "Absolute path of the executable receiving access.",
+                          "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                           "maxLength": 512,
                           "minLength": 2,
-                          "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                          "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                           "title": "Executable path",
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                          "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                           "maxLength": 253,
                           "minLength": 1,
                           "pattern": "^[a-z0-9*.-]+$",
@@ -46736,7 +46761,7 @@
                           "type": "array"
                         }
                       },
-                      "required": ["id", "binary", "host", "ports"],
+                      "required": ["id", "host", "ports"],
                       "type": "object"
                     },
                     "maxItems": 16384,
@@ -46761,7 +46786,14 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "additions": [],
+                        "additions": [
+                          {
+                            "binary": "/**",
+                            "host": "service.example.com",
+                            "id": "approved-service",
+                            "ports": [{ "from": 443, "to": 443 }]
+                          }
+                        ],
                         "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
                         "id": "sbp_123e4567-e89b-42d3-a456-426614174000",
                         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -46782,15 +46814,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -47059,7 +47091,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Replace one Agent network policy additions",
+        "summary": "Replace an Agent's network policy additions",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           { "action": "manage_policy", "resourceKind": "agent", "scope": "requested" },
@@ -47142,15 +47174,15 @@
                       "additionalProperties": false,
                       "properties": {
                         "binary": {
-                          "description": "Absolute path of the executable receiving access.",
+                          "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                           "maxLength": 512,
                           "minLength": 2,
-                          "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                          "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                           "title": "Executable path",
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                          "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                           "maxLength": 253,
                           "minLength": 1,
                           "pattern": "^[a-z0-9*.-]+$",
@@ -47188,7 +47220,7 @@
                           "type": "array"
                         }
                       },
-                      "required": ["id", "binary", "host", "ports"],
+                      "required": ["id", "host", "ports"],
                       "type": "object"
                     },
                     "maxItems": 16384,
@@ -47247,15 +47279,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -48065,7 +48097,16 @@
               "examples": {
                 "example": {
                   "summary": "Example request",
-                  "value": { "additions": [], "expectedVersion": 1 }
+                  "value": {
+                    "additions": [
+                      {
+                        "host": "service.example.com",
+                        "id": "approved-service",
+                        "ports": [{ "from": 443, "to": 443 }]
+                      }
+                    ],
+                    "expectedVersion": 1
+                  }
                 }
               },
               "schema": {
@@ -48089,7 +48130,20 @@
                   "example": {
                     "summary": "Example response",
                     "value": {
-                      "data": { "data": { "additions": [] }, "success": true },
+                      "data": {
+                        "data": {
+                          "additions": [
+                            {
+                              "binary": "/**",
+                              "host": "service.example.com",
+                              "id": "approved-service",
+                              "ports": [{ "from": 443, "to": 443 }]
+                            }
+                          ],
+                          "restrictions": []
+                        },
+                        "success": true
+                      },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
                   }
@@ -48102,7 +48156,96 @@
                         {
                           "additionalProperties": false,
                           "properties": {
-                            "data": {},
+                            "data": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "additions": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "binary": {
+                                        "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
+                                        "maxLength": 512,
+                                        "minLength": 2,
+                                        "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
+                                        "title": "Executable path",
+                                        "type": "string"
+                                      },
+                                      "host": {
+                                        "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
+                                        "maxLength": 253,
+                                        "minLength": 1,
+                                        "pattern": "^[a-z0-9*.-]+$",
+                                        "title": "Destination hostname",
+                                        "type": "string"
+                                      },
+                                      "id": {
+                                        "pattern": "^[a-z][a-z0-9-]{0,47}$",
+                                        "title": "Rule ID",
+                                        "type": "string"
+                                      },
+                                      "ports": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "from": {
+                                              "maximum": 65535,
+                                              "minimum": 1,
+                                              "title": "Start port",
+                                              "type": "integer"
+                                            },
+                                            "to": {
+                                              "maximum": 65535,
+                                              "minimum": 1,
+                                              "title": "End port",
+                                              "type": "integer"
+                                            }
+                                          },
+                                          "required": ["from", "to"],
+                                          "type": "object"
+                                        },
+                                        "maxItems": 16,
+                                        "minItems": 1,
+                                        "title": "Port ranges",
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": ["id", "binary", "host", "ports"],
+                                    "type": "object"
+                                  },
+                                  "maxItems": 16384,
+                                  "title": "Network rules",
+                                  "type": "array"
+                                },
+                                "restrictions": {
+                                  "description": "Model and direct API bindings restrict these ports without changing saved additions. The requests list is empty when you cannot read the binding details.",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "host": { "type": "string" },
+                                      "port": { "maximum": 65535, "minimum": 1, "type": "integer" },
+                                      "requests": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "method": { "type": "string" },
+                                            "path": { "type": "string" }
+                                          },
+                                          "required": ["method", "path"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": ["host", "port", "requests"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["additions", "restrictions"],
+                              "type": "object"
+                            },
                             "success": { "const": true, "type": "boolean" }
                           },
                           "required": ["success", "data"],

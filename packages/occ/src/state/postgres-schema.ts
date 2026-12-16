@@ -803,6 +803,10 @@ export const agentRevisions = occSchema.table(
       sql`occ.sandbox_deployment_network_grants_are_valid(${table.admittedSpec})`,
     ),
     check(
+      "agent_revisions_network_selectors",
+      sql`occ.sandbox_revision_network_is_current(${table.admittedSpec})`,
+    ),
+    check(
       "agent_revisions_admitted_snapshot",
       sql`(${table.admittedSpec} ?& ARRAY['configuration_id', 'configuration_generation', 'harness'])
         AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'

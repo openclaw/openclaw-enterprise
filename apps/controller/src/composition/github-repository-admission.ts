@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  ANY_EXECUTABLE,
   injectionRequestMatch,
   isCanonicalRepositoryGrantList,
+  sandboxDeploymentNetworkRequests,
+  sandboxNetworkGrantsWithinCeiling,
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
@@ -34,7 +37,7 @@ import {
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
-  type GitHubRepositoryRequestScope,
+  GITHUB_CLI,
 } from "../drivers/repo/github/access/registry.ts";
 import {
   isGitHubAppSourceScopeCurrent,
@@ -42,8 +45,6 @@ import {
 } from "../connections/github-app-enrollment.ts";
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
-import { openShellRepositoryRequestScope } from "../drivers/sandbox/openshell/repository-admission.ts";
-import { strandsBoxRepositoryRequestScope } from "../drivers/sandbox/strands-box/repository-admission.ts";
 import {
   frozenRepositoryRequestsApproved,
   isGitHubHttps,
@@ -374,21 +375,16 @@ function resolveStagedRepositoryEligibility(
   };
 }
 
-/** Admit GitHub authority once; the selected Driver supplies its supported request subjects and routes. */
+/** Both managed Sandboxes admit GitHub requests from the same repository policy. */
 export function admitGitHubRepositoryCredentials(
   registry: GitHubRepositoryRegistry | undefined,
   input: Parameters<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>>[0],
 ): ReturnType<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>> {
   try {
     const sandbox = input.sandbox;
-    let scope: GitHubRepositoryRequestScope | undefined;
-    if (sandbox instanceof OpenShellSandboxDriver) {
-      scope = openShellRepositoryRequestScope(sandbox, input.enforceAdmissionOptOut);
-    } else if (sandbox instanceof StrandsBoxSandboxDriver) {
-      scope = strandsBoxRepositoryRequestScope(sandbox, input.enforceAdmissionOptOut);
-    }
     if (
-      !scope ||
+      (!(sandbox instanceof OpenShellSandboxDriver) &&
+        !(sandbox instanceof StrandsBoxSandboxDriver && sandbox.managedNamespace)) ||
       !isCanonicalRepositoryGrantList(input.grants) ||
       input.grants.some(
         ({ apiLimits }) =>
@@ -402,8 +398,11 @@ export function admitGitHubRepositoryCredentials(
     if (!eligibility) {
       return undefined;
     }
-    const api = scope.api;
-    const downloads = scope.downloads;
+    // The opt-out affects admission. Rechecking a frozen revision must never add grants.
+    const downloads =
+      eligibility.actionsRepositories.length > 0 &&
+      (input.enforceAdmissionOptOut === false || sandbox.deploymentNetworkGrantsEnabled);
+    const actionsBinary = sandbox instanceof OpenShellSandboxDriver ? GITHUB_CLI : ANY_EXECUTABLE;
     const checkStatusScope = (repository: string) => ({
       checks: eligibility.checksRepositories.includes(repository.toLowerCase()),
       statuses: eligibility.statusesRepositories.includes(repository.toLowerCase()),
@@ -413,72 +412,70 @@ export function admitGitHubRepositoryCredentials(
     const subtrees =
       eligibility.reads.length > 0 &&
       eligibility.pullRequestRepositories.length === input.grants.length;
-    const apiRequests = api
-      ? [
-          ...eligibility.pullRequestRepositories.flatMap((repository) => [
-            githubPullRequestCreationRequest(repository, api.publication),
-            ...(subtrees ? githubRepositoryWriteRequests(repository, "pulls", api.read) : []),
-          ]),
-          ...eligibility.issueRepositories.flatMap((repository) => [
-            githubIssueCreationRequest(repository, api.read),
-            ...(subtrees ? githubRepositoryWriteRequests(repository, "issues", api.read) : []),
-          ]),
-          ...eligibility.reads.map(({ host, ports, requestPolicy }) => ({
-            ...api.read,
-            host,
-            ports,
-            ...(requestPolicy && { requestPolicy }),
-          })),
-          ...input.grants.flatMap(({ repository }) =>
-            githubCheckStatusReadRequests(
-              "repos",
-              repository,
-              api.read,
-              checkStatusScope(repository),
-            ),
-          ),
-          // GitHub's pagination links name the repository by numeric ID.
-          ...input.source.scope.repositories
-            .filter(({ repository }) =>
-              input.grants.some((grant) => grant.repository === repository.toLowerCase()),
-            )
-            .sort((a, b) =>
-              a.repositoryId < b.repositoryId ? -1 : a.repositoryId > b.repositoryId ? 1 : 0,
-            )
-            .flatMap(({ repository, repositoryId }) =>
-              githubCheckStatusReadRequests(
-                "repositories",
-                repositoryId,
-                api.read,
-                checkStatusScope(repository),
-              ),
-            ),
-          ...(downloads
-            ? eligibility.actionsRepositories.flatMap((repository) =>
-                githubActionsReadRequests(repository, downloads),
-              )
-            : []),
-        ]
-      : [];
-    const deploymentNetworkGrants =
-      eligibility.actionsRepositories.length && downloads
-        ? githubActionsDownloadGrants(downloads)
-        : [];
-    return {
-      credentialRequests: [
-        ...githubRepositoryGitRequests(input.grants, scope.git),
-        ...apiRequests,
-      ].map(githubCredentialRule),
-      publicNetworkRequests: api
-        ? input.grants.map(({ repository }) =>
-            githubRepositoryMetadataRequest(repository, api.metadata),
+    const credentialRequests = [
+      ...githubRepositoryGitRequests(input.grants),
+      ...eligibility.pullRequestRepositories.flatMap((repository) => [
+        githubPullRequestCreationRequest(repository),
+        ...(subtrees ? githubRepositoryWriteRequests(repository, "pulls") : []),
+      ]),
+      ...eligibility.issueRepositories.flatMap((repository) => [
+        githubIssueCreationRequest(repository),
+        ...(subtrees ? githubRepositoryWriteRequests(repository, "issues") : []),
+      ]),
+      ...eligibility.reads,
+      ...input.grants.flatMap(({ repository }) =>
+        githubCheckStatusReadRequests("repos", repository, checkStatusScope(repository)),
+      ),
+      // GitHub's pagination links name the repository by numeric ID.
+      ...input.source.scope.repositories
+        .filter(({ repository }) =>
+          input.grants.some((grant) => grant.repository === repository.toLowerCase()),
+        )
+        .sort((a, b) =>
+          a.repositoryId < b.repositoryId ? -1 : a.repositoryId > b.repositoryId ? 1 : 0,
+        )
+        .flatMap(({ repository, repositoryId }) =>
+          githubCheckStatusReadRequests("repositories", repositoryId, checkStatusScope(repository)),
+        ),
+      ...(downloads
+        ? eligibility.actionsRepositories.flatMap((repository) =>
+            githubActionsReadRequests(repository, actionsBinary),
           )
-        : [],
-      ...(deploymentNetworkGrants.length && { deploymentNetworkGrants }),
+        : []),
+    ].map(githubCredentialRule);
+    return {
+      credentialRequests,
+      publicRepositoryMetadataRequests: publicRepositoryMetadataRequests(input.grants),
+      ...(downloads && { deploymentNetworkGrants: githubActionsDownloadGrants(actionsBinary) }),
     };
   } catch {
     return undefined;
   }
+}
+
+export function publicRepositoryMetadataRequests(grants: readonly RepositoryNetworkGrant[]) {
+  return grants.map(({ repository }) => githubRepositoryMetadataRequest(repository));
+}
+
+/** Recheck the frozen routes before Worker recovery and before every token renewal. */
+export function stagedRepositoryAccessApproved(
+  revision: Readonly<AgentRevision>,
+  bindingRef: string,
+  admitted: ReturnType<typeof admitGitHubRepositoryCredentials>,
+): boolean {
+  return (
+    revision.credentialDeployment !== undefined &&
+    admitted !== undefined &&
+    stagedRepositoryRequestsApproved(
+      revision.credentialDeployment,
+      bindingRef,
+      admitted.credentialRequests,
+    ) &&
+    sandboxNetworkGrantsWithinCeiling(
+      sandboxDeploymentNetworkRequests(revision.sandboxPolicy?.deploymentGrants ?? []),
+      sandboxDeploymentNetworkRequests(admitted.deploymentNetworkGrants ?? []),
+    )
+  );
 }
 
 /** Every frozen Git and publication route must still be approved. Newly eligible

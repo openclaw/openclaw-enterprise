@@ -1,4 +1,3 @@
-import { hasGitHubApiEndpoint } from "../drivers/sandbox/strands-box/repository-admission.ts";
 import {
   admitGitHubRepositoryCredentials,
   githubRepositorySourceCeiling,
@@ -21,6 +20,7 @@ import {
   controlPlaneAuditEnabled,
 } from "./control-plane-audit.ts";
 import { resolveModelCredentialPreset } from "./model-credential-presets.ts";
+import { openShellEndpointAddresses } from "../drivers/sandbox/openshell/endpoint-addresses.ts";
 import { supportsOpenShellCredentialDeployment } from "./openshell-credential-admission.ts";
 import {
   strandsBoxAgentModelGrant,
@@ -48,7 +48,6 @@ import {
   PERMISSION_ACTIONS,
   RepositoryNetworkPolicyAdmissionError,
   RESOURCE_KINDS,
-  SandboxNetworkPolicyConfiguration,
   validateSandboxNetworkGrants,
 } from "@openclaw-enterprise/contracts";
 import type {
@@ -320,12 +319,25 @@ export function installationControllerOptions(
       }
     },
     agentModelGrant: strandsBoxAgentModelGrant,
-    supportsCredentialDeployment: ({ sandbox, proxy, policy, explain, deploymentGrants }) => {
+    supportsCredentialDeployment: ({
+      sandbox,
+      proxy,
+      policy,
+      explain,
+      deploymentGrants,
+      revision,
+    }) => {
       if (!pair || sandbox !== pair.sandbox || proxy !== pair.proxy) {
         return false;
       }
       return pair.kind === "openshell"
-        ? supportsOpenShellCredentialDeployment({ ...pair, policy, explain })
+        ? supportsOpenShellCredentialDeployment({
+            ...pair,
+            policy,
+            explain,
+            revision,
+            gatewayEndpoint: revision && drivers?.computeDriver.getGatewayEndpoint?.(revision),
+          })
         : supportsStrandsBoxPair({ ...pair, policy, explain, deploymentGrants });
     },
     driverConfigurations: installationDriverConfigurations(installation),
@@ -398,13 +410,20 @@ export interface InstallationRuntimeDrivers {
 // Admission-only opt-out toggles must not rotate the InstalledDriver registration digest,
 // so already-saved revisions keep reconciling and renewing under their frozen policies while
 // new admissions honor the toggle.
-function sandboxRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
+function sandboxRegistrationConfiguration(
+  configuration: Readonly<Record<string, unknown>>,
+  excludedCidrs: readonly string[] | undefined,
+) {
   const policy = asRecord(configuration.policy);
+  // Removing an exclusion can widen access even when the Sandbox YAML is unchanged.
+  const registered = excludedCidrs
+    ? { ...configuration, excludedCidrs: [...excludedCidrs].sort() }
+    : configuration;
   if (!policy || !Object.hasOwn(policy, "deploymentNetworkGrants")) {
-    return configuration;
+    return registered;
   }
   const { deploymentNetworkGrants: _optOut, ...restPolicy } = policy;
-  return { ...configuration, policy: restPolicy };
+  return { ...registered, policy: restPolicy };
 }
 
 /** Bind Source retirement to the selected Proxy and its Sandbox placement. */
@@ -1250,6 +1269,19 @@ async function composeInstallationConfiguration(
     sandboxSelection?.id !== "strands-box-sandbox" &&
     credentialProxy?.implementation === "openshell" &&
     (tokenServiceId === "occ" || tokenServiceId === "openshell");
+  if (
+    sandboxSelection?.id === "strands-box-sandbox" &&
+    Object.hasOwn(asRecord(asRecord(sandboxSelection.configuration)?.policy) ?? {}, "network")
+  ) {
+    throw new InstallationFieldError([
+      {
+        path: "/drivers/sandbox/configuration/policy/network",
+        code: "UNKNOWN_FIELD",
+        message:
+          "Box no longer accepts endpoint lists or egress modes. Review policy.networkPolicies and the Kubernetes Compute exclusions before activation.",
+      },
+    ]);
+  }
   const boxLauncher =
     sandboxSelection?.id === "strands-box-sandbox"
       ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
@@ -1320,12 +1352,6 @@ async function composeInstallationConfiguration(
       ...sandbox,
       configuredDriverId: sandbox.id,
       id: managedBox ? STRANDS_STAGED_MODEL_ID : STRANDS_STOCK_MODEL_ID,
-      ...(managedBox && {
-        definition: {
-          ...sandbox.definition,
-          configurationContributions: [SandboxNetworkPolicyConfiguration],
-        },
-      }),
     });
   }
   let tokenServiceSelection: SelectedDriverConfiguration | undefined;
@@ -1353,12 +1379,9 @@ async function composeInstallationConfiguration(
   if (
     managedBox &&
     (tokenServiceSelection?.implementation !== OCCTokenServiceDriver.implementation ||
-      options.createSandboxDriver ||
-      sandboxNetworkPolicyCeiling?.length)
+      options.createSandboxDriver)
   ) {
-    throw new Error(
-      "Staged Strands Box requires the bundled Sandbox, OCC TokenService and no additional network grants.",
-    );
+    throw new Error("Staged Strands Box requires the bundled Sandbox and OCC TokenService.");
   }
   if (credentialProxy && (!sandbox || !tokenServiceSelection)) {
     throw new Error("drivers.credential_proxy requires drivers.sandbox and drivers.token_service.");
@@ -1567,12 +1590,31 @@ async function composeInstallationConfiguration(
       ]);
     }
   }
+  const openShellNetwork = kubernetesCompute
+    ? (compute.configuration as unknown as KubernetesComputeDriverOptions)
+    : undefined;
+  const excludedCidrs =
+    openShellNetwork?.network.excludedCidrs ??
+    openShellNetwork?.runtime?.channelEgress?.excludedCidrs;
+  if (bundledSandboxPackage && openShellBackend && kubernetesCompute && !excludedCidrs) {
+    throw new InstallationFieldError([
+      {
+        path: "/drivers/compute/configuration/network/excludedCidrs",
+        code: "REQUIRED",
+        message:
+          "OpenShell requires the protected Pod, Service and node CIDRs in Kubernetes Compute.",
+      },
+    ]);
+  }
   // Members share one Gateway. A process-local mount must not change the installed Driver identity.
   const openShell =
     openShellBackend === undefined
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
-        createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
+        createOpenShellBackend(openShellBackend, {
+          operatorMounted: operatorMounted !== "false",
+          sandboxAddresses: openShellEndpointAddresses(excludedCidrs ?? []),
+        }));
   let secretDriver: SecretDriver | undefined;
   if (secret?.definition === VaultSecretDriver) {
     secretDriver = new VaultSecretDriver(
@@ -1615,11 +1657,22 @@ async function composeInstallationConfiguration(
           "drivers.sandbox.id",
         );
       }
+      if (!kubernetes.network.excludedCidrs) {
+        throw new InstallationFieldError([
+          {
+            path: "/drivers/compute/configuration/network/excludedCidrs",
+            code: "REQUIRED",
+            message:
+              "Strands Box requires the protected Pod, Service and node CIDRs in Kubernetes Compute.",
+          },
+        ]);
+      }
       const driver = new boxPackage.StrandsBoxSandboxDriver(
         sandbox.configuration as unknown as StrandsBoxOptions,
         {
           id: sandbox.id,
           managed: managedBox,
+          excludedCidrs: kubernetes.network.excludedCidrs,
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
@@ -1630,7 +1683,13 @@ async function composeInstallationConfiguration(
         const proxy = new StrandsBoxCredentialProxyDriver(driver);
         nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy };
         sandboxRegistration = new InstalledDriver(
-          { ...sandbox, configuration: sandboxRegistrationConfiguration(sandbox.configuration) },
+          {
+            ...sandbox,
+            configuration: sandboxRegistrationConfiguration(
+              sandbox.configuration,
+              kubernetes.network.excludedCidrs,
+            ),
+          },
           {
             capabilities: { sandbox: driver, credential_proxy: proxy },
           },
@@ -1665,6 +1724,7 @@ async function composeInstallationConfiguration(
       id: sandbox.id,
       implementation: sandbox.implementation,
       backend: openShell,
+      ...(excludedCidrs && { excludedCidrs }),
       ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
     });
     if (credentialProxy && tokenServiceSelection) {
@@ -1676,7 +1736,7 @@ async function composeInstallationConfiguration(
       });
       nativeCredentialDelivery = { kind: "openshell", sandbox: driver, proxy };
       const configuration = {
-        sandbox: sandboxRegistrationConfiguration(sandbox.configuration),
+        sandbox: sandboxRegistrationConfiguration(sandbox.configuration, excludedCidrs),
         backend: openShellBackend,
       };
       const shared = proxy.id === driver.id;
@@ -1722,8 +1782,7 @@ async function composeInstallationConfiguration(
       const supportsGitHubApi =
         tokenServiceId === "occ" &&
         (nativeCredentialDelivery?.kind === "openshell" ||
-          (nativeCredentialDelivery?.kind === "strands-box" &&
-            hasGitHubApiEndpoint(nativeCredentialDelivery.sandbox)));
+          nativeCredentialDelivery?.kind === "strands-box");
       repositoryRuntime = composeLiveRepositoryPolicy(
         { backend: repositoryBackend, selection: repoSelection },
         supportsGitHubApi,
