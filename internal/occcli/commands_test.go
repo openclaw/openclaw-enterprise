@@ -650,25 +650,25 @@ func TestDeploymentStatusNamesTheRevisionItChose(t *testing.T) {
 		notice    string
 	}{
 		{"active revision unreadable", map[string]string{
-			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","activeRevisionId":"` + testRevision2ID + `"}`,
+			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","desiredRuntimeState":"running","activeRevisionId":"` + testRevision2ID + `"}`,
 			"GET " + agentPath + "/revisions":                      olderOnly,
 			"GET " + agentPath + "/revisions/" + testRevision2ID:   forbidden,
 			"GET " + agentPath + "/deployments/" + testRevision1ID: `{"deploymentId":"` + testRevision1ID + `","status":"failed"}`,
 		}, "notice: showing revision " + testRevision1ID + ", the latest revision you can read; the active revision " + testRevision2ID + " is not readable with your permissions\n"},
 		{"newer than the active revision", map[string]string{
-			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","activeRevisionId":"` + testRevision1ID + `"}`,
+			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","desiredRuntimeState":"running","activeRevisionId":"` + testRevision1ID + `"}`,
 			"GET " + agentPath + "/revisions":                      agentRevisionsResponse(),
 			"GET " + agentPath + "/revisions/" + testRevision1ID:   `{"id":"` + testRevision1ID + `","revision":1}`,
 			"GET " + agentPath + "/deployments/" + testRevision2ID: `{"deploymentId":"` + testRevision2ID + `","status":"failed"}`,
 		}, "notice: showing revision " + testRevision2ID + ", newer than the active revision " + testRevision1ID + `; run "occ --namespace ` + testNamespaceID + ` agent deployment-status ` + testAgentID + " " + testRevision1ID + `" for the active revision` + "\n"},
 		{"older than the active revision", map[string]string{
-			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","activeRevisionId":"` + testRevision2ID + `"}`,
+			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","desiredRuntimeState":"running","activeRevisionId":"` + testRevision2ID + `"}`,
 			"GET " + agentPath + "/revisions":                      olderOnly,
 			"GET " + agentPath + "/revisions/" + testRevision2ID:   `{"id":"` + testRevision2ID + `","revision":2}`,
 			"GET " + agentPath + "/deployments/" + testRevision1ID: `{"deploymentId":"` + testRevision1ID + `","status":"failed"}`,
 		}, "notice: showing revision " + testRevision1ID + ", older than the active revision " + testRevision2ID + `; run "occ --namespace ` + testNamespaceID + ` agent deployment-status ` + testAgentID + " " + testRevision2ID + `" for the active revision` + "\n"},
 		{"active metadata unavailable", map[string]string{
-			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","activeRevisionId":"` + testRevision2ID + `"}`,
+			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","desiredRuntimeState":"running","activeRevisionId":"` + testRevision2ID + `"}`,
 			"GET " + agentPath + "/revisions":                      olderOnly,
 			"GET " + agentPath + "/deployments/" + testRevision1ID: `{"deploymentId":"` + testRevision1ID + `","status":"failed"}`,
 		}, "notice: showing revision " + testRevision1ID + ", the latest revision you can read; the active revision is " + testRevision2ID + "\n"},
@@ -678,12 +678,12 @@ func TestDeploymentStatusNamesTheRevisionItChose(t *testing.T) {
 			"GET " + agentPath + "/deployments/" + testRevision1ID: `{"deploymentId":"` + testRevision1ID + `","status":"failed"}`,
 		}, "notice: showing revision " + testRevision1ID + ", the latest revision you can read\n"},
 		{"Agent without an active revision", map[string]string{
-			"GET " + agentPath:                                     `{"id":"` + testAgentID + `"}`,
+			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","desiredRuntimeState":"stopped"}`,
 			"GET " + agentPath + "/revisions":                      olderOnly,
 			"GET " + agentPath + "/deployments/" + testRevision1ID: `{"deploymentId":"` + testRevision1ID + `","status":"failed"}`,
 		}, "notice: showing revision " + testRevision1ID + ", the latest revision you can read; agent " + testAgentID + " has no active revision\n"},
 		{"the active revision", map[string]string{
-			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","activeRevisionId":"` + testRevision2ID + `"}`,
+			"GET " + agentPath:                                     `{"id":"` + testAgentID + `","desiredRuntimeState":"running","activeRevisionId":"` + testRevision2ID + `"}`,
 			"GET " + agentPath + "/revisions":                      agentRevisionsResponse(),
 			"GET " + agentPath + "/deployments/" + testRevision2ID: `{"deploymentId":"` + testRevision2ID + `","status":"succeeded"}`,
 		}, "notice: showing the active revision " + testRevision2ID + "\n"},
@@ -698,6 +698,16 @@ func TestDeploymentStatusNamesTheRevisionItChose(t *testing.T) {
 			}
 			if strings.Contains(out, "notice:") {
 				t.Fatalf("notice leaked to stdout:\n%s", out)
+			}
+			server := httptest.NewServer(&fakeOCC{responses: test.responses})
+			defer server.Close()
+			keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
+			stderr := &runtimeNoticeWriter{err: io.ErrClosedPipe}
+			var stdout bytes.Buffer
+			cmd := New(&stdout, stderr)
+			cmd.SetArgs([]string{"--url", server.URL, "--service-key-file", keyFile, "--namespace", testNamespaceID, "agent", "deployment-status", testAgentID})
+			if err := cmd.Execute(); !errors.Is(err, io.ErrClosedPipe) || stdout.Len() != 0 || stderr.attempt.String() != test.notice {
+				t.Fatalf("failed selection notice: err = %v, stdout = %q, notice = %q", err, stdout.String(), stderr.attempt.String())
 			}
 		})
 	}
