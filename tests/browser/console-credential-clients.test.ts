@@ -653,11 +653,9 @@ test("an administrator publishes a model provider with a matching static templat
   const editor = dialog(page, "Add model provider");
   await editor.getByLabel("Provider name").fill("Team gateway");
   await editor.getByLabel("Inference base URL").fill("https://10.42.0.12:8443/team/ai/");
-  await editor
-    .getByText("Dedicated OpenClaw needs token limits and all four costs for each model it uses.", {
-      exact: true,
-    })
-    .waitFor();
+  assert.ok(await editor.getByRole("radio", { name: "All discovered models" }).isChecked());
+  const discoveryPreview = editor.getByText("GET https://10.42.0.12:8443/team/ai/models");
+  await discoveryPreview.waitFor();
   await editor.getByRole("button", { name: "Create connection template" }).click();
   const template = dialog(page, "Create connection template");
   assert.equal(await template.getByLabel("Authentication method").isDisabled(), true);
@@ -680,17 +678,25 @@ test("an administrator publishes a model provider with a matching static templat
   await editor.getByText("POST https://10.42.0.12:8443/team/ai/chat/completions").waitFor();
   await format.selectOption("openai-responses");
   assert.equal(await selected.inputValue(), approved.id);
-  await editor.getByLabel("Model ID").fill("qwen3-8b");
+  // Discovery is an optional control-plane request, never an extra template destination.
+  await editor.getByRole("radio", { name: "Specific models" }).check();
+  const filter = editor.getByRole("checkbox", { name: /Show only models/ });
+  await filter.uncheck();
+  assert.equal(await discoveryPreview.isVisible(), false);
+  await filter.check();
+  await editor.getByLabel("Model ID", { exact: true }).fill("qwen3-8b");
   await editor.getByRole("button", { name: "Add model" }).click();
-  await editor.getByLabel("Model ID").last().fill("qwen3-32b");
-  await editor.getByLabel("Default model").selectOption("qwen3-32b");
+  await editor.getByLabel("Model ID", { exact: true }).last().fill("qwen3-32b");
+  await editor.getByLabel("Default model", { exact: true }).selectOption("qwen3-32b");
   const creatingProvider = responseTo(page, "POST", fixture.origin + "/model-providers");
   await editor.getByRole("button", { name: "Save provider" }).click();
   const provider = await creatingProvider;
   assert.equal(provider.status(), 201, await provider.text());
   await page.getByRole("button", { name: "Edit Team gateway" }).click();
   const edit = dialog(page, "Edit model provider");
-  assert.equal(await edit.getByLabel("Default model").inputValue(), "qwen3-32b");
+  assert.ok(await edit.getByRole("radio", { name: "Specific models" }).isChecked());
+  assert.ok(await edit.getByRole("checkbox", { name: /Show only models/ }).isChecked());
+  assert.equal(await edit.getByLabel("Default model", { exact: true }).inputValue(), "qwen3-32b");
   assert.equal(
     await edit.getByLabel("Connection template", { exact: true }).inputValue(),
     approved.id,

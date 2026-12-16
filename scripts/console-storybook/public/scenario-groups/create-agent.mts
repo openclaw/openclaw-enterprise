@@ -387,6 +387,13 @@ const researchCredential = {
   name: "Research inference key",
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
 };
+const limitedId = "cs_00000000-0000-4000-8000-000000000026";
+const limitedCredential = {
+  ...researchCredential,
+  name: "Research key · 32B only",
+  id: limitedId,
+  ref: { ...researchCredential.ref, id: limitedId },
+};
 const providerForm = {
   group: "Pages/Create Agent",
   path: create,
@@ -394,35 +401,63 @@ const providerForm = {
   nativeWorkerSupport: "custom-image",
   openclawExecutionModes: ["dedicated"],
   oauthCatalog: "model-providers",
-  initialCredentialSources: [researchCredential, ...previewModelSources],
+  initialCredentialSources: [researchCredential, limitedCredential, ...previewModelSources],
   actions: [...form, { selector: "#agent-name", value: "Research assistant" }],
   gap: "Simulated provider and credential metadata. The preview cannot verify key access or deployment.",
 } as const;
 
+const providerWithKey = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: researchProvider },
+    { selector: "#agent-model-credential", value: researchCredential.id },
+  ],
+} as const;
+const modelLookup = { method: "POST", suffix: "/agents/models" } as const;
+
 export const createAgentFormScenarios = {
   createSavedProvider: {
-    ...providerForm,
+    ...providerWithKey,
     name: "Saved provider with a Namespace key",
     description:
-      "Choose between two saved providers on HTTPS port 8443. Each uses a different API format and Connection Template.",
-    actions: [
-      ...providerForm.actions,
-      { selector: "#model-provider", value: researchProvider },
-      { selector: "#agent-model-credential", value: researchCredential.id },
-    ],
+      "Research inference lists all models available to the selected credential. Team gateway offers a curated subset.",
     steps: [
-      "For Research inference, switch from Codex to OpenClaw. Check another model, set it as the default and inspect both IDs in Configuration. Return to Basics.",
-      "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
+      "Switch to the 32B-only credential. Check that only Qwen3 32B is listed and the unavailable provider default is not selected.",
+      "Select that model, restore the Research inference key and check that the selection stays. Switch to OpenClaw and choose another default.",
+      "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
     ],
   },
+  createModelDiscoveryLoading: {
+    ...providerWithKey,
+    name: "Loading models for a credential",
+    description: "Switch to the other key to replace an unfinished inventory request.",
+    rules: [{ ...modelLookup, hold: true, once: true }],
+  },
+  createModelDiscoveryDenied: {
+    ...providerWithKey,
+    name: "Credential use denied",
+    description: "A permission denial does not enable manual entry. Switch credentials or retry.",
+    rules: [{ ...modelLookup, status: 403, code: "FORBIDDEN", once: true }],
+  },
+  createModelDiscoveryEmpty: {
+    ...providerWithKey,
+    name: "No matching models",
+    description: "A successful empty result does not expose a model. Choose another key.",
+    rules: [{ ...modelLookup, data: [], once: true }],
+  },
+  createModelDiscoveryUnavailable: {
+    ...providerWithKey,
+    name: "Model discovery unavailable",
+    description: "Enter a model ID manually. Retry to load this credential’s catalog.",
+    rules: [{ ...modelLookup, status: 503, code: "MODEL_DISCOVERY_UNAVAILABLE", once: true }],
+  },
   createMultipleModels: {
-    ...providerForm,
+    ...providerWithKey,
     name: "Two models with a new default",
     description: "The Agent can select either model. New sessions start with qwen3-coder.",
     actions: [
-      ...providerForm.actions,
-      { selector: "#model-provider", value: researchProvider },
-      { selector: "#agent-model-credential", value: researchCredential.id },
+      ...providerWithKey.actions,
       { selector: 'input[aria-label="Use qwen3-coder"]', click: true },
       { selector: 'input[aria-label="Default qwen3-coder"]', click: true },
     ],

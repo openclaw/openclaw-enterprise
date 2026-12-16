@@ -62,7 +62,7 @@ import {
   createCredentialSourcePicker,
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
-import { providerSupportsCodex, providerSupportsOpenClaw } from "../model-provider-options.mjs";
+import { providerSupportsCodex } from "../model-provider-options.mjs";
 import { namedProviderChoices, providerModelTable } from "./named-provider-choices.mjs";
 import { openStaticCredentialSourceDialog } from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
@@ -1167,18 +1167,26 @@ function renderAgentForm(
     ),
   );
   nativeProvider.value = initialModel?.startsWith("anthropic/") ? "anthropic" : "openai";
-  const providers = namedProviderChoices(context, nativeProvider, draft.inputs?.nativeProvider);
+  const providers = namedProviderChoices(
+    context,
+    nativeProvider,
+    draft.inputs?.nativeProvider,
+    refreshProviderModels,
+  );
+  function offeredModels() {
+    return providers.manual
+      ? [...configuredChoices(parseObject(configuration))].map((id) => ({ id, name: id }))
+      : providers.offered();
+  }
   const providerFamily = () => (providers.named() ? "openai" : nativeProvider.value);
   function modelOptions(provider = nativeProvider.value) {
     const prompt = element("option", { value: "" }, "Choose a model");
     if (provider.startsWith("mpr_")) {
       return [
         prompt,
-        ...providers
-          .offered(harness.value)
-          .map(({ id, name }) =>
-            element("option", { value: id }, name && name !== id ? `${name} · ${id}` : id),
-          ),
+        ...offeredModels().map(({ id, name }) =>
+          element("option", { value: id }, name && name !== id ? `${name} · ${id}` : id),
+        ),
       ];
     }
     const choices = provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
@@ -1298,6 +1306,7 @@ function renderAgentForm(
     { className: "model-selection" },
     ...(!binding ? [choiceField, toggleModel] : []),
     modelField,
+    providers.notice,
     checklist.fields,
     ...(!binding ? [toggleMultiple] : []),
   );
@@ -1334,7 +1343,6 @@ function renderAgentForm(
     resetTransport = false,
     selectedModel = "",
     values = readModelConfiguration(),
-    retainChoices = false,
   ) {
     const choices = modelOptions();
     const available = new Set(choices.map((entry) => entry.value));
@@ -1346,11 +1354,7 @@ function renderAgentForm(
     setModelFieldValue(model, nextModel);
     modelChoice.replaceChildren(...choices);
     modelChoice.value = model.value;
-    const selected =
-      retainChoices && nextModel && typeof values !== "string"
-        ? [...configuredChoices(values)].filter((id) => available.has(id))
-        : undefined;
-    updateModelConfiguration(resetTransport, values, selected);
+    updateModelConfiguration(resetTransport, values);
     updateControls();
     return true;
   }
@@ -1399,7 +1403,7 @@ function renderAgentForm(
       modelCredentialSource = source;
       resetPluginDiscovery();
       feedback.textContent = "";
-      updateControls();
+      refreshProviderModels();
     },
   });
   const modelSourceHint = element("p", { className: "hint", hidden: true });
@@ -1931,7 +1935,38 @@ function renderAgentForm(
     feedback.textContent = "";
     renderChannelEditor();
   }
+  function refreshProviderModels() {
+    // After a rejected Agent save the credential can change, but the saved
+    // Configuration's model choices cannot. Retry must display those same IDs.
+    if (savedConfiguration) {
+      providers.showSaved(configuredChoices(parseObject(configuration)));
+      updateControls();
+      return;
+    }
+    void providers.discover(modelCredentialSource?.id, () => {
+      // Keep explicit checks still offered by the new key. Substitute the provider
+      // default only if it is available and no checked model remains.
+      const values = parseObject(configuration);
+      if (values && !providers.blocked && !providers.manual) {
+        const available = new Set(providers.offered().map(({ id }) => id));
+        const previous = configuredChoices(values);
+        const retained = [...previous].filter((id) => available.has(id));
+        const preferred = providers.selected()?.defaultModelId;
+        if (!retained.length && preferred && available.has(preferred)) {
+          retained.push(preferred);
+        }
+        const primary = retained[0] ?? "";
+        if (primary !== model.value || retained.length !== previous.size) {
+          applyModelChoices(values, primary, retained);
+        }
+      }
+      updateControls();
+    });
+    updateControls();
+  }
+
   function clearModelCredential() {
+    providers.clear();
     modelSourceStatus.textContent = "";
     modelCredentialSource = null;
     modelSourcePicker.reset();
@@ -1986,8 +2021,12 @@ function renderAgentForm(
       harness.value === "codex" || providers.named() ? "dedicated" : defaultOpenClawMode();
     modeDefaulted = true;
     if (providers.named()) {
-      // Both Harnesses use this provider's template. Keep the key and any compatible model.
-      resetModelChoices(true, model.value, values, true);
+      // Both Harnesses use the same catalog. A lookup in flight has no rows yet,
+      // so keep the explicit choices until the selected key's results arrive.
+      if (typeof values !== "string") {
+        updateModelConfiguration(true, values, [...configuredChoices(values)]);
+      }
+      updateControls();
       return;
     }
     // Service account tokens cannot authenticate OpenClaw; require a new API key.
@@ -3660,9 +3699,7 @@ function renderAgentForm(
     codexOption.hidden =
       nativeProvider.value === "anthropic" || Boolean(provider && !providerSupportsCodex(provider));
     codexOption.disabled = codexOption.hidden;
-    openclawOption.hidden = Boolean(
-      provider && (dedicatedRefused || !providerSupportsOpenClaw(provider)),
-    );
+    openclawOption.hidden = Boolean(provider && dedicatedRefused);
     openclawOption.disabled = openclawOption.hidden;
     const codexSelectable = !harnessChoiceLocked && !codexOption.disabled;
     const dedicatedRefusalReason = dedicatedSettingRefusal
@@ -3927,8 +3964,10 @@ function renderAgentForm(
       modelChoice.required = !showList && !manualModel;
       toggleMultiple.hidden = named;
       toggleMultiple.disabled ||= Boolean(savedConfiguration);
-      checklist.fields.hidden = !showList;
-      checklist.fields.disabled = !showList || planLocked || Boolean(savedConfiguration);
+      providers.retry.disabled = planLocked || Boolean(savedConfiguration);
+      checklist.fields.hidden = !showList || providers.blocked;
+      checklist.fields.disabled =
+        checklist.fields.hidden || planLocked || Boolean(savedConfiguration);
       if (showList) {
         const values = parseObject(configuration);
         checklist.fields.inert = !values;
@@ -3936,9 +3975,9 @@ function renderAgentForm(
         const ids =
           nativeProvider.value === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
         const offered = named
-          ? providers.offered(harness.value)
+          ? offeredModels()
           : [...new Set([...ids, ...selected])].map((id) => ({ id }));
-        checklist.render(offered, model.value, selected);
+        checklist.render(offered, model.value, selected, providers.manual);
         setText(
           toggleMultiple,
           selected.size > 1 ? "Use only the default model" : "Choose one model",
@@ -4088,7 +4127,7 @@ function renderAgentForm(
   function modelCredentialHelp() {
     const provider = providers.selected();
     if (provider) {
-      return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where this key can be sent.`;
+      return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where the Agent can use this key.`;
     }
     if (authMethod.value === "codex_pat") {
       return element(
@@ -4281,7 +4320,7 @@ function renderAgentForm(
       void providers.load(openclawModeUsable("dedicated"), () => {
         modelChoice.replaceChildren(...modelOptions());
         modelChoice.value = model.value;
-        updateControls();
+        refreshProviderModels();
       });
     }
     // A mode the form chose but the Installation refuses becomes the usable one, if any.
@@ -4645,6 +4684,11 @@ function renderAgentForm(
       // The refused row can be on a hidden tab: show it, then focus it.
       revealField(directCredentialSources.section);
       directCredentialSources.validate();
+      return;
+    }
+    if (providers.blocked && !savedAgent) {
+      revealField(providers.notice);
+      modelSourcePicker.control.focus();
       return;
     }
     if (!model.value.trim()) {
