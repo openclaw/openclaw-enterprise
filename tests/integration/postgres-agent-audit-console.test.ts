@@ -11,13 +11,14 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { disposableMigrationUrl } from "../helpers/postgres-database.mjs";
 import { createRuntimeAuditHarness } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { grantAgentPermission } from "./postgres-agent-audit-disclosure-case.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 
 // This runs Chromium against Fastify, Native IAM and PostgreSQL. Only the observations
 // and the Agent's Compute, Configuration and Secret Drivers are test inputs.
 const migration = process.env.OCC_TEST_AGENT_AUDIT_CONSOLE_MIGRATION_DATABASE_URL;
 test(
-  "Agent readers see PostgreSQL audit pages and content unless the action is restricted",
+  "Agent readers need a separate grant for protected content on PostgreSQL audit pages",
   {
     skip: migration ? false : "Prepare the dedicated postgres-auth file fixture.",
     timeout: 90_000,
@@ -174,7 +175,6 @@ test(
     });
     const nextPage = () => page.waitForResponse((r) => new URL(r.url()).pathname === path);
     const allowMetadata = await restrict("read_audit");
-    const allowContent = await restrict("read_audit_content");
     const first = nextPage();
     await loginThroughForm(
       page,
@@ -240,6 +240,17 @@ test(
     assert.equal(await page.getByText(requested.id, { exact: true }).count(), 0);
     assert.equal(contentReads.length, 1);
 
+    // A content grant cannot defeat a Restriction on the same action.
+    const allowContent = await restrict("read_audit_content");
+    await grantAgentPermission(
+      fixture,
+      `/namespaces/${namespace.id}/iam`,
+      agent.id,
+      "read_audit_content",
+    );
+    const contentPath = contentReads[0]!;
+    assert.equal((await inject("GET", path)).statusCode, 200);
+    assert.equal((await inject("GET", contentPath)).statusCode, 403);
     await allowContent();
     await page.getByRole("button", { name: "Reload events" }).click();
     await selectDecision();
@@ -255,7 +266,7 @@ test(
     assert.equal(
       (
         await pool.query(
-          "SELECT 1 FROM occ.audit_events WHERE action='audit.content.read' AND resource_id=$1 AND actor_id=$2 AND details->>'auditEventId'=$3",
+          "SELECT 1 FROM occ.audit_events WHERE action='audit.content.read' AND resource_id=$1 AND actor_id=$2 AND details->>'auditEventId'=$3 AND details->'__occAuditMetadata'->'authorization'->>'action'='read_audit_content'",
           [agent.id, principal.id, requested.id],
         )
       ).rowCount,
@@ -288,6 +299,8 @@ test(
     assert.equal((await revoked).status(), 403);
     await page.getByText("Audit access denied", { exact: true }).waitFor();
     assert.equal(await rows.count(), 0);
+    // A valid content grant and a known reference cannot bypass a metadata Restriction.
+    assert.equal((await inject("GET", contentPath)).statusCode, 403);
     assert.equal(contentReads.length, 3);
   },
 );

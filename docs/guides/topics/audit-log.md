@@ -225,15 +225,16 @@ against the account method. Flat OIDC omits this ID. Stop if evidence is incompl
 
 ## Read an Agent’s audit events
 
-Sign in with a human account. If you can read an active Agent, you can also
-read its audit events and open available content, including other users’
-messages and tool data. A Restriction on `read_audit` blocks both. A Restriction
-on `read_audit_content` blocks content while keeping metadata available.
+Sign in with a human account. To read audit metadata, you need `read` on
+the active Agent or a direct `read_audit` grant on that Agent.
 
-Without Agent read access, ask an administrator to
+Opening linked or captured content always requires an additional direct
+`read_audit_content` grant, even for your own messages. It can reveal other
+users’ messages and tool data. Ask an administrator to
 [bind a Namespace Role](../../reference/authorization.md#manage-namespace-policy)
-directly to your Principal on the Agent. Metadata requires `read_audit`.
-Content also requires `read_audit_content`. OCC checks access on every request.
+directly to your Principal on the Agent. OCC checks every request. A
+`read_audit` Restriction blocks both reads. A `read_audit_content` Restriction
+blocks content only.
 
 The Console also needs ordinary `read` access to the Namespace and Agent.
 Open **Agents**, select the Agent and choose **Audit log**.
@@ -329,7 +330,7 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 
 | Status | What to check                                                                                                                                                                                   |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
+| `403`  | Check metadata access, the direct `read_audit_content` grant and audit Restrictions on this Agent.                                                                                              |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
 | `503`  | Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                                  |

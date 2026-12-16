@@ -353,10 +353,10 @@ function permissionDescription(
     return "Requires a human session with a direct read_audit grant on the exact deleted Agent, subject to current restrictions. Returns durable deletion facts even when audit delivery failed or evidence is pending deletion. No protected content permission is required.";
   }
   if (operationId === "getAgentAuditEventContent") {
-    return "Requires a human session with read on the active Agent or direct read_audit and read_audit_content on the exact Agent. A restriction on either audit action blocks both paths. OCC checks the event, content reference, current authorization and retention state. If required, OCC commits an access record before releasing content.";
+    return "Requires a human session and direct read_audit_content on the exact Agent. Metadata access is also required through direct read_audit or read on the active Agent. A restriction on either audit action blocks disclosure. OCC checks the event, content reference, current authorization and retention state. If required, OCC commits an access record before releasing content.";
   }
   if (operationId === "getAgentAuditEventMessage") {
-    return "Requires a human session with read on the active Agent or direct read_audit and read_audit_content on the exact Agent. A restriction on either audit action blocks both paths. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC rechecks authority and the event link after lookup. If required, it commits an access record before releasing content.";
+    return "Requires a human session and direct read_audit_content on the exact Agent. Metadata access is also required through direct read_audit or read on the active Agent. A restriction on either audit action blocks disclosure. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC rechecks authority and the event link after lookup. If required, it commits an access record before releasing content.";
   }
   if (operationId === "recoverAgentFirstDeployment") {
     return "Requires deploy permission on the exact Agent and read permission on the reviewed Configuration named in the request path. These current permissions are checked for both receipts and misses. Recovery performs no admission or credential preparation.";

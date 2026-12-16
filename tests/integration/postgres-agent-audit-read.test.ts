@@ -15,7 +15,11 @@ import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgr
 import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
-import { createAuditReader, disclosureChecks } from "./postgres-agent-audit-disclosure-case.ts";
+import {
+  createAuditReader,
+  disclosureChecks,
+  grantAgentPermission,
+} from "./postgres-agent-audit-disclosure-case.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
@@ -33,28 +37,6 @@ import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 const authSecret = "agent-audit-reader-postgres-auth-secret";
 const migrationUrl = process.env.OCC_TEST_AGENT_AUDIT_READ_MIGRATION_DATABASE_URL;
 const disclosureAction = "openclaw.audit.agent.read";
-
-async function grantAuditRead(
-  { inject, principal }: Awaited<ReturnType<typeof createPostgresAgentApp>>,
-  iamPath: string,
-  agentId: string,
-  subjectId = principal.id,
-) {
-  const role = await inject("POST", `${iamPath}/roles`, {
-    permissions: [{ action: "read_audit", resourceKind: "agent" }],
-  });
-  assert.equal(role.statusCode, 201, role.body);
-  const binding = {
-    subjectKind: "identity",
-    subjectId,
-    roleId: role.json().data.id,
-    resourceKind: "agent",
-    resourceId: agentId,
-  };
-  const grant = await inject("POST", `${iamPath}/access-bindings`, binding);
-  assert.equal(grant.statusCode, 201, grant.body);
-  return { binding, grant };
-}
 
 test(
   "Agent audit reads follow Agent read access or direct grants and honor disclosure policy",
@@ -132,7 +114,13 @@ test(
     assert.equal((await get(agentPath)).statusCode, 403);
     const denied = await get(auditPath);
     assert.equal(denied.statusCode, 403, denied.body);
-    const { binding, grant } = await grantAuditRead(fixture, iamPath, agent.id, analyst.id);
+    const { binding, grant } = await grantAgentPermission(
+      fixture,
+      iamPath,
+      agent.id,
+      "read_audit",
+      analyst.id,
+    );
     assert.equal((await get(otherAuditPath)).statusCode, 403);
 
     await waitUntil(
@@ -539,6 +527,9 @@ test(
         assert.equal((await read()).statusCode, 403);
         assert.equal((await app.inject({ method: "GET", url: toolPath })).statusCode, 401);
         assert.equal((await readTool()).statusCode, 403);
+        // The ordinary Agent reader sees the timeline but cannot resolve either link.
+        assert.equal((await inject("GET", path)).statusCode, 403);
+        assert.equal((await inject("GET", toolPath)).statusCode, 403);
         const permission = { action: "read_audit_content", resourceKind: "agent" };
         const contentRole = await inject("POST", `${iamPath}/roles`, { permissions: [permission] });
         assert.equal(contentRole.statusCode, 201, contentRole.body);
@@ -582,6 +573,8 @@ test(
         assert.equal((await get(`${path}?messageId=other`)).statusCode, 400);
         // The peer has both grants. A current revision can open only an approved
         // reason for an independently recorded automatic decision.
+        // The classifier fixture also checks current links as the ordinary Agent reader.
+        await grantAgentPermission(fixture, iamPath, peerAgent.id, "read_audit_content");
         await checkClassifierReads(
           child,
           fixture,
@@ -671,7 +664,7 @@ test(
     const { inject, principal } = fixture;
     const { namespace, agent, revision } = await fixture.deployAgent("Unconfirmed deployment");
     const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-    await grantAuditRead(fixture, `/namespaces/${namespace.id}/iam`, agent.id);
+    await grantAgentPermission(fixture, `/namespaces/${namespace.id}/iam`, agent.id, "read_audit");
 
     proxy.arm();
     const uncertain = await inject("POST", `${path}/deploy`, { development: true });

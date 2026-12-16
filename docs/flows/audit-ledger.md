@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-16"
-last_updated_session: "authoring-run/16cce6e5-34f1-4b4c-866b-6b89fe8a9ae5"
+last_updated_session: "authoring-run/a3cd2b0d-0b1b-473a-a923-f61d684895dd"
 ---
 
 # Audit ledger flow
@@ -136,12 +136,11 @@ captures or linked messages only on **View**. Switching events clears content.
 Access denial clears all displayed evidence.
 
 `packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks access
-before and after locking the resource. Metadata requires `read_audit`.
-Content also requires `read_audit_content`. Ordinary `read` can supply missing
-grants only for signed-in humans on that active Agent.
-`packages/occ/src/state/postgres-state.ts:isHumanAndActiveAgent` verifies both
-conditions in the transaction. Matching audit Restrictions block either path.
-Deleted Agents still require direct audit grants.
+before and after locking the resource. For metadata, ordinary `read` can
+replace a missing `read_audit` grant only for a human on an active Agent.
+`packages/occ/src/state/postgres-state.ts:isHumanAndActiveAgent` checks both.
+Linked and captured content also require direct `read_audit_content`.
+Matching audit Restrictions prevail. Deleted Agents require direct grants.
 
 `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
 scopes timeline and message reads by Agent and event ID. `projectAgentAuditRows`
@@ -266,6 +265,8 @@ single lookup checks the same Agent grant and retained denies.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 20:45: Separate Agent timeline access from linked and captured content. (authoring-run/a3cd2b0d-0b1b-473a-a923-f61d684895dd - 082bcac5ec3177a585082bf351b1db73867f6646)
 
 - 2026-12-16 08:36: Condense work transitions, evidence reads and capture filtering. (authoring-run/16cce6e5-34f1-4b4c-866b-6b89fe8a9ae5 - 9c4db0cba430302a314533e1a6ce91423578cf3e)
 

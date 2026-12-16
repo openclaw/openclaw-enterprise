@@ -463,39 +463,36 @@ export function createAgentAuditReader({
         return authority.authorize(principalId, "read_audit", target, driver, authorize);
       }
 
-      const decide = (action: "read_audit" | "read_audit_content" | "read") =>
+      const decide = (action: "read_audit" | "read") =>
         authority.authorizationDecision(principalId, action, target, driver, authorize);
-      const metadata = await decide("read_audit");
-      const disclosure = access === "message" ? await decide("read_audit_content") : metadata;
-      if (metadata.decision.allowed && disclosure.decision.allowed) {
-        return disclosure;
-      }
-
-      // Ordinary read can supply missing grants, never override a Restriction.
-      // Check both actions even if the first grant is missing.
-      const denied = [metadata, disclosure].filter(({ decision }) => !decision.allowed);
-      const restriction = denied.find(
-        ({ decision: { evidence } }) =>
-          evidence.identityId !== principalId ||
-          evidence.restrictionIds.length > 0 ||
-          evidence.bindingIds.length > 0,
-      );
-      if (!restriction) {
+      let metadata = await decide("read_audit");
+      // Only a missing metadata grant can fall back to ordinary Agent read.
+      const { evidence } = metadata.decision;
+      if (
+        !metadata.decision.allowed &&
+        evidence.identityId === principalId &&
+        evidence.restrictionIds.length === 0 &&
+        evidence.bindingIds.length === 0
+      ) {
         const reader = await decide("read");
         if (
           reader.decision.allowed &&
           (await state.isHumanAndActiveAgent(unit, principalId, namespaceId, agentId))
         ) {
-          return reader;
+          metadata = reader;
         }
       }
-      const refusal = restriction ?? (metadata.decision.allowed ? disclosure : metadata);
-      throw new AuthorizationDeniedError(
-        refusal.decision.reason,
-        refusal.decision.evidence,
-        refusal.request,
-        principalId,
-      );
+      if (!metadata.decision.allowed) {
+        throw new AuthorizationDeniedError(
+          metadata.decision.reason,
+          metadata.decision.evidence,
+          metadata.request,
+          principalId,
+        );
+      }
+      return access === "message"
+        ? authority.authorize(principalId, "read_audit_content", target, driver, authorize)
+        : metadata;
     };
     return state.transact(installationId, async (unit) => {
       await holdSession(unit);

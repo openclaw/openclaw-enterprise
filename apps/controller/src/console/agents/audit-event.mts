@@ -220,7 +220,7 @@ function protectedContent(
       element(
         "p",
         { className: "hint" },
-        "Content may include other users’ messages and sensitive tool data. Access is checked each time you view an item.",
+        "Content may include other users’ messages and sensitive tool data. Viewing any item requires a separate read_audit_content grant on this Agent.",
       ),
     );
   } else {

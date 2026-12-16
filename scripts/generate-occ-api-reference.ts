@@ -330,7 +330,7 @@ const permissionScopeQualifiers: Record<string, string> = {
   native_admin_alternative: " (full native administration, instead of `operate`)",
   read_logs_alternative: " (instead of `read_logs`)",
   active_agent_audit_alternative:
-    " (on an active Agent, instead of direct audit grants, subject to audit restrictions)",
+    " (on an active Agent, instead of direct `read_audit` only, subject to audit restrictions)",
   provisioning_work: " (once created)",
   gateway_managed_mode_disabled: " (when `gatewayManagedMode` is `false`)",
   gateway_managed_mode_changed: " (when the request changes `gatewayManagedMode`)",

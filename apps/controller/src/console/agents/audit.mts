@@ -103,7 +103,7 @@ function readError(error: unknown, more: boolean, content: boolean, retry: () =>
   const { status, requestId, retryAfterSeconds } = requestFailure(error);
   if (status === 403) {
     const message = content
-      ? "Ask an administrator to check your Agent access and any restrictions on read_audit and read_audit_content. Reload events to check metadata access."
+      ? "Reload events to check metadata access. Ask an administrator to check your direct read_audit_content grant and any audit restrictions on this Agent."
       : "Ask an administrator to check your Agent access and any restrictions on read_audit.";
     return statusBlock(
       "warning",

@@ -30,6 +30,29 @@ export async function createAuditReader({ app, inject }: Fixture) {
   };
 }
 
+export async function grantAgentPermission(
+  { inject, principal }: Fixture,
+  iamPath: string,
+  agentId: string,
+  action: "read" | "read_audit" | "read_audit_content",
+  subjectId = principal.id,
+) {
+  const role = await inject("POST", `${iamPath}/roles`, {
+    permissions: [{ action, resourceKind: "agent" }],
+  });
+  assert.equal(role.statusCode, 201, role.body);
+  const binding = {
+    subjectKind: "identity",
+    subjectId,
+    roleId: role.json().data.id,
+    resourceKind: "agent",
+    resourceId: agentId,
+  };
+  const grant = await inject("POST", `${iamPath}/access-bindings`, binding);
+  assert.equal(grant.statusCode, 201, grant.body);
+  return { binding, grant };
+}
+
 export type AuditReader = Awaited<ReturnType<typeof createAuditReader>>;
 
 interface Disclosure {

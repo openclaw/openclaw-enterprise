@@ -38,7 +38,8 @@ Enter to open. Use the keyboard, not the mouse.
 4. Compare **Audit Empty**, **Audit Incomplete**, **Audit Denied**, and
    **Audit Unavailable**. **Audit Incomplete** shows the refusal when
    prior restrictions are unknown. In **Audit Content Denied**, confirm
-   the Console clears the evidence before offering a reload.
+   the event explains the separate content grant. Choose **View** and confirm
+   the Console clears the evidence and offers to reload the timeline.
 
 ## Keep Refresh in view when deployment fails
 

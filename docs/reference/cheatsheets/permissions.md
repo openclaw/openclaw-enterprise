@@ -21,7 +21,7 @@ override grants, and one action never implies another. See
 | `read_logs`          | Read the exact Agent’s runtime log text without `administer`. Not granted by bootstrap; grant it through a Namespace Role.                                                                                          |
 | `manage_policy`      | Change sandbox policy additions or request live application on the exact Agent. See [policy authority](../sandbox-policies.md#authority-and-admission) for the other required permissions.                          |
 | `read_audit`         | Read Agent audit metadata. A signed-in human can use a direct grant or read access to the active Agent.                                                                                                             |
-| `read_audit_content` | Open linked or captured content. A signed-in human needs both direct audit read grants or read access to the active Agent.                                                                                          |
+| `read_audit_content` | Open linked or captured content. A signed-in human needs metadata access and a direct `read_audit_content` grant on the Agent.                                                                                      |
 | `delete_audit`       | Request deletion of retained evidence for a deleted Agent or check its status. Requires a human session and a direct grant on that Agent.                                                                           |
 
 ## Resources and scopes

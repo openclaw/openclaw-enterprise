@@ -144,12 +144,12 @@ ServicePrincipals use their own bindings. For `agent_revision` and `sandbox_poli
 an exact Agent binding can grant the requested permission when OCC includes
 the owning `parentAgentId`. Some checks omit it.
 
-A signed-in human with `read` on an active Agent can list its audit events and
-[open linked or captured content](../../guides/topics/audit-log.md#open-a-linked-message-or-tool-content).
-OCC checks this alternative without creating an AccessBinding. Without that
-access, metadata requires a direct `read_audit` grant on the Agent. Content
-also requires a direct `read_audit_content` grant. Matching audit Restrictions
-apply to both paths. Deleted Agents still require direct audit grants.
+A signed-in human can list audit metadata with `read` on an active Agent or
+a direct `read_audit` grant on the Agent. OCC checks this alternative without
+creating an AccessBinding. To [open linked or captured content](../../guides/topics/audit-log.md#open-a-linked-message-or-tool-content),
+the human also needs a direct `read_audit_content` grant on the Agent.
+A `read_audit` Restriction blocks both reads. A `read_audit_content`
+Restriction blocks content only. Deleted Agents require direct audit grants.
 Purge requests and status checks require a separate direct `delete_audit` grant.
 
 OCC uses the decision evidence for audit. It contains optional `identityId` and

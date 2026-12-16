@@ -90,7 +90,7 @@
       "path": "tests/integration/postgres-agent-audit-console.test.ts",
       "ownership": { "scenario": "observability/trace-audit" },
       "expectedTests": [
-        "Agent readers see PostgreSQL audit pages and content unless the action is restricted"
+        "Agent readers need a separate grant for protected content on PostgreSQL audit pages"
       ]
     },
     {
