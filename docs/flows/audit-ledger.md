@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-15"
-last_updated_session: "authoring-run/c91cd05c-c19b-492d-8413-828b3fdd2403"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/16cce6e5-34f1-4b4c-866b-6b89fe8a9ae5"
 ---
 
 # Audit ledger flow
@@ -117,55 +117,47 @@ unavailable descriptor and reports content loss once.
 ### 4. Worker safety depends on work State
 
 `packages/occ/src/state/postgres-work-queue.ts:PostgresWorkQueue` commits claims,
-leases, transitions, and necessary revision recovery facts to work tables. It
-observes a successful transition through `observeWorkAudit` separately. Claim
-and settlement observations share an attempt ID when available. No audit insert
-is part of the business statement, and a full ledger cannot keep work queued or
-cause an effect to run again. `controller_work_progress` holds the facts
-revision recovery needs even when evidence cannot be recorded.
+leases and transitions to work tables. `controller_work_progress` preserves
+revision recovery data. `PostgresPlatformState.observeWorkAudit` reports
+successful transitions separately, so a full ledger cannot stall or repeat
+work. Claim and settlement observations share an attempt ID when available.
 
-Provisioning starts in the Namespace. Each work transition reads the Agent ID
-from the checkpoint for that work ID, Namespace and actor. Once the checkpoint
-names an Agent, that Agent’s timeline includes subsequent claims and results.
-Earlier Namespace observations keep their original scope.
+During provisioning, each transition checks the checkpoint for its work ID,
+Namespace and actor. Once the checkpoint names an Agent, subsequent claims
+and results appear on that Agent’s timeline. Earlier events retain Namespace scope.
 
 ### 5. Evidence reads retain exact authorization
 
-`apps/controller/src/console/agents/audit.mts:renderAgentAudit` reads one
-Agent’s 24-hour window across versions. Each cursor extends the loaded
-metadata. `apps/controller/src/console/agents/audit-event.mts:protectedContent`
-requests a captured item or linked message only on **View**. Changing events
-clears the body. A forbidden read clears the evidence before a retry.
+`apps/controller/src/console/agents/audit.mts:renderAgentAudit` pages through
+one Agent’s 24-hour history across versions. Encrypted cursors bind the
+session, Agent and window.
+`apps/controller/src/console/agents/audit-event.mts:protectedContent` fetches
+captures or linked messages only on **View**. Switching events clears content.
+Access denial clears all displayed evidence.
 
-`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks
-`read_audit` for metadata and both audit read actions for content. If a grant
-is missing, a signed-in human with `read` on that active Agent can also read
-the evidence. A matching audit Restriction blocks either path.
-`packages/occ/src/state/postgres-state.ts:isHumanAndActiveAgent` checks the
-Principal and Agent in the read transaction. OCC repeats authorization after
-locking the resource. Deleted Agent reads still require direct audit grants.
+`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks access
+before and after locking the resource. Metadata requires `read_audit`.
+Content also requires `read_audit_content`. Ordinary `read` can supply missing
+grants only for signed-in humans on that active Agent.
+`packages/occ/src/state/postgres-state.ts:isHumanAndActiveAgent` verifies both
+conditions in the transaction. Matching audit Restrictions block either path.
+Deleted Agents still require direct audit grants.
 
-OCC releases locks for Gateway I/O, then reauthorizes.
-Retention can free IDs. If the selected event or revision changed, OCC withholds
-the message without recording disclosure.
-
-`apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
-selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
-By default, the final transaction stages one access observation even for
-empty pages. Required receipts use `appendAuditReceipt` directly. Both modes
-recheck the session and require confirmed commit before disclosure. Encrypted
-cursors bind the session, Agent and window.
-
-For timeline and message reads,
 `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
-loads details by Agent scope and selected event ID in the authorized transaction.
-`projectAgentAuditRows` verifies IDs, actions and order, including the extra
-pagination row, before projecting public fields. A mismatch withholds the result.
-A failed initial link check prevents Gateway contact.
-
-When automatic review evidence conflicts, State records its scoped digest.
+scopes timeline and message reads by Agent and event ID. `projectAgentAuditRows`
+rejects mismatched IDs, actions or order, including the extra pagination row.
+When automatic review evidence conflicts, State saves a scoped digest.
 Both reads withhold the explanation through expiry and replay. Only an
 authorized Agent audit purge removes the digest.
+
+OCC verifies the link before contacting the Gateway and reauthorizes after
+the call. Retention can free IDs while locks are released. If the event or
+revision changed, OCC withholds the message without recording disclosure.
+
+`apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
+stages an access observation by default, even for empty pages, or calls
+`appendAuditReceipt` for [required receipts](../reference/settings/production.md#control-plane-audit).
+Disclosure requires a final session check and confirmed commit.
 
 ### 6. Runtime producers deliver observations in the background
 
@@ -174,25 +166,19 @@ configurations unless hooks explicitly disable it. Reusing a revision preserves
 its original audited ConfigMap. Deploy a new revision for the default. See
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayAuditPluginDocument`.
 
-The runtime and OCC share the bounded filter in
-`packages/audit/src/protected-content.ts:sanitize`.
-The filter checks decoded text for credentials, including Cookie and
-Set-Cookie headers and signed links. It finds overlapping matches before
-it replaces any text. It uses the same credential names for fields, text
-assignments and URL queries. For example, it keeps the field name `API Key`
-and replaces its value. It hides a URL with an `access_token` parameter.
-If a map key contains a recognized credential or encodes a JSON string,
-object or array, the filter omits the entry.
+The runtime and OCC use `packages/audit/src/runtime-protected-content.ts:sanitize`
+to find overlapping matches in decoded text before redacting credentials,
+including Cookie and Set-Cookie values and signed links. The filter recognizes
+the same names in fields, assignments and URL queries. It replaces an
+`API Key` value and hides a URL containing an `access_token` parameter.
+It omits entries whose keys contain recognized credentials or encode JSON
+strings, objects or arrays.
 
-The filter can discard extra text when the byte limit or ambiguous quoting
-hides a boundary. OCC checks the runtime output again. If a string starts
-with `[REDACTED]`, OCC can treat it as an invalid JSON array and discard
-the rest of the string even when it fits.
-
-For recognized attachments it keeps selected display names, media types,
-counts and sizes. It drops paths, URLs and payloads, including arrays of
-file bytes. Secrets in ordinary prose or unrecognized encodings can survive.
-Treat captured content as sensitive.
+Byte limits or ambiguous quotes can cause extra redaction. OCC rechecks
+runtime output and may discard text starting with `[REDACTED]` as invalid JSON.
+For recognized attachments, it keeps selected names, media types, counts
+and sizes but drops paths, URLs and payloads. Treat captures as sensitive.
+Secrets can survive in prose or unfamiliar encodings.
 
 `deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
 metadata observations in the bounded Gateway SQLite spool and retries private
@@ -281,7 +267,10 @@ single lookup checks the same Agent grant and retained denies.
 
 ## Changelog
 
+- 2026-12-16 08:36: Condense work transitions, evidence reads and capture filtering. (authoring-run/16cce6e5-34f1-4b4c-866b-6b89fe8a9ae5 - 9c4db0cba430302a314533e1a6ce91423578cf3e)
+
 - 2026-12-15 17:55: Trace Console audit reads, Agent reader access and Restrictions. (authoring-run/c91cd05c-c19b-492d-8413-828b3fdd2403 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
 - 2026-12-11 22:00: Trace rollback and compensation. (authoring-run/b6a613e4-5b32-4db2-8934-449af0c00357 - 669aa851cc38b29738ed2e9d8d97fe8fa6b42c80)
 
 - 2026-12-11 21:51: Trace client timeouts. (authoring-run/ce250a91-4dc6-48ca-831a-12d2d3b237db - 669aa851cc38b29738ed2e9d8d97fe8fa6b42c80)

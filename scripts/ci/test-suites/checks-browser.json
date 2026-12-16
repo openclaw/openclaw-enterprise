@@ -74,6 +74,8 @@
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Agent audit deep links survive sign-in and distinguish disabled audit from an empty history": "observability/trace-audit",
+          "Agent audit keeps a later-page filter and rejects pages outstanding at content denial": "observability/trace-audit",
           "Agent credentials replace a saved Credential Source and retain a known binding without discovery read": "credentials/manage-source",
           "an update-only Agent editor replaces a direct model Source without Create or Installation APIs": "credentials/manage-source",
           "canceling model credential creation clears the key before switching to a PAT": "credentials/manage-source",
