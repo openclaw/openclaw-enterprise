@@ -405,6 +405,7 @@ func TestAgentLogsRejectsInvalidFlagsBeforeAnyRequest(t *testing.T) {
 		{"agent", "runtime", "my-agent"},
 		{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--tail", "0"},
 		{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--tail", "1001"},
+		{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--tail", "01001"},
 		{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--since", "0"},
 		{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--since", "500ms"},
 		{"agent", "logs", "agt_00000000-0000-4000-8000-000000000001", "--source", "gateway", "--since", "999ms"},

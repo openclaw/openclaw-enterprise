@@ -1341,9 +1341,26 @@ func TestAgentRevisionsPagesWithCursor(t *testing.T) {
 	if nextNotices != "" {
 		t.Fatalf("last page printed a continuation: %q", nextNotices)
 	}
-	for _, limit := range []string{"0", "101"} {
+	for _, test := range []struct{ input, limit string }{
+		{"0100", "100"}, {"08", "8"}, {"+010", "10"},
+		{"0x10", "16"}, {"0o10", "8"}, {"0b10", "2"}, {"1_0", "10"}, {"0_10", "8"},
+	} {
+		start := len(last.requested)
+		if _, _, err := runOCCWithArgs("--namespace", testNamespaceID, "agent", "revisions", testAgentID, "--limit", test.input, "--cursor", "v1.2"); err != nil {
+			t.Fatal(err)
+		}
+		requests := last.requested[start:]
+		if !slices.Contains(requests, "GET "+agentPath+"/revisions?cursor=v1.2&limit="+test.limit) {
+			t.Fatalf("--limit %s should request %s revisions: %v", test.input, test.limit, requests)
+		}
+	}
+	before := len(first.requested)
+	for _, limit := range []string{"0", "101", "0101"} {
 		if _, _, err := runOCCWithArgs("--namespace", testNamespaceID, "agent", "revisions", testAgentID, "--limit", limit); err == nil {
 			t.Fatalf("--limit %s must be refused locally", limit)
+		}
+		if len(first.requested) != before {
+			t.Fatalf("--limit %s sent requests: %v", limit, first.requested[before:])
 		}
 	}
 
