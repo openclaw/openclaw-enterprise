@@ -194,8 +194,10 @@ the preference after redeployment.
 Check the summary for the commit, attempt, cleanup and ID fingerprints.
 If the runner stops the journey, the cleanup step checks for the cluster
 and removes messages that match the recorded sender, bot and test marker.
-On failure, check the last stage. Confirm the test threads, grants and
-installation are gone before starting a new dispatch. An interrupted
+On failure, check the last stage. For a failed deployment, look for the
+OCC failure code and the Codex startup error class. The job omits provider
+responses and unknown values. Confirm the test threads, grants and
+installation are gone before requesting another run. An interrupted
 cleanup or missing evidence fails the job. Never copy private runner
 files into an issue.
 

@@ -68,6 +68,27 @@ export async function installedQaGatewayRouting(f) {
   return routing;
 }
 
+export async function managedQaHarnessPod(f, agent) {
+  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
+    await import("./openshell-kubernetes-real.mjs");
+  // The managed workload keeps its identity across revisions. OCC identifies
+  // the active revision and the Sandbox identifies the worker that serves it.
+  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
+  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
+  const ready = pods.items.filter(
+    (pod) =>
+      !pod.metadata.deletionTimestamp &&
+      pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
+  );
+  assert.equal(ready.length, 1, "expected one Ready OpenShell worker");
+  const [pod] = ready;
+  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
+  assert.ok(owner?.name, "OpenShell must own the worker");
+  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
+  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
+  return pod;
+}
+
 export async function createQaInstallation(
   context,
   controlPlane,

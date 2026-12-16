@@ -3,20 +3,29 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
-import type { InstallationCapabilities } from "../../../packages/contracts/src/index.ts";
+import {
+  CODEX_FAILURE_OUTPUT_CLASSES,
+  RUNTIME_COMPONENTS,
+  RUNTIME_DIAGNOSTIC_CODES,
+  type InstallationCapabilities,
+} from "../../../packages/contracts/src/index.ts";
+import { DEPLOYMENT_FAILURE_STEPS } from "../../../packages/occ/src/deployment-failure-steps.ts";
+import { runtimeFailureCause } from "../../../packages/occ/src/runtime-failure-cause.ts";
 import { createResourceScope } from "../../../tests/fixtures/repository-credentials/resources.ts";
 import { installedGatewayRpc } from "../../../tests/helpers/installed-gateway-rpc.ts";
 import { loadYaml } from "../../../tests/helpers/kubernetes-yaml.ts";
 import { nativeWorkerHistoryEvidence } from "../../../tests/helpers/native-worker-history-proof.ts";
 import {
   createQaInstallation,
+  managedQaHarnessPod,
   type createQaAgent,
 } from "../../../tests/helpers/qa-installation.mjs";
 import { stopQaAgent } from "../../../tests/helpers/qa-repository.ts";
 import { grantQaSource, protectedText } from "../../../tests/helpers/qa-secrets.ts";
 import { waitFor } from "../../../tests/helpers/qa-wait.ts";
-import { record } from "../records.ts";
+import { optionalRecord, record } from "../records.ts";
 import {
   configureGithub,
   githubChallenge,
@@ -215,32 +224,118 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
   return agent;
 }
 
+// Read only this deployment before teardown. Never expose a provider response,
+// command output, argument, assertion message or unrecognized log field in CI.
+async function reportDeploymentFailure(f: Fixture, agent: Agent, previous: string | undefined) {
+  const revision = agent.revision?.id;
+  if (!revision || revision === previous) {
+    stage("deployment request failed before a revision was returned");
+    return;
+  }
+  const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}/deployments/${revision}`;
+  const status = record(await f.api("GET", path));
+  const error = optionalRecord(status.error);
+  const code = Object.keys(DEPLOYMENT_FAILURE_STEPS).find((value) => value === error?.code);
+  stage("deployment failure " + (code ?? "unclassified"));
+  const data = optionalRecord(error?.data);
+  const preparation = optionalRecord(data?.preparation);
+  const reason = ["retry_limit", "deadline", "unknown"].find(
+    (value) => preparation?.reason === value,
+  );
+  if (reason) {
+    stage("workload preparation " + reason);
+  }
+  const failure = optionalRecord(data?.runtimeFailure);
+  const component = RUNTIME_COMPONENTS.find((value) => value === failure?.component);
+  const check = RUNTIME_DIAGNOSTIC_CODES.find((value) => value === failure?.code);
+  const cause = runtimeFailureCause(failure?.cause);
+  if (component && check) {
+    stage([component, check, cause?.kind, cause?.detail].filter(Boolean).join(" "));
+  }
+  if (component !== "agent") {
+    return;
+  }
+  const page = record(await f.api("GET", path + "/runtime/logs?source=agent&minLevel=error"));
+  if (page.revisionId !== revision || page.source !== "agent" || !Array.isArray(page.records)) {
+    return;
+  }
+  const classes = new Set<string>();
+  for (const item of page.records) {
+    const event = record(item);
+    if (event.kind !== "wrapper" || event.level !== "error") {
+      continue;
+    }
+    const fields = optionalRecord(event.fields);
+    const known = CODEX_FAILURE_OUTPUT_CLASSES.find((value) => fields?.failureClass === value);
+    if (known) {
+      classes.add(known);
+    }
+  }
+  if (classes.size) {
+    stage("Codex startup errors " + [...classes].join(", "));
+  }
+}
+
 async function deploy(f: Fixture, agent: Agent) {
   const previous = agent.revision?.id;
   if (previous) {
     // End the prior Socket Mode consumer before activating the new configuration.
     await stopQaAgent(f, agent);
   }
-  const { revision, status } = await f.deployAndWait(agent);
+  const { revision, status } = await f.deployAndWait(agent).catch(async (error: unknown) => {
+    await reportDeploymentFailure(f, agent, previous).catch(() =>
+      stage("deployment diagnostics unavailable"),
+    );
+    throw error;
+  });
+  stage("verify the active revision and its OpenShell Sandbox");
   assert.notEqual(revision.id, previous);
   assert.equal(status.status, "succeeded");
   assert.deepEqual(status.warnings ?? [], []);
   const saved = await f.api("GET", `/namespaces/${agent.namespaceId}/agents/${agent.id}`);
   assert.equal(saved.activeRevisionId, revision.id);
   assert.equal(saved.configurationId, agent.configurationId);
-  const harness = await f.pod(agent, "agent");
-  await f.pod(agent, "gateway");
-  assert.equal(harness.metadata.labels["openclaw.dev/network-profile"], "provider-fenced-v1");
-  const owner = harness.metadata.ownerReferences?.find(
-    ({ kind }: { kind: string }) => kind === "Sandbox",
+  stage("check managed Pod ownership");
+  const harness = await managedQaHarnessPod(f, agent);
+  const gateway = await f.pod(agent, "gateway");
+  assert.notEqual(harness.metadata.uid, gateway.metadata.uid);
+
+  // The managed Pod keeps its identity across revisions. Compute parks the
+  // Agent Service on an inactive selector with the current network profile.
+  stage("check the Agent Service network profile");
+  const { openShellAgentName } =
+    await import("../../../tests/helpers/openshell-kubernetes-real.mjs");
+  const service = openShellAgentName(agent.id);
+  const expected = {
+    "app.kubernetes.io/name": service + "-inactive",
+    "openclaw.dev/agent": agent.id,
+    "openclaw.dev/namespace": agent.namespaceId,
+    "openclaw.dev/network-profile": "provider-fenced-v1",
+    "openclaw.dev/revision": revision.id,
+    "openclaw.dev/workload-role": "agent",
+  };
+  await waitFor(
+    "Agent Service for the active revision",
+    async () => {
+      const { items } = record(
+        JSON.parse(
+          await f.kubectl(
+            "get",
+            "services",
+            "-A",
+            "--field-selector",
+            "metadata.name=" + service,
+            "-o",
+            "json",
+          ),
+        ),
+      );
+      assert.ok(Array.isArray(items) && items.length <= 1);
+      const selector = optionalRecord(optionalRecord(items[0])?.spec)?.selector;
+      return isDeepStrictEqual(selector, expected);
+    },
+    60_000,
   );
-  assert.ok(owner?.name && owner.uid);
-  const sandbox = await f.resource(
-    "sandboxes.agents.x-k8s.io",
-    owner.name,
-    harness.metadata.namespace,
-  );
-  assert.equal(sandbox.metadata.uid, owner.uid);
   stage("deployed revision", fingerprint(revision.id));
   return fingerprint(revision.id);
 }
