@@ -6,6 +6,10 @@ import {
   resolveConfiguredHarnessId,
 } from "../../packages/occ/src/index.ts";
 import {
+  resolveConfiguredHarness,
+  resolveModelProvider,
+} from "../../packages/occ/src/configured-harness.ts";
+import {
   catalogRowNoModel,
   catalogRowUnselected,
   codexRuntimeOffProvider,
@@ -32,6 +36,41 @@ type RosterCase = readonly [entries: OpenClawConfigurationDocument, path: string
 
 // A model policy that selects runtime `id`.
 const runtime = (id: string) => ({ agentRuntime: { id } });
+
+test("OCC resolves only the selected provider models for Compute", () => {
+  const primary = { id: "chat", name: "Chat" };
+  const fallback = { id: "team/backup", contextWindow: 32768 };
+  const alternative = { id: "quick", maxTokens: 4096 };
+  const provider = {
+    id: "inference",
+    displayName: "Inference",
+    connectionTemplateId: "template",
+    baseUrl: "https://models.example.test/v1",
+    protocol: "openai-responses" as const,
+    defaultModelId: "other",
+    models: [alternative, { id: "other" }, fallback, primary],
+  };
+  const { modelIds } = resolveConfiguredHarness({
+    agents: {
+      defaults: {
+        model: "codex/chat",
+        models: {
+          "codex/chat": runtime("codex"),
+          "codex/team/backup": runtime("codex"),
+          "codex/quick": runtime("codex"),
+        },
+        modelPolicy: { allow: ["codex/*", "codex/quick"] },
+      },
+      entries: { reviewer: { model: { primary: "codex/chat", fallbacks: ["codex/team/backup"] } } },
+    },
+    models: { providers: { codex: { models: [{ id: "codex/chat" }, { id: "quick" }] } } },
+  });
+  assert.deepEqual(resolveModelProvider(provider, modelIds), {
+    baseUrl: provider.baseUrl,
+    protocol: provider.protocol,
+    models: [primary, fallback, alternative],
+  });
+});
 
 // Returns the refusal message after checking that every refusal is a ConfigurationHarnessError
 // within the 256-character cap.

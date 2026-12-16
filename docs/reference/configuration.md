@@ -19,9 +19,10 @@ Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 SecretRefs. The optional `secretBindings` field maps Gateway environment variables to
 ready static Credential Sources in the same Namespace. The selected TokenService
 stores the values separately. A reviewed Configuration Driver, bundled or installed, stores
-the native document in development and production. The bundled Kubernetes Driver stores
-`values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
-UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
+the native document in development and production. Kubernetes stores `values`
+in one `openclaw.json` ConfigMap entry. Saves of 1 MiB or more of UTF-8 JSON
+return `400 INVALID_REQUEST`. Shorten the settings and retry. Deployment checks
+the [rendered Gateway ConfigMap](drivers/compute-admission.md#gateway-configmap-size) separately.
 
 The default Configuration POST/PATCH limit is 6,488,064 bytes,
 6 × (1 MiB + 32 KiB), allowing six-byte JSON escapes throughout.

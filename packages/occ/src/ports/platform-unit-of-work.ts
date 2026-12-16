@@ -1,4 +1,3 @@
-import type { EgressSendReceiptRepository } from "../egress-send-receipts.ts";
 import type { AgentProvisioningRepository } from "./agent-provisioning.ts";
 import type {
   AgentRepository,
@@ -12,6 +11,7 @@ import type { ConnectionTemplateRepository } from "./connection-templates.ts";
 import type { CredentialClientRepository } from "./credential-clients.ts";
 import type { CredentialSourceRepository } from "./credential-sources.ts";
 import type { InstallationRepository } from "./installations.ts";
+import type { ModelProviderRepository } from "./model-providers.ts";
 import type { NamespaceRepository } from "./namespaces.ts";
 import type { PlatformOperationRepository } from "./platform-operations.ts";
 import { platformReadMethods, type PlatformReadView } from "./platform-read-view.ts";
@@ -35,9 +35,9 @@ export interface PlatformAuditRepository {
 
 export interface PlatformUnitOfWork extends PlatformReadView {
   readonly preparedTokenProof: PreparedTokenCurrentProof;
-  readonly egressSendReceipts: EgressSendReceiptRepository;
   readonly sandboxPolicies: SandboxPolicyRepository;
   readonly installations: InstallationRepository;
+  readonly modelProviders: ModelProviderRepository;
   readonly namespaces: NamespaceRepository;
   readonly configurations: ConfigurationRepository;
   readonly connectionTemplates: ConnectionTemplateRepository;
@@ -51,7 +51,8 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly agents: AgentRepository;
   readonly workspaceSetups: WorkspaceSetupRepository;
   readonly revisions: AgentRevisionRepository;
-  readonly iamPolicy: IAMPolicyRepository;
+  readonly iamPolicy: Omit<IAMPolicyRepository, "listRoles" | "listAccessBindings"> &
+    PlatformReadView["iamPolicy"];
   readonly repositorySessions: RepositorySessionRepository;
   readonly provisioning: AgentProvisioningRepository;
   readonly audit: PlatformAuditRepository;
@@ -65,21 +66,10 @@ export function bindPlatformUnitOfWork(
 ): PlatformUnitOfWork {
   return Object.freeze({
     preparedTokenProof: bindRepository(repositories.preparedTokenProof, lifetime, ["current"]),
-    egressSendReceipts: bindRepository(repositories.egressSendReceipts, lifetime, [
-      "find",
-      "insert",
+    sandboxPolicies: bindRepository(repositories.sandboxPolicies, lifetime, [
+      ...platformReadMethods.sandboxPolicies,
       "save",
-      "authorize",
     ]),
-    sandboxPolicies: Object.freeze({
-      ...bindRepository(repositories.sandboxPolicies, lifetime, [
-        ...platformReadMethods.sandboxPolicies,
-        "save",
-      ]),
-      ...(repositories.sandboxPolicies.supportsRepositoryNetworkPolicy === true
-        ? { supportsRepositoryNetworkPolicy: true as const }
-        : {}),
-    }),
     installations: bindRepository(repositories.installations, lifetime, [
       ...platformReadMethods.installations,
       "holdSandboxNetworkPolicyCeiling",
@@ -90,6 +80,12 @@ export function bindPlatformUnitOfWork(
       "holdAuthenticationSession",
       "holdIAMConfiguration",
       "holdCredentialProxyAdmission",
+    ]),
+    modelProviders: bindRepository(repositories.modelProviders, lifetime, [
+      ...platformReadMethods.modelProviders,
+      "createModelProvider",
+      "lockModelProvider",
+      "updateModelProvider",
     ]),
     namespaces: bindRepository(repositories.namespaces, lifetime, [
       ...platformReadMethods.namespaces,
@@ -179,10 +175,6 @@ export function bindPlatformUnitOfWork(
       "markCredentialSourceDeleting",
       "markCredentialSourceReady",
       "updateCredentialSourceConfig",
-      "recordEgressInstallation",
-      "retireEgressInstallation",
-      "saveCredentialPolicyReduction",
-      "rejectEgressMaterial",
       "deleteCredentialSource",
       "hasReferences",
       "findBlockingReference",

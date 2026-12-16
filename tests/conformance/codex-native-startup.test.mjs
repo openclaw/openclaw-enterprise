@@ -68,7 +68,6 @@ test("managed OpenShell fits the staged Codex command with inspected workspace a
   ]) {
     const child = codexLaunchEntrypoint({
       providerOwned: true,
-      protected: false,
       openShellProgram,
       seedWorkspace: true,
       withNode: true,
@@ -84,7 +83,6 @@ test("managed OpenShell fits the staged Codex command with inspected workspace a
 test("staged Codex account launch fits the native command limit with a workspace Node", () => {
   const child = codexLaunchEntrypoint({
     providerOwned: true,
-    protected: false,
     openShellProgram: "account",
     seedWorkspace: true,
     withNode: true,
@@ -120,7 +118,6 @@ test("staged local Codex plugins fit the OpenShell command limit with workspace 
     codexLaunchEntrypoint({
       nativePlugins: true,
       providerOwned: true,
-      protected: false,
       openShellProgram: "account",
       withNode: true,
       workspaceSetup: true,
@@ -278,34 +275,6 @@ test("Codex runtime gates startup and readiness on a successful native authentic
   );
   const scenarios = [
     {
-      name: "protected profile without enrollment refuses before any native process",
-      protectedInference: "missing",
-      native: [],
-    },
-    {
-      name: "protected probe refuses an unexpected native stream retry",
-      protectedInference: "signed",
-      events: completedTurn(recoveredStreamError),
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "error-event" }),
-    },
-    {
-      // Finding 1599: a protected profile retries nothing, so a transient failure that earns
-      // an unprotected probe its one retry is held at once, after one business request.
-      name: "protected transient probe error never starts a second business request",
-      protectedInference: "signed",
-      native: [login(), probe([started, errorEvent("connection refused")], { status: 1 })],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "error-event" }),
-    },
-    {
-      name: "protected transient failed turn never starts a second business request",
-      protectedInference: "signed",
-      native: [
-        login(),
-        probe([started, failedTurn("unexpected status 502: upstream")], { status: 1 }),
-      ],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "turn-failed" }, { status: 502 }),
-    },
-    {
       name: "provider PAT placeholder uses native auth storage before the model probe",
       providerPat: true,
       events: completedTurn(),
@@ -333,13 +302,6 @@ test("Codex runtime gates startup and readiness on a successful native authentic
     },
     {
       name: "ordinary Codex authentication cannot recover an OpenShell upgrade denial",
-      events: completedFallbackTurn(reconnectUpgrade(), httpsFallback),
-      expect: forbiddenUpgradeFailure,
-    },
-    {
-      name: "protected PAT authentication cannot recover an OpenShell upgrade denial",
-      protectedInference: "signed",
-      providerPat: true,
       events: completedFallbackTurn(reconnectUpgrade(), httpsFallback),
       expect: forbiddenUpgradeFailure,
     },
@@ -951,7 +913,6 @@ test("Codex authentication probe carries proxy settings only for an explicit-pro
   const openShellCa = { SSL_CERT_FILE: "/run/openshell/ca-bundle.crt" };
   const explicitProxy = codexLaunchEntrypoint({
     providerOwned: true,
-    protected: false,
     explicitProxy: true,
   });
   for (const [name, entrypoint, environment, expected] of [
@@ -1106,9 +1067,7 @@ test("a rejected Codex proxy credential stays out of diagnostics and the held fa
       probe([{ type: "turn.started" }, failedTurn(message)], { status: 1, stderr: message }),
     ],
   });
-  runtime.start(
-    codexLaunchEntrypoint({ providerOwned: true, protected: false, explicitProxy: true }),
-  );
+  runtime.start(codexLaunchEntrypoint({ providerOwned: true, explicitProxy: true }));
   runtime.assertNativeScriptConsumed();
   assert.equal(runtime.appServerStarts, 0);
   assert.equal(runtime.probeSpawns[0].env.HTTPS_PROXY, url);
@@ -1155,7 +1114,6 @@ test("Codex runtime retries a reliability failure of its login or model check, n
     probeTimeout,
   });
   for (const scenario of probeScenarios) {
-    // checkCodexStartup is async since protected startup awaits its release.
     await t.test(scenario.name, (t) => checkCodexStartup(t, scenario));
   }
 });
@@ -2024,7 +1982,6 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
       ]);
       const entrypoint = codexLaunchEntrypoint({
         providerOwned: true,
-        protected: false,
         openShellProgram: "ordinary",
         directCredentialShellEnv: true,
       });
@@ -2111,7 +2068,6 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
       ]);
       const entrypoint = codexLaunchEntrypoint({
         providerOwned: true,
-        protected: false,
         openShellProgram: "ordinary",
         directCredentialShellEnv: true,
       });
@@ -2179,7 +2135,6 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
     () => {
       const withoutDirect = codexLaunchEntrypoint({
         providerOwned: true,
-        protected: false,
         openShellProgram: "account",
         seedWorkspace: true,
         withNode: true,
@@ -2188,7 +2143,6 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
       assert.equal(withoutDirect.includes(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT), false);
       const withDirect = codexLaunchEntrypoint({
         providerOwned: true,
-        protected: false,
         openShellProgram: "account",
         seedWorkspace: true,
         withNode: true,

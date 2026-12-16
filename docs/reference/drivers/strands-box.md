@@ -234,7 +234,7 @@ the OpenAI defaults above.
 [Verify and requalify](../../flows/strands-box-companion.md#stock-launcher)
 unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Dedicated-key Box
 substitutes the key only on `POST api.openai.com/v1/responses`. Set spending
-limits because every container process can call it. Its `unprotected` admission
+limits because every container process can call it. Direct startup
 excludes Git, extra endpoints, standalone search and managed plugins.
 
 When changing launchers, stop old revisions with the original Worker. Keep

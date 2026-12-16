@@ -7,8 +7,10 @@ import {
 } from "../api-client.mjs";
 import {
   button,
+  dismissOnBackdrop,
   element,
   revealStatus,
+  setHidden,
   setStatusTone,
   setUnavailable,
   statusBlock,
@@ -23,7 +25,7 @@ import {
   policyList,
   policyRole,
 } from "./credential-access.mjs";
-import { describeFailure, message, namespacePath } from "./list.mjs";
+import { describeFailure, message, namespacePath, shortId } from "./list.mjs";
 
 const discoveryPermissions = [{ action: "read", resourceKind: "namespace" }] satisfies Permission[];
 // People receive `prn_` Principal IDs; emails and other text never name an IAM subject.
@@ -44,15 +46,99 @@ const agentPermissions = [
 
 type PolicyBinding = ReturnType<typeof policyBinding>;
 type PolicyRole = ReturnType<typeof policyRole>;
+type DirectGrant = { binding: PolicyBinding; role: PolicyRole | undefined };
+
+// Keep even the percent-encoded request within the API's 4,000-character ids limit.
+function* roleQueries(ids: ReadonlySet<string>) {
+  let query = "";
+  for (const id of ids) {
+    const encoded = encodeURIComponent(id);
+    if (query && query.length + 1 + encoded.length > 4000) {
+      yield query;
+      query = "";
+    }
+    query = query ? `${query},${encoded}` : encoded;
+  }
+  if (query) {
+    yield query;
+  }
+}
+
+function subjectLabel({ subjectKind, subjectId }: PolicyBinding) {
+  if (subjectKind === "group") {
+    return "Group";
+  }
+  if (principalIdPattern.test(subjectId)) {
+    return "Principal";
+  }
+  if (subjectId.startsWith("spn_") || subjectId.startsWith("service-agent-")) {
+    return "Service Principal";
+  }
+  return "Identity";
+}
+
+const viewAgentLabel = "View Agent in OCC";
+
+function bindingCapabilities(
+  permissions: PolicyRole["permissions"] | undefined,
+  isPrincipal: boolean,
+): string {
+  if (!permissions) {
+    return "Permissions unavailable";
+  }
+  if (!permissions.length) {
+    return "No Agent permissions";
+  }
+  const labels = new Set<string>();
+  for (const { action } of permissions) {
+    if (action === "read") {
+      labels.add(viewAgentLabel);
+    } else if (action === "operate") {
+      if (isPrincipal) {
+        labels.add("Chat access");
+        labels.add("Stop Agent");
+      } else {
+        labels.add("Operate Agent");
+      }
+    } else if (action === "administer") {
+      labels.add("Administer Agent");
+    } else if (action === "update") {
+      labels.add("Edit Agent");
+    } else {
+      labels.add("Other permissions");
+    }
+  }
+  return [...labels].join(" · ");
+}
+
+function directGrantLabel(grants: readonly DirectGrant[]) {
+  const has = (action: Permission["action"]) =>
+    grants.some(({ role }) =>
+      role?.permissions.some(
+        (permission) => permission.resourceKind === "agent" && permission.action === action,
+      ),
+    );
+  // The native launcher checks administer before operate. These labels describe only the grants
+  // in this list, not the result of a browser admission check for this Principal.
+  if (has("administer")) {
+    return "Open Agent UI · administer";
+  }
+  if (has("operate")) {
+    return "Chat access · operate";
+  }
+  if (grants.some(({ role }) => role === undefined)) {
+    return "Browser grant unknown";
+  }
+  return has("read") ? viewAgentLabel : "No direct browser grant";
+}
 
 // The Agent page's Access tab (spec 3.8). `onDenied` runs when the policy read is refused, after
 // the panel hides itself. `onWriting` runs with true when a share or removal starts and false
 // when it ends: the page holds version and page changes meanwhile (finding 2108). `recheck` reads
-// the policy again for a reader who returns to the tab. `rereadAccess` runs before Refresh sharing
-// reads the policy: the page rereads the caller's permission answers, which audit nothing.
+// the policy again on return. Retry first refreshes the caller's permission answers.
 export function renderAgentAccess(
   context: AgentAccessContext,
-  agent: Pick<Agent, "id">,
+  agent: Pick<Agent, "id" | "name">,
   {
     onDenied,
     onWriting,
@@ -82,7 +168,11 @@ export function renderAgentAccess(
   const acknowledge = element("input", { type: "checkbox", required: true });
   // The Agent page's one primary action is its next deployment step, not sharing.
   const share = element("button", { type: "submit" }, "Share Agent");
-  const refresh = button("Refresh sharing", () => void load({ reread: true }), { size: "sm" });
+  const retry = button("Retry", () => void load({ reread: true }), {
+    size: "sm",
+    "aria-describedby": "agent-access-error",
+  });
+  const grantsTitle = element("h3", { tabindex: "-1" }, "Direct Agent grants");
   const form = element(
     "form",
     { className: "agent-access-form" },
@@ -113,11 +203,13 @@ export function renderAgentAccess(
     needsRefresh: false,
     roles: [] as PolicyRole[],
     bindings: [] as PolicyBinding[],
+    names: new Map<string, string>(),
     progress: [] as string[],
     error: null as string | null,
     // Set once the API accepts a write in the current change.
     saved: false,
   };
+  let nameRead: AbortController | undefined;
   // Two cards (spec 3.8): sharing, then the direct grants it lists. The region keeps the
   // "Share Agent" name and holds both.
   section.append(
@@ -143,20 +235,18 @@ export function renderAgentAccess(
     element(
       "div",
       { className: "card agent-access-grants" },
-      element("h3", {}, "Direct Agent grants"),
+      grantsTitle,
       element(
         "p",
         { className: "hint" },
-        "These are explicit bindings to this Agent, not all effective access. Groups, other grants and Installation administration can still provide access. Removing a binding keeps Namespace discovery access.",
+        "These are explicit bindings to this Agent. Labels describe direct grants, not what someone can do now. Other policy can still affect access.",
       ),
       grants,
-      refresh,
     ),
   );
 
   function render({ sharing = false } = {}) {
     const blocked = state.pending || !state.loaded || state.needsRefresh;
-    refresh.disabled = state.pending;
     // The form shows disabled while the policy loads, instead of popping in above the grants
     // once it has (finding 1410); it hides only when the policy could not be read.
     form.hidden = !state.loaded && !state.pending;
@@ -176,12 +266,17 @@ export function renderAgentAccess(
             ),
           ]
         : []),
-      ...(state.error ? [element("p", { className: "error", role: "alert" }, state.error)] : []),
+      ...(state.error
+        ? [element("p", { id: "agent-access-error", role: "alert" }, state.error)]
+        : []),
     );
     // A refusal shows in the danger status block (UX plan C1).
     const refusal = feedback.querySelector<HTMLElement>("[role=alert]");
     if (refusal) {
       setStatusTone(refusal, "danger");
+      if (state.needsRefresh && !state.pending) {
+        feedback.append(retry);
+      }
     }
     // A refusal keeps the controls reachable so it can explain why they are unavailable.
     // While sharing, keep focus on the submit button and block repeat activation.
@@ -193,6 +288,26 @@ export function renderAgentAccess(
         control.disabled = true;
       }
     }
+    const openRows = new Set(
+      Array.from(
+        grants.querySelectorAll<HTMLDetailsElement>("details[open][data-subject]"),
+        (row) => row.dataset.subject,
+      ),
+    );
+    const openBindingDetails = new Set(
+      Array.from(
+        grants.querySelectorAll<HTMLDetailsElement>("details[open][data-binding-details]"),
+        (details) => details.dataset.bindingDetails,
+      ),
+    );
+    const active = document.activeElement;
+    const focusedSubject =
+      active instanceof HTMLElement && grants.contains(active)
+        ? active.closest<HTMLElement>("details[data-subject]")?.dataset.subject
+        : undefined;
+    const focusedBinding = active?.matches(".agent-access-binding-details > summary")
+      ? active.closest<HTMLElement>("details[data-binding-details]")?.dataset.bindingDetails
+      : undefined;
     grants.replaceChildren();
     if (!state.loaded) {
       grants.append(
@@ -205,55 +320,353 @@ export function renderAgentAccess(
       return;
     }
     if (state.needsRefresh) {
-      grants.append(
-        element(
-          "p",
-          { className: "muted" },
-          "Direct grants need a fresh read. Select Refresh sharing to inspect current policy.",
-        ),
-      );
+      grants.append(element("p", { className: "muted" }, "Direct grants need a fresh read."));
       return;
     }
-    const direct = state.bindings.filter(
+    const direct = directBindings();
+    if (!direct.length) {
+      grants.append(element("p", { className: "muted" }, "No direct Agent grants."));
+      if (focusedSubject) {
+        grantsTitle.focus({ preventScroll: true });
+      }
+      return;
+    }
+    renderRoster(direct, openRows, openBindingDetails, { focusedSubject, focusedBinding, blocked });
+  }
+
+  function directBindings() {
+    return state.bindings.filter(
       (binding) =>
         binding.namespaceId === namespaceId &&
         binding.resourceKind === "agent" &&
         binding.resourceId === agent.id,
     );
-    if (!direct.length) {
-      grants.append(element("p", { className: "muted" }, "No direct Agent grants."));
-    }
+  }
+
+  function renderRoster(
+    direct: readonly PolicyBinding[],
+    openRows: ReadonlySet<string | undefined>,
+    openBindingDetails: ReadonlySet<string | undefined>,
+    {
+      focusedSubject,
+      focusedBinding,
+      blocked,
+    }: { focusedSubject: string | undefined; focusedBinding: string | undefined; blocked: boolean },
+  ) {
+    const roles = new Map(
+      state.roles.filter((role) => role.namespaceId === namespaceId).map((role) => [role.id, role]),
+    );
+    const subjects = new Map<string, [DirectGrant, ...DirectGrant[]]>();
     for (const binding of direct) {
-      const role = state.roles.find((candidate) => candidate.id === binding.roleId);
-      const permissions =
-        role?.permissions.map((item) => `${item.resourceKind}: ${item.action}`).join(", ") ??
-        "Role unavailable";
-      // Removal deletes the binding at once, so it takes the destructive tone (finding 1967).
-      const remove = button("Remove binding", () => void removeBinding(binding), {
-        tone: "danger",
-        disabled: blocked,
-      });
-      grants.append(
+      const key = `${binding.subjectKind}:${binding.subjectId}`;
+      const entry = { binding, role: roles.get(binding.roleId) };
+      const bucket = subjects.get(key);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        subjects.set(key, [entry]);
+      }
+    }
+    const principals = element("ul", {
+      className: "agent-access-roster",
+      role: "list",
+      "aria-label": "Principal grants",
+    });
+    const others = element("ul", {
+      className: "agent-access-roster",
+      role: "list",
+      "aria-label": "Other binding subjects",
+    });
+    let restoreFocus: HTMLElement | undefined;
+    // Names arrive asynchronously. Sort by the subject key to keep rows in place.
+    for (const [key, entries] of [...subjects].sort(([left], [right]) =>
+      left.localeCompare(right),
+    )) {
+      const { binding } = entries[0];
+      const { subjectId } = binding;
+      const label = subjectLabel(binding);
+      const isPrincipal = label === "Principal";
+      const summary = element(
+        "summary",
+        {},
         element(
-          "div",
-          { className: "agent-access-grant" },
-          element(
-            "div",
-            {},
-            element("p", {}, `${binding.subjectKind}: ${binding.subjectId}`),
-            element("p", { className: "hint" }, permissions),
-            element("p", { className: "resource-id" }, binding.id),
+          "span",
+          {},
+          element("span", { className: "agent-access-subject-kind" }, label),
+          isPrincipal
+            ? principalLabel(subjectId)
+            : element(
+                "strong",
+                { className: "resource-id" },
+                subjectId.length > 20 ? shortId(subjectId) : subjectId,
+              ),
+        ),
+        ...(isPrincipal
+          ? [element("span", { className: "badge" }, directGrantLabel(entries))]
+          : []),
+      );
+      const row = element(
+        "details",
+        { "data-subject": key },
+        summary,
+        element(
+          "p",
+          {
+            className: "hint agent-access-subject-id",
+            hidden: isPrincipal && (state.names.get(subjectId) ?? subjectId) === subjectId,
+          },
+          `${label} ID: `,
+          element("code", { className: "resource-id" }, subjectId),
+        ),
+        element(
+          "ul",
+          { className: "agent-access-bindings", role: "list", "aria-label": "Direct bindings" },
+          ...entries.map(({ binding, role }) =>
+            renderBinding(binding, role, {
+              blocked,
+              isPrincipal,
+              detailsOpen: openBindingDetails.has(binding.id),
+            }),
           ),
-          remove,
         ),
       );
+      row.open = openRows.has(key);
+      const list = isPrincipal ? principals : others;
+      list.append(element("li", {}, row));
+      if (key === focusedSubject) {
+        const bindingIds = Array.from(
+          row.querySelectorAll<HTMLDetailsElement>("details[data-binding-details]"),
+        ).find((details) => details.dataset.bindingDetails === focusedBinding);
+        restoreFocus = bindingIds?.querySelector<HTMLElement>(":scope > summary") ?? summary;
+      }
+    }
+    if (principals.childElementCount) {
+      grants.append(
+        element("p", { className: "hint" }, "Expand a named row to see the full Principal ID."),
+        principals,
+      );
+    }
+    if (others.childElementCount) {
+      grants.append(
+        element("h4", { className: "agent-access-other-title" }, "Other binding subjects"),
+        others,
+      );
+    }
+    if (focusedSubject) {
+      (restoreFocus ?? grantsTitle).focus({ preventScroll: true });
     }
   }
 
-  // The two lists are read one at a time: a reader whose administration ended is refused, and
-  // audited, once. The page confirms administration when it loads and the tab can open much
-  // later, so a first open after a revoke was refused twice (finding D804), as a return was
-  // (finding D790).
+  function principalLabel(principalId: string) {
+    const name = state.names.get(principalId);
+    return element(
+      "strong",
+      {
+        className: name === undefined ? "resource-id" : "agent-access-display-name",
+        "data-principal-label": principalId,
+      },
+      name ?? principalId,
+    );
+  }
+
+  async function loadDisplayNames() {
+    const principals = new Set(
+      directBindings()
+        .filter((binding) => subjectLabel(binding) === "Principal")
+        .map((binding) => binding.subjectId),
+    );
+    if (!principals.size || !state.loaded || state.needsRefresh) {
+      return;
+    }
+    const read = new AbortController();
+    nameRead = read;
+    try {
+      // No caller-supplied identities: the server derives the roster from the exact Agent.
+      const response = await context.request(
+        `${namespacePath(namespaceId)}/agents/${encodeURIComponent(agent.id)}/access-display-names`,
+        { signal: read.signal },
+      );
+      if (!context.isCurrent() || read.signal.aborted || !Array.isArray(response)) {
+        return;
+      }
+      for (const entry of response) {
+        const { principalId, displayName } = responseFields(entry);
+        if (
+          typeof principalId === "string" &&
+          principals.has(principalId) &&
+          typeof displayName === "string" &&
+          displayName.trim()
+        ) {
+          state.names.set(principalId, displayName.trim());
+        }
+      }
+      // Update names in place to preserve disclosure, focus and writes.
+      for (const label of grants.querySelectorAll<HTMLElement>("[data-principal-label]")) {
+        const principalId = label.dataset.principalLabel;
+        const name = principalId === undefined ? undefined : state.names.get(principalId);
+        if (principalId && name !== undefined) {
+          const subjectId = label
+            .closest("details")
+            ?.querySelector<HTMLElement>(":scope > .agent-access-subject-id");
+          if (subjectId) {
+            setHidden(subjectId, name === principalId);
+          }
+          label.replaceWith(principalLabel(principalId));
+        }
+      }
+    } catch (cause) {
+      if (!read.signal.aborted && context.isCurrent() && requestFailure(cause).status === 401) {
+        context.onExpired();
+      }
+      // Names are optional; denial or failure cannot hide the authorized bindings.
+    } finally {
+      if (nameRead === read) {
+        nameRead = undefined;
+      }
+    }
+  }
+
+  function renderBinding(
+    binding: PolicyBinding,
+    role: PolicyRole | undefined,
+    {
+      blocked,
+      isPrincipal,
+      detailsOpen,
+    }: { blocked: boolean; isPrincipal: boolean; detailsOpen: boolean },
+  ) {
+    const title = role ? (role.name ?? "Unnamed role") : "Role unavailable";
+    const permissions = role?.permissions.filter(({ resourceKind }) => resourceKind === "agent");
+    const descriptionId = `agent-access-binding-${encodeURIComponent(binding.id)}`;
+    const actionsId = `${descriptionId}-actions`;
+    const trigger = element(
+      "button",
+      {
+        type: "button",
+        className: "button button--sm agent-access-actions-trigger",
+        "aria-label": `Actions for ${title}`,
+        popovertarget: actionsId,
+        disabled: blocked,
+      },
+      "⋯",
+    );
+    const actions = element("div", {
+      id: actionsId,
+      className: "menu agent-access-actions",
+      popover: "auto",
+    });
+    actions.append(
+      button("Remove binding", () => {
+        actions.hidePopover();
+        trigger.focus();
+        confirmRemoveBinding(binding, title);
+      }),
+    );
+    const details = element(
+      "details",
+      { className: "agent-access-binding-details", "data-binding-details": binding.id },
+      element("summary", { "aria-describedby": descriptionId }, "Role and binding IDs"),
+      element(
+        "p",
+        { className: "hint" },
+        "Role ID: ",
+        element("code", { className: "resource-id" }, binding.roleId),
+      ),
+      element(
+        "p",
+        { className: "hint" },
+        "Binding ID: ",
+        element("code", { className: "resource-id" }, binding.id),
+      ),
+    );
+    details.open = detailsOpen;
+    return element(
+      "li",
+      { className: "agent-access-grant" },
+      element("div", {}, element("strong", { id: descriptionId }, title), details),
+      element(
+        "div",
+        {},
+        element(
+          "div",
+          { className: "agent-access-permissions" },
+          ...(permissions ?? []).map(({ resourceKind, action }) =>
+            element("code", {}, `${resourceKind}:${action}`),
+          ),
+        ),
+        element("p", { className: "hint" }, bindingCapabilities(permissions, isPrincipal)),
+      ),
+      element("div", { className: "agent-access-action-cell" }, trigger, actions),
+    );
+  }
+
+  function confirmRemoveBinding(binding: PolicyBinding, roleName: string) {
+    const displayName = state.names.get(binding.subjectId);
+    const subject =
+      displayName !== undefined && displayName !== binding.subjectId
+        ? `${displayName} (${binding.subjectId})`
+        : binding.subjectId;
+    const titleId = "agent-access-remove-title";
+    const descriptionId = "agent-access-remove-description";
+    const dialog = element("dialog", {
+      className: "dialog",
+      "aria-labelledby": titleId,
+      "aria-describedby": descriptionId,
+    });
+    dialog.append(
+      element("h2", { id: titleId }, "Remove binding?"),
+      element(
+        "p",
+        { id: descriptionId },
+        `Remove the ${roleName} binding for ${subject} on ${agent.name}? Other grants may still provide Agent access.`,
+      ),
+      element(
+        "div",
+        { className: "dialog-actions" },
+        button("Cancel", () => dialog.close()),
+        button(
+          "Remove binding",
+          () => {
+            dialog.close();
+            void removeBinding(binding);
+          },
+          { tone: "danger" },
+        ),
+      ),
+    );
+    dismissOnBackdrop(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    section.append(dialog);
+    dialog.showModal();
+  }
+
+  // Read sequentially so a denial stops the remaining requests after one audited refusal.
+  async function readDirectGrants() {
+    const result = await context.request(
+      `${path}/access-bindings?resourceKind=agent&resourceId=${encodeURIComponent(agent.id)}`,
+      INSTALLATION_ADMINISTRATION,
+    );
+    const bindings = policyList(result, policyBinding);
+    const roles: PolicyRole[] = [];
+    const ids = new Set(bindings.map((binding) => binding.roleId));
+    for (const query of roleQueries(ids)) {
+      if (!context.isCurrent()) {
+        return;
+      }
+      const batch = await context.request(
+        `${path}/roles?ids=${query}`,
+        INSTALLATION_ADMINISTRATION,
+      );
+      roles.push(...policyList(batch, policyRole));
+    }
+    if (context.isCurrent()) {
+      state.bindings = bindings;
+      state.roles = roles;
+      state.loaded = true;
+    }
+  }
+
+  // Writes still need the complete Namespace policy for Role reuse and discovery.
   async function readPolicy() {
     const roles = await context.request(`${path}/roles`, INSTALLATION_ADMINISTRATION);
     const bindings = await context.request(`${path}/access-bindings`, INSTALLATION_ADMINISTRATION);
@@ -292,7 +705,9 @@ export function renderAgentAccess(
           : mutation && !state.saved
             ? describeFailure(error, { mutation, form: true, next: "" })
             : message(error, mutation);
-    state.error += " Refresh sharing to inspect current policy before another change.";
+    if (state.loaded) {
+      state.error += " Select Retry to read current policy before another change.";
+    }
     if (requestId) {
       state.error = withRequestId(state.error, requestId);
     }
@@ -302,24 +717,24 @@ export function renderAgentAccess(
     if (state.pending || !context.isCurrent()) {
       return;
     }
-    // Refresh is disabled while it reads, which drops its focus; give it back (finding 1446).
-    const refocus = document.activeElement === refresh;
+    const refocus = document.activeElement === retry;
+    nameRead?.abort();
+    state.names.clear();
     state.pending = true;
     state.error = null;
     render();
     try {
-      // Refresh sharing first rereads the caller's permission answers. Administration granted
-      // again after a refused share left this read refused unsent, the tab hidden and the page
-      // read-only until Refresh (finding 2943); the page now follows the new answer, and the
-      // policy is read when it confirms administration. Still revoked, the read is refused as
-      // before, with no added audited refusal.
+      // Recheck a previous refusal before sending another audited policy request.
       if (reread) {
         await rereadAccess?.();
         if (!context.isCurrent()) {
           return;
         }
       }
-      await readPolicy();
+      await readDirectGrants();
+      if (!context.isCurrent()) {
+        return;
+      }
       section.hidden = false;
       state.needsRefresh = false;
       // What the listed bindings cannot confirm is said once, in the page's disclosure. A recheck
@@ -330,6 +745,9 @@ export function renderAgentAccess(
     } catch (error) {
       if (context.isCurrent()) {
         state.loaded = false;
+        if (recheck) {
+          state.progress = [];
+        }
         if (requestFailure(error).status === 403) {
           // Sharing is an Installation administration task; hide it rather than show an error.
           section.hidden = true;
@@ -343,8 +761,9 @@ export function renderAgentAccess(
         state.pending = false;
         render();
         if (refocus && !section.hidden && document.activeElement === document.body) {
-          refresh.focus({ preventScroll: true });
+          (state.error ? retry : principal).focus({ preventScroll: true });
         }
+        void loadDisplayNames();
       }
     }
   }
@@ -403,6 +822,8 @@ export function renderAgentAccess(
     if (state.pending || !state.loaded || state.needsRefresh || !context.isCurrent()) {
       return;
     }
+    nameRead?.abort();
+    state.names.clear();
     state.pending = true;
     state.error = null;
     state.progress = [];
@@ -426,6 +847,7 @@ export function renderAgentAccess(
         render();
         // Bring refusals above the form into view while focus is still in this panel or on the page.
         revealStatus(feedback.querySelector("[role=alert]"), section);
+        void loadDisplayNames();
       }
     }
   }
@@ -487,7 +909,7 @@ export function renderAgentAccess(
   // access can change meanwhile. An administrator revoked with the page open kept the old grants,
   // "Current policy loaded." and an enabled Remove binding (finding D790). A return to a panel
   // that shows the policy reads it again, its controls disabled meanwhile: a refusal takes the
-  // member path a page load takes. A panel that shows an error already asks for Refresh sharing.
+  // member path a page load takes. A panel that shows an error already offers Retry.
   function recheck() {
     if (state.loaded && !state.needsRefresh && !state.error) {
       void load({ recheck: true });

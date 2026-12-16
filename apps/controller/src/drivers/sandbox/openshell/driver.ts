@@ -2,7 +2,8 @@ import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
-  bindingUsesHeader,
+  assertExecutionAdmission,
+  revisionCredentialSourceSnapshot,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
@@ -112,6 +113,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentRevision,
+  CredentialDeploymentContext,
   CredentialDeploymentTarget,
   CredentialProjection,
   Backend,
@@ -163,6 +165,7 @@ import {
   compareResourceQuantities,
   isNonNegativeResourceQuantity,
 } from "../../compute/kubernetes/resource-quantities.ts";
+import { stagedCodexLogin } from "../../compute/staged-codex-login.ts";
 import { nodeProgramArguments, prependNodeProgramArguments } from "../../compute/node-program.ts";
 import {
   requireWorkspaceSetupConfiguration,
@@ -179,13 +182,11 @@ function directCredentialBindings(policy?: DeploymentPolicy) {
   if (!policy) {
     return [];
   }
-  return policy.bindings.filter(({ consumer, bindingRef }) => {
+  return policy.bindings.filter(({ consumer, injectionPolicy }) => {
     if (consumer.kind !== "plugin") {
       return consumer.kind === "credential_source";
     }
-    const requests = policy.injectionPolicies.find(
-      (injection) => injection.bindingRef === bindingRef,
-    )?.allowedRequests;
+    const requests = injectionPolicy.allowedRequests;
     return requests?.length && requests.every(({ binary }) => binary === ANY_EXECUTABLE);
   });
 }
@@ -337,7 +338,7 @@ const OPENSHELL_DEFAULT_READ_ONLY_PATHS = Object.freeze([
   "/etc",
   "/var/log",
   "/app",
-  "/opt/devtools",
+  "/opt",
 ]);
 const OPENSHELL_DEFAULT_READ_WRITE_PATHS = Object.freeze(["/tmp", "/dev/null"]);
 const APP_SERVER_PORT_ENVIRONMENT = "APP_SERVER_PORT";
@@ -831,8 +832,7 @@ export async function harnessRuntimeCredentials(
         (context.revision.harness.id !== "codex" &&
           !(
             context.revision.harness.id === "openclaw" &&
-            context.revision.executionAdmission.version === 8 &&
-            context.revision.executionAdmission.mode === "standalone"
+            context.revision.credentialDeployment !== undefined
           )) ||
         context.revision.harness.mode !== "dedicated"
       : routes.length !== 0
@@ -2187,8 +2187,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         const accountRequired =
           binding?.consumer.kind === "model" &&
           auth.method === "credential_source" &&
-          auth.tokenServiceInstanceId !== undefined &&
-          auth.sourceType === "oauth2-refresh-token" &&
+          revisionCredentialSourceSnapshot(context.revision, auth.sourceId)?.sourceType ===
+            "oauth2-refresh-token" &&
           binding.sourceRef.id === auth.sourceId;
         const account = projection.account;
         return (
@@ -2263,7 +2263,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">,
   ): Promise<void> {
     this.requireStagedRevision(context);
     const ref = this.sandboxRef(context);
@@ -2279,6 +2280,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         timeoutSeconds: 30,
       },
       context.signal,
+      context.dispatchStagedWrite,
     );
     if (exit !== 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness activation failed.");
@@ -2291,7 +2293,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (
       context.namespace.id !== context.revision.namespaceId ||
       context.revision.sandboxDriverId !== this.id ||
-      context.revision.executionAdmission.mode !== "standalone" ||
       context.revision.credentialDeployment === undefined ||
       context.revision.sandboxPolicy === undefined ||
       context.revision.harness.mode !== "dedicated"
@@ -2312,14 +2313,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     staged: boolean,
   ): Promise<SandboxResourceRef> {
-    if (
-      context.revision.executionAdmission.mode === "protected" ||
-      context.revision.egressPlan !== undefined
-    ) {
-      throw new SandboxRevisionUnsupportedError(
-        "SANDBOX_HARNESS_UNSUPPORTED",
-        "OpenShell no longer supports legacy protected execution. Deploy a new revision.",
-      );
+    try {
+      assertExecutionAdmission(context.revision);
+    } catch {
+      credentialPolicyFailure();
     }
     assertNoRepositoryEnrollment(context);
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
@@ -2812,27 +2809,12 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       // code and serves the failure itself on the status path.
       const auth = context.revision.harnessAuth;
       if (context.revision.harness.id === "codex") {
-        const stagedPat =
-          context.revision.executionAdmission.version === 8 &&
-          context.revision.executionAdmission.mode === "standalone" &&
-          context.revision.harness.mode === "dedicated" &&
-          auth.method === "credential_source" &&
-          auth.tokenServiceInstanceId !== undefined &&
-          auth.sourceType === "static" &&
-          context.revision.credentialDeployment?.bindings.some(
-            ({ bindingRef, consumer, sourceRef, projection }) =>
-              consumer.kind === "model" &&
-              consumer.providerId === "codex" &&
-              sourceRef.kind === "credential_source" &&
-              sourceRef.namespaceId === context.revision.namespaceId &&
-              sourceRef.id === auth.sourceId &&
-              projection.environment === "CODEX_ACCESS_TOKEN" &&
-              bindingUsesHeader(context.revision.credentialDeployment, bindingRef, "authorization"),
-          ) === true;
+        const stagedPat = stagedCodexLogin(context.revision) === "codex_pat";
         const status = await client.serviceCodexReadinessStatus(
           service.url,
           context.transportToken,
-          stagedPat || (auth?.method === "credential_source" && auth.loginMode === "codex_pat"),
+          stagedPat ||
+            (auth?.method === "credential_source" && auth.startup?.loginMode === "codex_pat"),
           context.signal,
         );
         context.signal.throwIfAborted();
@@ -3109,8 +3091,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       !snapshot ||
       snapshot.driverId !== this.id ||
       snapshot.implementation !== this.implementation ||
-      context.revision.executionAdmission.version !== 8 ||
-      context.revision.executionAdmission.mode !== "standalone" ||
       !deployment ||
       !binding
     ) {
@@ -3210,8 +3190,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         "This Sandbox uses the retired Plugin request guard. Deploy a new revision.",
       );
     }
-    if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (deploymentForRevision(revision.plugins).skillAccounts.length) {
+    if (!revision.credentialDeployment) {
+      if (deploymentForRevision(revision.plugins).some((p) => p.skillAccounts.length)) {
         throw new SandboxNetworkPolicyConflictError(
           "A managed skill account requires staged Credential Proxy delivery.",
         );
@@ -3309,9 +3289,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     ) {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
-    if (context.revision.executionAdmission.mode === "protected") {
-      throw new Error("Live policy application is unavailable for protected execution.");
-    }
+    assertExecutionAdmission(context.revision);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.updatePolicy === undefined) {
       throw new Error("Live policy application is unsupported.");
@@ -3337,7 +3315,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (!attached) {
       const baselineRules = asRecord(baseline.network_policies);
       const { plugins } = context.revision;
-      const { servers } = deploymentForRevision(plugins);
+      const servers = deploymentForRevision(plugins).flatMap((p) => p.servers);
       for (const install of managedMcpInstalls) {
         const binding = servers.find((entry) => entry.install === install);
         const expected = managedMcpNetwork(install, binding?.toolNames ?? []);

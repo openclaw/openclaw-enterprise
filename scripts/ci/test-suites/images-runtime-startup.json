@@ -28,13 +28,24 @@
       "expectedTests": [
         "runtime image embedded Gateway serves its first turn after operator-confirmed recovery from an unclean stop",
         "runtime image Docker Compute replaces a Gateway on retained state after a controller restart and on redeploy"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "runtime image Docker Compute replaces a Gateway on retained state after a controller restart and on redeploy": "agent/recover",
+          "runtime image loads its packaged Gateway audit plugin": "delivery/verify-artifact",
+          "runtime image audit retry keeps a full retained queue within its limits": "observability/trace-audit",
+          "runtime image embedded Gateway serves its first turn after operator-confirmed recovery from an unclean stop": "agent/recover"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-image-public-github-read.test.mjs",
       "expectedTests": [
         "stock Codex reads the projected public GitHub skill and returns a provider-only pull title"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/read-public"
+      }
     },
     {
       "path": "tests/integration/runtime-image-startup.test.ts",
@@ -47,7 +58,24 @@
         "runtime image keeps Codex auth writable with a nested generated images mount",
         "runtime image publishes dedicated assets with the Kubernetes gateway entrypoint",
         "runtime image validates the configuration dedicated native OpenClaw renders"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "runtime image seccomp option requires the CI-prepared profile record": "delivery/start-images",
+          "runtime image applies Dedicated repository policy to native Codex command execution": "drivers/repo/git-access",
+          "runtime image gateway ignores inherited OPENCLAW_LOG_LEVEL in favor of native configuration": "drivers/configuration/apply",
+          "runtime image starts an embedded OpenClaw gateway with the Docker driver entrypoint": "delivery/start-images",
+          "runtime image discovers the bundled Codex plugin from a fresh gateway home": "delivery/start-images",
+          "runtime image keeps Codex auth writable with a nested generated images mount": "credentials/start-gateway",
+          "runtime image publishes dedicated assets with the Kubernetes gateway entrypoint": "delivery/start-images",
+          "runtime image validates the configuration dedicated native OpenClaw renders": "drivers/configuration/apply",
+          "runtime image Gateway preserves OpenShell Codex isolation policy": "drivers/sandbox/openshell/enforce-policy",
+          "runtime image Gateway probes time out and recover without CLI descendants": "delivery/start-images",
+          "runtime image routes sandboxed Git through stock Codex and the prepared broker": "drivers/repo/git-access",
+          "runtime image shares the reviewed Codex version between the plugin and Dedicated command": "delivery/verify-artifact",
+          "runtime image applies the repository profile to a native thread shell turn": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-image-gateway-workspace.test.ts",
@@ -57,7 +85,20 @@
         "runtime image Gateway hot-loads its workspace node binding without restarting OpenClaw",
         "runtime image spawns custom-provider subagents with intact native model IDs in the remote workspace",
         "runtime image delivers a write-scoped run's Codex command approval to the reviewer and returns the verdict"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "a failed CLI cannot establish workspace refusal by quoting its message": "agent/edit-workspace",
+          "Kubernetes Gateway selects the replacement workspace config after a successful rename": "drivers/compute/reconnect",
+          "Kubernetes Gateway removes its staged workspace config after a failed rename": "drivers/compute/reconnect",
+          "Kubernetes Gateway preserves an existing stage when workspace config open fails": "drivers/compute/reconnect",
+          "runtime image Docker Gateway reads and saves workspace files without a workspace node": "agent/edit-workspace",
+          "runtime image dedicated Codex Gateway refuses file access before node enrollment without private status": "agent/edit-workspace",
+          "runtime image Gateway hot-loads its workspace node binding without restarting OpenClaw": "drivers/compute/reconnect",
+          "runtime image spawns custom-provider subagents with intact native model IDs in the remote workspace": "agent/switch-model",
+          "runtime image delivers a write-scoped run's Codex command approval to the reviewer and returns the verdict": "drivers/plugin/approve-action"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-image-managed-files.test.ts",
@@ -66,20 +107,35 @@
         "runtime image starts the Kubernetes Gateway with its externally managed marker and Node options",
         "runtime image holds an embedded Kubernetes Gateway whose plugin configuration fails its schema",
         "runtime image holds a dedicated Codex Kubernetes Gateway whose plugin configuration fails its schema"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "runtime image initializes the Harness workspace without replacing owner edits": "agent/edit-workspace",
+          "runtime image schema matches Configuration save's optional bootstrap files, retired settings, and utilityModel": "drivers/configuration/apply",
+          "runtime image starts the Kubernetes Gateway with its externally managed marker and Node options": "delivery/start-images",
+          "runtime image holds an embedded Kubernetes Gateway whose plugin configuration fails its schema": "drivers/configuration/apply",
+          "runtime image holds a dedicated Codex Kubernetes Gateway whose plugin configuration fails its schema": "drivers/configuration/apply"
+        }
+      }
     },
     {
       "path": "tests/integration/workspace-files-native.test.ts",
       "expectedTests": [
         "native workspace files follow a sole roster through OCC and preserve explicit targets and grants"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/edit-workspace"
+      }
     },
     {
       "path": "tests/integration/codex-plugin-stdio-real.test.ts",
       "expectedTests": [
         "native stdio plugin preparation survives WebSocket replacement and drains failed installation",
         "imported Codex skills and granted MCP tools survive replacement in API-key mode"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     }
   ]
 }

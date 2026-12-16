@@ -210,6 +210,10 @@ const boxGitCases = [
     { kind: "discovery", when: "dispatch" },
   ],
   [
+    "The Worker skips GitHub discovery signing when Stop commits while waiting on the Namespace lock",
+    { kind: "discovery", when: "stop-race" },
+  ],
+  [
     "Strands Box queues retirement with credential failure during finite Git removal",
     { kind: "discovery", when: "credential-failure" },
   ],
@@ -740,13 +744,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const race =
       scenario.kind === "discovery" &&
       (scenario.when === "publication" || scenario.when === "dispatch");
+    const stopRace = scenario.kind === "discovery" && scenario.when === "stop-race";
     const workerName = `github-publication-${randomUUID()}`;
     const makeWorker = (emit: (event: Readonly<Record<string, unknown>>) => void = () => {}) =>
       createControllerWorker({
         pool: new pg.Pool({
           connectionString: databaseUrl,
+          ...((race || stopRace) && { application_name: workerName }),
           ...(race && {
-            application_name: workerName,
             options: "-c default_transaction_isolation=repeatable\\ read",
           }),
         }),
@@ -765,6 +770,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         emit,
       });
     const liveWorker = scenario.kind === "discovery" ? makeWorker() : undefined;
+    const signSpy = stopRace
+      ? t.mock.method(OCCTokenServiceDriver.prototype, "signClientAssertion")
+      : undefined;
     const agentPath = `${base}/agents/${agentId}`;
     const policyPath = (client: string) =>
       `/credential-clients/${client}/github-app/installations/${fixtureInstallationId}/repositories`;
@@ -1408,7 +1416,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       unit.revisions.findRevision(namespaceId, agentId, revisionId),
     );
     assert.ok(revision);
-    assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
     const deployment = revision.credentialDeployment;
     assert.ok(deployment);
     assert.deepEqual(deployment.bindings.map(({ consumer }) => consumer.kind).sort(), [
@@ -1479,13 +1486,24 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       ...match,
       presentation: { header: "authorization" },
     });
-    assert.deepEqual(deployment.injectionPolicies, [
-      { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
-      { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
-      ...(directBinding
-        ? [{ bindingRef: directBinding.bindingRef, allowedRequests: [authenticated(directRoute)] }]
-        : []),
-    ]);
+    assert.deepEqual(
+      deployment.bindings.map(({ bindingRef, injectionPolicy }) => ({
+        bindingRef,
+        ...injectionPolicy,
+      })),
+      [
+        { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
+        { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+        ...(directBinding
+          ? [
+              {
+                bindingRef: directBinding.bindingRef,
+                allowedRequests: [authenticated(directRoute)],
+              },
+            ]
+          : []),
+      ],
+    );
 
     // Stored revision passes Compute execution admission validation cleanly.
     active.runtime.computeDriver.validateExecutionAdmission!(revision, "stored");
@@ -1493,9 +1511,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     // TokenService currentSourceVersion works for both static and github-app-installation Sources.
     const repoBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "repository")!;
     assert.equal(revision.harnessAuth?.method, "credential_source");
-    assert.ok(revision.harnessAuth.tokenServiceInstanceId !== undefined);
-    const instanceId = revision.harnessAuth.tokenServiceInstanceId;
     const modelBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "model")!;
+    const instanceId = revision.credentialSources?.find(
+      ({ sourceId }) => sourceId === modelBinding.sourceRef.id,
+    )?.tokenServiceInstanceId;
+    assert.ok(instanceId);
     const boxOwner = active.owner;
     assert.ok(boxOwner instanceof OCCTokenServiceDriver);
     const modelVersion = await boxOwner.currentSourceVersion(
@@ -2211,11 +2231,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             resume.resolve();
             await paused.reached();
             await state.transact(async (unit) => {
-              // Take the same Namespace key and Agent locks as withdrawal, then
+              // Take the same Namespace share and Agent locks as withdrawal, then
               // let the Worker finish its earlier checks and wait on those locks.
               const held = await state.queryInTransaction(
                 unit,
-                "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id=$1 FOR KEY SHARE",
+                "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id=$1 FOR SHARE",
                 [namespaceId],
               );
               const { pid } = held.rows[0] as { pid: number };
@@ -2227,7 +2247,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 const blocked = await pool.query(
                   `SELECT 1 FROM pg_stat_activity a
                    WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(a.pid))
-                     AND query LIKE '%FROM occ.namespaces%FOR UPDATE%'
+                     AND query LIKE '%FROM occ.namespaces%FOR NO KEY UPDATE%'
                      AND EXISTS (
                        SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.granted
                        AND l.relation='occ.controller_work'::regclass AND l.mode='RowExclusiveLock'
@@ -2266,6 +2286,96 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           assert.equal(activation.mock.callCount(), 0);
           assert.equal(release(), undefined);
+          return;
+        }
+        if (stopRace) {
+          const compute = active.runtime.computeDriver;
+          assert.ok(compute instanceof KubernetesComputeDriver);
+          const activation = t.mock.method(compute, "activateRevision");
+          const paused = callbackGate("Box before post-prepare GitHub discovery");
+          const proceed = Promise.withResolvers<void>();
+          const prepare = compute.prepareRevision.bind(compute);
+          t.mock.method(compute, "prepareRevision", async (...args: Parameters<typeof prepare>) => {
+            const result = await prepare(...args);
+            paused.resolve();
+            await proceed.promise;
+            return result;
+          });
+          let signsBefore: number;
+          let traceBefore: number;
+          let tokensBefore: number;
+          let keyReads: ReturnType<typeof t.mock.method> | undefined;
+          try {
+            resume.resolve();
+            await paused.reached();
+            assert.ok(signSpy);
+            assert.ok(
+              signSpy.mock.callCount() >= 1,
+              "expected prepare-phase discovery to sign a GitHub App JWT",
+            );
+            signsBefore = signSpy.mock.callCount();
+            keyReads = t.mock.method(driver, "withValue");
+            traceBefore = github.trace.length;
+            tokensBefore = github.issuesOfTokens.length;
+            await state.transact(async (unit) => {
+              // Hold the same Namespace FOR NO KEY UPDATE and Agent locks as Stop, then let the
+              // Worker reach verifyGitHubMembership()'s checkAssignment path under READ COMMITTED.
+              await unit.namespaces.lockNamespace(namespaceId);
+              const lockedAgent = await unit.agents.lockAgent(namespaceId, agentId);
+              assert.equal(lockedAgent?.desiredRuntimeState, "running");
+              const held = await state.queryInTransaction(unit, "SELECT pg_backend_pid() AS pid");
+              const { pid } = held.rows[0] as { pid: number };
+              proceed.resolve();
+              await waitFor("Worker GitHub discovery to wait behind Namespace lock", async () => {
+                const blocked = await pool.query(
+                  `SELECT 1 FROM pg_stat_activity a
+                   WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(a.pid))
+                     AND query LIKE '%FROM occ.namespaces%FOR SHARE%'`,
+                  [workerName, pid],
+                );
+                return blocked.rowCount ? true : undefined;
+              });
+              const stopped = await unit.agents.transitionAgentDesiredRuntimeState(
+                namespaceId,
+                agentId,
+                "running",
+                "stopped",
+              );
+              assert.equal(stopped?.desiredRuntimeState, "stopped");
+            });
+          } finally {
+            proceed.resolve();
+          }
+          const failed = await settled(reconcile);
+          assert.equal(failed.state, "failed_permanent", failed.reasonCode ?? "stopped discovery");
+          assert.equal(failed.reasonCode, "REPOSITORY_BINDING_UNAVAILABLE");
+          assert.equal(
+            signSpy.mock.callCount(),
+            signsBefore,
+            "Worker must not sign a GitHub App JWT when Stop commits during the lock wait",
+          );
+          assert.equal(
+            keyReads.mock.callCount(),
+            0,
+            "Worker must not read the GitHub App private key when Stop commits during the lock wait",
+          );
+          assert.equal(
+            github.trace.length,
+            traceBefore,
+            "Worker must not send authenticated GitHub requests when Stop commits during the lock wait",
+          );
+          assert.equal(
+            github.issuesOfTokens.length,
+            tokensBefore,
+            "Worker must not issue a GitHub App discovery token when Stop commits during the lock wait",
+          );
+          assert.equal(activation.mock.callCount(), 0);
+          assert.equal(release(), undefined);
+          assert.equal(
+            (await state.read((view) => view.agents.findAgent(namespaceId, agentId)))
+              ?.activeRevisionId,
+            undefined,
+          );
           return;
         }
         if (scenario.when === "credential-failure") {
@@ -2511,9 +2621,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               const mutated = structuredClone(storedSpec);
               for (const list of [
                 mutated.credential_deployment.networkAccessPolicy.allowed,
-                mutated.credential_deployment.injectionPolicies.find(
+                mutated.credential_deployment.bindings.find(
                   (p: { bindingRef: string }) => p.bindingRef === "repository",
-                ).allowedRequests,
+                )?.injectionPolicy.allowedRequests,
               ]) {
                 const entry = list.find(
                   (r: { requestPolicy?: { path?: string } }) => r.requestPolicy?.path === path,
@@ -2525,7 +2635,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             const validSpec = async (spec: unknown) =>
               (
                 await pool.query(
-                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+                  "SELECT occ.credential_deployment_is_valid($1::jsonb, $2) AS valid",
                   [JSON.stringify(spec), namespaceId],
                 )
               ).rows[0].valid;
@@ -2583,13 +2693,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               const valid = async (edit: (rules: StoredRule[]) => StoredRule[]) => {
                 const mutated = structuredClone(storedSpec);
                 const policy = mutated.credential_deployment;
-                const injection = policy.injectionPolicies.find(
+                const injection = policy.bindings.find(
                   (p: { bindingRef: string }) => p.bindingRef === "repository",
-                );
+                )?.injectionPolicy;
                 policy.networkAccessPolicy.allowed = edit(policy.networkAccessPolicy.allowed);
                 injection.allowedRequests = edit(injection.allowedRequests);
                 const { rows } = await pool.query(
-                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+                  "SELECT occ.credential_deployment_is_valid($1::jsonb, $2) AS valid",
                   [JSON.stringify(mutated), namespaceId],
                 );
                 return rows[0].valid as boolean;
@@ -2723,7 +2833,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               !/^\/repos\/.+\/(commits|check-runs|check-suites)\/\*\*$/u.test(
                 r.requestPolicy?.path ?? "",
               );
-            for (const p of numericOnly.credential_deployment.injectionPolicies) {
+            for (const { injectionPolicy: p } of numericOnly.credential_deployment.bindings) {
               p.allowedRequests = p.allowedRequests.filter(keepNumeric);
             }
             numericOnly.credential_deployment.networkAccessPolicy.allowed =

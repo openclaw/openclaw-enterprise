@@ -1040,6 +1040,10 @@
                     "label": "Manual Tests"
                   },
                   {
+                    "page": "testing/scenario-taxonomy",
+                    "label": "Scenario Taxonomy"
+                  },
+                  {
                     "page": "testing/fixtures-and-scenarios",
                     "label": "Fixtures and Scenarios"
                   }
@@ -1098,6 +1102,7 @@
               "testing/docker",
               "testing/ssh",
               "testing/kubernetes",
+              "testing/openshift-restricted-v2",
               "testing/harness-restart-recovery",
               "testing/native-agent-browser",
               "testing/populated-controller-return",

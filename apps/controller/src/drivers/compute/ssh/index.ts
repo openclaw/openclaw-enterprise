@@ -6,6 +6,7 @@ import { stat } from "node:fs/promises";
 import { posix } from "node:path";
 import type {
   AgentRevision,
+  ExecutionAdmissionRevision,
   ConfigurationValidationOptions,
   HarnessAuthSnapshot,
   PlannedModelAuth,
@@ -694,9 +695,7 @@ export class SshComputeDriver implements ComputeDriver {
     }
   }
 
-  validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan">,
-  ): void {
+  validateExecutionAdmission(revision: ExecutionAdmissionRevision): void {
     assertExecutionReleaseAllowed(revision);
   }
 

@@ -624,10 +624,8 @@ test("Namespaces read as a table whose rows open each Namespace's Agents", async
     outlineOffset: "-3px",
   });
 
-  // The Namespace publisher reaches Import before Delete, and each action keeps the row identifiable.
-  await page.keyboard.press("Tab");
-  const importPlugin = row.getByRole("button", { name: `Import plugin into ${provisioning.name}` });
-  assert.equal(await importPlugin.evaluate((node) => node.matches(":focus-visible")), true);
+  // Namespace rows lead directly to Delete; plugin imports belong to the Plugins page.
+  assert.equal(await list.getByRole("button", { name: /Import plugin/ }).count(), 0);
   await page.keyboard.press("Tab");
   const action = row.getByRole("button", { name: `Delete ${provisioning.name}`, exact: true });
   assert.equal(await action.evaluate((node) => node.matches(":focus-visible")), true);
@@ -645,11 +643,6 @@ test("Namespaces read as a table whose rows open each Namespace's Agents", async
   const other = list.getByRole("listitem").filter({ hasText: ready.id });
   assert.equal((await style(other, "outlineStyle")).outlineStyle, "none");
   await page.emulateMedia({ forcedColors: "none" });
-  await page.keyboard.press("Shift+Tab");
-  assert.equal(
-    await importPlugin.evaluate((node) => node === globalThis.document.activeElement),
-    true,
-  );
   await page.keyboard.press("Shift+Tab");
   assert.equal(await link.evaluate((node) => node === globalThis.document.activeElement), true);
   await page.keyboard.press("Enter");

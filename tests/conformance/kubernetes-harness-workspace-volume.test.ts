@@ -46,7 +46,6 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     workspaceSetup: initialSetup ? setup : undefined,
     codexLaunch: {
       providerOwned: scratch !== undefined,
-      protected: false,
       withNode: node === "setup-file",
       workspaceSetup: initialSetup,
     },
@@ -59,7 +58,6 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     development: true,
     revision: 1,
     backendId: null,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configurationId: "configuration-test",
     configurationKind: "agent",
     configurationGeneration: 1,
@@ -75,7 +73,7 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     driver["addWorkspaceNode"](deployment, nodeName, undefined, revision, true);
   }
   if (node === "native") {
-    driver["addNativeWorker"](deployment, nodeName, undefined, undefined);
+    driver["addNativeWorker"](deployment, nodeName, undefined);
   }
   return { driver, pod: podTemplate(deployment).spec };
 };

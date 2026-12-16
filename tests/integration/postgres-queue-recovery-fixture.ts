@@ -139,7 +139,6 @@ export async function createQueueRevision(
       configuration: {},
     },
     compute: { id: "compute-queue", implementation: "deterministic-queue" },
-    execution_admission: { version: 2, mode: "unprotected" },
     ...(repositoryCredentials === undefined
       ? {}
       : { repository_credentials: repositoryCredentials }),

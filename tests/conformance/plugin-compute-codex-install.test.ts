@@ -1,4 +1,4 @@
-import { apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { startupSource, apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { types } from "node:util";
@@ -44,7 +44,6 @@ function revision(plugins: PluginRevisionState): AgentRevision {
   const { auth: _auth, ...gateway } = native.gateway;
   return {
     id: "revision-plugin-compute-1",
-    executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId,
     agentId: "agent-plugin-compute",
     development: true,
@@ -56,6 +55,7 @@ function revision(plugins: PluginRevisionState): AgentRevision {
     gatewayManagedMode: true,
     configuration: admitLoggingConfiguration({ ...native, gateway }, "info"),
     harnessAuth: apiKeyAuth,
+    credentialSources: [startupSource],
     harness: { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {}, configuration: {} },
     compute: { id: "compute-kubernetes", implementation: "kubernetes" },
     servicePrincipalId: "service-principal-plugin-compute",
