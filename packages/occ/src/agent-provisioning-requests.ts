@@ -63,6 +63,7 @@ import type { AgentProvisioningRecord } from "./ports/agent-provisioning.ts";
 import type { createAgentDeploymentAdmission } from "./agent-deployment-admission.ts";
 import {
   requireConfiguredHarness,
+  resolveConfiguredHarness,
   resolveConfiguredHarnessId,
   type ModelPolicyAgent,
 } from "./configured-harness.ts";
@@ -248,6 +249,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       namespaceId: input.namespaceId,
       name: input.name,
       configuration: originalConfiguration,
+      ...(input.modelProviderId === undefined ? {} : { modelProviderId: input.modelProviderId }),
       ...(configurationPreparation === undefined
         ? {}
         : { configurationPreparation: configurationPreparation.key }),
@@ -317,11 +319,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // text) with its generic binding refusal (finding 2506). Admission repeats them below.
       await validateContent(configurationInput);
       dependencies.channels.assertEnabledChannelsInstalled(configurationInput.values);
+      const configured = resolveConfiguredHarness(
+        configurationInput.values,
+        dependencies.modelPolicyAgent(executionMode),
+      );
       const harness = {
-        id: resolveConfiguredHarnessId(
-          configurationInput.values,
-          dependencies.modelPolicyAgent(executionMode),
-        ),
+        id: configured.harnessId,
         version: "provisioning",
         mode: executionMode,
       };
@@ -361,7 +364,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           harnessOperations.credentialSourceHarnessAuthSnapshot(source, harness),
           compute,
           harness,
-          configurationInput.values,
+          configured,
           configurationInput.secretBindings,
         );
       });
@@ -508,6 +511,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
             name: input.name,
             ...(reservedAgentId === undefined ? {} : { reservedAgentId }),
             configuration: configurationInput,
+            ...(input.modelProviderId === undefined
+              ? {}
+              : { modelProviderId: input.modelProviderId }),
             harnessAuth,
             executionMode,
             development,
@@ -848,11 +854,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (record.agentId !== undefined && agent === undefined) {
       throw new ScopeViolationError("The provisioning Agent is unavailable.");
     }
+    const configured = resolveConfiguredHarness(
+      plan.configuration.values,
+      dependencies.modelPolicyAgent(plan.executionMode),
+    );
     const harness = {
-      id: resolveConfiguredHarnessId(
-        plan.configuration.values,
-        dependencies.modelPolicyAgent(plan.executionMode),
-      ),
+      id: configured.harnessId,
       version: "provisioning",
       mode: plan.executionMode,
     };
@@ -911,7 +918,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         auth,
         compute,
         harness,
-        plan.configuration.values,
+        configured,
         plan.configuration.secretBindings,
       );
       if (asRecord(record.plan)?.initialWorkspaceFiles !== undefined) {

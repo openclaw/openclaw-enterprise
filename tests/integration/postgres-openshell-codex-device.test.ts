@@ -58,7 +58,7 @@ async function expireBeforePublication(
   assert.equal(loginState.sourceId, undefined);
   assert.equal(sources.length, 1);
   const source = sources[0]!;
-  assert.ok(source.ownerCapability === "token_service");
+  assert.ok(source.tokenServiceInstanceId);
   assert.equal(source.state, "registering");
   const bindings = await pool.query(
     "SELECT 1 FROM occ.iam_access_bindings WHERE namespace_id=$1 AND resource_kind='credential_source' AND resource_id=$2",

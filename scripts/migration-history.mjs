@@ -309,6 +309,18 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 146 && completedCount > 146) {
     return "preScimMembershipRemoval";
   }
+  if (count === 147 && completedCount > 147) {
+    return "preOidcGroupMappingIat";
+  }
+  if (count === 148 && completedCount > 148) {
+    return "preModelProviders";
+  }
+  if (count === 149 && completedCount > 149) {
+    return "preModelProviderBasePaths";
+  }
+  if (count === 150 && completedCount > 150) {
+    return "preCredentialDeploymentBindings";
+  }
   if (count === completedCount) {
     return "completed";
   }

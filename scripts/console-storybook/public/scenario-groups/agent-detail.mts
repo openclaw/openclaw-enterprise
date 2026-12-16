@@ -530,7 +530,7 @@ export function createAgentDetailScenarios({
         description:
           "Submit requested overrides and inspect the resolved settings after deployment.",
         steps: [
-          "Read the requested destination beside the deployment checklist. Open Harness destination, choose Override model provider, enter an authorized HTTPS /v1 endpoint, then deploy.",
+          "Read the requested destination beside the deployment checklist. Open Harness destination, choose Override model provider, enter an authorized HTTPS base URL, then deploy.",
           "In Configuration snapshot, expand View overrides and View settings. Compare the destinations in the two JSON documents.",
         ],
         gap: "Simulated UI proof only; source consent, persistence and inference routing require integration checks.",
@@ -894,6 +894,7 @@ export function createAgentDetailScenarios({
               configurationSecretsOperate: true,
               configurationSecretsOperateDeniedBindings: [],
               agentSourcesOperate: true,
+              deployGrantsSources: true,
               sandboxPolicyRead: true,
               readLogs: true,
             } satisfies AgentPermissions,
@@ -1820,6 +1821,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -3091,6 +3093,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: true,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: true,
         },
@@ -3122,6 +3125,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: true,
         },
@@ -3262,6 +3266,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -3289,6 +3294,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -3411,6 +3417,27 @@ export function createAgentDetailScenarios({
         ],
         gap: "This simulated failure proves Console presentation and navigation, not credential delivery.",
       },
+      // Issue 8792.
+      deploymentFailedGatewayConfiguration: {
+        group: "Pages/Agent detail",
+        name: "New version failed, invalid Gateway configuration",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "INVALID_GATEWAY_CONFIGURATION",
+          message:
+            "This version's saved Configuration has a tools, skills or agents setting Compute cannot apply, so the controller did not retry. Fix the setting, then deploy a new version; a new deploy or the worker log names the setting.",
+        },
+        description:
+          "v7 failed because an already stored revision had a Gateway tools, skills or agents setting Compute cannot apply. OCC's step table routes this code to change, so recovery tells the operator to fix the setting without offering Deploy again.",
+        steps: [
+          "At 1440 and 390 wide, confirm INVALID_GATEWAY_CONFIGURATION and the saved-Configuration remedy appear without horizontal scrolling or appended generic logs advice.",
+          "Confirm the recovery block offers Open v7 Logs without Deploy again.",
+          "Select Open v7 Logs and confirm v7 remains selected as the Logs tab opens, with no deployment submitted.",
+        ],
+        gap: "The failure and logs are simulated; this story proves Console presentation and navigation, not live deployment refusal or worker logs.",
+      },
       deploymentFailedStoredInconsistent: {
         group: "Pages/Agent detail",
         name: "New version failed, stored records inconsistent",
@@ -3469,6 +3496,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         rules: [
@@ -4488,6 +4516,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: true,
           readLogs: true,
         },
@@ -4523,6 +4552,7 @@ export function createAgentDetailScenarios({
               configurationSecretsOperate: true,
               configurationSecretsOperateDeniedBindings: [],
               agentSourcesOperate: false,
+              deployGrantsSources: true,
               sandboxPolicyRead: true,
               readLogs: true,
             },
@@ -4799,6 +4829,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: false,
         },

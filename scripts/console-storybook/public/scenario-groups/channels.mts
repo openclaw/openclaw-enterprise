@@ -44,6 +44,7 @@ type ChannelScenario = {
   deployed?: boolean;
   configurationChangedElsewhere?: boolean | { values: Configuration["values"] };
   observabilityDenied?: boolean;
+  revokeDeployOnRefresh?: boolean;
 };
 
 type ChannelDependencies = {
@@ -409,12 +410,16 @@ export function channelsScenarios({
       name: "Slack staged Source binding",
       path: `${draft}&tab=channels`,
       slack: true,
+      revokeDeployOnRefresh: true,
       actions: [
         click("Edit Slack"),
         {
           selector: "#slack-source-slack-app-token",
           value: "cs_00000000-0000-4000-8000-000000000043",
         },
+      ],
+      steps: [
+        "Save the staged Source. Switch to another window and return. The receipt keeps the save confirmation and identifies someone who can deploy.",
       ],
       description:
         "Selecting a different ready static Source stages its canonical reference. Cancel discards the choice; Save persists it.",

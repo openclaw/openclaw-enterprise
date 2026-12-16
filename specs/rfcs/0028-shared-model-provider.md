@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0028
 - **Created:** 2026-11-03
-- **Last updated:** 2026-11-03
+- **Last updated:** 2026-12-15
 - **Implementation plan:** [Shared model provider delivery](../plans/0028-shared-model-provider.md)
 
 ## Summary
@@ -137,6 +137,80 @@ Keep existing egress policies and warnings. Endpoint authorization does not
 grant network access, establish hostname confinement for direct keys, or add
 private-network, HTTP, TLS, or cluster exceptions. No live credentials are needed
 to verify endpoint selection and generated configuration.
+
+## Amendment: Allow inference base URLs without `/v1` (2026-12-15)
+
+### Problem
+
+OCE currently requires OpenAI-compatible inference base URLs to end in `/v1`.
+This requirement is unnecessary. Inference servers can support the same API
+format at different paths. For example, OCE rejects `https://models.example.com`
+even when the server accepts Responses requests at `POST /responses`.
+
+### Proposal
+
+Remove the `/v1` requirement. Let administrators enter the HTTPS base URL
+their inference server provides. The Harness appends the operation path for
+the selected API format.
+
+| Configured base URL                  | API format       | Resulting request path      |
+| ------------------------------------ | ---------------- | --------------------------- |
+| `https://models.example.com`         | Responses        | `/responses`                |
+| `https://models.example.com/v1`      | Responses        | `/v1/responses`             |
+| `https://models.example.com/team/ai` | Chat Completions | `/team/ai/chat/completions` |
+
+Apply the same rule to saved Model Providers, Installation configuration and
+supported deployment overrides.
+
+### Credential authorization
+
+For managed credentials, OCC still checks the final request method, host,
+port and path against the Credential Source’s preset or Static Template.
+For example, approval for `POST /v1/responses` does not authorize
+`POST /responses`. The OpenAI preset, network policies and egress warnings
+stay unchanged.
+
+### Interface changes
+
+#### APIs
+
+The [saved provider](0034-reusable-model-providers/index.md) and a supported
+`harnessOverrides.modelProvider` accept the same base paths. Keep the existing
+fields and precedence. A saved provider and an override remain mutually exclusive.
+
+#### IAM
+
+No changes.
+
+#### Database entities
+
+Allow the new paths in `model_providers.base_url`. Do not rewrite existing URLs.
+
+#### Driver contracts
+
+Kubernetes Compute accepts these paths in
+`drivers.compute.configuration.runtime.modelProvider.baseUrl` and its
+Installation profiles, in supported deployment overrides, and in native
+OpenClaw provider URLs. This applies to direct development delivery and
+managed delivery wherever each already supports a custom endpoint.
+
+Keep HTTPS, host, port and address checks. Reject credentials in the URL,
+wildcards, queries and fragments. With direct delivery, the Harness still
+receives the key. OCC does not check each request that uses it.
+
+### Simplifications
+
+Use the existing `baseUrl` field instead of adding a version setting or
+retrying requests at other paths.
+
+### Acceptance Criteria
+
+- Verify that profile rendering and Compute startup preserve a custom prefix.
+- Deploy a saved provider at the root with Responses and another under
+  `/team/ai` with Chat Completions. Check for `POST /responses` and
+  `POST /team/ai/chat/completions`, respectively.
+- Refuse a managed deployment if the approved path differs. A provider edit
+  must not redirect an existing revision.
 
 ## Delivery and verification
 

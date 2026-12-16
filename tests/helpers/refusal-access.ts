@@ -15,7 +15,7 @@ export const namespaceDeleteDenied = (namespaceId: string): string =>
 export const INSTALLATION_ADMINISTER_DENIED =
   "Not authorized: this needs Installation administer. Ask an Installation administrator to do it for you or to grant it.";
 
-// The Create Agent page and Agents list identify the permission required in this Namespace.
+// The Create Agent form identifies the permission required in this Namespace.
 export const AGENT_CREATE_DENIED =
   "Creating an Agent requires Agent create in this Namespace. Ask an Installation administrator to check your access.";
 

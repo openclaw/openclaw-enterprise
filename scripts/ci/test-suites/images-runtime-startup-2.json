@@ -28,7 +28,16 @@
         "runtime image embedded Gateway probes its model before it starts OpenClaw",
         "runtime image embedded Gateway fails fast when the provider rejects its credential",
         "runtime image reconnects an ephemeral native worker from an expired replayed setup code"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "runtime image Codex Harness stays unready until its model probe passes": "delivery/start-images",
+          "runtime image Codex Harness fails fast when the provider rejects its credential": "delivery/start-images",
+          "runtime image embedded Gateway probes its model before it starts OpenClaw": "delivery/start-images",
+          "runtime image embedded Gateway fails fast when the provider rejects its credential": "delivery/start-images",
+          "runtime image reconnects an ephemeral native worker from an expired replayed setup code": "drivers/compute/reconnect"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-image-startup-termination.test.ts",
@@ -36,7 +45,10 @@
         "runtime image Codex Harness exits promptly on SIGTERM in every startup phase",
         "runtime image embedded Gateway exits promptly on SIGTERM in every startup phase",
         "runtime image dedicated Gateway exits promptly on SIGTERM while it waits for its Harness"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/start-images"
+      }
     },
     {
       "path": "tests/integration/runtime-image-gateway-unclean-restart.test.ts",
@@ -47,14 +59,20 @@
         "a new Gateway Pod starts on state whose previous Gateway was stopped during startup admission",
         "a new Gateway Pod starts on state whose previous Gateway was stopped while it took its Gateway lock",
         "a Gateway that exits beside a live Gateway on the same state leaves that Gateway's lock in place"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/recover"
+      }
     },
     {
       "path": "tests/integration/runtime-image-model-probe-outcomes.test.ts",
       "expectedTests": [
         "runtime image embedded Gateway passes its model probe at a 500m CPU limit",
         "runtime image embedded Gateway reports a hung provider as a model probe timeout"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/start-images"
+      }
     },
     {
       "path": "tests/integration/runtime-image-gateway-peer.test.ts",
@@ -64,7 +82,10 @@
         "runtime image Gateway preserves writable peer recovery across container restarts",
         "runtime image Gateway exits if OpenClaw crashes during a peer status outage",
         "runtime image Gateway rejects a peer changed during replacement startup"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/compute/reconnect"
+      }
     },
     {
       "path": "tests/integration/sandbox-driver-startup.test.ts",
@@ -83,6 +104,57 @@
       ],
       "ownership": {
         "cases": {
+          "Managed Codex applies and withdraws its OpenAI route without a Git binding or a separate Agent network grant": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell observes canonical staged model and exact Repository policies": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell qualifies and stages the managed MCP session and selected tool policy": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell passes the plugin account to the worker credential reader for all-executable routes": "drivers/credential-proxy/authorize",
+          "OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders": "drivers/sandbox/openshell/provision",
+          "OpenShell staged Codex launch carries a placeholder and trusted account context": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell staged native Source aliases reach only their selected model and Plugin projections": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell provisions native OpenClaw without exposing an inbound Harness service": "drivers/sandbox/openshell/provision",
+          "managed OpenShell cleanup confirms stop or absence before retiring revision state": "drivers/sandbox/openshell/provision",
+          "OpenShell exposes a native OpenClaw worker's held-failure port when Compute asks for it": "agent/diagnose",
+          "OpenShell adopts its revision's existing Sandbox instead of re-sending CreateSandbox": "drivers/sandbox/openshell/provision",
+          "OpenShell has the gateway restart an exited Harness and still adopts Sandboxes created without that policy": "drivers/sandbox/openshell/provision",
+          "OpenShell rejects raw app-server tokens as a permanent revision failure": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell rejects projected Agent identity before gateway mutation": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell Harness endpoints expose only the Backend public CA": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell rejects unsupported or foreign Codex runtime providers before Sandbox creation": "drivers/sandbox/openshell/provision",
+          "managed OpenShell Namespace lifecycle distinguishes identity refusals from retryable failures": "drivers/sandbox/openshell/provision",
+          "managed preparation admits workspace nodes through Envoy without Sandbox network peers": "drivers/sandbox/openshell/provision",
+          "startup selects managed OpenShell without a selector and preserves storage ownership": "drivers/sandbox/openshell/provision",
+          "Kubernetes final Agent cleanup deletes managed Sandbox state before shared resources and refuses foreign ownership": "drivers/sandbox/openshell/provision",
+          "managed Harness rendering submits no PVC and keeps the bootstrap outside persistent state": "drivers/sandbox/openshell/provision",
+          "managed network policy replacement survives lost responses and gates activation": "drivers/sandbox/openshell/enforce-policy",
+          "managed native replacement restores its startup exposure and withdraws it after enrollment": "drivers/sandbox/openshell/provision",
+          "OpenShell retains the revision provider when Sandbox creation has an unknown outcome": "drivers/sandbox/openshell/provision",
+          "OpenShell rejects unexpected annotations on an existing Sandbox": "drivers/sandbox/openshell/provision",
+          "startup constructs the bundled OpenShell SandboxDriver before constructing Kubernetes Compute": "drivers/sandbox/openshell/provision",
+          "startup selects the configured native Credential Proxy with TokenService": "drivers/credential-proxy/authorize",
+          "OpenShell cleanup follows the store and Compute placement across credential rotation": "drivers/sandbox/openshell/provision",
+          "OpenShell cleanup identity reads distinguish management refusals from outages": "drivers/sandbox/openshell/provision",
+          "an adopted placement too long for an OpenShell Workspace can still be released": "drivers/sandbox/openshell/provision",
+          "startup refuses retired credential driver selections": "drivers/credential-proxy/authorize",
+          "startup rejects an OpenShell Backend whose Sandbox is not selected": "drivers/sandbox/openshell/provision",
+          "startup requires protected OpenShell transport or an explicit NetworkPolicy boundary": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell configures only the selected dedicated Harness runtime": "drivers/sandbox/openshell/provision",
+          "OpenShell launch and live updates keep public Git reads scoped to the admitted revision without an App": "drivers/sandbox/openshell/git-access",
+          "OpenShell builds managed MCP rules for the declared endpoint and upstream tool name": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell limits Slack to exact MCP tools and refuses live launch changes after detach": "drivers/sandbox/openshell/withdraw-plugin",
+          "OpenShell reconciles renewed codex workspace-node setup into its revision provider": "drivers/compute/reconnect",
+          "OpenShell reconciles renewed openclaw workspace-node setup into its revision provider": "drivers/compute/reconnect",
+          "OpenShell preserves expired codex setup for a recorded workspace node": "drivers/compute/reconnect",
+          "OpenShell preserves expired openclaw setup for a recorded workspace node": "drivers/compute/reconnect",
+          "OpenShell rejects malformed or unpaired expired codex setup before gateway mutation": "drivers/compute/reconnect",
+          "OpenShell rejects malformed or unpaired expired openclaw setup before gateway mutation": "drivers/compute/reconnect",
+          "OpenShell observes the Codex Harness through its exact bearer-passthrough service": "drivers/sandbox/openshell/provision",
+          "stock OpenShell v0.1.5 cannot carry OCE readiness-extension evidence": "drivers/sandbox/openshell/provision",
+          "installation refuses OpenShell repository credentials before reading session or provider inputs": "drivers/sandbox/openshell/git-access",
+          "OpenShell refuses obsolete Repository enrollment before contacting the Gateway": "drivers/sandbox/openshell/git-access",
+          "managed OpenShell refuses operator scratch PVC mounts before creating a Sandbox": "drivers/sandbox/openshell/isolate-workspace",
+          "Managed OpenShell delivers codex initial workspace files privately after supervisor readiness": "drivers/sandbox/openshell/isolate-workspace",
+          "Managed OpenShell delivers openclaw initial workspace files privately after supervisor readiness": "drivers/sandbox/openshell/isolate-workspace",
+          "native initializer serializes retries and preserves later edits": "drivers/sandbox/openshell/isolate-workspace",
           "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy"
         }
       }
@@ -92,7 +164,10 @@
       "expectedTests": [
         "OpenShell pins an explicit main Agent workspace to the Sandbox data mount",
         "OpenShell admits initial files only for its projected main workspace"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/sandbox/openshell/isolate-workspace"
+      }
     },
     {
       "path": "tests/integration/sandbox-driver-startup-validation.test.ts",
@@ -102,15 +177,24 @@
         "startup rejects removed OpenShell gateway and storage options",
         "startup refuses OpenShell endpoint protocols the gateway refuses",
         "startup requires the managed OpenShell workspace mount and write policy"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "startup rejects invalid bundled OpenShell configuration before invoking an injected factory": "drivers/sandbox/openshell/provision",
+          "startup refuses unknown OpenShell settings and invalid Agent resource quantities": "drivers/sandbox/openshell/provision",
+          "startup rejects removed OpenShell gateway and storage options": "drivers/sandbox/openshell/provision",
+          "startup refuses OpenShell endpoint protocols the gateway refuses": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell freezes default public Git reads and respects explicit Installation routes": "drivers/sandbox/openshell/git-access",
+          "Installation startup distinguishes omitted defaults, an empty list and unsupported requests": "drivers/sandbox/openshell/enforce-policy",
+          "Strands Box validates sandboxNetworkPolicyDefaults and freezes oce-public-git-reads only when github.com:443 is permitted": "drivers/sandbox/strands-box/enforce-policy",
+          "OpenShell rejects missing policies and routes that conflict with a pinned public Git default": "drivers/sandbox/openshell/git-access",
+          "OpenShell network policy compiles tls: terminate by omitting tls while preserving tls: skip": "drivers/sandbox/openshell/enforce-policy",
+          "startup requires the managed OpenShell workspace mount and write policy": "drivers/sandbox/openshell/isolate-workspace"
+        }
+      }
     },
     {
       "path": "tests/integration/sandbox-driver-installation-configuration.test.ts",
-      "ownership": {
-        "cases": {
-          "stock Box refuses a projected service account token before deployment": "agent/deploy"
-        }
-      },
       "expectedTests": [
         "guarded stock tenant admission refuses managed Source grants",
         "startup rejects OpenShell network values outside the v0.1 protocol enums",
@@ -125,31 +209,63 @@
         "startup rejects the deprecated OpenShell passthrough spelling",
         "startup rejects the removed per-Sandbox OpenShell ServiceAccount mode",
         "shipped startup names a rejected OpenShell policy without logging its name"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "guarded stock tenant admission refuses managed Source grants": "drivers/sandbox/strands-box/enforce-policy",
+          "startup rejects OpenShell network values outside the v0.1 protocol enums": "drivers/sandbox/openshell/enforce-policy",
+          "startup refuses OpenShell filesystem modes that can weaken containment": "drivers/sandbox/openshell/enforce-policy",
+          "startup refuses OpenShell process identities the gateway refuses": "drivers/sandbox/openshell/enforce-policy",
+          "startup refuses OpenShell filesystem paths before any Sandbox is created": "drivers/sandbox/openshell/enforce-policy",
+          "startup refuses a non-boolean userNamespaces and an endpoint without ports": "drivers/sandbox/openshell/enforce-policy",
+          "startup refuses OpenShell Agent resources that are not objects": "drivers/sandbox/openshell/provision",
+          "startup rejects OpenShell network policies without binary identities": "drivers/sandbox/openshell/enforce-policy",
+          "startup rejects duplicate OpenShell network policy names": "drivers/sandbox/openshell/enforce-policy",
+          "startup rejects inherited OpenShell network enum property names": "drivers/sandbox/openshell/enforce-policy",
+          "startup rejects the deprecated OpenShell passthrough spelling": "drivers/sandbox/openshell/enforce-policy",
+          "startup rejects the removed per-Sandbox OpenShell ServiceAccount mode": "drivers/sandbox/openshell/provision",
+          "shipped startup names a rejected OpenShell policy without logging its name": "drivers/sandbox/openshell/enforce-policy",
+          "the OpenShell Backend names its gateway's namespace only from Service-shaped hosts": "drivers/sandbox/openshell/provision",
+          "Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest": "drivers/sandbox/strands-box/enforce-policy",
+          "stock Box refuses a projected service account token before deployment": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/integration/sandbox-driver-codex-app-server.test.ts",
       "expectedTests": [
         "OpenShell pins the Codex sandbox and approval reviewer while preserving other app-server settings",
         "OpenShell drops the Codex network proxy so it cannot replace full access"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/sandbox/openshell/enforce-policy"
+      }
     },
     {
       "path": "tests/integration/sandbox-driver-ipv6-endpoints.test.ts",
       "expectedTests": [
         "OpenShell startup admits bracketed IPv6 endpoints the native gRPC consumer can reach",
         "OpenShell startup admits exactly the endpoints both consumers can parse and dial"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/sandbox/openshell/provision"
+      }
     },
     {
       "path": "tests/integration/runtime-image-workspace-setup-lock.test.ts",
       "expectedTests": [
         "Docker Compute leaves a slow workspace setup its state lock until setup ends"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/edit-workspace"
+      }
     },
     {
       "path": "tests/integration/runtime-image-codex-readiness.test.ts",
-      "expectedTests": ["runtime image Codex readiness requires a successful initialization RPC"]
+      "expectedTests": ["runtime image Codex readiness requires a successful initialization RPC"],
+      "ownership": {
+        "scenario": "delivery/start-images"
+      }
     }
   ]
 }

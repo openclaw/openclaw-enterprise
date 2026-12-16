@@ -2,6 +2,7 @@ import type {
   CredentialSourceReference,
   HarnessAuthBinding,
   InstallationCapabilities,
+  ModelProvider,
 } from "@openclaw-enterprise/contracts";
 import { namedDenial, responseFields } from "../api-client.mjs";
 import { element, setUnavailable } from "../dom.mjs";
@@ -69,6 +70,7 @@ export function configuredHarnessId(values: unknown): "codex" | "openclaw" | und
 type AuthBinding = HarnessAuthBinding | null | undefined;
 export type ModelDeliveryCapabilities = InstallationCapabilities;
 export type ModelSourcePurpose =
+  | ModelProvider
   | "openai"
   | "codex-pat"
   | "builtin_codex"
@@ -173,6 +175,11 @@ export const modelCredentialSourceSelection = {
     if (source.state !== "ready") {
       return false;
     }
+    if (typeof purpose === "object") {
+      return (
+        source.type === "static" && source.connectionTemplateId === purpose.connectionTemplateId
+      );
+    }
     if (purpose === "embedded") {
       return source.type === "static" && source.modelPreset !== "codex-pat";
     }
@@ -218,6 +225,9 @@ export const modelCredentialSourceSelection = {
   listStatus(hasEligible: boolean, purpose: ModelSourcePurpose | undefined) {
     if (hasEligible) {
       return "Listing confirms read access. Saving the Agent checks Credential Source operate permission.";
+    }
+    if (typeof purpose === "object") {
+      return `No ready credentials for ${purpose.displayName} are readable in this Namespace.`;
     }
     if (purpose === "builtin_codex") {
       return "No matching ready ChatGPT OAuth Credential Sources are readable in this Namespace.";
@@ -272,11 +282,14 @@ export function createHarnessAuthFields(
     executionMode?: string;
     configuration?: unknown;
     capabilities?: ModelDeliveryCapabilities;
+    // null means this Agent has a provider, but its catalog is unavailable to the editor.
+    modelProvider?: ModelProvider | null;
     onChange?(): void;
     onStartSettled?(): void;
     onEnrollmentPending?(pending: boolean): void;
   } = {},
 ) {
+  const named = options.modelProvider !== undefined;
   const providerId = modelSourceProvider(options.configuration, harnessId, options.executionMode);
   const embedded = harnessId === "openclaw" && options.executionMode === "embedded";
   const delivery = options.capabilities?.dedicatedModelDelivery;
@@ -286,7 +299,9 @@ export function createHarnessAuthFields(
     options.capabilities !== undefined &&
     options.capabilities.openclaw?.embeddedModelSources !== true;
   let initialPurpose: ModelSourcePurpose | undefined;
-  if (embedded) {
+  if (options.modelProvider) {
+    initialPurpose = options.modelProvider;
+  } else if (embedded) {
     initialPurpose = "embedded";
   } else if (delivery === "interceptor") {
     initialPurpose = "interceptor-api-key";
@@ -296,7 +311,9 @@ export function createHarnessAuthFields(
     initialPurpose = "openai";
   }
   // Capability discovery authorizes Agent create. Editing relies on exact Agent PATCH and deploy admission.
-  const sourceCompatible = providerId !== undefined || embedded || delivery !== undefined;
+  const sourceCompatible = named
+    ? Boolean(options.modelProvider)
+    : providerId !== undefined || embedded || delivery !== undefined;
   const currentAccount =
     binding?.method === "codex_pat" && binding.source.kind === "service_account"
       ? binding.source
@@ -347,6 +364,9 @@ export function createHarnessAuthFields(
   if (draft) {
     method.value = draft.method;
   }
+  if (named) {
+    method.value = "credential_source";
+  }
   let disabled = false;
   let disabledReason: HTMLElement | null = null;
   const section = element("fieldset", { className: "harness-auth-fields" });
@@ -363,7 +383,9 @@ export function createHarnessAuthFields(
       openClawModeOffered &&
       options.capabilities !== undefined &&
       !placementUnavailable &&
-      (method.value === "api_key" || method.value === "codex_pat") &&
+      (named
+        ? Boolean(options.modelProvider) && delivery === "proxy"
+        : method.value === "api_key" || method.value === "codex_pat") &&
       modelCredentialPolicy(options.executionMode, delivery, selectedMethod).available
     );
   };
@@ -376,12 +398,17 @@ export function createHarnessAuthFields(
     currentId: binding?.method === "credential_source" ? binding.sourceId : null,
     ...(initialPurpose === undefined ? {} : { criteria: initialPurpose }),
     enrollmentAllowed: canEnroll,
+    ...(options.modelProvider
+      ? { connectionTemplateId: options.modelProvider.connectionTemplateId }
+      : {}),
     enrollmentPreset: () =>
-      modelCredentialPolicy(
-        options.executionMode,
-        delivery,
-        method.value === "codex_pat" ? "codex_pat" : "api_key",
-      ).preset,
+      named
+        ? undefined
+        : modelCredentialPolicy(
+            options.executionMode,
+            delivery,
+            method.value === "codex_pat" ? "codex_pat" : "api_key",
+          ).preset,
     onChange(source) {
       selectedCredentialSource = source;
       options.onChange?.();
@@ -442,12 +469,20 @@ export function createHarnessAuthFields(
   );
   section.append(
     element("legend", {}, "Harness authentication"),
-    element(
-      "div",
-      { className: "form-field" },
-      element("label", { for: method.id }, "Authentication source"),
-      method,
-    ),
+    named
+      ? element(
+          "p",
+          {},
+          options.modelProvider
+            ? `${options.modelProvider.displayName} · API key (Bearer)`
+            : "Saved model provider · API key (Bearer)",
+        )
+      : element(
+          "div",
+          { className: "form-field" },
+          element("label", { for: method.id }, "Authentication source"),
+          method,
+        ),
     sourcePicker.field,
     currentSourceHint,
     codexSourceHint,
@@ -466,7 +501,10 @@ export function createHarnessAuthFields(
     oauthLogin.setActive(usesOAuth);
     oauthLogin.setDisabled(disabled || delivery !== "proxy");
     currentSourceHint.hidden = !picksSource;
-    if (placementUnavailable) {
+    if (options.modelProvider === null) {
+      currentSourceHint.textContent =
+        "The saved model provider is unavailable. The current credential is preserved. Ask an administrator to check the provider before replacing it.";
+    } else if (placementUnavailable) {
       currentSourceHint.textContent =
         "This Installation does not support Embedded model credential delivery.";
     } else if (embedded) {
@@ -490,7 +528,7 @@ export function createHarnessAuthFields(
         ? "Save this Credential Source and deploy a new version to apply it."
         : "If this Agent has an active revision, complete Stop before deploying this managed Source.";
     }
-    codexSourceHint.hidden = method.value !== "credential_source" || harnessId !== "codex";
+    codexSourceHint.hidden = named || method.value !== "credential_source" || harnessId !== "codex";
     const purpose =
       directApiKey || directPat
         ? modelCredentialPolicy(

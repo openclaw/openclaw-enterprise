@@ -205,7 +205,6 @@ export function registerManagedStartupNetworkReplacementCases(): void {
         ...revision,
         id: next,
         sandboxPolicy: snapshot,
-        executionAdmission: { version: 2, mode: "unprotected" },
       },
     };
     assert.deepEqual(await replacement.observeHarness(observationContext), { state: "starting" });

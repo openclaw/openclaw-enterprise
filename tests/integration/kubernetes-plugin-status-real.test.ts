@@ -57,6 +57,7 @@ type DriverPlacement = {
 
 type HarnessAuthFixture = {
   snapshot: HarnessAuthSnapshot;
+  credentialSources: NonNullable<AgentRevision["credentialSources"]>;
   context: ComputeRevisionContext;
 };
 
@@ -238,7 +239,7 @@ function revision(
   owner: Namespace,
   agentId: string,
   number: number,
-  harnessAuth: HarnessAuthSnapshot,
+  { snapshot: harnessAuth, credentialSources }: HarnessAuthFixture,
 ): AgentRevision {
   const stubbedConfiguration: unknown = withStubbedProviderEndpoint({
     gateway: { controlUi: { enabled: false } },
@@ -270,8 +271,8 @@ function revision(
       configuration: driver.resolveHarnessConfiguration(harness, harnessAuth, configuration),
     },
     harnessAuth,
+    credentialSources,
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     plugins: pluginRevisionState(),
     servicePrincipalId: `service-agent-${agentId}`,
     createdAt: new Date().toISOString(),
@@ -399,7 +400,7 @@ async function createStatusCandidate(label: string, context: TestContext) {
   // before the gateway Pod can start.
   await provisionAgentTransportSecret(namespaceName, agentId);
   const auth = await provisionHarnessAuth(owner);
-  candidate = revision(driver, owner, agentId, 1, auth.snapshot);
+  candidate = revision(driver, owner, agentId, 1, auth);
   return {
     driver,
     namespaceName,

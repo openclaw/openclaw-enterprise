@@ -10,7 +10,7 @@
     "check": "node build.ts --check && node check-assets.ts examples ../../docs/assets/credential-proxy",
     "graph": "node graph.ts",
     "graph:check": "node graph.ts --check",
-    "test": "tsc --noEmit && node --test '*.test.ts'"
+    "test": "tsc --noEmit && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./required-tests.ts --test-reporter-destination=stderr '*.test.ts'"
   },
   "dependencies": {
     "@resvg/resvg-js": "2.6.2",
