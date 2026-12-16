@@ -66,6 +66,7 @@ import {
   isCanonicalRepositoryGrantList,
   isDirectCredentialSourceRequest,
   assertExecutionAdmission,
+  revisionCredentialSourceSnapshot,
   validateConnectionTemplateDestinations,
   MAX_AGENT_CREDENTIAL_SOURCES,
   normalizeAgentNetworkProxy,
@@ -208,34 +209,19 @@ export function validHarnessAuthSnapshot(value: HarnessAuthSnapshot, namespaceId
       return normalizeHarnessAuthBinding(value) !== null;
     }
     if (value.method === "credential_source") {
-      if (
-        normalizeHarnessAuthBinding({ method: value.method, sourceId: value.sourceId }) === null ||
-        !isNonEmptyString(value.sourceType)
-      ) {
-        return false;
-      }
+      normalizeHarnessAuthBinding({ method: value.method, sourceId: value.sourceId });
       const keys = Object.keys(value).sort().join(",");
-      if (keys === "method,sourceId,sourceType,tokenServiceInstanceId") {
-        return isNonEmptyString(value.tokenServiceInstanceId);
+      if (keys === "method,sourceId") {
+        return true;
       }
-      if (keys === "method,sourceId,sourceType,startup,tokenServiceInstanceId") {
-        const startup = value.startup;
-        return (
-          value.sourceType === "static" &&
-          isNonEmptyString(value.tokenServiceInstanceId) &&
-          startup !== undefined &&
-          Object.keys(startup).length === 2 &&
-          (startup.delivery === "direct" || startup.delivery === "interceptor") &&
-          (startup.loginMode === "api_key" ||
-            (startup.delivery === "direct" && startup.loginMode === "codex_pat"))
-        );
-      }
+      const { startup } = value;
       return (
-        keys === "credentialGatewayId,loginMode,method,sourceId,sourceType" &&
-        isNonEmptyString(value.credentialGatewayId) &&
-        (value.loginMode === "api_key" ||
-          value.loginMode === "codex_pat" ||
-          value.loginMode === "chatgptAuthTokens")
+        keys === "method,sourceId,startup" &&
+        startup !== undefined &&
+        Object.keys(startup).length === 2 &&
+        (startup.delivery === "direct" || startup.delivery === "interceptor") &&
+        (startup.loginMode === "api_key" ||
+          (startup.delivery === "direct" && startup.loginMode === "codex_pat"))
       );
     }
     normalizeHarnessAuthBinding({ method: value.method, source: value.source });
@@ -344,16 +330,13 @@ export async function assertRevisionAuthAvailable(
       readonly namespaceId: string;
       readonly type: string;
       readonly state: CredentialSource["state"];
-      readonly ownerCapability: CredentialSource["ownerCapability"];
       readonly tokenServiceInstanceId: string;
       readonly connectionTemplateId?: string;
     }[]
   >,
 ): Promise<CredentialSourceSnapshot["connectionTemplate"]> {
-  const snapshots: CredentialSourceSnapshot[] = [...(revision.credentialSources ?? [])];
-  if (revision.harnessAuth?.method === "credential_source") {
-    snapshots.push(revision.harnessAuth);
-  } else {
+  const snapshots = revision.credentialSources ?? [];
+  if (revision.harnessAuth.method !== "credential_source") {
     await assertHarnessAuthAvailable(
       state,
       revision.namespaceId,
@@ -381,13 +364,11 @@ export async function assertRevisionAuthAvailable(
       source?.namespaceId !== revision.namespaceId ||
       source.state !== "ready" ||
       source.type !== "static" ||
-      source.ownerCapability !== "token_service" ||
       source.tokenServiceInstanceId !== revision.networkProxyTokenServiceInstanceId
     ) {
       throw new ScopeViolationError("The AgentRevision Network proxy Source is unavailable.");
     }
   }
-  // Deduplicate locks, not assertions: the Harness and list can disagree on the same ID.
   for (const snapshot of snapshots) {
     const source = sources.get(snapshot.sourceId);
     if (
@@ -399,13 +380,10 @@ export async function assertRevisionAuthAvailable(
         "The AgentRevision references an unavailable credential source.",
       );
     }
-    const ownerMatches =
-      source.ownerCapability === "token_service" &&
-      isNonEmptyString(source.tokenServiceInstanceId) &&
-      snapshot.credentialGatewayId === undefined &&
-      snapshot.credentialProxyId === undefined &&
-      snapshot.tokenServiceInstanceId === source.tokenServiceInstanceId;
-    if (source.type !== snapshot.sourceType || !ownerMatches) {
+    if (
+      source.type !== snapshot.sourceType ||
+      snapshot.tokenServiceInstanceId !== source.tokenServiceInstanceId
+    ) {
       throw new ScopeViolationError(
         "The AgentRevision credential source snapshot does not match its current owner or type.",
       );
@@ -501,9 +479,8 @@ export function credentialSourcesMatch(
     }
     if (
       binding.sourceRef.namespaceId !== owner.namespaceId ||
-      binding.consumer.sourceId !== binding.sourceRef.id ||
-      expectedDirect.get(binding.consumer.sourceId) !== binding.projection.environment ||
-      !expectedDirect.delete(binding.consumer.sourceId)
+      expectedDirect.get(binding.sourceRef.id) !== binding.projection.environment ||
+      !expectedDirect.delete(binding.sourceRef.id)
     ) {
       return false;
     }
@@ -580,14 +557,16 @@ function matchesGitHubRepositoryGrants(
   source: Readonly<CredentialSource> | undefined,
 ): boolean {
   if (
-    source?.ownerCapability !== "token_service" ||
+    source === undefined ||
     source.type !== "github-app-installation" ||
     source.state !== "ready" ||
     source.credentialClientId !== access.githubAppClientId ||
     (access.githubInstallationId !== undefined &&
       access.githubInstallationId !== source.scope.installationId) ||
     revision.harnessAuth.method !== "credential_source" ||
-    source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
+    source.tokenServiceInstanceId !==
+      revisionCredentialSourceSnapshot(revision, revision.harnessAuth.sourceId)
+        ?.tokenServiceInstanceId
   ) {
     return false;
   }
@@ -676,16 +655,10 @@ export function validCredentialSourceSnapshots(value: unknown): boolean {
     const valid =
       [
         "connectionTemplate,sourceId,sourceType,tokenServiceInstanceId",
-        "credentialGatewayId,sourceId,sourceType",
-        "credentialProxyId,sourceId,sourceType",
         "sourceId,sourceType,tokenServiceInstanceId",
       ].includes(keys.join(",")) &&
       isNonEmptyString(snapshot.sourceId) &&
-      isNonEmptyString(
-        snapshot.credentialGatewayId ??
-          snapshot.credentialProxyId ??
-          snapshot.tokenServiceInstanceId,
-      ) &&
+      isNonEmptyString(snapshot.tokenServiceInstanceId) &&
       isNonEmptyString(snapshot.sourceType) &&
       !seen.has(snapshot.sourceId);
     seen.add(snapshot.sourceId as string);
@@ -693,12 +666,11 @@ export function validCredentialSourceSnapshots(value: unknown): boolean {
   });
 }
 
-/** Full-revision invariant; the execution fence also runs on partial Driver admission inputs. */
-export function validStandaloneCredentialDeployment(
+/** After assertExecutionAdmission, check the context not included in Compute admission. */
+export function validCredentialDeploymentContext(
   revision: Pick<
     AgentRevision,
     | "namespaceId"
-    | "executionAdmission"
     | "credentialDeployment"
     | "harnessAuth"
     | "credentialSources"
@@ -709,112 +681,63 @@ export function validStandaloneCredentialDeployment(
     | "repositoryCredentials"
   >,
 ): boolean {
-  if (revision.executionAdmission.mode !== "standalone") {
+  if (revision.credentialDeployment === undefined) {
     return true;
   }
-  const auth = revision.harnessAuth;
-  const policy = revision.credentialDeployment;
-  const snapshots = revision.credentialSources ?? [];
-  if (!policy || policy.bindings.length === 0) {
-    return false;
-  }
-  const used = new Set<string>();
-  let modelBindings = 0;
-  let repositoryBinding = false;
   const pluginConsumers = new Set<string>();
-  const credentialSourceConsumers = new Set<string>();
-  for (const binding of policy.bindings) {
-    const snapshot = snapshots.find(({ sourceId }) => sourceId === binding.sourceRef.id);
-    if (
-      !snapshot ||
-      !isNonEmptyString(snapshot.tokenServiceInstanceId) ||
-      binding.sourceRef.kind !== "credential_source" ||
-      binding.sourceRef.namespaceId !== revision.namespaceId
-    ) {
+  for (const binding of revision.credentialDeployment.bindings) {
+    if (binding.sourceRef.namespaceId !== revision.namespaceId) {
       return false;
     }
-    used.add(snapshot.sourceId);
-    if (binding.consumer.kind === "model") {
-      modelBindings++;
-      if (
-        modelBindings !== 1 ||
-        auth.method !== "credential_source" ||
-        snapshot.sourceId !== auth.sourceId ||
-        snapshot.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
-        snapshot.sourceType !== auth.sourceType
-      ) {
-        return false;
-      }
-    } else if (binding.consumer.kind === "plugin") {
-      const injection = policy.injectionPolicies.find(
-        ({ bindingRef }) => bindingRef === binding.bindingRef,
-      );
+    if (binding.consumer.kind !== "plugin" && binding.consumer.kind !== "credential_source") {
+      continue;
+    }
+    const snapshot = revision.credentialSources?.find(
+      ({ sourceId }) => sourceId === binding.sourceRef.id,
+    );
+    if (!snapshot?.connectionTemplate) {
+      return false;
+    }
+    const requests = binding.injectionPolicy.allowedRequests;
+    if (binding.consumer.kind === "plugin") {
       const key = JSON.stringify([
         binding.consumer.pluginId,
         binding.consumer.requirement,
         binding.consumer.connection,
       ]);
       if (
-        (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
-        !snapshot.connectionTemplate ||
         revision.plugins?.plugins[binding.consumer.pluginId]?.enabled !== true ||
         pluginConsumers.has(key) ||
-        !injection ||
-        injection.allowedRequests.some(({ requestPolicy }) => requestPolicy === undefined)
+        requests.some(({ requestPolicy }) => requestPolicy === undefined)
       ) {
         return false;
       }
       pluginConsumers.add(key);
-    } else if (binding.consumer.kind === "credential_source") {
-      const injection = policy.injectionPolicies.find(
-        ({ bindingRef }) => bindingRef === binding.bindingRef,
-      );
-      if (
-        (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
-        !snapshot.connectionTemplate ||
-        binding.consumer.sourceId !== snapshot.sourceId ||
-        (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
-        // Shape only: the reserved-name lists follow the OpenClaw pin, so a stored revision
-        // must stay readable after a later pin reserves its name. Admission applies the rule.
-        binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
-        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
-        credentialSourceConsumers.has(binding.consumer.sourceId) ||
-        !injection ||
-        injection.allowedRequests.length === 0 ||
-        injection.allowedRequests.some(
-          (request) =>
-            !isDirectCredentialSourceRequest(request) ||
-            !validRequestPath(request.requestPolicy?.path ?? "", true),
-        )
-      ) {
-        return false;
-      }
-      credentialSourceConsumers.add(binding.consumer.sourceId);
-    } else if (binding.consumer.kind === "repository") {
-      repositoryBinding = true;
-    } else {
+    } else if (
+      // Shape only: the reserved-name lists follow the OpenClaw pin, so a stored revision
+      // must stay readable after a later pin reserves its name. Admission applies the rule.
+      binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+      !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
+      requests.some(
+        (request) =>
+          !isDirectCredentialSourceRequest(request) ||
+          !validRequestPath(request.requestPolicy?.path ?? "", true),
+      )
+    ) {
       return false;
     }
   }
-  const managedHarness =
-    auth.method === "credential_source" && auth.tokenServiceInstanceId !== undefined;
-  return (
-    (managedHarness ? modelBindings === 1 : modelBindings === 0) &&
-    used.size === snapshots.length &&
-    (repositoryBinding
-      ? isNativeStagedRepositoryRevision(revision)
-      : revision.repositoryCredentials === undefined &&
-        revision.sandboxPolicy?.repositoryNetworkPolicy === undefined)
-  );
+  return revision.repositoryCredentials?.authorization === "credential_source"
+    ? isNativeStagedRepositoryRevision(revision)
+    : revision.repositoryCredentials === undefined &&
+        revision.sandboxPolicy?.repositoryNetworkPolicy === undefined;
 }
 
 function assertAdmittedAgentRevision(revision: AgentRevision): void {
   try {
     assertExecutionAdmission(revision);
   } catch {
-    throw new ScopeViolationError(
-      "The AgentRevision execution admission is missing or inconsistent.",
-    );
+    throw new ScopeViolationError("The AgentRevision credential delivery is inconsistent.");
   }
   const gatewaySourceSelected = Object.keys(revision.secretBindings ?? {}).length > 0;
   if (
@@ -865,7 +788,7 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
       (typeof revision.compute.runtimeInputs !== "string" ||
         !/^[\x20-\x7e]{1,4096}$/.test(revision.compute.runtimeInputs))) ||
     (revision.sandboxDriverId !== undefined && !isNonEmptyString(revision.sandboxDriverId)) ||
-    (revision.executionAdmission.mode === "standalone" && revision.sandboxDriverId === undefined) ||
+    (revision.credentialDeployment !== undefined && revision.sandboxDriverId === undefined) ||
     gatewaySourceSelected !== (revision.gatewayTokenServiceInstanceId !== undefined) ||
     (revision.gatewayTokenServiceInstanceId !== undefined &&
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -874,9 +797,7 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
     Object.hasOwn(revision, "serviceAccount") ||
     !validHarnessAuthSnapshot(revision.harnessAuth, revision.namespaceId) ||
     !validCredentialSourceSnapshots(revision.credentialSources) ||
-    !validStandaloneCredentialDeployment(revision) ||
-    (revision.repositoryCredentials?.authorization === "credential_source" &&
-      revision.executionAdmission.mode !== "standalone") ||
+    !validCredentialDeploymentContext(revision) ||
     !validPluginRevisionState(revision.plugins) ||
     !validPluginApprovers(revision.pluginApprovers) ||
     (revision.repositoryCredentials !== undefined &&
@@ -1223,7 +1144,6 @@ async function assertSecretBindingsAvailable(
     if (
       credentialSource?.type !== "static" ||
       credentialSource.state !== "ready" ||
-      credentialSource.ownerCapability !== "token_service" ||
       (gatewayTokenServiceInstanceId !== undefined &&
         credentialSource.tokenServiceInstanceId !== gatewayTokenServiceInstanceId)
     ) {
@@ -1314,7 +1234,6 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.keys(backendRef).length > 0 &&
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
-    source.ownerCapability === "token_service" &&
     (source.type === "static" ||
       source.type === "oauth2-refresh-token" ||
       (source.type === "github-app-installation" &&
@@ -1453,9 +1372,7 @@ function repositories(
         current &&
         (current.id === candidate.id ||
           Array.from(snapshot.credentialSources.values()).some(
-            (source) =>
-              source.ownerCapability === "token_service" &&
-              source.tokenServiceInstanceId === current.id,
+            (source) => source.tokenServiceInstanceId === current.id,
           ) ||
           Array.from(snapshot.clientRegistrations.values()).some(
             (client) => client.tokenServiceInstanceId === current.id,
@@ -1829,8 +1746,7 @@ function repositories(
         (agent) => agent.repositoryAccess?.githubAppClientId === registrationId,
       )) ||
     [...snapshot.credentialSources.values()].some(
-      (source) =>
-        source.ownerCapability === "token_service" && source.credentialClientId === registrationId,
+      (source) => source.credentialClientId === registrationId,
     ) ||
     [...snapshot.authenticationStates.values()].some(
       (state) =>
@@ -2250,9 +2166,7 @@ function repositories(
         ) ||
         [...snapshot.credentialSources.values()].some(
           (source) =>
-            source.ownerCapability === "token_service" &&
-            source.type !== "github-app-installation" &&
-            source.connectionTemplateId === templateId,
+            source.type !== "github-app-installation" && source.connectionTemplateId === templateId,
         ) ||
         [...snapshot.authenticationStates.values()].some(
           (state) => state.kind === "oauth_connection" && state.connectionTemplateId === templateId,
@@ -2299,7 +2213,7 @@ function repositories(
   ) => {
     const key = agentKey(namespaceId, sourceId);
     const source = snapshot.credentialSources.get(key);
-    if (source?.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
+    if (source !== undefined && source.type === "oauth2-refresh-token") {
       if (!grantedScopes.every((scope) => source.consent.grantedScopes.includes(scope))) {
         throw new ResourceStateConflictError("OAuth scopes cannot expand during refresh.");
       }
@@ -2366,7 +2280,6 @@ function repositories(
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
-            s.ownerCapability === "token_service" &&
             s.type === "oauth2-refresh-token" &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
@@ -2384,7 +2297,6 @@ function repositories(
         : [...snapshot.credentialSources.values()]
             .filter(
               (s) =>
-                s.ownerCapability === "token_service" &&
                 s.type === "oauth2-refresh-token" &&
                 s.consent.revocationRequestedBy !== undefined &&
                 s.id > (afterSourceId ?? ""),
@@ -2709,7 +2621,7 @@ function repositories(
       const key = agentKey(namespaceId, sourceId);
       const source = snapshot.credentialSources.get(key);
       if (
-        source?.ownerCapability === "token_service" &&
+        source !== undefined &&
         source.type === "oauth2-refresh-token" &&
         !source.consent.revocationRequestedBy
       ) {
@@ -2723,7 +2635,7 @@ function repositories(
       const key = agentKey(namespaceId, sourceId);
       const source = snapshot.credentialSources.get(key);
       if (
-        source?.ownerCapability === "token_service" &&
+        source !== undefined &&
         source.type === "oauth2-refresh-token" &&
         source.consent.revocationRequestedBy &&
         !source.consent.revokedAt
@@ -2860,7 +2772,6 @@ function repositories(
           .filter((source) => {
             const namespace = snapshot.namespaces.get(source.namespaceId);
             return (
-              source.ownerCapability === "token_service" &&
               source.tokenServiceInstanceId === instanceId &&
               source.type === type &&
               source.state === "ready" &&
@@ -2879,7 +2790,6 @@ function repositories(
         .flatMap((source) => {
           const { id, namespaceId } = source;
           if (
-            source.ownerCapability !== "token_service" ||
             source.type !== "github-app-installation" ||
             source.tokenServiceInstanceId !== instanceId ||
             snapshot.namespaces.get(namespaceId)?.status !== "ready"
@@ -2912,7 +2822,7 @@ function repositories(
     createCredentialSource: async (source, deployment = false) => {
       assertInitialized(snapshot);
       assertCredentialSource(source);
-      if (source.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
+      if (source.type === "oauth2-refresh-token") {
         if (source.consent.kind === "builtin_codex") {
           const account = source.consent.account;
           const accountFields = [
@@ -2949,7 +2859,7 @@ function repositories(
           );
         }
       }
-      if (source.ownerCapability === "token_service" && source.type === "github-app-installation") {
+      if (source.type === "github-app-installation") {
         const client = snapshot.clientRegistrations.get(source.credentialClientId);
         if (
           client?.kind !== "github-app" ||
@@ -2961,11 +2871,7 @@ function repositories(
           throw new ResourceStateConflictError("The GitHub App Source client is unavailable.");
         }
       }
-      if (
-        source.ownerCapability === "token_service" &&
-        source.type !== "github-app-installation" &&
-        source.connectionTemplateId !== undefined
-      ) {
+      if (source.type !== "github-app-installation" && source.connectionTemplateId !== undefined) {
         const template = snapshot.connectionTemplates.get(source.connectionTemplateId);
         if (
           !template ||
@@ -3005,11 +2911,7 @@ function repositories(
           }
         }
       }
-      if (
-        source.ownerCapability === "token_service" &&
-        source.tokenServiceInstanceId !== undefined &&
-        source.tokenServiceInstanceId !== snapshot.tokenServiceInstance?.id
-      ) {
+      if (source.tokenServiceInstanceId !== snapshot.tokenServiceInstance?.id) {
         throw new ScopeViolationError(
           "The credential source belongs to an unavailable TokenService instance.",
         );
@@ -3049,11 +2951,7 @@ function repositories(
     },
     updateCredentialSourceConfig: async (namespaceId, credentialSourceId, config) => {
       const current = await findCredentialSource(namespaceId, credentialSourceId);
-      if (
-        current?.ownerCapability !== "token_service" ||
-        current.type !== "static" ||
-        current.state !== "ready"
-      ) {
+      if (current === undefined || current.type !== "static" || current.state !== "ready") {
         return undefined;
       }
       if (
@@ -3218,7 +3116,7 @@ function repositories(
   ) {
     const source = await findCredentialSource(namespaceId, sourceId);
     if (
-      source?.ownerCapability !== "token_service" ||
+      source === undefined ||
       source.type !== "static" ||
       source.state !== "ready" ||
       source.config.provider_preset !== "codex-pat" ||

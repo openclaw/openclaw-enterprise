@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
+import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
-import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import {
+  admitRepositoryNetworkPolicy,
+  type DeploymentRequestMatch,
+  type OpenClawConfigurationDocument,
+} from "../../packages/contracts/src/index.ts";
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import { containerProgram } from "../conformance/kubernetes-workload-program-cases.ts";
 import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
@@ -78,6 +83,80 @@ export async function preparedHarnessFixture(
   return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
 }
 
+export function stockGitAccess(
+  revision: Context["revision"],
+  sourceId: string,
+  {
+    access,
+    api = [],
+    publicRequests = [],
+  }: {
+    access: "read" | "write";
+    api?: readonly DeploymentRequestMatch[];
+    publicRequests?: readonly DeploymentRequestMatch[];
+  },
+) {
+  const grants = [{ repository: "acme/app", access }];
+  const requests = [...githubRepositoryGitRequests(grants, { subject: "agent" }), ...api];
+  const deployment = revision.credentialDeployment!;
+  const sources = revision.credentialSources!;
+  return {
+    credentialSources: [
+      ...sources,
+      {
+        sourceId,
+        sourceType: "github-app-installation",
+        tokenServiceInstanceId: sources[0]!.tokenServiceInstanceId,
+      },
+    ],
+    credentialDeployment: {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [...deployment.networkAccessPolicy.allowed, ...requests, ...publicRequests],
+      },
+      bindings: [
+        ...deployment.bindings,
+        {
+          bindingRef: "repository",
+          sourceRef: {
+            kind: "credential_source" as const,
+            namespaceId: revision.namespaceId,
+            id: sourceId,
+          },
+          consumer: { kind: "repository" as const },
+          projection: { environment: "GITHUB_TOKEN" },
+          injectionPolicy: {
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        },
+      ],
+    },
+    sandboxPolicy: {
+      ...revision.sandboxPolicy!,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
+    },
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: { id: "repo", implementation: "github" },
+      bindings: [
+        {
+          backendId: "github-backend",
+          repositoryRef: "app",
+          profile: "github-repository" as const,
+          grant: {
+            providerInstanceId: "github-provider",
+            repositoryId: "1001",
+            grantId: "grant-1",
+          },
+        },
+      ],
+    },
+  };
+}
+
 export async function stagedStockFixture(
   issuer?: {
     instanceId: string;
@@ -118,23 +197,19 @@ export async function stagedStockFixture(
         sourceRef: { kind: "credential_source", id: sourceId, namespaceId },
         consumer: { kind: "model", providerId: "codex" },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: allowed.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
       },
     ],
     networkAccessPolicy: { allowed },
-    injectionPolicies: [
-      {
-        bindingRef: "model",
-        allowedRequests: allowed.map((request) => ({
-          ...request,
-          presentation: { header: "authorization" },
-        })),
-      },
-    ],
   };
   const revision = {
     ...context.revision,
     compute: { ...context.revision.compute },
-    executionAdmission: { version: 8, mode: "standalone" },
     sandboxDriverId: driverId,
     sandboxPolicy: {
       driverId,
@@ -143,16 +218,17 @@ export async function stagedStockFixture(
       defaults: {},
       additions: [],
     },
+    credentialSources: [
+      { sourceId, sourceType: "static", tokenServiceInstanceId: issuer?.instanceId ?? "issuer" },
+    ],
     harnessAuth: {
       method: "credential_source",
-      sourceType: "static",
       sourceId,
-      tokenServiceInstanceId: issuer?.instanceId ?? "issuer",
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];
   // Capture Compute's actual staged transport delivery and launch requirements.
-  // Unprotected inputs can carry a different kind of credential projection.
+  // Direct startup inputs can carry a different kind of credential projection.
   const sandbox = new StrandsBoxSandboxDriver(stagedOptions, {
     managed: true,
     id: driverId,

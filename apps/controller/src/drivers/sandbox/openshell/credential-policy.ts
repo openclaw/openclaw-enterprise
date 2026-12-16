@@ -370,17 +370,7 @@ export function compileOpenShellCredentialPolicy(
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
 } {
-  const injections = new Map(
-    policy.injectionPolicies.map(({ bindingRef, allowedRequests }) => [
-      bindingRef,
-      allowedRequests,
-    ]),
-  );
-  if (
-    policy.bindings.length < 1 ||
-    injections.size !== policy.injectionPolicies.length ||
-    injections.size !== policy.bindings.length
-  ) {
+  if (!policy.bindings.length) {
     credentialPolicyFailure();
   }
   // One native Provider has one placeholder. Reusing it would let either binding present the
@@ -395,6 +385,7 @@ export function compileOpenShellCredentialPolicy(
   }
   let deployment: ReturnType<typeof deploymentForRevision> | undefined;
   const environments = new Set<string>();
+  const bindingRefs = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
     requireExecutable(network);
@@ -407,9 +398,10 @@ export function compileOpenShellCredentialPolicy(
   }
   for (const binding of policy.bindings) {
     const environment = binding.projection.environment;
-    const requests = injections.get(binding.bindingRef);
+    const requests = binding.injectionPolicy?.allowedRequests;
     if (
       !binding.bindingRef ||
+      bindingRefs.has(binding.bindingRef) ||
       !requests?.length ||
       (binding.consumer.kind !== "model" &&
         binding.consumer.kind !== "plugin" &&
@@ -421,18 +413,17 @@ export function compileOpenShellCredentialPolicy(
       // A saved policy is checked by shape only: admission applied the reserved-name rule,
       // whose blocked lists follow the OpenClaw pin and must not strand a running revision.
       (binding.consumer.kind === "credential_source" &&
-        (binding.consumer.sourceId !== binding.sourceRef.id ||
-          environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH)) ||
+        environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH) ||
       (binding.consumer.kind === "repository" && environment !== "GITHUB_TOKEN") ||
       validateInjectionRules(requests, "").length !== 0 ||
       // Both enrolled and pushed Providers currently have an Authorization-only profile.
-      !bindingUsesHeader(policy, binding.bindingRef, "authorization") ||
+      !bindingUsesHeader(binding, "authorization") ||
       !/^[A-Z][A-Z0-9_]*$/.test(environment) ||
       environments.has(environment)
     ) {
       credentialPolicyFailure();
     }
-    injections.delete(binding.bindingRef);
+    bindingRefs.add(binding.bindingRef);
     environments.add(environment);
     const provider = openShellBindingProviderName(binding, nativeSourceOwner);
     const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
@@ -702,8 +693,8 @@ function openShellPublicRoutes(
   policy: DeploymentPolicy,
   routes: readonly OpenShellCredentialRoute[],
 ): readonly OpenShellPublicRoute[] {
-  const credentialRequests = policy.injectionPolicies.flatMap(
-    (injection) => injection.allowedRequests,
+  const credentialRequests = policy.bindings.flatMap(
+    ({ injectionPolicy }) => injectionPolicy.allowedRequests,
   );
   const networkOnly = policy.networkAccessPolicy.allowed.filter(
     (request) =>

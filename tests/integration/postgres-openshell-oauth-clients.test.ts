@@ -303,7 +303,7 @@ async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshCo
   );
   assert.equal(sources.length, 1);
   const pending = sources[0]!;
-  assert.ok(pending.ownerCapability === "token_service");
+  assert.ok(pending.tokenServiceInstanceId);
   const source = {
     sourceRef: { kind: "credential_source" as const, id: pending.id, namespaceId },
     tokenServiceInstanceId: pending.tokenServiceInstanceId,

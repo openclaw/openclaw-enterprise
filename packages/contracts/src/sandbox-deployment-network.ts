@@ -1,7 +1,7 @@
 import { hostPatternsMayOverlap } from "./host-pattern.ts";
 import { intersectPorts, pathCovered } from "./deployment-request-match.ts";
 import { validRequestPath } from "./request-path.ts";
-import type { CredentialInjectionPolicy } from "./credential-deployment.ts";
+import type { DeploymentCredentialBinding } from "./credential-deployment.ts";
 import { isIP } from "node:net";
 import { immutableCopy, numericLastLabel } from "@openclaw-enterprise/utils";
 import type { DeploymentRequestMatch, DeploymentRequestPolicy } from "./credential-deployment.ts";
@@ -79,9 +79,9 @@ export function validateSandboxDeploymentNetworkGrants(
  */
 export function deploymentNetworkDisjointFromCredentials(
   uncredentialed: readonly DeploymentRequestMatch[],
-  injectionPolicies: readonly CredentialInjectionPolicy[],
+  bindings: readonly DeploymentCredentialBinding[],
 ): boolean {
-  const credentialed = injectionPolicies.flatMap((policy) => policy.allowedRequests);
+  const credentialed = bindings.flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests);
   for (const request of uncredentialed) {
     const requestHost = request.host.toLowerCase();
     const requestPath = request.requestPolicy?.path;

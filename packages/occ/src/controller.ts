@@ -951,7 +951,7 @@ export class OpenClawController {
     const source = await this.composition.transactions.read((state) =>
       state.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    if (source?.ownerCapability !== "token_service" || source.type === "static") {
+    if (source === undefined || source.type === "static") {
       throw new ScopeViolationError("The renewable Source is unavailable.");
     }
     const driver = this.composition.credentials.managedCredentialSources.ownedTokenServiceDriver(

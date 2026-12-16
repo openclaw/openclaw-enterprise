@@ -407,26 +407,29 @@ function sandboxRegistrationConfiguration(configuration: Readonly<Record<string,
   return { ...configuration, policy: restPolicy };
 }
 
-/** Bind Source retirement to the concrete selected Proxy and its Sandbox placement. */
+/** Bind Source retirement to the selected Proxy and its Sandbox placement. */
 export function credentialSourceDeliveryBinding(
   drivers: InstallationRuntimeDrivers | undefined,
 ): ControllerOptions["credentialSourceDelivery"] {
   if (!drivers?.credentialDeliveryRegistration) {
     return undefined;
   }
-  const proxy = drivers.nativeCredentialDelivery?.proxy;
+  const proxy = drivers.credentialDeliveryRegistration.require("credential_proxy");
   const resolveNamespace = drivers.computeDriver.resolveSandboxNamespace?.bind(
     drivers.computeDriver,
   );
   return async (selected, namespace, source, signal) => {
-    if (!proxy || selected !== proxy || resolveNamespace === undefined) {
+    if (selected !== proxy || resolveNamespace === undefined) {
       throw new DependencyUnavailableError(
         "The selected credential delivery Proxy cannot retire this Source.",
       );
     }
     const placed = await resolveNamespace(namespace);
     signal.throwIfAborted();
-    await proxy.retireSource(placed, source, signal);
+    if (placed.id !== namespace.id) {
+      throw new DependencyUnavailableError("The credential delivery Namespace changed.");
+    }
+    await selected.retireSource(placed, source, signal);
   };
 }
 

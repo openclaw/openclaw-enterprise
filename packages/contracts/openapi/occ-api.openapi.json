@@ -46486,7 +46486,7 @@
                         },
                         "protectedExecution": {
                           "anyOf": [{ "type": "boolean" }, { "type": "null" }],
-                          "description": "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses standalone credentials."
+                          "description": "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses staged credential delivery."
                         },
                         "repositoryNetworkPolicyCeiling": {
                           "description": "Repository access levels the current policy owner approved for this Namespace when the view was generated.",

@@ -111,7 +111,6 @@ export async function refuseUninitializedInstallation(context: TestContext): Pro
       id: "compute-local-development",
       implementation: "deterministic-local-development",
     },
-    executionAdmission: { version: 2, mode: "unprotected" },
     harnessAuth: { method: "runtime" },
     servicePrincipalId: agent.servicePrincipalId,
     createdAt,

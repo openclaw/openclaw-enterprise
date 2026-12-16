@@ -844,8 +844,6 @@ export async function createKubernetesFixtureHarnessAuth(
     const snapshot = {
       method: "credential_source",
       sourceId: id,
-      sourceType: "static",
-      tokenServiceInstanceId,
       ...(mode === "dedicated" && { startup: { delivery: "direct", loginMode: "api_key" } }),
     } satisfies HarnessAuthSnapshot;
     const context: ComputeRevisionContext =
@@ -865,7 +863,10 @@ export async function createKubernetesFixtureHarnessAuth(
               },
             },
           };
-    return { snapshot, context };
+    const credentialSources = [
+      { sourceId: id, sourceType: "static", tokenServiceInstanceId },
+    ] as const;
+    return { snapshot, credentialSources, context };
   };
 }
 

@@ -563,7 +563,7 @@ test(
             );
             assert.equal(added.length, 1, "the HTTP request must persist a real revision");
             assert.equal(added[0].id, response.json().data.id);
-            assert.equal(added[0].executionAdmission.mode, "unprotected");
+            assert.equal(added[0].credentialDeployment, undefined);
             if (scenario.noAdmission) {
               assert.equal(added[0].sandboxDriverId, "deployment-no-policy");
               assert.equal(added[0].sandboxPolicy, undefined);

@@ -1771,7 +1771,7 @@ test(
       resolveApprovedHarness,
     );
     assert.equal(revision.repositoryCredentials, undefined);
-    assert.deepEqual(revision.executionAdmission, { version: 2, mode: "unprotected" });
+    assert.equal(revision.credentialDeployment, undefined);
     assert.equal(revision.compute.id, compute.id);
     assert.equal(revision.compute.implementation, compute.implementation);
     assert.match(required(revision.compute.admission), /^model-provider:v1:[a-f0-9]{64}:$/u);

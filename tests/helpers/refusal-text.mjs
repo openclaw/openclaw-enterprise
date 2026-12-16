@@ -499,8 +499,6 @@ export const CREDENTIAL_PROXY_INSTALLATION_PREVIEW =
   "Installation-wide repository access (profile github-installation) needs the OpenShell Credential Proxy's observed-hook preview, which this Installation does not enable. Choose another profile, or ask an Installation administrator to enable the preview.";
 export const PROXY_REGISTRATION_UNAVAILABLE =
   "The OpenShell gateway does not offer the protected egress middleware the Credential Proxy is configured to use. Ask an operator to check the gateway's middleware registration, protocol and capabilities, then retry.";
-export const storedCredentialSourceConfig = (field) =>
-  `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
 // The version exists. Its last access check failed, and Refresh can check again.
 export const VERSION_READ_DENIED_HEADING = "Access to this version was denied";
 // The version draft a reader without Agent update views (finding 2421), and its plugin list.
