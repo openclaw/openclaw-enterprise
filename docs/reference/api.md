@@ -68,7 +68,7 @@ the paths.
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `error` | `object` | Yes | — |
-| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
+| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
 | `error.details` | `array<object>` | No | max items: 32 |
 | `error.details[].code` | `"REQUIRED" or "UNKNOWN_FIELD" or "INVALID_TYPE" or "INVALID_FORMAT" or "INVALID_VALUE" or "TOO_LONG" or "TOO_DEEP" or "INVALID_RANGE" or "OUTSIDE_CEILING"` | Yes | — |
 | `error.details[].message` | `string` | No | max length: 512 |
@@ -5730,8 +5730,8 @@ Get the Installation network policy ceiling
 | `data` | `object` | Yes | — |
 | `data.installationId` | `string` | Yes | — |
 | `data.rules` | `array<object>` | Yes | max items: 16384 |
-| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -5782,8 +5782,8 @@ Update the Installation network policy ceiling
 | --- | --- | --- | --- |
 | `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
 | `rules` | `array<object>` | Yes | max items: 16384 |
-| `rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -5795,7 +5795,7 @@ Example request
   "expectedVersion": 1,
   "rules": [
     {
-      "binary": "/usr/bin/python3.11",
+      "binary": "/**",
       "host": "service.example.com",
       "id": "approved-service",
       "ports": [
@@ -5831,8 +5831,8 @@ Example request
 | `data` | `object` | Yes | — |
 | `data.installationId` | `string` | Yes | — |
 | `data.rules` | `array<object>` | Yes | max items: 16384 |
-| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -5850,7 +5850,7 @@ Example response
     "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
     "rules": [
       {
-        "binary": "/usr/bin/python3.11",
+        "binary": "/**",
         "host": "service.example.com",
         "id": "approved-service",
         "ports": [
@@ -5902,7 +5902,7 @@ Example request
   "expectedVersion": 1,
   "rules": [
     {
-      "binary": "/usr/bin/python3.11",
+      "binary": "/**",
       "host": "service.example.com",
       "id": "approved-service",
       "ports": [
@@ -5946,7 +5946,7 @@ Example response
     "data": {
       "rules": [
         {
-          "binary": "/usr/bin/python3.11",
+          "binary": "/**",
           "host": "service.example.com",
           "id": "approved-service",
           "ports": [
@@ -8249,7 +8249,7 @@ Unpublish a Namespace plugin release
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/runtime-credentials`](#post-namespacesnamespaceidagentsagentidruntimecredentials) | Provision initial runtime credentials for one undeployed Agent |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/runtime-images`](#get-namespacesnamespaceidagentsagentidruntimeimages) | Read observed images and source commits for an Agent's active runtime |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}`](#get-namespacesnamespaceidagentsagentidsandboxpolicyfacet) | Read one Agent sandbox policy and delegation ceiling |
-| [`PUT /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}`](#put-namespacesnamespaceidagentsagentidsandboxpolicyfacet) | Replace one Agent network policy additions |
+| [`PUT /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}`](#put-namespacesnamespaceidagentsagentidsandboxpolicyfacet) | Replace an Agent's network policy additions |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}/apply`](#post-namespacesnamespaceidagentsagentidsandboxpolicyfacetapply) | Queue policy application to the running Agent revision, optionally replacing saved additions |
 | [`PATCH /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}/editing`](#patch-namespacesnamespaceidagentsagentidsandboxpolicyfacetediting) | Temporarily enable or disable future policy edits for one Agent |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}/validate`](#post-namespacesnamespaceidagentsagentidsandboxpolicyfacetvalidate) | Preview Agent network policy admission without saving or applying |
@@ -12993,8 +12993,8 @@ Read policy suggestions for the requested Agent revision
 | `data.providerVersion` | `string` | No | max length: 128 |
 | `data.recommendations` | `array<object>` | Yes | max items: 32 |
 | `data.recommendations[].grant` | `object` | Yes | — |
-| `data.recommendations[].grant.binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.recommendations[].grant.binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.recommendations[].grant.id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.recommendations[].grant.ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.recommendations[].grant.ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13249,8 +13249,8 @@ Read one Agent sandbox policy and delegation ceiling
 | `data` | `object` | Yes | — |
 | `data.capability` | `null or object` | Yes | — |
 | `data.ceiling` | `array<object>` | Yes | max items: 16384 |
-| `data.ceiling[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.ceiling[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.ceiling[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.ceiling[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.ceiling[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13287,8 +13287,8 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.editingEnabled` | `boolean` | Yes | — |
 | `data.policy` | `object` | Yes | — |
 | `data.policy.additions` | `array<object>` | Yes | max items: 16384 |
-| `data.policy.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.policy.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.policy.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.policy.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.policy.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13318,7 +13318,7 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.policy.repositoryNetworkPolicy[].apiLimits.pull_requests` | `"none" or "read" or "write"` | No | — |
 | `data.policy.repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.policy.version` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
-| `data.protectedExecution` | `boolean or null` | Yes | Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses standalone credentials. |
+| `data.protectedExecution` | `boolean or null` | Yes | Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses staged credential delivery. |
 | `data.repositoryNetworkPolicyCeiling` | `array<object>` | Yes | max items: 32; Repository access levels the current policy owner approved for this Namespace when the view was generated. |
 | `data.repositoryNetworkPolicyCeiling[].access` | `"read" or "write"` | Yes | — |
 | `data.repositoryNetworkPolicyCeiling[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
@@ -13330,9 +13330,26 @@ Example response
 ```json
 {
   "data": {
-    "capability": null,
-    "ceiling": [],
-    "defaults": null,
+    "capability": {
+      "distinguishesExecutable": true,
+      "live": true,
+      "portRanges": true,
+      "wildcards": true
+    },
+    "ceiling": [
+      {
+        "binary": "/**",
+        "host": "service.example.com",
+        "id": "approved-service",
+        "ports": [
+          {
+            "from": 443,
+            "to": 443
+          }
+        ]
+      }
+    ],
+    "defaults": {},
     "editingEnabled": true,
     "policy": {
       "additions": [],
@@ -13354,7 +13371,7 @@ Example response
 
 <span id="put-namespacesnamespaceidagentsagentidsandboxpolicyfacet"></span>
 
-Replace one Agent network policy additions
+Replace an Agent's network policy additions
 
 **Operation ID:** `updateAgentSandboxPolicy`
 
@@ -13382,8 +13399,8 @@ Replace one Agent network policy additions
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `additions` | `array<object>` | Yes | max items: 16384 |
-| `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `additions[].binary` | `string` | No | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13393,7 +13410,18 @@ Replace one Agent network policy additions
 Example request
 ```json
 {
-  "additions": [],
+  "additions": [
+    {
+      "host": "service.example.com",
+      "id": "approved-service",
+      "ports": [
+        {
+          "from": 443,
+          "to": 443
+        }
+      ]
+    }
+  ],
   "expectedVersion": 1
 }
 ```
@@ -13419,8 +13447,8 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.additions` | `array<object>` | Yes | max items: 16384 |
-| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13457,7 +13485,19 @@ Example response
 ```json
 {
   "data": {
-    "additions": [],
+    "additions": [
+      {
+        "binary": "/**",
+        "host": "service.example.com",
+        "id": "approved-service",
+        "ports": [
+          {
+            "from": 443,
+            "to": 443
+          }
+        ]
+      }
+    ],
     "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
     "id": "sbp_123e4567-e89b-42d3-a456-426614174000",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -13502,8 +13542,8 @@ Queue policy application to the running Agent revision, optionally replacing sav
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `additions` | `array<object>` | No | max items: 16384 |
-| `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `additions[].binary` | `string` | No | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13540,8 +13580,8 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.additions` | `array<object>` | Yes | max items: 16384 |
-| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13768,7 +13808,18 @@ Preview Agent network policy admission without saving or applying
 Example request
 ```json
 {
-  "additions": [],
+  "additions": [
+    {
+      "host": "service.example.com",
+      "id": "approved-service",
+      "ports": [
+        {
+          "from": 443,
+          "to": 443
+        }
+      ]
+    }
+  ],
   "expectedVersion": 1
 }
 ```
@@ -13801,7 +13852,20 @@ Example response
 {
   "data": {
     "data": {
-      "additions": []
+      "additions": [
+        {
+          "binary": "/**",
+          "host": "service.example.com",
+          "id": "approved-service",
+          "ports": [
+            {
+              "from": 443,
+              "to": 443
+            }
+          ]
+        }
+      ],
+      "restrictions": []
     },
     "success": true
   },

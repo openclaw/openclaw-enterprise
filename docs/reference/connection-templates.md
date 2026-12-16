@@ -69,12 +69,13 @@ removes the original store. Register again only after the reservation clears.
 ## Create a template
 
 Open **Credentials → Connection templates → Create connection template**.
-Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
-Plugin examples appear only from [plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
+The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
+Plugin examples are available only from
+[plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
 
 **Template availability** defaults to the current readable Namespace, if any.
-Choose **Installation-wide** to share across Namespaces. Review before saving:
-authentication method and availability cannot change.
+Choose **Installation-wide** to share across Namespaces. You cannot change availability
+or authentication method (**Static Template** or **OAuth**) after creation.
 
 For operator-supplied credentials, choose **Static Template**. Enter the
 **Template name** and each permitted **Method**, **Host**, **Port** and **Path**
@@ -82,9 +83,9 @@ under **API destinations**. A terminal `/**` includes the subtree.
 Select **Create template**. To rename it or change destinations, use **Edit**
 and **Save changes**. Static Templates need no Client.
 
-New Installations start without a Google Template. To create one, use the
-[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers).
-Existing Templates and connections keep their settings.
+New Installations have no Google Template. The
+[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
+provides setup links and a copyable scope list without changing existing Templates or connections.
 
 For manual OAuth, select methods under **API destinations**. Leaving a row
 unchecked allows every method the plugin declares for that path, including

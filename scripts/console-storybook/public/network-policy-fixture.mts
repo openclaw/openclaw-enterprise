@@ -144,6 +144,7 @@ export function createNetworkPolicyFixture(
     seedAgent: () => { id: unknown };
   },
 ) {
+  const box = scenario.policyState === "box";
   const policyGrant = {
     id: scenario.policyState === "unicode" ? "unicode-tool" : "python-web",
     binary:
@@ -157,7 +158,8 @@ export function createNetworkPolicyFixture(
   let policyReads = 0;
   let policyEditing = scenario.policyState !== "disabled";
   const repositoryLimits = scenario.policyState === "repositoryLimits";
-  const protectedExecution = scenario.policyState === "protected" || repositoryLimits;
+  const managedModel = scenario.policyState === "protected" || box;
+  const protectedExecution = managedModel || repositoryLimits;
   const repositoryCeiling: readonly RepositoryNetworkGrant[] = repositoryLimits
     ? [
         { repository: "example/application", access: "read" },
@@ -166,7 +168,14 @@ export function createNetworkPolicyFixture(
     : [];
   const initialAdditions =
     scenario.policyState === "protected"
-      ? [policyGrant]
+      ? [
+          {
+            id: "model-service",
+            binary: "/**",
+            host: "api.openai.com",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ]
       : Array.from({ length: scenario.policyRuleCount ?? 0 }, (_, index) => ({
           ...structuredClone(policyGrant),
           id: `explicit-${index + 1}`,
@@ -257,9 +266,16 @@ export function createNetworkPolicyFixture(
         read: { method: "GET", href: policyPath, available: true },
         validate: { method: "POST", href: `${policyPath}/validate`, available: policyEditing },
         save: { method: "PUT", href: policyPath, available: policyEditing },
-        apply: { method: "POST", href: `${policyPath}/apply`, available: policyEditing },
+        apply: {
+          method: "POST",
+          href: `${policyPath}/apply`,
+          available: policyEditing && !protectedExecution,
+        },
       },
     };
+    if (managedModel) {
+      policyDescriptor.implementation = box ? "strands-box" : "openshell";
+    }
     if (scenario.policyState === "alternate") {
       policyDescriptor.implementation = "another-sandbox-driver";
       policyDescriptor.configurationSchema = structuredClone(networkPolicySchema);
@@ -328,7 +344,32 @@ export function createNetworkPolicyFixture(
           "The preview requires an integer policy version and additions, with no extra fields.",
         );
       }
-      return response(checkNetworkAdditions(body.additions));
+      const checked = checkNetworkAdditions(body.additions);
+      if (!checked.success) {
+        return response(checked);
+      }
+      const restricted =
+        managedModel &&
+        checked.data.additions.some(
+          (rule) =>
+            rule.host === "api.openai.com" &&
+            rule.ports.some(({ from, to }) => from <= 443 && to >= 443),
+        );
+      return response({
+        success: true,
+        data: {
+          additions: checked.data.additions,
+          restrictions: restricted
+            ? [
+                {
+                  host: "api.openai.com",
+                  port: 443,
+                  requests: [{ method: "POST", path: "/v1/responses" }],
+                },
+              ]
+            : [],
+        },
+      });
     }
     if (scenario.policyState && suffix === "/sandbox-policy/networking" && method === "GET") {
       if (scenario.policyState === "ownerDenied") {
@@ -363,18 +404,20 @@ export function createNetworkPolicyFixture(
         defaults:
           scenario.policyState === "unsupported"
             ? null
-            : {
-                networkPolicies: [
-                  {
-                    name: "python-default",
-                    binaries: [{ path: policyGrant.binary }],
-                    endpoints: [{ host: "example.com", ports: [443], tls: "skip" }],
-                  },
-                ],
-              },
+            : box
+              ? { networkPolicies: [] }
+              : {
+                  networkPolicies: [
+                    {
+                      name: "python-default",
+                      binaries: [{ path: policyGrant.binary }],
+                      endpoints: [{ host: "example.com", ports: [443], tls: "skip" }],
+                    },
+                  ],
+                },
         // The candidate version was deployed with policy v1; later saves need an application
         // (D773).
-        ...(scenario.policyState === "unsupported" || scenario.policyState === "protected"
+        ...(scenario.policyState === "unsupported"
           ? {}
           : {
               defaultsRevisionId: candidateRevisionId,
@@ -383,7 +426,7 @@ export function createNetworkPolicyFixture(
         capability:
           scenario.policyState === "unsupported"
             ? null
-            : { live: true, wildcards: true, portRanges: true },
+            : { live: !box, wildcards: true, portRanges: true, distinguishesExecutable: !box },
         // The API names why per-Agent network policy is unavailable (D774).
         ...(scenario.policyState === "unsupported"
           ? {
@@ -442,13 +485,6 @@ export function createNetworkPolicyFixture(
           400,
           "INVALID_REQUEST",
           "Only network additions and the expected version are accepted.",
-        );
-      }
-      if (protectedExecution && body.additions.length > 0) {
-        return error(
-          409,
-          "SANDBOX_POLICY_PROTECTED_EXECUTION",
-          "This version uses a fixed credential delivery policy. You can remove saved network rules, but cannot add new ones.",
         );
       }
       if (!("expectedVersion" in body) || body.expectedVersion !== sandboxPolicy.version) {
@@ -531,7 +567,7 @@ export function createNetworkPolicyFixture(
       return response({
         recommendations:
           scenario.policySuggestions ??
-          (scenario.policyState === "empty"
+          (box || scenario.policyState === "empty"
             ? []
             : [
                 {
@@ -594,7 +630,7 @@ export function createNetworkPolicyFixture(
         stream,
         observedAt: createdAt,
         records:
-          scenario.policyState === "empty" || url.searchParams.has("cursor")
+          box || scenario.policyState === "empty" || url.searchParams.has("cursor")
             ? []
             : [
                 ...(scenario.policyState === "gap"

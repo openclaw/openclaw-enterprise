@@ -92,8 +92,8 @@ Retains an immutable [imported plugin release](../agent-plugins.md#current-suppo
 ### `agent_revisions`
 
 Stores numbered, immutable Agent revisions. [Retired protected revisions](../agents.md#unreadable-saved-settings) retain metadata only.
-For new revisions, `admitted_spec` records the v2 or v8
-[execution admission decision](../credential-sources/protected-inference.md#execution-admission-cutoff).
+For new revisions, `admitted_spec` records the selected Sources and any
+[staged credential deployment](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `id`
 - `namespace_id`
@@ -247,8 +247,6 @@ Stores static, OAuth and GitHub App installation Sources. Each Source identifies
 - `name`
 - `type`
 - `config`
-- `egress`, `driver_id` (unused, always null)
-- `owner_capability` (`token_service`)
 - `token_service_instance_id` (selected TokenService owner)
 - `backend_ref` (optional private, nonsecret TokenService locator)
 - `connection_template_id` (optional immutable association)

@@ -155,7 +155,7 @@ export function profileNetworkWorkload(
       workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
     },
     serviceAccountName: `network-${role}`,
-    role,
+    program: role === "gateway" ? { kind: "gateway" } : { kind: "codex-app-server" },
     environment: {},
     loggingLevel: "info",
     configuration:

@@ -239,7 +239,9 @@ before deploying the replacement.
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
 port zero, and ambiguous IPv4 spellings. For a private OpenShell endpoint
 such as `https://10.42.0.12:8443/v1`, approve `10.42.0.12` on port `8443`
-in the Static Template. If deployment fails, [check the route from the
+in the Static Template. The address must be outside the
+[protected cluster ranges](configuration.md#network).
+If deployment fails, [check the route from the
 OpenShell supervisor](../../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
 The removed `runtime.codexModelBaseUrl` and

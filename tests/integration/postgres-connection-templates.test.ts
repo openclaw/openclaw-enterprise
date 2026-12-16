@@ -635,7 +635,6 @@ function reserveOAuthAccount(
         type,
         connectionTemplateId,
         credentialClientId: input.credentialClientId,
-        ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "registering",
         createdAt: new Date().toISOString(),
@@ -646,7 +645,7 @@ function reserveOAuthAccount(
         },
       }),
     );
-    assert.ok(pending.ownerCapability === "token_service");
+    assert.ok(pending.tokenServiceInstanceId);
     if (retire) {
       await state.transact(({ credentialSources }) =>
         credentialSources.markCredentialSourceDeleting(namespaceId, id),

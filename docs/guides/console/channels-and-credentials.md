@@ -93,7 +93,7 @@ On an active deployed revision (and under **Active deployment direct API credent
 
 Limits:
 
-- Direct bindings need a Sandbox. On OpenShell and Strands Box every process in the Sandbox can use the binding on its Template's routes. You do not need a network rule for the host. On OpenShell, a saved wildcard network rule that covers a Template host on port 443 blocks deployment; make it exact or remove it.
+- On OpenShell or managed stock Box, every Sandbox process can use an approved direct binding. The Template authorizes the routes without an ordinary network rule. Remove a wildcard addition that covers the host on port 443 or replace it with an exact name. Review the [Credential Proxy limits](../../reference/drivers/credential-proxy.md#limits).
 - [Withdrawal](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) covers the active version. It also covers earlier versions that may still run with the Source and later versions already admitted with it. Check for **Revoked** to confirm withdrawal. To keep the Source out of future deployments, remove it from the draft and save.
 - The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
 - A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).

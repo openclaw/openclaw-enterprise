@@ -1766,6 +1766,7 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_LEGACY_CONFIGURATION_BINDINGS"]] then "configuration-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"]] then "legacy-proxy"
+              elif . == [["migration.failed", "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING"]] then "sandbox-policy"
               else empty end
             ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
           fi
@@ -1784,6 +1785,8 @@ run_preflight_jobs() {
             message="Old Configuration bindings block the upgrade (MIGRATION_LEGACY_CONFIGURATION_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. Back up any data you need. Delete an Agent only if a retained revision contains an old binding. Deletion permanently removes its workspace and version history. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == channel-proxy ]]; then
             message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == sandbox-policy ]]; then
+            message="Incompatible sandbox network policies block the upgrade (MIGRATION_SANDBOX_NETWORK_POLICY_PENDING). No ${writer_qualifier}Agent or OCC writer was stopped. Stop the affected Agents and let the original Worker settle pending work. See preflight-migration.log in $evidence_dir. After upgrade, deploy new revisions from reviewed settings."
           elif [[ "$migration_failure" == legacy-proxy ]]; then
             message="The selected controller image cannot retire unsettled legacy Proxy delivery (MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING). Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying. If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. If either is unavailable, preserve the database and defer the upgrade. No ${writer_qualifier}Agent or OCC writer was stopped. See preflight-migration.log in $evidence_dir."
             local details
@@ -3089,6 +3092,15 @@ progress "Checking the candidate release and startup."
 helm_attempt=$(python3 scripts/upgrade-helm-state.py new "$evidence_dir" "$release" "$values" "${helm_args[@]}")
 candidate_values="$evidence_dir/helm-attempts/$helm_attempt/values.yaml"
 rendered="$evidence_dir/helm-attempts/$helm_attempt/rendered.yaml"
+# Show the review before the candidate can refuse a retired Box configuration.
+if yaml_json "$candidate_installation" 2>/dev/null &&
+  jq -e '.drivers.sandbox | has("package") == false and .id != null' >/dev/null 2>&1 <<<"$yaml_text"; then
+  progress "Review sandbox network access before replacement. Exact names can reach private DNS answers. Check protected cluster ranges and replace any Box endpoint list with reviewed networkPolicies."
+  if jq -e '.sandboxNetworkPolicyDefaults == null' >/dev/null 2>&1 <<<"$yaml_text"; then
+    progress "Omitting sandboxNetworkPolicyDefaults enables anonymous GitHub clone and fetch on eligible deployments unless an operator rule conflicts. Set [] to disable this default."
+  fi
+  progress "Repository Read and Write grants permit every sandbox process to GET that repository's public metadata without a credential or network ceiling entry."
+fi
 preflight_startup
 if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
   verify_installation_switch

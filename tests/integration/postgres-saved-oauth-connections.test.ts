@@ -1195,10 +1195,9 @@ test(
     assert.equal((await reader("DELETE", source)).statusCode, 403);
     const custody = await pool.query<{
       secret_ref: PrivateSecretRef;
-      driver_id: string | null;
       token_service_instance_id: string;
     }>(
-      `SELECT custody.secret_ref, source.driver_id, source.token_service_instance_id FROM occ.connection_token_custody custody
+      `SELECT custody.secret_ref, source.token_service_instance_id FROM occ.connection_token_custody custody
        JOIN occ.credential_sources source ON source.namespace_id = custody.namespace_id AND source.id = custody.credential_source_id
        WHERE custody.namespace_id=$1 AND custody.credential_source_id=$2`,
       [namespaceId, id],
@@ -1206,7 +1205,6 @@ test(
     assert.equal(custody.rowCount, 1);
     const [custodyRow] = custody.rows;
     assert.ok(custodyRow);
-    assert.equal(custodyRow.driver_id, null);
     assert.equal(custodyRow.token_service_instance_id, instanceId);
     const privateRef = custodyRow.secret_ref;
     assert.equal(privateRef.installationId, controller.installation.id);

@@ -25,6 +25,7 @@ import { createRuntimeComputeDriver } from "../integration/postgres-agent-provis
 import { responseTo } from "./console-action-helpers.ts";
 import {
   apiRequests,
+  detailUrl,
   isRecord,
   login,
   MEMBER_WRITE,
@@ -48,7 +49,29 @@ async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
   const config = createStrandsCredentialProxyInstallationConfiguration();
   config.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace =
     kubernetesNamespaceName(namespaceId);
-  const runtime = await loadInstallationFile(t, config);
+  const runtime = await loadInstallationFile(t, {
+    ...config,
+    sandboxNetworkPolicyCeiling: [
+      {
+        id: "delegated-git",
+        binary: "/**",
+        host: "github.com",
+        ports: [{ from: 443, to: 443 }],
+      },
+      {
+        id: "catalog",
+        binary: "/**",
+        host: "catalog.example.org",
+        ports: [{ from: 8080, to: 8080 }],
+      },
+      {
+        id: "model",
+        binary: "/**",
+        host: "api.openai.com",
+        ports: [{ from: 443, to: 443 }],
+      },
+    ],
+  });
   assert.ok(
     runtime?.secretDriver && runtime.sandboxDriver && runtime.credentialDeliveryRegistration,
   );
@@ -303,4 +326,75 @@ test("Managed Box saves a Namespace member's draft at 390px without deploying", 
     root + "/configurations",
     root + "/agents",
   ]);
+});
+
+test("Managed Box refuses public Git conflicts and saves whole-Agent rules for deployment", async (t) => {
+  const { fixture, page: creator, namespaceId, root, state } = await setup(t, "member", false);
+  const created = await createAgentThroughForm(creator, fixture, namespaceId);
+  // The member creates a draft. Only the administrator may turn on policy editing.
+  const { page } = await newPage(t, fixture);
+  const base = `${root}/agents/${created.id}/sandbox-policy/networking`;
+  await login(page, fixture, detailUrl(fixture, namespaceId, created.id, "draft", "policy"));
+  const editing = responseTo(page, "PATCH", fixture.origin + base + "/editing");
+  await page.getByRole("switch", { name: "Policy editing" }).click();
+  assert.equal((await editing).status(), 200);
+  await page.getByRole("button", { name: "Manage rules" }).click();
+  const dialog = page.getByRole("dialog");
+  const action = (name: string) => dialog.getByRole("button", { name, exact: true });
+  await action("Add rule").press("Enter");
+  await dialog.getByText("Whole Agent", { exact: true }).filter({ visible: true }).waitFor();
+  assert.equal(await dialog.getByRole("combobox", { name: "Applies to" }).count(), 0);
+  assert.equal(await dialog.getByRole("textbox", { name: "Executable path" }).count(), 0);
+  const host = dialog.getByRole("textbox", { name: "Destination hostname" });
+  assert.equal(await host.evaluate((node) => document.activeElement === node), true);
+  // Public Git reserves this destination even if the Installation ceiling delegates it.
+  // Show the specific grant conflict in the editor, without committing the draft.
+  await host.fill("github.com");
+  await action("Add Port ranges").click();
+  await dialog.getByLabel("Start port", { exact: true }).fill("443");
+  await dialog.getByLabel("End port", { exact: true }).fill("443");
+  const preview = responseTo(page, "POST", fixture.origin + base + "/validate");
+  await action("Review changes").click();
+  const conflict = await preview;
+  assert.equal(conflict.status(), 200);
+  assert.partialDeepStrictEqual((await conflict.json()).data, {
+    success: false,
+    error: { details: [{ path: "/additions/0", code: "INVALID_VALUE" }] },
+  });
+  await dialog
+    .getByText(/conflicts with protected GitHub access/)
+    .filter({ visible: true })
+    .first()
+    .waitFor();
+  await host.fill("catalog.example.org");
+  await dialog.getByLabel("Start port", { exact: true }).fill("8080");
+  await dialog.getByLabel("End port", { exact: true }).fill("8080");
+  await action("Back to rules").click();
+  // The model binding restricts only its own port and keeps Box's HTTPS requirement.
+  await action("Add rule").click();
+  await host.fill("api.openai.com");
+  await action("Add Port ranges").click();
+  await dialog.getByLabel("Start port", { exact: true }).fill("443");
+  await dialog.getByLabel("End port", { exact: true }).fill("443");
+  await action("Review changes").click();
+  await dialog.getByText("api.openai.com:443 · POST /v1/responses", { exact: true }).waitFor();
+  await dialog.getByText(/Strands Box adds credentials only to matching HTTPS requests/).waitFor();
+  await dialog
+    .getByText("catalog.example.org:8080", { exact: true })
+    .filter({ visible: true })
+    .waitFor();
+  assert.equal(await action("Save and apply to current revision").count(), 0);
+  const save = responseTo(page, "PUT", fixture.origin + base);
+  await action("Save for later").click();
+  assert.equal((await save).status(), 200);
+  await page.getByText(/Deploy a new version to use the saved rules/).waitFor();
+  const saved = await state.read((view) => view.sandboxPolicies.find(namespaceId, created.id));
+  assert.partialDeepStrictEqual(saved, {
+    version: 2,
+    additions: [
+      { binary: "/**", host: "catalog.example.org", ports: [{ from: 8080, to: 8080 }] },
+      { binary: "/**", host: "api.openai.com", ports: [{ from: 443, to: 443 }] },
+    ],
+  });
+  assert.equal(saved?.application, undefined);
 });

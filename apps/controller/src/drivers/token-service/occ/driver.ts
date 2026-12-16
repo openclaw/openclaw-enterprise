@@ -10,7 +10,6 @@ import type {
   CredentialClient,
   CredentialClientSecretInstance,
   OAuthClientSecretInstance,
-  StoredCredentialSource,
   CredentialSourceReference,
   ErrorDetail,
   GitHubAppClient,
@@ -276,15 +275,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     return ref;
   }
 
-  private ownedSource(found: StoredCredentialSource | undefined): CredentialSource | undefined {
-    if (
-      found !== undefined &&
-      (found.ownerCapability !== "token_service" ||
-        found.tokenServiceInstanceId !== this.tokenServiceInstanceId)
-    ) {
+  private ownedSource(found: CredentialSource | undefined): CredentialSource | undefined {
+    if (found !== undefined && found.tokenServiceInstanceId !== this.tokenServiceInstanceId) {
       throw new ResourceStateConflictError("This source belongs to another TokenService instance.");
     }
-    return found?.ownerCapability === "token_service" ? found : undefined;
+    return found;
   }
 
   private storageRef(ref: CredentialSourceReference): PrivateSecretRef {
@@ -1284,7 +1279,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const found = await this.state.read((view) =>
       view.credentialSources.findCredentialSource(ref.namespaceId, ref.id),
     );
-    if (found?.ownerCapability === "token_service" && found.type === "oauth2-refresh-token") {
+    if (found?.type === "oauth2-refresh-token") {
       this.ownedSource(found);
       if (found.state !== "deleting" || !found.consent.revocationRequestedBy) {
         throw new ResourceStateConflictError("The OAuth Source is not retiring.");

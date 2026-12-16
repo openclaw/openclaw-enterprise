@@ -21,7 +21,7 @@ import {
   type PluginDesiredSelection,
   type ConnectionEndpoint,
   type ConnectionTemplateVersion,
-  type StoredCredentialSource as CredentialSource,
+  type CredentialSource,
   type PluginDesiredState,
   type PluginDriver,
 } from "@openclaw-enterprise/contracts";
@@ -741,7 +741,6 @@ export function managedMcpSlotAcceptsSource(
   usage: "agent" | "discovery" = "agent",
 ): boolean {
   if (
-    source.ownerCapability !== "token_service" ||
     source.state !== "ready" ||
     !source.connectionTemplateId ||
     template?.templateId !== source.connectionTemplateId
@@ -798,7 +797,6 @@ function acceptsManagedSource(
     return requirement === install.slotId && managedMcpSlotAcceptsSource(install, source, template);
   }
   if (
-    source.ownerCapability !== "token_service" ||
     source.state !== "ready" ||
     source.type !== "oauth2-refresh-token" ||
     source.consent.kind !== "connection_template" ||
