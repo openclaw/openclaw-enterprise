@@ -236,6 +236,7 @@
           "a link to an unavailable Agent tab names it and shows Configuration": "console/navigate",
           "a tab refused after a revoke makes the next tab change read the page again": "drivers/iam/grant-access",
           "A refused recheck of an open Agent page names the grant the API checked": "drivers/iam/grant-access",
+          "Agent audit rechecks a previously opened Configuration on refocus": "drivers/iam/grant-access",
           "A refocus does not read again a version the Agent page proved unreadable": "drivers/iam/grant-access",
           "generated: tests/browser/console-agent-detail-cases.mts :: `Agent detail refocus removes a revision when ${kind} access is revoked`": "drivers/iam/grant-access",
           "Agent detail refocus clears a revision after session expiry": "identity/sign-in",
