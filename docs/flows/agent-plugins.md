@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: "2026-12-15"
-last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/9fcdbd87-f05f-4448-8059-ab34026bd215"
 ---
 
 # Agent Plugin Deployment Flow
@@ -118,11 +118,13 @@ MCP/scheduled tasks. Invalid `plugin/list` stops optional stdio
 
 `apps/controller/src/index.ts:createFastifyApp`
 
-[`getAgentForBrowsing`](../../packages/occ/src/agent-queries.ts) checks exact Agent `read`. [Create and PATCH](../../packages/occ/src/agent-drafts.ts) save `plugins`, Driver identity and audit together. Omitted selections persist. `{}` clears them. Nonempty maps replace them. Clear unknown or differently owned selections before switching catalogs.
+[`getAgentForBrowsing`](../../packages/occ/src/agent-queries.ts) requires exact Agent `read`. [Create and PATCH](../../packages/occ/src/agent-drafts.ts) save `plugins`, Driver identity and audit together. Omitted selections persist. `{}` clears them. Nonempty maps replace them. Before switching catalogs, clear unknown or differently owned selections.
 
-`validateAgentPlugins` checks writes against the Harness catalog and Configuration. Deployment rechecks Configuration. OpenClaw checks `tools.deny`, the sole `agents.entries` tool list, primary-provider `byProvider` lists and their combination. It refuses entries denying `*` and selections hidden by the sole entry’s profile and `alsoAllow`. [Gateway settings](../reference/drivers/plugin-bundled.md#native-mappings-and-limits) take priority in [`openClawPluginSettingConflict`](../../apps/controller/src/drivers/plugin/openclaw-plugin-settings.ts). Incompatible selections or controls return `400 INVALID_REQUEST`.
+[`validateAgentPlugins`](../../packages/occ/src/agent-plugin-validation.ts) uses one Harness for Driver lookup and policy. [Provisioning](agent-provisioning.md) reuses it for placement. Replay and deployment recheck effective settings.
 
-[`validatePolicies`](../../apps/controller/src/drivers/plugin/runtime-translator.ts) detects conflicting enablement defaults. `BundledPluginDriverBase.validate` maps known errors to OCC’s `PluginPolicyValidationError` guidance. Other refusals stay generic. Console preserves rejected drafts.
+OpenClaw checks `tools.deny`, the sole `agents.entries` tool list and primary-provider `byProvider` lists together, including `*` denials and the entry’s profile and `alsoAllow`. [Gateway settings](../reference/drivers/plugin-bundled.md#native-mappings-and-limits) take priority in [`openClawPluginSettingConflict`](../../apps/controller/src/drivers/plugin/openclaw-plugin-settings.ts). Conflicts return `400 INVALID_REQUEST`.
+
+[`validatePolicies`](../../apps/controller/src/drivers/plugin/runtime-translator.ts) detects conflicting defaults. `BundledPluginDriverBase.validate` reports `PluginPolicyValidationError` details. Other refusals stay generic. Console preserves rejected drafts.
 
 Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/console/agents/plugins.mts#L396), Agent `GET`/`PATCH` and [picker edits](../../apps/controller/src/console/agents/plugin-fields.mts#L414). The draft and [catalogs](../guides/console/configuration-plugins-and-files.md#plugins-tab) remain available.
 
@@ -326,6 +328,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 23:35: Trace Harness reuse. (authoring-run/9fcdbd87-f05f-4448-8059-ab34026bd215 - e9559f8ead55cf021fe11564801630b0af9fd1c0)
 
 - 2026-12-15 22:57: Trace managed request admission before Plugin deployment. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 
