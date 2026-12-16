@@ -31,8 +31,10 @@ copy of the approved rules.
   cannot enforce. For `configureDeployment`, the Worker supplies the target, active
   binding IDs and scoped resolvers. Remove `sharedProviderRef` and parallel injection
   policies. The Worker verifies projections and adds trusted account metadata.
-  Keep `notifyCredentialUpdated` optional. Require `retireSource` to confirm cleanup
-  before TokenService deletes the Source.
+  `notifyCredentialUpdated` remains optional. Keep the [recorded Proxy](worker-credential-configuration.md#amendment-configure-credential-proxy-explicitly)
+  through cleanup. Its `retireSource` must confirm that no delivery copies remain
+  at the verified Namespace placement before TokenService deletes the Source.
+  A replacement Proxy cannot confirm cleanup for the original owner.
 - **Storage.** Drop obsolete Source ownership columns. Enforce the current binding
   shape and public-route overlap checks in PostgreSQL. Do not convert old credential
   revisions or keep a second reader. Incompatible credential revisions block the

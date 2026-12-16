@@ -234,9 +234,11 @@ OCC sends Proxy each authorized Source reference, `recipient`, and TokenService-
 #### Retire the Source
 
 Agent, revision, deployment, provisioning or Plugin slot references block deletion (`409`).
-OCC records OAuth revocation intent. OCC calls the selected Proxy’s `retireSource` before TokenService
-deletes the Source. Failure preserves custody (`503`). Worker retries pending OAuth retirement.
-For [OpenShell custody](token-service-static-custody.md#4-retire-the-source), TokenService deletes the Provider and profile.
+OCC records OAuth revocation intent and calls the recorded Proxy’s `retireSource`.
+OpenShell removes OCC delivery copies. Strands Box verifies their absence after teardown.
+Failure preserves custody (`503`). Worker retries pending OAuth retirement.
+[OpenShell custody](token-service-static-custody.md#4-retire-the-source) has no copy.
+TokenService deletes the Provider and profile.
 
 ### 7. Enroll a Codex PAT Source
 
