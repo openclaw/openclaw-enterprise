@@ -2,6 +2,7 @@ import {
   apiAuditSettings,
   chartRuntimeAudit,
 } from "../../apps/controller/src/composition/control-plane-audit.ts";
+import { loadAuditOtlpCollector } from "../../apps/controller/src/worker/audit-otlp-collector.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -463,6 +464,183 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
       "controlPlaneAudit.contentEncryptionPreviousSecretsKey": "secret",
     }),
     /contentEncryptionPreviousSecretsKey must differ/,
+  );
+});
+
+const auditExportValues = {
+  "controlPlaneAudit.enabled": true,
+  "controlPlaneAudit.otlpExport.enabled": true,
+  "controlPlaneAudit.otlpExport.endpoint": "https://collector.example.test:4318/v1/logs",
+  "controlPlaneAudit.otlpExport.certSha256": "ab".repeat(32),
+  "controlPlaneAudit.otlpExport.tokenSecretName": "audit-token",
+  "controlPlaneAudit.otlpExport.tokenSecretKey": "collector.token",
+};
+
+test("Helm projects Agent audit export only into the Worker", tooling, async (t) => {
+  const directory = await temporaryDirectory(t, "helm-audit-export-");
+  const tokenFile = join(directory, "token");
+  await writeFile(tokenFile, "synthetic-test-token\n", { mode: 0o600 });
+  const { certPath } = await selfSigned(directory, { name: "ca" });
+
+  // The broker runs alongside a restartable Worker init container on this upgrade.
+  for (const withCa of [false, true]) {
+    const options = { isUpgrade: withCa };
+    const site = {
+      "controlPlaneAudit.enabled": true,
+      ...(withCa && {
+        ...gatewayRoutingValues,
+        ...repositoryCredentialValues,
+        "repositoryCredentials.serviceName": "git",
+      }),
+    };
+    const legacy = await renderProductionChart(site, options);
+    const disabled = await renderProductionChart(
+      { ...site, "controlPlaneAudit.otlpExport.enabled": false },
+      options,
+    );
+    assert.equal(disabled.stdout, legacy.stdout);
+    assert.doesNotMatch(legacy.stdout, /OCC_AUDIT_OTLP_|audit-otlp/);
+
+    const endpoint = withCa
+      ? "https://otel.svc.cluster.local/v1/logs"
+      : auditExportValues["controlPlaneAudit.otlpExport.endpoint"];
+    const pin = auditExportValues["controlPlaneAudit.otlpExport.certSha256"];
+    const enabled = await renderProductionChart(
+      {
+        ...site,
+        ...auditExportValues,
+        "controlPlaneAudit.otlpExport.endpoint": endpoint,
+        ...(withCa && {
+          "controlPlaneAudit.otlpExport.caSecretName": "public-roots",
+          "controlPlaneAudit.otlpExport.caSecretKey": "bundle.pem",
+        }),
+      },
+      options,
+    );
+    const objects = await resources(enabled.stdout);
+    const pod = deploymentPodSpec(objects, "worker");
+    const worker = [...pod.containers, ...(pod.initContainers ?? [])].find(
+      ({ name }) => name === "worker",
+    );
+    const variables = worker.env.filter(({ name }) => name.startsWith("OCC_AUDIT_OTLP_"));
+    const env = Object.fromEntries(variables.map(({ name, value }) => [name, value]));
+    assert.deepEqual(env, {
+      OCC_AUDIT_OTLP_ENDPOINT: endpoint,
+      OCC_AUDIT_OTLP_CERT_SHA256: pin,
+      OCC_AUDIT_OTLP_TOKEN_FILE: "/etc/openclaw/audit-otlp/token",
+      ...(withCa && { OCC_AUDIT_OTLP_CA_FILE: "/etc/openclaw/audit-otlp/ca.crt" }),
+    });
+    assert.equal(variables.length, Object.keys(env).length);
+    const mount = worker.volumeMounts.find(({ name }) => name === "audit-otlp");
+    // Mount the directory, not a subPath that freezes the token at Pod creation.
+    assert.deepEqual(mount, {
+      name: "audit-otlp",
+      mountPath: "/etc/openclaw/audit-otlp",
+      readOnly: true,
+    });
+    const volume = pod.volumes.find(({ name }) => name === mount.name);
+    const sources = [
+      { secret: { name: "audit-token", items: [{ key: "collector.token", path: "token" }] } },
+    ];
+    if (withCa) {
+      sources.push({
+        secret: { name: "public-roots", items: [{ key: "bundle.pem", path: "ca.crt" }] },
+      });
+    }
+    assert.deepEqual(volume, { name: mount.name, projected: { defaultMode: 0o440, sources } });
+
+    // Relocate only the two files. Loading computes the approval binding without sending.
+    const collector = await loadAuditOtlpCollector(
+      {
+        ...env,
+        OCC_AUDIT_OTLP_TOKEN_FILE: tokenFile,
+        ...(withCa && { OCC_AUDIT_OTLP_CA_FILE: certPath }),
+      },
+      "production",
+    );
+    assert.equal(
+      collector?.destinationId,
+      createHash("sha256")
+        .update(endpoint + "\n" + pin)
+        .digest("hex"),
+    );
+
+    // Every other field must match, including API, broker, Jobs, RBAC and network policies.
+    worker.env = worker.env.filter((item) => !variables.includes(item));
+    worker.volumeMounts = worker.volumeMounts.filter((item) => item !== mount);
+    pod.volumes = pod.volumes.filter((item) => item !== volume);
+    assert.deepEqual(objects, await resources(legacy.stdout));
+  }
+});
+
+test("Helm rejects inconsistent or unsupported Agent audit export settings", tooling, async () => {
+  const block = "controlPlaneAudit.otlpExport";
+  for (const field of ["enabled", "endpoint", "certSha256", "tokenSecretName", "tokenSecretKey"]) {
+    await assert.rejects(
+      renderProductionChart(auditExportValues, { omit: [block + "." + field] }),
+      ({ stderr }) => stderr.includes("otlpExport") && stderr.includes(field),
+    );
+  }
+  for (const endpoint of [
+    "http://otel.example/v1/logs",
+    "https://otel.example/v1/traces",
+    "https://otel.example/v1/logs?",
+    "https://otel.example:443/v1/logs",
+    "https://otel.example:0/v1/logs",
+    "https://otel.example:080/v1/logs",
+    "https://otel.example:65536/v1/logs",
+    "https://OTEL.example/v1/logs",
+    "https://worker.localhost/v1/logs",
+    "https://localhost/v1/logs",
+    "https://127.0.0.1/v1/logs",
+    "https://127.1/v1/logs",
+    "https://host.0x7f/v1/logs",
+  ]) {
+    await assert.rejects(
+      renderProductionChart({ ...auditExportValues, [block + ".endpoint"]: endpoint }),
+      ({ stderr }) => stderr.includes("otlpExport.endpoint"),
+      endpoint,
+    );
+  }
+  const ca = { [block + ".caSecretName"]: "public-roots", [block + ".caSecretKey"]: "ca.pem" };
+  for (const [overrides, reason] of [
+    [{ "controlPlaneAudit.enabled": false }, "requires controlPlaneAudit.enabled"],
+    [{ [block + ".enabled"]: false }, "otlpExport.enabled"],
+    [{ [block + ".headers"]: "unsupported" }, "headers"],
+    [{ [block + ".certSha256"]: "AB".repeat(32) }, "certSha256"],
+    [{ [block + ".tokenSecretName"]: "INVALID" }, "Kubernetes resource name"],
+    [{ [block + ".tokenSecretKey"]: "../token" }, "Kubernetes Secret key"],
+    [{ [block + ".caSecretName"]: "roots" }, "caSecretKey"],
+    [{ [block + ".caSecretKey"]: "ca.pem" }, "caSecretName"],
+    [{ ...ca, [block + ".caSecretName"]: "audit-token" }, "dedicated Secret"],
+    [{ ...ca, [block + ".caSecretName"]: "occ-database" }, "dedicated Secret"],
+    [{ [block + ".tokenSecretName"]: "occ-auth" }, "dedicated Secret"],
+    // The upgrade no longer mounts bootstrap credentials, but the Secret can still exist.
+    [{ [block + ".tokenSecretName"]: "occ-bootstrap-credentials" }, "dedicated Secret"],
+    [{ ...ca, [block + ".caSecretName"]: "occ-bootstrap-credentials" }, "caSecretName"],
+    [{ ...ca, [block + ".caSecretKey"]: "..data" }, "Kubernetes Secret key"],
+    [{ "backend.openshell.oidcSecretName": "audit-token" }, "dedicated Secret"],
+    [
+      {
+        "backend.openshell.caSecretName": "external-ca",
+        "backend.openshell.caFilePath": "/etc/openclaw/audit-otlp/roots.pem",
+      },
+      "backend.openshell.caFilePath",
+    ],
+    [
+      { "database.caSecretName": "rds-ca", "database.caMountPath": "/etc/openclaw/./audit-otlp/" },
+      "database.caMountPath",
+    ],
+  ]) {
+    await assert.rejects(
+      renderProductionChart({ ...auditExportValues, ...overrides }, { isUpgrade: true }),
+      ({ stderr }) => stderr.includes(reason),
+      JSON.stringify(overrides),
+    );
+  }
+  await assert.rejects(
+    renderProductionChart({}, { strings: { [block + ".enabled"]: "false" } }),
+    ({ stderr }) => stderr.includes("otlpExport") && stderr.includes("boolean"),
   );
 });
 

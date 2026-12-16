@@ -161,6 +161,11 @@ controlPlaneAudit:
   contentEncryptionSecretName: ""
   contentEncryptionSecretKey: secret
   contentEncryptionPreviousSecretsKey: previous-secrets
+  # Optional Worker-only export of approved Agent audit metadata. Leave absent to
+  # keep export off, including on upgrades. See deploy/examples/production/values.yaml.
+  # With audit enabled, set enabled: true, endpoint, certSha256, tokenSecretName
+  # and tokenSecretKey together. For private trust add caSecretName and caSecretKey.
+  # otlpExport: {enabled: false}
 
 bootstrap:
   adminEmail: ""

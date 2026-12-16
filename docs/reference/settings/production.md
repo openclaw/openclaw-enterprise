@@ -161,9 +161,9 @@ Secret via `controlPlaneAudit.contentEncryptionSecretName`
 (`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
 omitting it falls back to `OCC_AUTH_SECRET` for demos.
 
-The stock Helm chart does not configure audit export yet; it requires a custom
-worker deployment and manual database approvals. See
-[Export Agent audit metadata](../../guides/topics/audit-export.md).
+With audit enabled, configure [Agent metadata export](../../guides/topics/audit-export.md)
+under `controlPlaneAudit.otlpExport` (off by default). Only the Worker receives
+the Collector settings. Database approvals remain separate.
 
 ### External sign-in and trusted proxies
 
