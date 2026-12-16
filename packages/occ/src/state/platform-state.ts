@@ -200,7 +200,7 @@ function normalizedPluginApprovers(approvers?: PluginApprovers): PluginApprovers
   return normalizePluginApprovers(approvers, invalidPluginState);
 }
 
-export function validHarnessAuthSnapshot(value: HarnessAuthSnapshot, namespaceId: string): boolean {
+function validHarnessAuthSnapshot(value: HarnessAuthSnapshot, namespaceId: string): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
@@ -621,7 +621,7 @@ function matchesGitHubRepositoryGrants(
   );
 }
 
-export function validCredentialSourceSnapshots(value: unknown): boolean {
+function validCredentialSourceSnapshots(value: unknown): boolean {
   if (value === undefined) {
     return true;
   }
@@ -666,23 +666,26 @@ export function validCredentialSourceSnapshots(value: unknown): boolean {
   });
 }
 
+type RevisionCredentialSnapshot = Pick<
+  AgentRevision,
+  | "namespaceId"
+  | "credentialDeployment"
+  | "harnessAuth"
+  | "credentialSources"
+  | "plugins"
+  | "harness"
+  | "sandboxDriverId"
+  | "sandboxPolicy"
+  | "repositoryCredentials"
+>;
+
 /** After assertExecutionAdmission, check the context not included in Compute admission. */
-export function validCredentialDeploymentContext(
-  revision: Pick<
-    AgentRevision,
-    | "namespaceId"
-    | "credentialDeployment"
-    | "harnessAuth"
-    | "credentialSources"
-    | "plugins"
-    | "harness"
-    | "sandboxDriverId"
-    | "sandboxPolicy"
-    | "repositoryCredentials"
-  >,
-): boolean {
+export function validCredentialDeploymentContext(revision: RevisionCredentialSnapshot): boolean {
   if (revision.credentialDeployment === undefined) {
     return true;
+  }
+  if (!isNonEmptyString(revision.sandboxDriverId)) {
+    return false;
   }
   const pluginConsumers = new Set<string>();
   for (const binding of revision.credentialDeployment.bindings) {
@@ -733,10 +736,41 @@ export function validCredentialDeploymentContext(
         revision.sandboxPolicy?.repositoryNetworkPolicy === undefined;
 }
 
-function assertAdmittedAgentRevision(revision: AgentRevision): void {
+/** Validate the frozen credential settings before writing or using a saved revision. */
+export function revisionCredentialSnapshotIssue(revision: RevisionCredentialSnapshot) {
+  const repositoryPolicy = revision.sandboxPolicy?.repositoryNetworkPolicy;
+  if (repositoryPolicy !== undefined && !isCanonicalRepositoryNetworkPolicy(repositoryPolicy)) {
+    return "repositoryPolicy" as const;
+  }
   try {
     assertExecutionAdmission(revision);
   } catch {
+    return "execution" as const;
+  }
+  if (!validHarnessAuthSnapshot(revision.harnessAuth, revision.namespaceId)) {
+    return "harnessAuth" as const;
+  }
+  if (!validCredentialSourceSnapshots(revision.credentialSources)) {
+    return "credentialSources" as const;
+  }
+  if (!validCredentialDeploymentContext(revision)) {
+    return "binding" as const;
+  }
+  const repository = revision.repositoryCredentials;
+  if (
+    repository !== undefined &&
+    (!validRepositoryRevisionState(repository) ||
+      (revision.credentialDeployment !== undefined) !==
+        (repository.authorization === "credential_source"))
+  ) {
+    return "repositoryCredentials" as const;
+  }
+  return undefined;
+}
+
+function assertAdmittedAgentRevision(revision: AgentRevision): void {
+  const credentialIssue = revisionCredentialSnapshotIssue(revision);
+  if (credentialIssue === "execution") {
     throw new ScopeViolationError("The AgentRevision credential delivery is inconsistent.");
   }
   const gatewaySourceSelected = Object.keys(revision.secretBindings ?? {}).length > 0;
@@ -788,20 +822,15 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
       (typeof revision.compute.runtimeInputs !== "string" ||
         !/^[\x20-\x7e]{1,4096}$/.test(revision.compute.runtimeInputs))) ||
     (revision.sandboxDriverId !== undefined && !isNonEmptyString(revision.sandboxDriverId)) ||
-    (revision.credentialDeployment !== undefined && revision.sandboxDriverId === undefined) ||
     gatewaySourceSelected !== (revision.gatewayTokenServiceInstanceId !== undefined) ||
     (revision.gatewayTokenServiceInstanceId !== undefined &&
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
         revision.gatewayTokenServiceInstanceId,
       )) ||
     Object.hasOwn(revision, "serviceAccount") ||
-    !validHarnessAuthSnapshot(revision.harnessAuth, revision.namespaceId) ||
-    !validCredentialSourceSnapshots(revision.credentialSources) ||
-    !validCredentialDeploymentContext(revision) ||
+    credentialIssue !== undefined ||
     !validPluginRevisionState(revision.plugins) ||
-    !validPluginApprovers(revision.pluginApprovers) ||
-    (revision.repositoryCredentials !== undefined &&
-      !validRepositoryRevisionState(revision.repositoryCredentials))
+    !validPluginApprovers(revision.pluginApprovers)
   ) {
     throw new ScopeViolationError(
       "An AgentRevision requires valid Configuration metadata, a native document, and pinned Harness and Compute descriptors.",
@@ -4041,10 +4070,7 @@ function repositories(
           revision.sandboxPolicy?.version === (policy?.version ?? 1) &&
           matchesGitHubRepositoryGrants(access, revision, source || undefined);
       }
-      if (
-        !matchesSavedPolicy ||
-        (admittedPolicy !== undefined && !isCanonicalRepositoryNetworkPolicy(admittedPolicy))
-      ) {
+      if (!matchesSavedPolicy) {
         throw new ScopeViolationError(
           "Revision repository network policy must match the saved policy.",
         );
