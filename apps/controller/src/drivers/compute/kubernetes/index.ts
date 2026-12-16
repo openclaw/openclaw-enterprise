@@ -7501,12 +7501,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
         : await this.controlNamespace(revision.namespaceId);
     this.validateGatewayBindings(revision, context);
     const harnessAuth = this.harnessAuthForRevision(admittedRevision, context);
-    const credentialSources = this.credentialSourcesForRevision(admittedRevision, context);
-    if (credentialSources.length > 0 && sandboxDriver?.provisionHarness === undefined) {
-      throw new ConfigurationFailure(
-        "Agent credential sources require a SandboxDriver that provisions the Harness.",
-      );
-    }
     const gatewayNamespace = await this.requireGatewayNamespace(revision, namespace);
     const nativeRuntime = nativeRuntimeSnapshot(admittedRevision);
     const tenantOwnership = { namespaceId: revision.namespaceId };
@@ -18505,33 +18499,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }),
       ...statusPolicies,
     ];
-  }
-
-  /**
-   * Non-model sources resolved at dispatch must match the revision's admitted snapshots. The
-   * worker omits withdrawn ones, so the resolved list may be shorter than the admitted one.
-   */
-  private credentialSourcesForRevision(
-    revision: AgentRevision,
-    context: ComputeRevisionContext | undefined,
-  ): readonly Readonly<CredentialSource>[] {
-    const resolved = context?.credentialSources ?? [];
-    const admitted = revision.credentialSources ?? [];
-    const seen = new Set<string>();
-    for (const source of resolved) {
-      const snapshot = admitted.find(({ sourceId }) => sourceId === source.id);
-      if (
-        snapshot === undefined ||
-        seen.has(source.id) ||
-        source.namespaceId !== revision.namespaceId ||
-        !credentialSourceMatchesSnapshot(source, snapshot) ||
-        source.state !== "ready"
-      ) {
-        throw new OwnershipFailure("A credential source does not match the admitted source.");
-      }
-      seen.add(source.id);
-    }
-    return resolved;
   }
 
   private harnessAuthForRevision(

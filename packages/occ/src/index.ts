@@ -177,7 +177,6 @@ export {
   ConfigurationSizeError,
   configurationSettingMessage,
   CredentialSourceConfigError,
-  CredentialSourceDriverError,
   CredentialSourceRevisionError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,

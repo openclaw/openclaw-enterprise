@@ -2288,16 +2288,8 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     },
   };
   const harnessAuth = stagedAuth;
-  const modelSource = {
-    ...sourceMetadata,
-    id: stagedAuth.sourceId,
-    name: "Model credential",
-    type: "static",
-    config: { provider_preset: "openai" },
-  };
   const context = {
     harnessAuth,
-    credentialSources: [pluginSource, modelSource],
     async configureCredentialDeployment(configuration) {
       assert.deepEqual(configuration.targetRef, target);
       return { credentialProjections: activeProjections };
@@ -5818,106 +5810,6 @@ test(
   "preparation still refuses a gateway password Compute does not generate",
   rejectUnmanagedGatewayPasswordDuringPreparation,
 );
-
-test("non-model credential sources resolved at dispatch must match the revision's snapshots", () => {
-  const sandboxDriver = {
-    id: "sandbox-openshell",
-    capability: "sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    provisionHarness() {},
-  };
-  const tokenServiceInstanceId = "00000000-0000-4000-8000-000000000013";
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
-  const source = (id) => ({
-    id,
-    namespaceId: tenant.id,
-    name: `token-${id.slice(-4)}`,
-    type: "static",
-    config: {},
-    tokenServiceInstanceId,
-    state: "ready",
-    createdAt: "2026-09-26T00:00:00.000Z",
-  });
-  const first = source("cs_00000000-0000-4000-8000-000000000851");
-  const second = source("cs_00000000-0000-4000-8000-000000000852");
-  const revision = {
-    harness: { id: "codex", mode: "dedicated" },
-    namespaceId: tenant.id,
-    credentialSources: [first, second].map(({ id }) => ({
-      sourceId: id,
-      tokenServiceInstanceId,
-      sourceType: "static",
-    })),
-  };
-  // The worker omits withdrawn sources, so a shorter list is valid.
-  assert.deepEqual(driver.credentialSourcesForRevision(revision, { credentialSources: [second] }), [
-    second,
-  ]);
-  assert.deepEqual(driver.credentialSourcesForRevision(revision, undefined), []);
-  for (const [resolved, why] of [
-    [[source("cs_00000000-0000-4000-8000-000000000853")], "a source the revision never admitted"],
-    [[first, first], "the same source twice"],
-    [[{ ...first, namespaceId: "ns_00000000-0000-4000-8000-0000000000ff" }], "another Namespace"],
-    [[{ ...first, tokenServiceInstanceId: "another-owner" }], "another TokenService"],
-    [[{ ...first, type: "oauth2-refresh-token" }], "another type"],
-    [[{ ...first, state: "deleting" }], "a deleting source"],
-  ]) {
-    assert.throws(
-      () => driver.credentialSourcesForRevision(revision, { credentialSources: resolved }),
-      /credential source does not match the admitted source/i,
-      why,
-    );
-  }
-
-  // Plugin selection references an Agent credential. Compute always passes every
-  // active source to its owner, including when a selected source has been withdrawn.
-  const accounts = [first, second].map(({ config, ...tool }) => ({
-    ...tool,
-    type: "oauth2-refresh-token",
-    credentialClientId: "graph-client",
-    connectionTemplateId: "graph-template",
-    consent: {
-      kind: "connection_template",
-      version: 1,
-      ownerPrincipalId: "graph-user",
-      requestedScopes: ["Mail.Read"],
-      grantedScopes: ["Mail.Read"],
-    },
-  }));
-  const native = {
-    ...revision,
-    harness: { id: "openclaw", mode: "dedicated" },
-    credentialSources: revision.credentialSources.map((ref) => ({
-      ...ref,
-      sourceType: "oauth2-refresh-token",
-      connectionTemplate: { id: "graph-template", version: 1 },
-    })),
-  };
-  const context = { credentialSources: accounts };
-  const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
-  assert.ok(graph);
-  const { id, digest: releaseSha256 } = graph;
-  const bound = {
-    ...native,
-    plugins: {
-      driver: { implementation: "occ/openclaw-plugin" },
-      plugins: {
-        [id]: {
-          enabled: true,
-          releaseSha256,
-          driverPolicy: { credentials: { account: second.id } },
-        },
-      },
-    },
-  };
-  assert.deepEqual(driver.credentialSourcesForRevision(bound, context), accounts);
-  assert.deepEqual(driver.credentialSourcesForRevision(native, context), accounts);
-  assert.deepEqual(
-    driver.credentialSourcesForRevision(bound, { credentialSources: [accounts[0]] }),
-    [accounts[0]],
-  );
-});
 
 test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin selections", () => {
   const native = nativeModelAdmission();

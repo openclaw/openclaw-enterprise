@@ -93,8 +93,6 @@ export interface ComputeRevisionContext {
   ) => Promise<void>;
   readonly workspaceSetup?: Readonly<WorkspaceSetup>;
   readonly harnessAuth: ResolvedHarnessAuth;
-  /** Non-model sources resolved again at dispatch, in admission order. */
-  readonly credentialSources?: readonly Readonly<CredentialSource>[];
   /** Worker-owned Source access for the upstream proxy slot; never project it to Gateway. */
   readonly networkProxyCredential?: StartupCredential;
   readonly repositoryCredentials?: readonly RepositoryCredentialRuntimeBinding[];

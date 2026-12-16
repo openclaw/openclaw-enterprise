@@ -990,8 +990,7 @@ test("receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault b
 });
 
 test("staged Box with repository access renders GitHub Git, PR API, gitconfig, and refresh Secret while refusing plugin bindings", async () => {
-  const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
-    await stagedStockFixture();
+  const { staged, stagedOptions, sourceId, configurationId } = await stagedStockFixture();
   const repoSourceId = "src-github-app-1";
   const repoOptions = {
     ...stagedOptions,
@@ -1008,124 +1007,28 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
   };
   assert.deepEqual(validateConfiguration(repoOptions), []);
 
-  const gitInfo = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "GET" as const,
-      path: "/acme/app.git/info/refs",
-    },
-  };
-  const gitUpload = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-upload-pack",
-    },
-  };
-  const gitReceive = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-receive-pack",
-    },
-  };
-  const ghPrCreate = {
-    subject: "agent" as const,
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/repos/acme/app/pulls",
-    },
-  };
-  const ghIssueCreate = {
-    ...ghPrCreate,
-    requestPolicy: { ...ghPrCreate.requestPolicy, path: "/repos/acme/app/issues" },
-  };
+  const agent = { subject: "agent" } as const;
+  const ghPrCreate = githubPullRequestCreationRequest("acme/app", agent);
   function repositoryReads(repository: string, id: number) {
-    return [`/repos/${repository}`, `/repositories/${id}`].flatMap((base) =>
-      ["issues", "pulls"].map((family) => ({
-        ...ghPrCreate,
-        requestPolicy: {
-          type: "http" as const,
-          method: "GET" as const,
-          path: `${base}/${family}/**`,
-        },
-      })),
-    );
+    return [
+      ...githubRepositoryReadRequests("repos", repository),
+      ...githubRepositoryReadRequests("repositories", String(id)),
+    ].map(githubRepositoryReadForAgent);
   }
-  const ghReads = repositoryReads("acme/app", 42);
-  const ghPublicMeta = {
-    subject: "agent" as const,
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/repos/acme/app" },
-  };
-
   const namespaceId = staged.revision.namespaceId;
-  const repoDeployment = {
-    ...deployment,
-    bindings: [
-      deployment.bindings[0]!,
-      {
-        bindingRef: "repository",
-        sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
-        consumer: { kind: "repository" as const },
-        projection: {
-          environment: "GITHUB_TOKEN",
-        },
-        injectionPolicy: {
-          allowedRequests: [
-            { ...gitInfo, presentation: { header: "authorization" } },
-            { ...gitUpload, presentation: { header: "authorization" } },
-            { ...gitReceive, presentation: { header: "authorization" } },
-            { ...ghPrCreate, presentation: { header: "authorization" } },
-            { ...ghIssueCreate, presentation: { header: "authorization" } },
-            ...ghReads.map((request) => ({
-              ...request,
-              presentation: { header: "authorization" as const },
-            })),
-          ],
-        },
-      },
+  const git = stockGitAccess(staged.revision, repoSourceId, {
+    access: "write",
+    api: [
+      ghPrCreate,
+      githubIssueCreationRequest("acme/app", agent),
+      ...repositoryReads("acme/app", 42),
     ],
-    networkAccessPolicy: {
-      allowed: [
-        { ...route, subject: "agent" as const },
-        gitInfo,
-        gitUpload,
-        gitReceive,
-        ghPrCreate,
-        ghIssueCreate,
-        ...ghReads,
-        ghPublicMeta,
-      ],
-    },
-  };
-
-  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
+    publicRequests: [githubRepositoryMetadataRequest("acme/app", agent)],
+  });
+  const repoDeployment = git.credentialDeployment;
   const repoContext: Context = {
     ...staged,
-    revision: {
-      ...staged.revision,
-      ...stockGitAccess(staged.revision),
-      credentialDeployment: repoDeployment,
-      credentialSources: [
-        { sourceId, sourceType: "static", tokenServiceInstanceId },
-        { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
-      ],
-    },
+    revision: { ...staged.revision, ...git },
     requirements: {
       ...staged.requirements,
       environment: [

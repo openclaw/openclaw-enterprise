@@ -1,7 +1,3 @@
-import {
-  sandboxNetworkGrantsWithinCeiling,
-  deploymentNetworkDisjointFromCredentials,
-} from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -13,6 +9,8 @@ import {
   assertExecutionReleaseAllowed,
   credentialProxyRoutingDetails,
   credentialSourceMatchesSnapshot,
+  deploymentNetworkDisjointFromCredentials,
+  sandboxNetworkGrantsWithinCeiling,
   validateDeploymentPolicy,
   type CredentialSource,
   type CredentialInjectionRule,
@@ -185,7 +183,6 @@ export function registerDeploymentPolicyCases(): void {
       config: {},
       state: "ready",
       createdAt: "2026-11-20T00:00:00Z",
-
       tokenServiceInstanceId: "instance-a",
     } as const satisfies CredentialSource;
     const snapshot = {
@@ -262,9 +259,23 @@ export function registerDeploymentPolicyCases(): void {
       () => assertExecutionAdmission({ ...direct, credentialDeployment }),
       /Invalid staged/,
     );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          credentialSources: [{ ...staged.credentialSources[0], sourceId: "cs_other" }],
+        }),
+      /Invalid staged/,
+    );
     const binding = credentialDeployment.bindings[0]!;
     const request = binding.injectionPolicy.allowedRequests[0]!;
-    for (const allowedRequests of [[], [{ ...request, host: "other.example.org" }]]) {
+    const missingHeader = structuredClone(request);
+    Reflect.deleteProperty(missingHeader, "presentation");
+    for (const allowedRequests of [
+      [],
+      [missingHeader],
+      [{ ...request, host: "other.example.org" }],
+    ]) {
       assert.throws(
         () =>
           assertExecutionAdmission({
@@ -1098,231 +1109,57 @@ export function registerDeploymentPolicyCases(): void {
     );
   });
 
-  test("direct credential bindings enforce request headers, Source identity and uniqueness", () => {
-    const sourceId = "cs_00000000-0000-4000-8000-000000000011";
-    const secondSourceId = "cs_00000000-0000-4000-8000-000000000012";
-    const request: DeploymentRequestMatch = {
-      binary: "/usr/bin/curl",
-      host: "api.example.org",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: "/v1/items" },
-    };
-    const rule: CredentialInjectionRule = {
-      ...request,
-      presentation: { header: "authorization" },
-    };
-    const binding = {
-      bindingRef: `credential_source:${sourceId}`,
-      sourceRef: { kind: "credential_source" as const, namespaceId: "ns_example", id: sourceId },
-      consumer: { kind: "credential_source" as const },
-      injectionPolicy: { allowedRequests: [rule] },
-      projection: { environment: "REST_API_TOKEN" },
-    };
-    const policy: DeploymentPolicy = {
-      networkAccessPolicy: { allowed: [request] },
-      bindings: [binding],
-    };
-    const context: DeploymentPolicyValidationContext = {
-      ceiling: [
-        { binary: "/usr/bin/curl", host: "api.example.org", ports: [{ from: 443, to: 443 }] },
-      ],
-      sandbox: {
-        wildcards: false,
-        portRanges: false,
-        supportsNetworkPolicy: () => true,
-      },
-      targetMayHoldPlaceholders: true,
-      authorityForBinding: ({ sourceRef }) => ({
-        destinations: [
-          {
-            host: "api.example.org",
-            port: 443,
-            path: "/v1/**",
-            method: null,
-            methods: ["GET"],
-          },
-        ],
-        allowedRequests: [rule],
-        projection:
-          sourceRef.id === sourceId
-            ? { environment: "REST_API_TOKEN" }
-            : { environment: "SECOND_API_TOKEN" },
-      }),
-      proxy: {
-        distinguishesExecutable: true,
-        distinguishesPort: true,
-        rejectsStaleAndMisplacedPlaceholders: true,
-        supportsBindingRequest: (_binding, candidate) =>
-          candidate.presentation.header.toLowerCase() === "authorization",
-      },
-    };
-    assert.deepEqual(validateDeploymentPolicy(policy, context), []);
-
-    // A direct Source request must use port 443, even when the Source and ceiling allow another.
-    const port8443: DeploymentRequestMatch = { ...request, ports: [{ from: 8443, to: 8443 }] };
-    const port8443Rule: CredentialInjectionRule = {
-      ...port8443,
-      presentation: { header: "authorization" },
-    };
-    assert.deepEqual(
-      validateDeploymentPolicy(
-        {
-          ...policy,
-          networkAccessPolicy: { allowed: [port8443] },
-          bindings: [{ ...binding, injectionPolicy: { allowedRequests: [port8443Rule] } }],
-        },
-        {
+  test("direct bindings require port 443, an authorized HTTP method and distinct Sources and environments", () => {
+    function directPolicy(method: string, port = 443) {
+      const { policy, context, binding, authority } = credentialPolicyFixture(
+        { type: "http", method, path: "/v1/items" },
+        port,
+      );
+      const direct = { ...binding, consumer: { kind: "credential_source" } } as const;
+      return {
+        binding: direct,
+        policy: { ...policy, bindings: [direct] },
+        context: {
           ...context,
-          ceiling: [{ ...context.ceiling[0]!, ports: [{ from: 8443, to: 8443 }] }],
-          authorityForBinding: () => ({
-            destinations: [{ host: "api.example.org", port: 8443, path: "/v1/**", method: null }],
-            allowedRequests: [port8443Rule],
-            projection: { environment: "REST_API_TOKEN" },
+          authorityForBinding: ({ bindingRef }) => ({
+            ...authority,
+            destinations: [{ ...authority.destinations[0]!, methods: ["GET"] }],
+            projection:
+              bindingRef === direct.bindingRef
+                ? direct.projection
+                : { environment: "SECOND_TOKEN" },
           }),
-        },
-      ).map(({ path, message }) => [path, message]),
-      [
-        [
-          "/bindings/0/injectionPolicy/allowedRequests/0",
-          "A direct credential Source request needs a DNS host, port 443 and a standard HTTP method.",
-        ],
-      ],
-    );
+        } satisfies DeploymentPolicyValidationContext,
+      };
+    }
+    const { policy, context, binding } = directPolicy("GET");
+    assert.deepEqual(policyRefusals(policy, context), []);
 
-    // Disallowed HTTP method on manual OAuth destination is rejected by sourceCoversRequest.
-    const postRequest: DeploymentRequestMatch = {
-      ...request,
-      requestPolicy: { type: "http", method: "POST", path: "/v1/items" },
-    };
-    const postRule: CredentialInjectionRule = {
-      ...postRequest,
-      presentation: { header: "authorization" },
-    };
+    // The Source and ceiling grant 8443, but direct injection requires 443.
+    const nonStandard = directPolicy("GET", 8443);
     assert.equal(
-      validateDeploymentPolicy(
-        {
-          ...policy,
-          networkAccessPolicy: { allowed: [postRequest] },
-          bindings: [{ ...binding, injectionPolicy: { allowedRequests: [postRule] } }],
-        },
-        {
-          ...context,
-          authorityForBinding: () => ({
-            destinations: [
-              {
-                host: "api.example.org",
-                port: 443,
-                path: "/v1/**",
-                method: null,
-                methods: ["GET"],
-              },
-            ],
-            allowedRequests: [postRule],
-            projection: { environment: "REST_API_TOKEN" },
-          }),
-        },
-      )[0]?.path,
-      "/bindings/0/injectionPolicy/allowedRequests/0",
+      validateDeploymentPolicy(nonStandard.policy, nonStandard.context)[0]?.message,
+      "A direct credential Source request needs a DNS host, port 443 and a standard HTTP method.",
     );
+    // The consumer permits POST but the manual OAuth destination grants only GET.
+    const post = directPolicy("POST");
+    assert.deepEqual(policyRefusals(post.policy, post.context), [
+      ["/bindings/0/injectionPolicy/allowedRequests/0", "INVALID_VALUE"],
+    ]);
 
-    // Unapproved header presentation is rejected.
-    assert.equal(
-      validateDeploymentPolicy(
-        {
-          ...policy,
-          bindings: [
-            {
-              ...binding,
-              injectionPolicy: {
-                allowedRequests: [{ ...request, presentation: { header: "x-api-key" } }],
-              },
-            },
-          ],
-        },
-        context,
-      )[0]?.path,
-      "/bindings/0/injectionPolicy/allowedRequests/0",
-    );
-
-    // Different binding IDs and environment names do not authorize a second direct binding for one Source.
-    const repeated = {
+    const second = {
       ...binding,
       bindingRef: "second",
-      projection: { environment: "SECOND_API_TOKEN" },
+      sourceRef: { ...binding.sourceRef, id: "cs_second" },
+      projection: { environment: "SECOND_TOKEN" },
     };
-    assert.equal(
-      validateDeploymentPolicy({ ...policy, bindings: [binding, repeated] }, context)[0]?.path,
-      "/bindings/1",
-    );
-
-    // Duplicate environment variable across distinct credential_source bindings is rejected.
-    const secondBinding = {
-      bindingRef: `credential_source:${secondSourceId}`,
-      sourceRef: {
-        kind: "credential_source" as const,
-        namespaceId: "ns_example",
-        id: secondSourceId,
-      },
-      consumer: binding.consumer,
-      injectionPolicy: binding.injectionPolicy,
-      projection: { environment: "REST_API_TOKEN" },
-    };
-    assert.equal(
-      validateDeploymentPolicy(
-        {
-          ...policy,
-          bindings: [binding, secondBinding],
-        },
-        context,
-      )[0]?.path,
-      "/bindings/1",
-    );
-
-    const revision = {
-      harness: {
-        id: "codex",
-        overrides: {},
-        configuration: {},
-        mode: "dedicated" as const,
-        version: "1",
-      },
-      harnessAuth: { method: "runtime" as const },
-      credentialSources: [{ sourceId, tokenServiceInstanceId: "instance", sourceType: "static" }],
-      credentialDeployment: {
-        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
-        proxyDriverId: "proxy",
-        ...policy,
-      },
-    };
-    assert.doesNotThrow(() => assertExecutionAdmission(revision));
-    assert.throws(
-      () =>
-        assertExecutionAdmission({
-          ...revision,
-          credentialDeployment: {
-            ...revision.credentialDeployment,
-            bindings: [{ ...binding, sourceRef: { ...binding.sourceRef, id: secondSourceId } }],
-          },
-        }),
-      /Invalid staged credential deployment admission/,
-    );
-    assert.throws(
-      () =>
-        assertExecutionAdmission({
-          ...revision,
-          credentialDeployment: {
-            ...revision.credentialDeployment,
-            bindings: [
-              {
-                ...binding,
-                injectionPolicy: {
-                  allowedRequests: [request as unknown as CredentialInjectionRule],
-                },
-              },
-            ],
-          },
-        }),
-      /Invalid staged credential deployment admission/,
+    const check = (candidate: typeof second) =>
+      validateDeploymentPolicy({ ...policy, bindings: [binding, candidate] }, context);
+    assert.deepEqual(check(second), []);
+    assert.equal(check({ ...second, sourceRef: binding.sourceRef })[0]?.path, "/bindings/1");
+    assert.match(
+      check({ ...second, projection: binding.projection })[0]?.message ?? "",
+      /distinct environment/,
     );
   });
 }

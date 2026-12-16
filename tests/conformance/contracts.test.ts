@@ -923,6 +923,9 @@ test("an admitted staged credential policy cannot be retargeted through its draf
     sourceRef: { kind: "credential_source" as const, namespaceId, id: sourceId },
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+    },
   };
   const revision = {
     id: `rev_${randomUUID()}`,
@@ -948,14 +951,7 @@ test("an admitted staged credential policy cannot be retargeted through its draf
       driver: { id: "openshell", implementation: "openshell", configurationId: "a".repeat(64) },
       proxyDriverId: "native-proxy",
       networkAccessPolicy: { allowed: [request] },
-      bindings: [
-        {
-          ...binding,
-          injectionPolicy: {
-            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
-          },
-        },
-      ],
+      bindings: [binding],
     },
     servicePrincipalId: "agent-principal",
     createdAt: "2026-11-20T00:00:00.000Z",
@@ -974,7 +970,6 @@ test("an admitted staged credential policy cannot be retargeted through its draf
     "/v1/responses",
   );
   assert.equal(policy.bindings[0]?.sourceRef.id, sourceId);
-  assert.equal(Object.isFrozen(policy.bindings[0]?.sourceRef), true);
   assert.throws(() => {
     // @ts-expect-error Verify the runtime freeze for an untyped Driver callback.
     policy.bindings[0].sourceRef.id = "replacement";

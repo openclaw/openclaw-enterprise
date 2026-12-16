@@ -300,7 +300,6 @@ export function stagedManagedRelease(
     },
     context: {
       harnessAuth,
-      credentialSources: sources,
       async configureCredentialDeployment() {
         return {
           credentialProjections: bindings.map(({ bindingRef, projection }) => ({

@@ -1575,7 +1575,7 @@ async function verifyMcpDelivery(
   });
 }
 
-async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string) {
+test("native Proxy isolates model and Graph Plugin delivery and rotates only the selected Source", async (t) => {
   const f = await fixture(t);
   const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
   assert.ok(graph && "skill" in graph);
@@ -1617,7 +1617,7 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
     },
     projection: credential.projection,
   };
-  const modelRequest = { ...request, binary: modelBinary };
+  const modelRequest = { ...request, binary: ANY_EXECUTABLE };
   const context: CredentialDeploymentContext = {
     ...f.context,
     revision: {
@@ -1934,14 +1934,6 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
     state: "failed",
     code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
   });
-}
-
-test("native Proxy isolates model and Graph Plugin delivery and rotates only the selected Source", async (t) => {
-  await isolateModelAndPluginDelivery(t, ANY_EXECUTABLE);
-});
-
-test("native Proxy isolates a retained model route on its executable from Graph Plugin delivery and rotates only the selected Source", async (t) => {
-  await isolateModelAndPluginDelivery(t, "/usr/local/bin/node");
 });
 
 async function fixtureWithRetainedCopy(t: TestContext) {
@@ -2175,11 +2167,7 @@ test("staged OpenShell Proxy attaches and detaches an authoritative Provider wit
   assert.equal(f.state.deletes.length, 0);
 });
 
-async function verifyNativePatPolicy(
-  t: TestContext,
-  hostedPlugin: boolean,
-  binary: string = ANY_EXECUTABLE,
-) {
+async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
   const f = await fixture(t);
   const proxy = f.createProxy("openshell/token-service");
   const preset = resolveModelCredentialPreset({
@@ -2211,7 +2199,7 @@ async function verifyNativePatPolicy(
       )
     : [];
   const requests = [...preset.destinations, ...hosted].map(({ host, method, path }) => ({
-    binary,
+    binary: ANY_EXECUTABLE,
     host,
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method, path },
@@ -2233,18 +2221,7 @@ async function verifyNativePatPolicy(
       },
       credentialDeployment: {
         ...f.context.revision.credentialDeployment!,
-        // Admission renders every model request for every process in the Sandbox. A retained
-        // revision still names the Codex executable and an L4 grant for each host.
-        networkAccessPolicy: {
-          allowed:
-            binary === ANY_EXECUTABLE
-              ? requests
-              : [...new Set(requests.map(({ host }) => host))].map((host) => ({
-                  binary,
-                  host,
-                  ports: [{ from: 443, to: 443 }],
-                })),
-        },
+        networkAccessPolicy: { allowed: requests },
         bindings: [{ ...codex, injectionPolicy: { allowedRequests } }],
       },
     },
@@ -2289,7 +2266,7 @@ async function verifyNativePatPolicy(
   );
   Object.assign(evidence.policy, structuredClone(admitted));
   for (const rule of Object.values(record(admitted.network_policies))) {
-    assert.deepEqual(record(rule).binaries, [{ path: binary }]);
+    assert.deepEqual(record(rule).binaries, [{ path: ANY_EXECUTABLE }]);
   }
   const endpoints = Object.values(record(evidence.policy.network_policies)).flatMap((rule) =>
     (record(rule).endpoints as Wire[]).map((endpoint) => {
@@ -2297,15 +2274,6 @@ async function verifyNativePatPolicy(
       return endpoint;
     }),
   );
-  if (!hostedPlugin) {
-    // A running model-only Sandbox retains the policy loaded by the previous controller.
-    // Its fixed account and model GET endpoints have no explicit HEAD denial.
-    for (const endpoint of endpoints) {
-      delete endpoint.deny_rules;
-    }
-    // Withdrawal compares the current policy with a rendering of the retained revision.
-    assert.deepEqual(admitted, sourcePolicyFrom(evidence.policy));
-  }
   f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
   assert.deepEqual(await proxy.getDeploymentStatus(context, configuration), { state: "ready" });
@@ -2323,20 +2291,12 @@ async function verifyNativePatPolicy(
   assert.deepEqual(await proxy.getDeploymentStatus(context, configuration), { state: "pending" });
 }
 
-test("OpenShell custody accepts the retained model-only Codex PAT policy", async (t) => {
-  await verifyNativePatPolicy(t, false, OPEN_SHELL_CODEX_BINARIES[0]);
-});
-
 test("OpenShell custody accepts the model-only Codex PAT policy for every process", async (t) => {
   await verifyNativePatPolicy(t, false);
 });
 
 test("OpenShell custody requires exact GET methods for selected hosted Codex plugin reads", async (t) => {
   await verifyNativePatPolicy(t, true);
-});
-
-test("OpenShell custody requires exact GET methods for retained hosted Codex plugin reads", async (t) => {
-  await verifyNativePatPolicy(t, true, OPEN_SHELL_CODEX_BINARIES[0]);
 });
 
 test("OpenShell Source notification leaves an absent delivery Provider absent", async (t) => {

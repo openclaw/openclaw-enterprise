@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
+import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import {
   admitRepositoryNetworkPolicy,
+  type DeploymentRequestMatch,
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
@@ -81,9 +83,57 @@ export async function preparedHarnessFixture(
   return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
 }
 
-export function stockGitAccess(revision: Context["revision"]) {
-  const grants = [{ repository: "acme/app", access: "write" as const }];
+export function stockGitAccess(
+  revision: Context["revision"],
+  sourceId: string,
+  {
+    access,
+    api = [],
+    publicRequests = [],
+  }: {
+    access: "read" | "write";
+    api?: readonly DeploymentRequestMatch[];
+    publicRequests?: readonly DeploymentRequestMatch[];
+  },
+) {
+  const grants = [{ repository: "acme/app", access }];
+  const requests = [...githubRepositoryGitRequests(grants, { subject: "agent" }), ...api];
+  const deployment = revision.credentialDeployment!;
+  const sources = revision.credentialSources!;
   return {
+    credentialSources: [
+      ...sources,
+      {
+        sourceId,
+        sourceType: "github-app-installation",
+        tokenServiceInstanceId: sources[0]!.tokenServiceInstanceId,
+      },
+    ],
+    credentialDeployment: {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [...deployment.networkAccessPolicy.allowed, ...requests, ...publicRequests],
+      },
+      bindings: [
+        ...deployment.bindings,
+        {
+          bindingRef: "repository",
+          sourceRef: {
+            kind: "credential_source" as const,
+            namespaceId: revision.namespaceId,
+            id: sourceId,
+          },
+          consumer: { kind: "repository" as const },
+          projection: { environment: "GITHUB_TOKEN" },
+          injectionPolicy: {
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        },
+      ],
+    },
     sandboxPolicy: {
       ...revision.sandboxPolicy!,
       repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,

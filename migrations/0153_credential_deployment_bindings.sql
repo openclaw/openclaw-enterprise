@@ -1,112 +1,8 @@
--- The selected TokenService instance owns each Source. Join approved requests
--- to bindings by ID, never by the positions of the two old arrays.
-SET CONSTRAINTS ALL IMMEDIATE;
---> statement-breakpoint
-LOCK TABLE occ.agents, occ.agent_revisions, occ.controller_work, occ.credential_sources,
-  occ.credential_withdrawals, occ.egress_installations IN ACCESS EXCLUSIVE MODE;
---> statement-breakpoint
-ALTER TABLE occ.agent_revisions DISABLE TRIGGER agent_revisions_are_immutable;
---> statement-breakpoint
--- 0095 removed the Gateway Sources but retained their historical revisions.
--- As in 0147, keep only summary metadata for settled, non-executable history.
--- Anything still in use or with an unknown owner must fail the check below.
-WITH in_use(revision_id) AS (
-  SELECT active_revision_id FROM occ.agents
-  UNION ALL SELECT revision_id FROM occ.controller_work WHERE state IN ('queued', 'claimed')
-  UNION ALL SELECT revision_id FROM occ.credential_withdrawals WHERE state = 'pending'
-  UNION ALL SELECT revision_id FROM occ.egress_installations WHERE NOT retired
-)
-UPDATE occ.agent_revisions r
-SET admitted_spec = jsonb_build_object(
-      'retired', true,
-      'configuration_id', admitted_spec->'configuration_id',
-      'configuration_generation', admitted_spec->'configuration_generation',
-      'harness', jsonb_build_object(
-        'id', admitted_spec #> '{harness,id}',
-        'version', admitted_spec #> '{harness,version}',
-        'mode', admitted_spec #> '{harness,mode}'
-      )
-    ),
-    network_proxy_url = NULL,
-    network_proxy_admission = NULL,
-    network_proxy_credential_source_id = NULL,
-    network_proxy_token_service_instance_id = NULL
-WHERE occ.harness_auth_is_valid(admitted_spec->'harness_auth', namespace_id, true)
-  AND CASE WHEN admitted_spec ? 'credential_sources' THEN
-    -- The Gateway also delivered non-model Sources, with or without a model.
-    occ.credential_source_snapshots_are_valid(admitted_spec->'credential_sources')
-    AND NOT EXISTS (
-      SELECT FROM jsonb_array_elements(admitted_spec->'credential_sources') s
-      WHERE NOT (s ? 'credentialGatewayId')
-    )
-    AND (admitted_spec #>> '{harness_auth,method}' <> 'credential_source'
-      OR admitted_spec->'credential_sources' @> jsonb_build_array((admitted_spec->'harness_auth') - 'method' - 'loginMode'))
-  ELSE (admitted_spec->'harness_auth') ? 'credentialGatewayId' END
-  AND NOT EXISTS (SELECT FROM in_use WHERE revision_id = r.id);
---> statement-breakpoint
--- Validate the old representation before removing the redundant fields.
--- Historical Sources can be gone; a surviving Source must still have the
--- owner and type that the revision recorded.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT FROM occ.agent_revisions r
-    CROSS JOIN LATERAL jsonb_array_elements(r.admitted_spec->'credential_sources') s
-    LEFT JOIN occ.credential_sources c ON c.id=s->>'sourceId'
-    WHERE NOT (s ? 'tokenServiceInstanceId')
-      OR (c.id IS NOT NULL AND (c.namespace_id, c.type, c.token_service_instance_id)
-        IS DISTINCT FROM (r.namespace_id, s->>'sourceType', s->>'tokenServiceInstanceId'))
-  ) OR EXISTS (
-    SELECT FROM occ.agent_revisions r
-    CROSS JOIN LATERAL (SELECT r.admitted_spec->'harness_auth' AS auth) h
-    LEFT JOIN occ.credential_sources c ON c.id=auth->>'sourceId'
-    WHERE auth->>'method'='credential_source' AND (
-      NOT (auth ? 'tokenServiceInstanceId')
-      OR (c.id IS NOT NULL AND (c.namespace_id, c.type, c.token_service_instance_id)
-        IS DISTINCT FROM (r.namespace_id, auth->>'sourceType', auth->>'tokenServiceInstanceId'))
-    )
-  ) THEN
-    RAISE EXCEPTION 'Credential Source ownership does not match the admitted revision' USING ERRCODE='23514';
-  END IF;
-  IF EXISTS (
-    SELECT FROM occ.agent_revisions
-    WHERE admitted_spec ? 'credential_deployment'
-      AND NOT occ.standalone_credential_deployment_is_valid(admitted_spec, namespace_id)
-  ) THEN
-    RAISE EXCEPTION 'The approved credential bindings and injection policies are inconsistent' USING ERRCODE='23514';
-  END IF;
-END $$;
---> statement-breakpoint
 ALTER TABLE occ.agent_revisions
-  DROP CONSTRAINT agent_revisions_admitted_snapshot,
   DROP CONSTRAINT agent_revisions_execution_admission,
   DROP CONSTRAINT agent_revisions_repository_policy_reader_version,
   DROP CONSTRAINT agent_revisions_source_backed_repository_authorization,
   DROP CONSTRAINT agent_revisions_deployment_network_grants_valid;
---> statement-breakpoint
--- A directly delivered static model might only be recorded on harness_auth.
--- Retain its startup instructions and give it the same snapshot as a staged Source.
-UPDATE occ.agent_revisions r
-SET admitted_spec = (admitted_spec - 'execution_admission')
-  || CASE WHEN admitted_spec #>> '{harness_auth,method}' = 'credential_source'
-     THEN jsonb_build_object(
-       'harness_auth', (admitted_spec->'harness_auth') - 'sourceType' - 'tokenServiceInstanceId',
-       'credential_sources', COALESCE(admitted_spec->'credential_sources',
-         jsonb_build_array((admitted_spec->'harness_auth') - 'method' - 'startup')))
-     ELSE '{}'::jsonb END
-  || CASE WHEN admitted_spec ? 'credential_deployment'
-     THEN jsonb_build_object('credential_deployment',
-       ((admitted_spec->'credential_deployment') - 'injectionPolicies') || jsonb_build_object('bindings', (
-         SELECT jsonb_agg((b.value #- '{consumer,sourceId}')
-                  || jsonb_build_object('injectionPolicy', injection - 'bindingRef') ORDER BY b.ordinality)
-         FROM jsonb_array_elements(r.admitted_spec #> '{credential_deployment,bindings}') WITH ORDINALITY b
-         JOIN jsonb_array_elements(r.admitted_spec #> '{credential_deployment,injectionPolicies}') injection
-           ON injection->>'bindingRef' = b.value->>'bindingRef'
-       )))
-     ELSE '{}'::jsonb END
-WHERE NOT admitted_spec ? 'retired';
---> statement-breakpoint
-ALTER TABLE occ.agent_revisions ENABLE TRIGGER agent_revisions_are_immutable;
 --> statement-breakpoint
 CREATE OR REPLACE TRIGGER credential_source_metadata_is_immutable
 BEFORE UPDATE OF id, namespace_id, name, type, created_at ON occ.credential_sources
@@ -1027,6 +923,8 @@ BEGIN
  RETURN NEW;
 END; $$;
 --> statement-breakpoint
+-- Validate delivery on every revision. Incompatible credentials block the
+-- schema change; the migration never rewrites an admitted binding.
 ALTER TABLE occ.agent_revisions
   ADD CONSTRAINT agent_revisions_credential_deployment CHECK (
     CASE
@@ -1035,7 +933,8 @@ ALTER TABLE occ.agent_revisions
       NOT ((admitted_spec->'harness_auth') ? 'startup')
       AND occ.credential_deployment_is_valid(admitted_spec, namespace_id)
     WHEN admitted_spec #>> '{harness_auth,method}' = 'credential_source' THEN
-      jsonb_array_length(admitted_spec->'credential_sources') = 1
+      occ.harness_auth_is_valid(admitted_spec->'harness_auth', namespace_id, true)
+      AND jsonb_array_length(admitted_spec->'credential_sources') = 1
       AND admitted_spec #>> '{credential_sources,0,sourceId}' = admitted_spec #>> '{harness_auth,sourceId}'
       AND admitted_spec #>> '{credential_sources,0,sourceType}' = 'static'
       AND NOT ((admitted_spec #> '{credential_sources,0}') ? 'connectionTemplate')
@@ -1064,100 +963,22 @@ ALTER TABLE occ.agent_revisions
     occ.sandbox_deployment_network_grants_are_valid(admitted_spec)
   );
 --> statement-breakpoint
--- As in 0151, enforce the complete snapshot shape for new admissions without
--- requiring unrelated historical Harness configuration to be current.
-ALTER TABLE occ.agent_revisions
-  ADD CONSTRAINT agent_revisions_admitted_snapshot CHECK (
-    (admitted_spec ?& ARRAY['configuration_id', 'configuration_generation', 'harness'])
-    AND jsonb_typeof(admitted_spec->'configuration_id') = 'string'
-    AND (admitted_spec->>'configuration_id') ~ '^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-    AND jsonb_typeof(admitted_spec->'configuration_generation') = 'number'
-    AND (admitted_spec->>'configuration_generation')::numeric
-      BETWEEN 1 AND 9007199254740991
-    AND mod((admitted_spec->>'configuration_generation')::numeric, 1) = 0
-    AND jsonb_typeof(admitted_spec->'harness') = 'object'
-    AND (admitted_spec->'harness') ?& ARRAY['id', 'version', 'mode']
-    AND jsonb_typeof(admitted_spec #> '{harness,id}') = 'string'
-    AND COALESCE(btrim(admitted_spec #>> '{harness,id}'), '') <> ''
-    AND jsonb_typeof(admitted_spec #> '{harness,version}') = 'string'
-    AND COALESCE(btrim(admitted_spec #>> '{harness,version}'), '') <> ''
-    AND jsonb_typeof(admitted_spec #> '{harness,mode}') = 'string'
-    AND (admitted_spec #>> '{harness,mode}') IN ('embedded', 'dedicated')
-    AND CASE WHEN admitted_spec ? 'retired' THEN
-      admitted_spec->'retired' = 'true'::jsonb
-      AND admitted_spec - 'retired' - 'configuration_id' - 'configuration_generation' - 'harness' = '{}'::jsonb
-      AND (admitted_spec->'harness') - 'id' - 'version' - 'mode' = '{}'::jsonb
-      AND network_proxy_url IS NULL
-    ELSE
-      (admitted_spec ?& ARRAY[
-        'configuration_kind', 'draft_spec', 'compute', 'harness_auth'
-      ])
-      AND (admitted_spec
-        - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
-        - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
-        - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
-        - 'plugin_approvers' - 'repository_credentials' - 'credential_deployment') = '{}'::jsonb
-      AND jsonb_typeof(admitted_spec->'configuration_kind') = 'string'
-      AND (admitted_spec->>'configuration_kind') = 'agent'
-      AND jsonb_typeof(admitted_spec->'draft_spec') = 'object'
-      AND ((admitted_spec->'harness') ?& ARRAY['overrides', 'configuration'])
-      AND ((admitted_spec->'harness') - 'id' - 'version' - 'mode' - 'overrides' - 'configuration' - 'modelProviderId') = '{}'::jsonb
-      AND (NOT ((admitted_spec->'harness') ? 'modelProviderId')
-           OR (jsonb_typeof(admitted_spec #> '{harness,modelProviderId}') = 'string'
-               AND (admitted_spec #>> '{harness,modelProviderId}') ~ '^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'))
-      AND jsonb_typeof(admitted_spec #> '{harness,overrides}') = 'object'
-      AND jsonb_typeof(admitted_spec #> '{harness,configuration}') = 'object'
-      AND jsonb_typeof(admitted_spec->'compute') = 'object'
-      AND ((admitted_spec->'compute') ?& ARRAY['id', 'implementation'])
-      AND ((admitted_spec->'compute') - 'id' - 'implementation' - 'admission' - 'runtimeInputs') = '{}'::jsonb
-      AND jsonb_typeof(admitted_spec #> '{compute,id}') = 'string'
-      AND COALESCE(btrim(admitted_spec #>> '{compute,id}'), '') <> ''
-      AND jsonb_typeof(admitted_spec #> '{compute,implementation}') = 'string'
-      AND COALESCE(btrim(admitted_spec #>> '{compute,implementation}'), '') <> ''
-      AND (
-        NOT ((admitted_spec->'compute') ? 'admission')
-        OR (jsonb_typeof(admitted_spec #> '{compute,admission}') = 'string'
-            AND char_length(admitted_spec #>> '{compute,admission}') BETWEEN 1 AND 1024
-            AND (admitted_spec #>> '{compute,admission}') ~ '^[ -~]+$')
-      )
-      AND (
-        NOT ((admitted_spec->'compute') ? 'runtimeInputs')
-        OR (jsonb_typeof(admitted_spec #> '{compute,runtimeInputs}') = 'string'
-            AND char_length(admitted_spec #>> '{compute,runtimeInputs}') BETWEEN 1 AND 4096
-            AND (admitted_spec #>> '{compute,runtimeInputs}') ~ '^[ -~]+$')
-      )
-      AND (
-        NOT (admitted_spec ? 'sandbox_driver_id')
-        OR (
-          jsonb_typeof(admitted_spec->'sandbox_driver_id') = 'string'
-          AND COALESCE(btrim(admitted_spec->>'sandbox_driver_id'), '') <> ''
-        )
-      )
-      AND (
-        NOT (admitted_spec ? 'secret_bindings')
-        OR occ.secret_bindings_are_valid(admitted_spec->'secret_bindings', namespace_id)
-      )
-      AND CASE WHEN jsonb_typeof(admitted_spec->'harness_auth') = 'object' THEN
-        occ.harness_auth_is_valid((admitted_spec->'harness_auth'), namespace_id, true)
-      ELSE false END
-      AND (
-        NOT (admitted_spec ? 'repository_credentials')
-        OR occ.repository_credentials_are_valid(admitted_spec->'repository_credentials')
-      )
-      AND (
-        NOT (admitted_spec ? 'plugins')
-        OR jsonb_typeof(admitted_spec->'plugins') = 'object'
-      )
-      AND (
-        NOT (admitted_spec ? 'plugin_approvers')
-        OR (jsonb_typeof(admitted_spec->'plugin_approvers') = 'array'
-          AND jsonb_array_length(admitted_spec->'plugin_approvers') <= 64)
-      )
-      AND (
-        NOT (admitted_spec ? 'credential_sources')
-        OR occ.credential_source_snapshots_are_valid(admitted_spec->'credential_sources')
-      )
-    END
-  ) NOT VALID;
---> statement-breakpoint
-SET CONSTRAINTS ALL DEFERRED;
+-- Keep 0151's NOT VALID boundary for unrelated historical Harness settings.
+-- Only new writes must omit the old execution label.
+DO $$
+DECLARE
+  definition text;
+  old_key CONSTANT text := ' - ''execution_admission''::text';
+BEGIN
+  SELECT pg_get_constraintdef(oid) INTO definition
+  FROM pg_constraint
+  WHERE conrelid = 'occ.agent_revisions'::regclass
+    AND conname = 'agent_revisions_admitted_snapshot' AND NOT convalidated;
+  IF definition IS NULL OR position(old_key IN definition) = 0 THEN
+    RAISE EXCEPTION 'Agent revision snapshot constraint does not contain the expected execution key';
+  END IF;
+  ALTER TABLE occ.agent_revisions DROP CONSTRAINT agent_revisions_admitted_snapshot;
+  EXECUTE 'ALTER TABLE occ.agent_revisions ADD CONSTRAINT agent_revisions_admitted_snapshot '
+    || replace(definition, old_key, '');
+END;
+$$;

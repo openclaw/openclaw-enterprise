@@ -770,7 +770,8 @@ export const agentRevisions = occSchema.table(
             NOT ((${table.admittedSpec}->'harness_auth') ? 'startup')
             AND occ.credential_deployment_is_valid(${table.admittedSpec}, ${table.namespaceId})
           WHEN ${table.admittedSpec} #>> '{harness_auth,method}' = 'credential_source' THEN
-            jsonb_array_length(${table.admittedSpec}->'credential_sources') = 1
+            occ.harness_auth_is_valid(${table.admittedSpec}->'harness_auth', ${table.namespaceId}, true)
+            AND jsonb_array_length(${table.admittedSpec}->'credential_sources') = 1
             AND ${table.admittedSpec} #>> '{credential_sources,0,sourceId}' = ${table.admittedSpec} #>> '{harness_auth,sourceId}'
             AND ${table.admittedSpec} #>> '{credential_sources,0,sourceType}' = 'static'
             AND NOT ((${table.admittedSpec} #> '{credential_sources,0}') ? 'connectionTemplate')

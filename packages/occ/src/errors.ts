@@ -288,22 +288,6 @@ export class SecretBackendUnavailableError extends DependencyUnavailableError {}
 export class SecretBackendMissingError extends SecretBackendUnavailableError {}
 
 /**
- * A credential source registered through a Credential Gateway Driver the Installation no longer
- * selects. OCC never binds, deploys, updates or deletes a source through a driver that did not
- * register it. Raised only after the caller's grant and the source lookup, so it reveals nothing
- * a 403 or 404 hides; one fixed message names the fix on every path. An Installation with no
- * Credential Gateway, or a selected one that is unusable, is not this error.
- */
-export class CredentialSourceDriverError extends DependencyUnavailableError {
-  constructor() {
-    super(
-      "The selected Credential Gateway Driver did not register this credential source. Bind a replacement registered through the selected driver. To update or delete this source, an Installation administrator must first re-select the driver that registered it.",
-    );
-    this.name = "CredentialSourceDriverError";
-  }
-}
-
-/**
  * The Agent has no active revision: it is stopped or was never deployed (`stopped`), or it is
  * running and its first deployment, or a redeploy after a stop, is still activating. A lifecycle
  * state, not an outage; it stays a DependencyUnavailableError so callers that need a revision

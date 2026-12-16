@@ -1,4 +1,7 @@
-import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  githubPullRequestCreationRequest,
+  githubRepositoryGitRequests,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
@@ -1269,13 +1272,11 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
 });
 
 test("staged Box renews rotating GitHub App tokens in-place via refresh Secret with CAS concurrency", async (t) => {
-  const { staged, stagedOptions, route, sourceId, configurationId, deployment } =
+  const { staged, stagedOptions, sourceId, configurationId, deployment } =
     await stagedStockFixture();
   const repoSourceId = "cs_" + randomUUID();
   const secondRotatingSourceId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
-  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
   const multiOptions = {
     ...stagedOptions,
     policy: {
@@ -1298,74 +1299,12 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   });
   driver.workspaceNodePeerLabels = async () => undefined;
   const proxy = new StrandsBoxCredentialProxyDriver(driver);
-  const gitInfo = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "GET" as const,
-      path: "/acme/app.git/info/refs",
-    },
-  };
-  const gitUpload = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-upload-pack",
-    },
-  };
-  const ghPrCreate = {
-    subject: "agent" as const,
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/repos/acme/app/pulls",
-    },
-  };
-  const multiDeployment = {
-    ...deployment,
-    bindings: [
-      deployment.bindings[0]!,
-      {
-        bindingRef: "repository",
-        sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
-        consumer: { kind: "repository" as const },
-        projection: { environment: "GITHUB_TOKEN" },
-        injectionPolicy: {
-          allowedRequests: [
-            { ...gitInfo, presentation: { header: "authorization" } },
-            { ...gitUpload, presentation: { header: "authorization" } },
-            { ...ghPrCreate, presentation: { header: "authorization" } },
-          ],
-        },
-      },
-    ],
-    networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, gitInfo, gitUpload, ghPrCreate],
-    },
-  };
-  const multiStaged = {
-    ...staged,
-    revision: {
-      ...staged.revision,
-      ...stockGitAccess(staged.revision),
-      credentialDeployment: multiDeployment,
-      credentialSources: [
-        { sourceId, sourceType: "static" as const, tokenServiceInstanceId },
-        {
-          sourceId: repoSourceId,
-          sourceType: "github-app-installation" as const,
-          tokenServiceInstanceId,
-        },
-      ],
-    },
-  };
+  const git = stockGitAccess(staged.revision, repoSourceId, {
+    access: "write",
+    api: [githubPullRequestCreationRequest("acme/app", { subject: "agent" })],
+  });
+  const multiDeployment = git.credentialDeployment;
+  const multiStaged = { ...staged, revision: { ...staged.revision, ...git } };
 
   const { resourceName: name, namespaceName: namespace } = driver.harnessResource(multiStaged);
   const transportToken = "synthetic-transport";
@@ -2201,99 +2140,11 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 });
 
 test("Strands Box staged repository revision skips OpenShell inspectedWorkspace check in KubernetesComputeDriver", async () => {
-  const { staged, fixture, proxy, sourceId, deployment } = await stagedStockFixture();
-  const repoSourceId = "cs_" + randomUUID();
-  const namespaceId = staged.revision.namespaceId;
-  const gitInfo = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "GET" as const,
-      path: "/acme/app.git/info/refs",
-    },
-  };
-  const gitUpload = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-upload-pack",
-    },
-  };
-  const repositoryNetworkPolicy = admitRepositoryNetworkPolicy(
-    [{ repository: "acme/app", access: "read" }],
-    [{ repository: "acme/app", access: "write" }],
-  )!;
+  const { staged, fixture, proxy, deployment } = await stagedStockFixture();
   const revision = {
     ...staged.revision,
+    ...stockGitAccess(staged.revision, "cs_" + randomUUID(), { access: "read" }),
     gatewayManagedMode: false,
-    sandboxPolicy: {
-      ...staged.revision.sandboxPolicy!,
-      repositoryNetworkPolicy,
-    },
-    repositoryCredentials: {
-      authorization: "credential_source" as const,
-      driver: {
-        id: "repo-github",
-        implementation: "github-app",
-        configurationId: "b".repeat(64),
-      },
-      bindings: [
-        {
-          repositoryRef: "acme/app",
-          profile: "github-repository" as const,
-          backendId: "repo-github",
-          grant: {
-            providerInstanceId: "github-app-1",
-            repositoryId: "acme/app",
-            grantId: "grant-1",
-          },
-        },
-      ],
-    },
-    credentialSources: [
-      {
-        sourceId,
-        sourceType: "static" as const,
-        tokenServiceInstanceId: "issuer",
-      },
-      {
-        sourceId: repoSourceId,
-        sourceType: "github-app-installation" as const,
-        tokenServiceInstanceId: "issuer",
-        scope: {
-          installationId: "12345",
-          appId: "67890",
-          repositories: ["acme/app"],
-          permissions: { contents: "read" },
-        },
-      },
-    ],
-    credentialDeployment: {
-      ...deployment,
-      networkAccessPolicy: {
-        allowed: [...deployment.networkAccessPolicy.allowed, gitInfo, gitUpload],
-      },
-      bindings: [
-        deployment.bindings[0]!,
-        {
-          bindingRef: "repository",
-          sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
-          consumer: { kind: "repository" as const },
-          projection: { environment: "GITHUB_TOKEN" },
-          injectionPolicy: {
-            allowedRequests: [
-              { ...gitInfo, presentation: { header: "authorization" } },
-              { ...gitUpload, presentation: { header: "authorization" } },
-            ],
-          },
-        },
-      ],
-    },
     compute: { ...staged.revision.compute },
   };
   // Immutable SHA-256 image digests are required for repository-policy snapshots.
