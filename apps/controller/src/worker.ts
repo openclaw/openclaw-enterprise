@@ -6351,12 +6351,20 @@ export class ControllerWorker {
         return;
       }
       const pending = activationPendingResult(error);
-      await this.finalizeActiveRevision(claim, revision, pending.code, undefined, {
-        ...(pending.dependencyFailure === undefined
-          ? {}
-          : { dependencyFailure: pending.dependencyFailure }),
-        failureLogFields: revisionFailureLogFields(error),
-      });
+      // The active pointer is already published, so this pass is recovery.
+      // Keep held evidence; dropping it hides the cause until the deadline.
+      await this.finalizeActiveRevision(
+        claim,
+        revision,
+        pending.code,
+        pending.data?.runtimeFailure,
+        {
+          ...(pending.dependencyFailure === undefined
+            ? {}
+            : { dependencyFailure: pending.dependencyFailure }),
+          failureLogFields: revisionFailureLogFields(error),
+        },
+      );
       return;
     }
     await this.completeActivatedRevision(

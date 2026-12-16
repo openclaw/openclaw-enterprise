@@ -1083,6 +1083,14 @@ revisionTest(
       ...fixture.compute,
       async activateRevision() {
         activations += 1;
+        // The first pass publishes the pointer and waits. The next pass repairs
+        // the active revision and must still record the held failure.
+        if (activations === 1) {
+          throw new ActivationPendingError(
+            "CREDENTIAL_ACTIVATION_PENDING",
+            "The staged credential revision is not ready after activation.",
+          );
+        }
         throw new ActivationPendingError(
           "CREDENTIAL_ACTIVATION_PENDING",
           "The staged credential revision is not ready after activation.",
@@ -1101,7 +1109,7 @@ revisionTest(
       },
       30_000,
     );
-    assert.equal(activations, 1);
+    assert.equal(activations, 2);
   },
 );
 

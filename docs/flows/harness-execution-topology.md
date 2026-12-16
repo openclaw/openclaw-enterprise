@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
 updated: 2026-12-16
-last_updated_session: authoring-run/138c4862-cbac-410f-a775-de3617c434d3
+last_updated_session: authoring-run/f71a0612-cbe9-4d40-a86c-154838e442db
 ---
 
 # Harness Execution Topology Flow
@@ -353,7 +353,7 @@ removal.
 
 ## Changelog
 
-- 2026-12-16 09:17: Activation keeps a held runtime failure so the deployment fails at once. (authoring-run/138c4862-cbac-410f-a775-de3617c434d3 - 296f1f205ee5c80c00051b1b868a912289da9974)
+- 2026-12-16 09:45: A later activation pass keeps a held runtime failure. (authoring-run/f71a0612-cbe9-4d40-a86c-154838e442db - 892fc6a468dc20cd564a9b92876249b958bd2670)
 - 2026-12-15 21:22: Trace custom inference paths. (authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd - 7e2efa3d957a8a0bbf05650737d4bb93599eb1f9)
 - 2026-12-14 21:39: Trace provider resolution in OCC. (authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c - b0e5fc427e2161661f17d79571eb6b5c3c1c70bb)
 - 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
