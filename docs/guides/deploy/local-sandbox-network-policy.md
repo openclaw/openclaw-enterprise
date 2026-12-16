@@ -14,8 +14,9 @@ OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell \
 
 Put custom rules under `networkPolicies`. Use the
 [OpenShell Driver shape](../../reference/drivers/openshell-sandbox.md#configuration).
-Replace the executable and host below with the resolved binary path inside the
-selected runtime image and an endpoint you intend to permit.
+Replace the executable and host with the resolved path in the runtime image
+and an approved endpoint. Omit `binaries` only to grant access to every process
+in the Sandbox.
 
 ```yaml
 networkPolicies:
@@ -32,10 +33,16 @@ Startup rejects missing files, files larger than 1 MiB, multiple YAML documents,
 unknown fields, invalid Driver settings and duplicate rule names before creating resources. Node.js
 and the installed workspace dependencies are required for Driver validation.
 
-Supplied rules append to the generated rules. Model Credential Source profiles,
-workspace transport, filesystem/process policy, and Kubernetes NetworkPolicies
-retain their existing owners. These rules are Driver defaults. Per-Agent grants
-have a separate policy.
+The launcher reads each node's Pod ranges and IP addresses and the cluster's
+Service ranges, including when managed channel egress is off. Setup stops if
+discovery is incomplete. Check that the operator can list `nodes` and
+`servicecidrs` in the disposable cluster. Inspect
+[`network.excludedCidrs`](../../reference/drivers/kubernetes-compute/configuration.md#network)
+in the generated Installation before deploying.
+
+Your rules add Driver defaults. They leave model approvals, workspace
+transport, filesystem and process policy, and Kubernetes NetworkPolicies intact.
+[Agent additions](../../reference/sandbox-policies.md) have a separate policy.
 
 The launcher saves the selection and custom rules in private `state.json` and
 renders them into `installation.yaml` for the API and Worker. Editing the input
@@ -77,8 +84,9 @@ challenge. GitHub decides what it serves if the caller supplies credentials.
 
 ## Delegate per-Agent additions
 
-For a fresh launch with a ceiling, pass a separate file so authorized users can
-request per-Agent grants later.
+A fresh Installation starts with an empty ceiling unless you supply one.
+Model requests use their [preset or Connection Template](../../reference/sandbox-policies.md#managed-requests).
+To let authorized editors request ordinary network access, pass a ceiling file.
 
 ```sh
 OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes \

@@ -687,7 +687,6 @@ export async function attachStagedBoxKubernetesHarness(
   );
   Object.assign(box.sandboxDriver, {
     observer: Promise.resolve(objects),
-    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     harnessServiceAddress: async (context: unknown, diagnostic: boolean, retainedPort?: number) => {
       const address: string = await serviceAddress(context, diagnostic, retainedPort);
       return diagnostic && readinessPort ? `localhost:${readinessPort}` : address;

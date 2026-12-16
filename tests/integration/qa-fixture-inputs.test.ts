@@ -574,6 +574,21 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "sandbox-github-actions,http-chat" }),
     /exclusive selection/,
   );
+  const network = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "sandbox-network-policy",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  });
+  assert.ok(network.cells.every((cell) => cell.scenarios.length === 0));
+  assert.throws(() => validateQaInputs(network, {}), /SANDBOX_NETWORK_INPUT_FILE/);
+  const prepared = { OCC_TEST_SANDBOX_NETWORK_INPUT_FILE: "/private/network.json" };
+  assert.throws(
+    () => validateQaInputs(network, { ...prepared, OCC_TEST_QA_SANDBOX_DRIVER: "none" }),
+    /openshell or strands-box/,
+  );
+  for (const driver of ["openshell", "strands-box"]) {
+    validateQaInputs(network, { ...prepared, OCC_TEST_QA_SANDBOX_DRIVER: driver });
+  }
   const full = selectQaMatrix({});
   assert.equal(full.scope, "full");
   // An equally sized selection still omits default coverage if it substitutes a manual scenario.

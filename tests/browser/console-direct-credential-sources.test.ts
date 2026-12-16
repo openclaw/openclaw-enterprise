@@ -20,6 +20,7 @@ import { dedicatedModelDelivery } from "../../apps/controller/src/composition/in
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { responseTo } from "./console-action-helpers.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
@@ -74,13 +75,16 @@ async function createDirectSourceFixture(
   const deploymentNetworkGrants = [
     {
       id: "openai-responses",
-      binary: "/usr/bin/codex",
+      binary: "/**",
       host: "api.openai.com",
-      ports: [{ from: 443, to: 443 }],
+      ports: [
+        { from: 443, to: 443 },
+        { from: 8443, to: 8443 },
+      ],
     },
     {
       id: "reports-api",
-      binary: "/usr/bin/codex",
+      binary: "/**",
       host: "reports.example.test",
       ports: [{ from: 443, to: 443 }],
     },
@@ -324,7 +328,7 @@ async function createDirectSourceFixture(
 }
 
 // A deployed-ready Agent with the model Source and one direct Reports Source, whose service
-// principal may operate both and whose Sandbox networking allows both hosts.
+// principal may operate both. Neither Source needs an ordinary network rule.
 async function createDeployableDirectAgent(
   t: TestContext,
   label: string,
@@ -388,30 +392,6 @@ async function createDeployableDirectAgent(
   const policyBase = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
   assert.equal(
     (await fixture.request("PATCH", `${policyBase}/editing`, { body: { enabled: true } })).status,
-    200,
-  );
-  assert.equal(
-    (
-      await fixture.request("PUT", policyBase, {
-        body: {
-          expectedVersion: 1,
-          additions: [
-            {
-              id: "openai-responses",
-              binary: "/usr/bin/codex",
-              host: "api.openai.com",
-              ports: [{ from: 443, to: 443 }],
-            },
-            {
-              id: "reports-api",
-              binary: "/usr/bin/codex",
-              host: "reports.example.test",
-              ports: [{ from: 443, to: 443 }],
-            },
-          ],
-        },
-      })
-    ).status,
     200,
   );
   return { fixture, namespace, agent, reportsSource, modelSource };
@@ -752,6 +732,73 @@ test("editing direct API credentials validates environment names and preserves H
         binding.sourceId === reportsSource.id && binding.environment === "REPORTS_API_TOKEN",
     ),
   );
+});
+
+test("Agent network review shows the approved requests on protected ports and saves both ports for deployment", async (t) => {
+  const { fixture, namespace, agent } = await createDeployableDirectAgent(
+    t,
+    "Network review",
+    "Protected network",
+    "protected-network",
+  );
+  // Start with managed model and API bindings, but no ordinary rules. The current
+  // revision must retain its credential policy when an editor adds network access.
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  const base = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id, "policy"));
+  const dialog = page.getByRole("dialog");
+  const action = (name: string) => dialog.getByRole("button", { name, exact: true });
+  await page.getByRole("button", { name: "Manage rules" }).click();
+  const additions = [
+    {
+      id: "model",
+      host: "api.openai.com",
+      binary: "/**",
+      ports: [
+        { from: 443, to: 443 },
+        { from: 8443, to: 8443 },
+      ],
+    },
+    { id: "reports", host: "reports.example.test", binary: "/**", ports: [{ from: 443, to: 443 }] },
+  ];
+  for (const grant of additions) {
+    await action("Add rule").click();
+    await dialog.getByRole("textbox", { name: "Rule ID" }).fill(grant.id);
+    await dialog.getByRole("textbox", { name: "Destination hostname" }).fill(grant.host);
+    for (const { from, to } of grant.ports) {
+      await action("Add Port ranges").click();
+      await dialog.getByLabel("Start port", { exact: true }).last().fill(String(from));
+      await dialog.getByLabel("End port", { exact: true }).last().fill(String(to));
+    }
+    await action("Back to rules").click();
+  }
+  const preview = responseTo(page, "POST", fixture.origin + base + "/validate");
+  await action("Review changes").click();
+  assert.equal((await preview).status(), 200);
+  await dialog.getByText("Restricted ports", { exact: true }).waitFor();
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: /OpenShell can add credentials to matching plaintext HTTP requests/ })
+    .waitFor();
+  assert.deepEqual((await dialog.getByRole("listitem").allTextContents()).sort(), [
+    "api.openai.com:443 · POST /v1/responses",
+    "reports.example.test:443 · GET /reports/**",
+  ]);
+  assert.equal(
+    await dialog.getByText("Whole Agent", { exact: true }).filter({ visible: true }).count(),
+    2,
+  );
+  assert.equal(await action("Save and apply to current revision").count(), 0);
+  const saved = responseTo(page, "PUT", fixture.origin + base);
+  await action("Save for later").click();
+  assert.equal((await saved).status(), 200);
+  await page.getByText(/Policy v2 saved/).waitFor();
+  const view = (await fixture.request("GET", base)).data;
+  assert.deepEqual(view.policy.additions, additions);
+  assert.equal(view.policy.version, 2);
+  assert.equal(view.policy.application, undefined);
+  assert.equal(view.deployedPolicyVersion, 1);
 });
 
 test("withdrawing a direct credential source from Agent detail updates the withdrawal status", async (t) => {

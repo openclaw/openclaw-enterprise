@@ -395,10 +395,23 @@ for (const [driver, name] of [
         );
         assert.ok(
           policies.items.some(
-            (p: { spec: { egress?: { to?: { ipBlock?: { cidr?: string } }[] }[] } }) =>
-              p.spec.egress?.some((r) => r.to?.some((peer) => peer.ipBlock?.cidr === "0.0.0.0/0")),
+            (p: {
+              spec: {
+                egress?: {
+                  to?: { ipBlock?: { cidr?: string } }[];
+                  ports?: { port: number; protocol?: string }[];
+                }[];
+              };
+            }) =>
+              p.spec.egress?.some(
+                (r) =>
+                  r.to?.some((peer) => peer.ipBlock?.cidr === "0.0.0.0/0") &&
+                  r.ports?.some(
+                    ({ port, protocol }) => port === 443 && (protocol ?? "TCP") === "TCP",
+                  ),
+              ),
           ),
-          "Use Box public-https-443 mode; pinned-endpoints cannot qualify wildcard downloads.",
+          "The admitted Actions destinations require public HTTPS egress on TCP port 443.",
         );
       }
       const directory = `.oce-actions-${randomUUID()}`;

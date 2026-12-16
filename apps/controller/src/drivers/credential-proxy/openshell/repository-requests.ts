@@ -59,8 +59,7 @@ export function isAllowedOpenShellGitBinary(binary: string | undefined): boolean
  * Canonicalize repository requests for destination comparison across the Git any-executable
  * upgrade. OpenShell Git routes may use `/**` (current) or retained legacy Git executables
  * (never mixed, never arbitrary or missing executables, and never duplicate entries). Pull
- * request creation retained with `gh` compares as `/**`. Other routes and whole-Agent Sandbox
- * (`subject`) requests keep their exact executable or subject.
+ * request creation retained with `gh` compares as `/**`. Other routes keep their exact executable.
  */
 export function canonicalizeRepositoryRequests(
   requests: readonly RepositoryRequest[],
@@ -70,12 +69,16 @@ export function canonicalizeRepositoryRequests(
   let gitMode: "any" | "retained" | undefined;
 
   for (const request of requests) {
-    if (seenExact.some((existing) => isDeepStrictEqual(existing, request))) {
+    if (
+      "subject" in request ||
+      !request.binary ||
+      seenExact.some((existing) => isDeepStrictEqual(existing, request))
+    ) {
       return undefined;
     }
     seenExact.push(request);
 
-    if (isGitHubHttps(request) && request.subject === undefined) {
+    if (isGitHubHttps(request)) {
       const mode = openShellGitBinaryMode(request.binary);
       if (!mode || (gitMode !== undefined && gitMode !== mode)) {
         return undefined;
@@ -88,9 +91,6 @@ export function canonicalizeRepositoryRequests(
       continue;
     }
 
-    if (request.binary === undefined && request.subject === undefined) {
-      return undefined;
-    }
     canonical.push({ ...currentRepositoryRequest(request) });
   }
   return canonical;
@@ -99,9 +99,9 @@ export function canonicalizeRepositoryRequests(
 /**
  * Whether the frozen repository injection requests of a revision still match the current
  * admission of its grants. A retained OpenShell revision admitted before `/**` names the legacy
- * Git executables or `gh` for pull request creation; other non-Git routes and whole-Agent
- * (`subject`) requests still require an exact match. Newly eligible publication does not change
- * an existing revision; publication that is no longer eligible is refused.
+ * Git executables or `gh` for pull request creation. Other routes still require an exact match.
+ * Newly eligible publication does not change an existing revision.
+ * The Proxy refuses publication that is no longer eligible.
  */
 export function frozenRepositoryRequestsApproved(
   frozen: readonly CredentialInjectionRule[],
