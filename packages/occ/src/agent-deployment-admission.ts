@@ -489,6 +489,7 @@ function pluginNetworkRefusal(
 export function pluginNetworkAuthorityRetained(
   revision: Readonly<AgentRevision>,
   ceiling: readonly SandboxNetworkGrant[],
+  repositoryMetadata: readonly DeploymentRequestMatch[] = [],
 ): boolean {
   const deployment = revision.credentialDeployment;
   if (!deployment || !revision.plugins) {
@@ -501,12 +502,29 @@ export function pluginNetworkAuthorityRetained(
     return false;
   }
   const requests = publicNetworkRequests.map(({ request }) => request);
+  // The union can contain the same request under several authorities. Keep
+  // checking every Plugin approval and reject a route with no recorded owner.
+  const approved = new Set(
+    [
+      ...requests,
+      ...repositoryMetadata,
+      ...sandboxDeploymentNetworkRequests(revision.sandboxPolicy?.deploymentGrants ?? []),
+    ].map(canonicalProvisioningJson),
+  );
   for (const { consumer, injectionPolicy } of deployment.bindings) {
-    if (consumer.kind === "plugin") {
-      requests.push(...injectionPolicy.allowedRequests.map(injectionRequestMatch));
+    for (const rule of injectionPolicy.allowedRequests) {
+      const request = injectionRequestMatch(rule);
+      approved.add(canonicalProvisioningJson(request));
+      if (consumer.kind === "plugin") {
+        requests.push(request);
+      }
     }
   }
-  return pluginNetworkRefusal(requests, ceiling) === undefined;
+  return (
+    deployment.networkAccessPolicy.allowed.every(
+      (request) => !request.requestPolicy || approved.has(canonicalProvisioningJson(request)),
+    ) && pluginNetworkRefusal(requests, ceiling) === undefined
+  );
 }
 
 function expandEnvironmentNames(rawName: string): readonly string[] {

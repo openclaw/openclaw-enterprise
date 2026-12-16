@@ -1,5 +1,6 @@
 import {
   admitGitHubRepositoryCredentials,
+  publicRepositoryMetadataRequests,
   resolveGitHubRepositorySourceBinding,
   stagedRepositoryAccessApproved,
 } from "./composition/github-repository-admission.ts";
@@ -368,7 +369,13 @@ async function holdNetworkAuthority(unit: PlatformUnitOfWork, revision: Readonly
   return (
     ceiling !== undefined &&
     (!policy || sandboxNetworkAuthorityRetained(policy, ceiling.rules)) &&
-    pluginNetworkAuthorityRetained(revision, ceiling.rules)
+    pluginNetworkAuthorityRetained(
+      revision,
+      ceiling.rules,
+      policy?.repositoryNetworkPolicy && isNativeStagedRepositoryRevision(revision)
+        ? publicRepositoryMetadataRequests(policy.repositoryNetworkPolicy.grants)
+        : [],
+    )
   );
 }
 

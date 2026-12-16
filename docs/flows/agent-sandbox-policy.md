@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-16"
-last_updated_session: "authoring-run/615f9994-366f-4a60-9e32-d5340a65e78a"
+last_updated_session: "authoring-run/49bc282a-a88c-4afd-8f9a-f994de77ca5a"
 ---
 
 # Agent sandbox policy flow
@@ -210,11 +210,9 @@ Preview shares the Channel handoff transaction. Both handoff and final
 admission (`admitPreparedDeployment`) use Read Committed and lock the ceiling
 before the Namespace. IAM sees changes committed during the wait, even on
 connections that default to Repeatable Read.
-A platform dependency failure returns a retryable `503 DEPENDENCY_UNAVAILABLE`
-with bounded request diagnostics. An incompatible Compute topology
-returns `409 RESOURCE_CONFLICT` with recovery
-instructions. Credential check failures use the Channel credential response.
-Authorization denials still return `403 FORBIDDEN`.
+Dependency failures return retryable `503 DEPENDENCY_UNAVAILABLE`. Incompatible
+Compute returns `409 RESOURCE_CONFLICT` with recovery instructions. Credential
+failures use the Channel response. IAM denials return `403 FORBIDDEN`.
 
 `applyAgentSandboxPolicy` checks Agent `manage_policy` and SandboxPolicy
 `update` and `read` before disclosing saved additions. It requires the exact
@@ -225,10 +223,11 @@ CLI `--file` sends checked JSON.
 
 ### 3. Reconcile provider effects
 
-`apps/controller/src/worker.ts:holdNetworkAuthority` rechecks saved additions
-and each Plugin's recorded requests under the shared ceiling lock before
-dispatch and publication. Losing exact authority blocks the Plugin even if
-a repository grant permits the same metadata GET.
+`apps/controller/src/worker.ts:holdNetworkAuthority` rechecks additions and
+Plugin approvals under the ceiling lock before dispatch and publication.
+`pluginNetworkAuthorityRetained` rejects requests without a frozen approval,
+binding, deployment grant or authorized metadata GET. A metadata grant
+cannot replace a Plugin's exact authority.
 
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
 same lifecycle owners and rechecks current authority, ceiling, Driver identity,
@@ -355,6 +354,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-16 18:56: Reject unaccounted Plugin requests during recovery. (authoring-run/49bc282a-a88c-4afd-8f9a-f994de77ca5a - e469955bd12108e10744f592e8cb0dca6be15e05)
 
 - 2026-12-16 10:45: Trace shared port restrictions and per-Plugin authority through deployment and recovery. (authoring-run/615f9994-366f-4a60-9e32-d5340a65e78a - 7421698ec64263cd0930a9658e30a0b5b3fe5740)
 

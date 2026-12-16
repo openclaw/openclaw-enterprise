@@ -2449,6 +2449,18 @@ test(
     );
     const approvedCeiling = await native.getInstallationSandboxNetworkPolicyCeiling(principal.id);
     assert.equal(pluginNetworkAuthorityRetained(directRevision, approvedCeiling.rules), true);
+    // A malformed snapshot cannot keep an unbound HTTP route while dropping
+    // both Plugin approvals for it. Even a permissive ceiling grants no access.
+    const missingApproval = {
+      ...directRevision,
+      plugins: {
+        ...directRevision.plugins,
+        publicNetworkRequests: publicNetworkRequests!.filter(
+          ({ request }) => request.host !== discovery.host,
+        ),
+      },
+    };
+    assert.equal(pluginNetworkAuthorityRetained(missingApproval, approvedCeiling.rules), false);
     assert.equal(
       pluginNetworkAuthorityRetained(
         directRevision,
