@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { DependencyUnavailableError } from "../../packages/occ/src/errors.ts";
 import {
   PostgresPlatformState,
@@ -110,6 +111,11 @@ for (const outcome of ["commit", "rollback", "unknown"]) {
 
 // pg's client-side query_timeout leaves the statement running on the connection; any later
 // statement on it (including ROLLBACK) would queue behind it until the same timeout again.
+const timeoutFailure = {
+  name: DependencyUnavailableError.name,
+  message: "The platform persistence query timeout expired.",
+};
+
 for (const abandonedStatement of ["BEGIN", "SELECT"]) {
   test(`a ${abandonedStatement} abandoned by the client query timeout discards the connection`, async () => {
     const { state, calls, releases } = transactionFixture(async (statement) => {
@@ -124,12 +130,75 @@ for (const abandonedStatement of ["BEGIN", "SELECT"]) {
         "the abandoned statement did not settle",
         1_000,
       ),
-      {
-        name: DependencyUnavailableError.name,
-        message: "The platform persistence query timeout expired.",
-      },
+      timeoutFailure,
     );
     assert.deepEqual(calls, abandonedStatement === "BEGIN" ? ["BEGIN"] : ["BEGIN", "SELECT"]);
     assert.deepEqual(releases, [true]);
   });
 }
+
+test("catching a client timeout cannot admit more SQL or commit", async () => {
+  const { state, calls, releases } = transactionFixture(async (statement) => {
+    if (statement === "SELECT 1") {
+      throw new Error("Query read timeout");
+    }
+    return { command: statement, rows: [], rowCount: 0 };
+  });
+  await assert.rejects(
+    state.transact(async (unit) => {
+      await assert.rejects(state.queryInTransaction(unit, "SELECT 1"), /Query read timeout/);
+      await assert.rejects(state.queryInTransaction(unit, "SELECT 2"), timeoutFailure);
+    }),
+    timeoutFailure,
+  );
+  assert.deepEqual(calls, ["BEGIN", "SELECT 1"]);
+  assert.deepEqual(releases, [true]);
+});
+
+for (const outcome of ["returns", "throws"]) {
+  test(`a client timeout while draining after the callback ${outcome} discards the connection`, async () => {
+    const { state, calls, releases } = transactionFixture(async (statement) => {
+      if (statement.startsWith("SELECT")) {
+        // Let the callback settle before the admitted repository operation fails.
+        await nextTurn();
+        throw new Error("Query read timeout");
+      }
+      return { command: statement, rows: [], rowCount: 0 };
+    });
+    const businessError = new Error("business rejection");
+    let pending: Promise<void> | undefined;
+    await assert.rejects(
+      state.transact(async (unit) => {
+        pending = assert.rejects(
+          unit.oauthCredentials.findTokenCustody("namespace", "source"),
+          /Query read timeout/,
+        );
+        if (outcome === "throws") {
+          throw businessError;
+        }
+      }),
+      outcome === "throws" ? businessError : timeoutFailure,
+    );
+    assert.ok(pending);
+    await pending;
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0], "BEGIN");
+    assert.match(calls[1]!, /^SELECT/);
+    assert.deepEqual(releases, [true]);
+  });
+}
+
+test("a server cancellation still permits rollback and connection reuse", async () => {
+  const { state, calls, releases } = transactionFixture(async (statement) => {
+    if (statement === "SELECT") {
+      throw Object.assign(new Error("statement timeout"), { code: "57014" });
+    }
+    return { command: statement, rows: [], rowCount: 0 };
+  });
+  await assert.rejects(
+    state.transact((unit) => state.queryInTransaction(unit, "SELECT")),
+    DependencyUnavailableError,
+  );
+  assert.deepEqual(calls, ["BEGIN", "SELECT", "ROLLBACK"]);
+  assert.deepEqual(releases, [false]);
+});

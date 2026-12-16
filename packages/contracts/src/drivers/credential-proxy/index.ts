@@ -18,78 +18,8 @@ import type {
   NetworkAccessPolicy,
 } from "../../credential-deployment.ts";
 import type { ResolvedCredential } from "../token-service/index.ts";
-
-export { repositoryGitDeliveryProfile } from "../repo/index.ts";
-import type { PreparedTokenEvidence } from "../../prepared-token.ts";
 import type { Driver } from "../index.ts";
-import type {
-  AgentRevision,
-  CredentialSourceReference,
-  Namespace,
-  HistoricalSecretReference,
-} from "../../index.ts";
-
-/** Configuration generations never advance merely because Secret material rotates. */
-export interface EgressRef {
-  readonly id: string;
-  readonly generation: number;
-}
-
-export interface EgressSourceKey {
-  readonly installationId: string;
-  readonly namespaceId: string;
-  readonly source: EgressRef;
-  readonly backend: EgressRef;
-  readonly provider: EgressRef;
-}
-
-/** Cancellation and the absolute bound for one credential read. */
-export interface CredentialReadLifetime {
-  readonly signal: AbortSignal;
-  readonly deadlineAt: string;
-}
-
-export interface EgressExecution {
-  readonly installationId: string;
-  readonly namespaceId: string;
-  readonly agentId: string;
-  readonly servicePrincipalId: string;
-  readonly revisionId: string;
-  readonly executionId: string;
-}
-
-/** Durable selection, not evidence that material was missing or that a send occurred. */
-export interface NoMaterialSelection {
-  readonly kind: "no_material_required";
-  readonly source: EgressSourceKey;
-  readonly binding: EgressRef;
-  readonly grantHash: string;
-  readonly isolationId: string;
-}
-
-export type RepositoryGitDeliveryProfile =
-  "repository_git" | "github_installation" | "github_repository";
-
-export type EgressMaterialEvidence = StaticMaterialEvidence | PreparedTokenEvidence;
-
-export type EgressSelectionEvidence = EgressMaterialEvidence | NoMaterialSelection;
-
-export interface StaticMaterialEvidence {
-  readonly kind: "static";
-  readonly source: EgressSourceKey;
-  readonly binding: EgressRef;
-  readonly grantHash: string;
-  readonly isolationId: string;
-  readonly adoption: "live";
-  readonly materialRefId: string;
-  readonly secret: HistoricalSecretReference;
-  readonly secretDriver: EgressRef;
-  readonly materialId: string;
-  readonly materialVersion: string;
-  readonly authoritativeObservedAt: string;
-  readonly usableUntil: string;
-  readonly retention: "none";
-}
+import type { AgentRevision, CredentialSourceReference, Namespace } from "../../index.ts";
 
 /** Exact Agent revision targeted by a scoped credential delivery retry. */
 export interface CredentialUpdateRecipient {

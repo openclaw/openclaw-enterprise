@@ -48,7 +48,7 @@ variable explicitly; reset does not require it.
 OCC_TEST_OPENAI_MODEL defaults to gpt-4o-mini.
 
 Model options for both Harnesses (including the default demo command):
-  --base-url URL  HTTPS Responses endpoint ending in /v1; overrides
+  --base-url URL  HTTPS base URL without the Responses operation; overrides
                   OCC_TEST_CODEX_OPENAI_BASE_URL for Codex or
                   OCC_TEST_OPENSHELL_MODEL_BASE_URL for OpenClaw.
   --model-id ID   Native model ID, including any namespace; overrides

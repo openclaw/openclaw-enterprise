@@ -1279,6 +1279,11 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
   await model.fill("gpt-4.1");
   await settlePageRequests(page);
 
+  const multiple = page.getByRole("button", { name: "Choose multiple models", exact: true });
+  await page.keyboard.press("Tab");
+  await nextFrames(page);
+  assert.equal(await hasFocus(multiple), true);
+
   // Wheel until the next control is just behind the sticky bar. Tab must reveal
   // its whole focus ring, even when the control is already inside the viewport.
   const runtime = page.locator("summary").filter({ hasText: "Runtime details" });
@@ -1300,7 +1305,7 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
       box.y + box.height > bar.y
     );
   }, "the wheel moves Runtime details behind the action bar");
-  assert.equal(await hasFocus(model), true);
+  assert.equal(await hasFocus(multiple), true);
 
   await page.keyboard.press("Tab");
   await nextFrames(page);

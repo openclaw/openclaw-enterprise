@@ -3622,6 +3622,19 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   };
   delete fallbackEntry.api;
   nativeConfiguration.models.providers.openai.models.unshift(fallbackEntry);
+  // A session choice reaches the worker alongside the fallback. A policy without a
+  // catalog row does not add an invented model or require metadata.
+  const alternate = "openai/team/alternate";
+  nativeConfiguration.agents.defaults.modelPolicy = {
+    allow: ["openai/team/model", "openai/team/fallback", alternate, "openai/hint"],
+  };
+  nativeConfiguration.agents.defaults.models[alternate] = { agentRuntime: { id: "openclaw" } };
+  nativeConfiguration.agents.defaults.models["openai/hint"] = { agentRuntime: { id: "openclaw" } };
+  nativeConfiguration.models.providers.openai.models.push({
+    ...fallbackEntry,
+    id: "team/alternate",
+    name: "Alternate",
+  });
   nativeConfiguration.models.providers.openai.models.push({
     id: "unselected",
     baseUrl: "https://other.example.test/v1",
@@ -3711,6 +3724,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
     [
       ["team/model", "openai-responses", "https://api.openai.com/v1"],
       ["team/fallback", "openai-responses", "https://api.openai.com/v1"],
+      ["team/alternate", "openai-responses", "https://api.openai.com/v1"],
     ],
   );
   // The startup probe gets only the primary model's entry (OpenClaw merges entries whose ids
@@ -7841,6 +7855,18 @@ function assertDedicatedOpenClawCatalog() {
     "OpenAI model baseUrl must match the resolved Harness modelProvider.baseUrl.";
 
   assert.doesNotThrow(() => validate(nativeConfiguration));
+  // The same destination check applies to a model selected only for session switching.
+  const switching = structuredClone(nativeConfiguration);
+  switching.agents.defaults.models["openai/team/other"] = { agentRuntime: { id: "openclaw" } };
+  switching.models.providers.openai.models.push({
+    ...switching.models.providers.openai.models[0],
+    id: "team/other",
+    baseUrl: "https://other.example.test/v1",
+  });
+  assert.throws(() => validate(switching), {
+    name: "ConfigurationHarnessError",
+    message: baseUrlMismatch,
+  });
   assert.throws(
     () =>
       validate(

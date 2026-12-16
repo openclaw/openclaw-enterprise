@@ -72,8 +72,6 @@ export {
 export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
-  AcceptedEgressAssociation,
-  AuthorizedSend,
   RuntimeFailureCause,
   RuntimeFailureEvidence,
   FirstDeploymentReceipt,
@@ -304,7 +302,7 @@ export type {
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
-export { resolveConfiguredHarnessId } from "./configured-harness.ts";
+export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
 export { imageReferenceProblem } from "./image-reference.ts";
 export type { ImageReferenceProblem } from "./image-reference.ts";
 export { DEPLOYMENT_FAILURE_STEPS, deploymentFailureStep } from "./deployment-failure-steps.ts";

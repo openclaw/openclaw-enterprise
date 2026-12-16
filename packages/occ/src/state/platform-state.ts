@@ -71,8 +71,6 @@ import {
   normalizeAgentNetworkProxy,
   validRequestPath,
 } from "@openclaw-enterprise/contracts";
-import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
-import type { StoredSendReceipt } from "../egress-send-receipts.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { GitHubRepositoryChange, GitHubRepositoryLimit } from "@openclaw-enterprise/contracts";
 import type { PredecessorReplacement } from "../ports/agent-reads.ts";
@@ -935,7 +933,6 @@ function storedClient({
 
 interface PlatformSnapshot {
   ceiling: Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined;
-  readonly egressSendReceipts: Map<string, StoredSendReceipt>;
   installation: Readonly<Installation> | undefined;
   tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
   readonly namespaces: Map<string, Readonly<PersistedNamespace>>;
@@ -1112,7 +1109,6 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     presets: copyStoredMap(snapshot.presets),
     pluginReleases: new Map(snapshot.pluginReleases),
     authenticationStates: new Map(snapshot.authenticationStates),
-    egressSendReceipts: new Map(snapshot.egressSendReceipts),
     credentialWithdrawals: copyStoredMap(snapshot.credentialWithdrawals),
     gitCleanup: new Map(snapshot.gitCleanup),
     credentialSources: copyStoredMap(snapshot.credentialSources),
@@ -4601,7 +4597,6 @@ function repositories(
     iamPolicy,
     repositorySessions,
     preparedTokenProof,
-    egressSendReceipts: memoryEgressSendReceipts(snapshot.egressSendReceipts),
     provisioning: {
       findByWorkId: provisioningAbsent,
       findWithWork: provisioningAbsent,
@@ -4954,7 +4949,6 @@ export class InMemoryPlatformState implements PlatformStateStore {
     gitCleanup: new Map(),
     credentialSources: new Map(),
     credentialWithdrawals: new Map(),
-    egressSendReceipts: new Map(),
     serviceAccounts: new Map(),
     agents: new Map(),
     predecessorReplacements: new Map(),

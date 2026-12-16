@@ -1967,6 +1967,7 @@ test(
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3947,6 +3948,7 @@ test(
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6927,6 +6929,7 @@ test(
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7121,6 +7124,7 @@ test(
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7999,6 +8003,7 @@ test(
       [146, "preScimMembershipRemoval"],
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
+      [149, "preModelProviderBasePaths"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8193,7 +8198,8 @@ test(
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
         } else if (
           history === "preAgentRevisionDevelopment" ||
-          history === "preAdminSelectedMcpRecipients"
+          history === "preAdminSelectedMcpRecipients" ||
+          history === "preModelProviderBasePaths"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";

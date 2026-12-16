@@ -6770,26 +6770,26 @@ test(
         async () => {
           const host = "inference.models.svc.cluster.local";
           const nextHost = "10.42.0.12";
-          const destinations = [post(host, 443, "/v1/**"), post(nextHost, 8443, "/v1/**")];
+          const chatPath = "/team/ai/chat/completions";
+          const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
           const template = await createTemplate("Inference", undefined, destinations);
           const source = await createStaticSource("Inference key", {
             connectionTemplateId: template.id,
           });
           const settings = {
             displayName: "Internal inference",
-            baseUrl: `https://${host}/v1`,
+            baseUrl: `https://${host}`,
             protocol: "openai-responses",
             connectionTemplateId: template.id,
-            models: [
-              {
-                id: "custom-chat",
-                name: "Custom chat",
-                contextWindow: 32768,
-                maxTokens: 4096,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              },
-            ],
+            models: ["custom-chat", "vendor/fast", "unselected"].map((id) => ({
+              id,
+              name: `Internal ${id}`,
+              contextWindow: 32768,
+              maxTokens: id === "vendor/fast" ? 2048 : 4096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            })),
           };
+          const selectedModels = settings.models.slice(0, 2);
           const provider = await request("POST", "/model-providers", settings, 201);
           const selection = {
             modelProviderId: provider.id,
@@ -6797,8 +6797,10 @@ test(
             harnessAuth: { method: "credential_source", sourceId: source.id },
           };
           // The draft need not copy the admin's endpoint or model limits.
-          const configuration = (harness: string) => {
+          const configuration = (harness: string, alternative = "vendor/fast") => {
             const values = createHarnessConfiguration(harness, "custom-chat");
+            const key = harness === "codex" ? "codex" : "openai";
+            const ref = `${key}/${alternative}`;
             return {
               kind: "agent",
               values: {
@@ -6809,13 +6811,17 @@ test(
                   defaults: {
                     ...values.agents.defaults,
                     utilityModel: "",
-                    ...(harness === "codex" ? { modelPolicy: { allow: ["codex/*"] } } : {}),
+                    models: {
+                      ...values.agents.defaults.models,
+                      [ref]: { agentRuntime: { id: harness } },
+                    },
+                    modelPolicy: { allow: [values.agents.defaults.model, ref, `${key}/*`] },
                   },
                 },
                 models: {
                   providers: {
-                    [harness === "codex" ? "codex" : "openai"]: {
-                      models: [{ id: "custom-chat", name: "custom-chat" }],
+                    [key]: {
+                      models: ["custom-chat", alternative].map((id) => ({ id, name: id })),
                     },
                   },
                 },
@@ -6832,6 +6838,19 @@ test(
             },
             204,
           );
+          // Every selected row needs catalog metadata, including a non-default choice.
+          const unknown = await inject(
+            "POST",
+            `${base}/agents/validate`,
+            {
+              ...selection,
+              configuration: configuration("codex", "unknown"),
+              harnessAuth: { method: "api_key" },
+            },
+            nativeApp,
+          );
+          assert.equal(unknown.statusCode, 400, unknown.body);
+          assert.match(unknown.json().error.message, /offered by the named Model Provider/);
           // Guided provisioning must remember the provider as part of the request identity.
           // Retrying the same request without it would otherwise use the Installation default.
           nativeController.selectDriver("configuration", guidedConfigurationDriver.id);
@@ -6889,11 +6908,15 @@ test(
           );
           const original = await deploy(first.id);
           assert.equal(original.harness.modelProviderId, provider.id);
+          assert.partialDeepStrictEqual(original.configuration, {
+            agents: { defaults: { model: "codex/custom-chat" } },
+            models: { providers: { codex: { models: selectedModels } } },
+          });
           assert.deepEqual(original.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
           assert.deepEqual(original.credentialDeployment?.bindings, [
             modelBinding(source.id, "codex"),
           ]);
-          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/v1/responses");
+          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/responses");
           assert.deepEqual(original.credentialDeployment?.networkAccessPolicy.allowed, [route]);
           assert.deepEqual(original.credentialDeployment?.injectionPolicies, [
             {
@@ -6920,7 +6943,7 @@ test(
           // A later deployment gets the new route. Recovery of the old one keeps the original.
           const replacement = {
             ...settings,
-            baseUrl: `https://${nextHost}:8443/v1`,
+            baseUrl: `https://${nextHost}:8443/team/ai`,
             protocol: "openai-completions",
           };
           await request(
@@ -6959,7 +6982,7 @@ test(
             201,
           );
           const revision = await deploy(second.id);
-          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, "/v1/chat/completions");
+          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, chatPath);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [nextRoute]);
           assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
             {
@@ -6968,10 +6991,11 @@ test(
             },
           ]);
           assert.partialDeepStrictEqual(revision.configuration, {
+            agents: { defaults: { model: "openai/custom-chat" } },
             models: {
               providers: {
                 openai: {
-                  models: settings.models,
+                  models: selectedModels,
                   baseUrl: replacement.baseUrl,
                   api: replacement.protocol,
                 },
@@ -6983,7 +7007,7 @@ test(
             `/connection-templates/${template.id}`,
             {
               mode: "static",
-              destinations: [destinations[0]],
+              destinations: [post(nextHost, 8443, "/v1/chat/completions")],
             },
             200,
           );
