@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createGitHubAppSourceIssuer } from "../../../apps/controller/src/connections/github-app-issuer.ts";
+import { nodeProgramArguments } from "../../../apps/controller/src/drivers/compute/node-program.ts";
 import {
   createRepositorySlugPattern,
   parseGitHubNumericId,
@@ -415,8 +416,14 @@ export async function verifyGithubTurn(
   // A model answer alone cannot prove that Git ran, or that the sibling was denied.
   const { script, expected } = combined ? github.slack : github.api;
   const spec = [{ operation: "read", workdir: workspace, argv: ["sh", "-ceu", script] }];
-  const exec = async (...args: string[]) =>
-    (await f.execRole(agent, "gateway", ["node", "-e", ...args])).stdout;
+  const exec = async (program: string, ...args: string[]) => {
+    // The native observer exceeds the Linux argument limit. The same loader
+    // as repository QA consumes its pieces before the observer reads argv.
+    const pieces = nodeProgramArguments(
+      `process.argv.push(...${JSON.stringify(args)});\n${program}`,
+    );
+    return (await f.execRole(agent, "gateway", ["node", "-e", ...pieces])).stdout;
+  };
   const native = await waitFor(
     "the exact native GitHub turn",
     async () => {
@@ -431,17 +438,11 @@ export async function verifyGithubTurn(
   );
   const matches = native.commands.filter((command) => command.operations.includes("read"));
   const [command] = matches;
-  assert.ok(
-    native.status === "completed" &&
-      native.turnId &&
-      native.cwdMatchesExpectedWorkspace &&
-      matches.length === 1 &&
-      command?.id &&
-      command.status === "completed" &&
-      command.exitCode === 0 &&
-      isDeepStrictEqual(command.commitShas, [expected]),
-    "No matching successful GitHub read and sibling denial.",
-  );
+  assert.ok(native.status === "completed" && native.turnId);
+  assert.ok(native.cwdMatchesExpectedWorkspace);
+  assert.ok(matches.length === 1 && command?.id, "Expected exactly one GitHub challenge command.");
+  assert.ok(command.status === "completed" && command.exitCode === 0);
+  assert.ok(isDeepStrictEqual(command.commitShas, [expected]), "Unexpected GitHub digest.");
   await waitFor(
     "GitHub turn in the selected Gateway session",
     async () => {

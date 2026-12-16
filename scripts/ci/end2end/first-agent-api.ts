@@ -549,12 +549,14 @@ async function journey(scope: Scope, directory: string) {
     `${git.prompt} Reply with exactly ${gitMarker} followed by a space and the digest.`,
     `${gitMarker} ${git.expected}`,
   );
+  stage("match the GitHub command and digest to the native turn");
   const read = await verifyGithubTurn(f, agent, github, gitSession, gitMarker, false);
 
   stage("GitHub turn", fingerprint(read.turnId));
   stage("add Linear and verify a fresh provider result");
   await configureLinear(f, agent);
   const plugin = await deploy(f, agent);
+  stage("verify the installed Linear plugin");
   await verifyLinearInstallation(f, agent);
   const linearMarker = "LINEAR_READ_" + randomUUID();
   const linear = linearChallenge(linearMarker);
@@ -566,6 +568,7 @@ async function journey(scope: Scope, directory: string) {
     `${linear.prompt} Reply with exactly ${linearMarker} followed by a space and the Linear label.`,
     `${linearMarker} ${linear.expected}`,
   );
+  stage("match the Linear tool result to the submitted turn");
   const tool = await verifyLinearTurn(f, agent, linearSession, linearMarker);
   assert.equal(tool.runId, turn.runId);
 
