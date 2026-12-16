@@ -86,7 +86,7 @@ under the freeze. Use the existing migration Job or
 [separate database procedure](../../../docs/guides/deploy/separate-database-upgrade.md).
 Keep traffic closed until verification succeeds.
 
-Use one new, journaled migration under `occ_migrator`. The
+Run [migration 0155](../../../migrations/0155_agent_interact.sql) under `occ_migrator`. The
 [application role](../../../migrations/0071_default_users.sql#L45-L68)
 cannot update ordinary Roles. Keep the migration lock and validate scope
 constraints. Commit these changes and the migration receipt together:
@@ -99,14 +99,20 @@ constraints. Commit these changes and the migration receipt together:
    `{"resourceKind":"agent","action":"operate"}` and lacks the new pair.
    Match both fields in one array element.
    Preserve order, other pairs, names and IDs. Check for invalid or duplicate
-   pairs and API size limits before writing. Refuse a lossy conversion.
+   pairs and the 64-permission limit before writing. Refuse an imported
+   `interact` without `operate` because enabling it would create access.
+   This check runs only during conversion.
 3. For each [Agent operate deny](../../../migrations/0002_namespace_lifecycle_and_iam.sql#L46-L66)
-   retain the original and insert an `interact` deny with a fresh unique ID.
+   retain the original and insert an `interact` deny. Its ID is
+   `restriction_interact_` plus the SHA-256 hex digest of the original UTF-8 ID.
    Copy `namespace_id`, `resource_kind`, `resource_id` and `effect` exactly,
    including nulls. Include global, Namespace-wide and exact denies even
    without a current matching grant. Verify the source-to-copy mapping. Abort
    on a collision or invalid scope. Restrictions have no subject field.
-4. Compare expected and actual deltas in the transaction. A failed assertion
+4. Set `occ.installation.agent_interact_pending` when a configured Role
+   grants Agent `operate`. It defaults to false for a new Installation.
+   Give the application role permission to clear this column at startup.
+5. Compare expected and actual deltas in the transaction. A failed assertion
    rolls back the migration. Leave identities, memberships, bindings, service
    keys, Agent state and prior audit events untouched.
 
@@ -120,11 +126,15 @@ completion from a Role name or the presence of a permission.
 
 ## 4. Activate the new rules
 
-Start the candidate with the reviewed inputs. OCC
-[reconciles configured Roles](../../../packages/occ/src/state/postgres-iam-policy.ts#L411-L458)
-at startup. A stale file can silently remove chat from every owner of that Role.
-Compare after reconciliation and after a second restart. Do not re-create a
-missing Owner binding or infer an owner from an audit event.
+The [upgrade helper](../../../scripts/upgrade-production-images) binds the reviewed
+file to `OCC_INSTALLATION_CHECKSUM`. [Startup](../../../apps/controller/src/composition/startup-file.ts)
+checks the bytes before parsing. Under the exclusive IAM lock, OCC
+[compares configured policy](../../../packages/occ/src/iam-policy-operations.ts#L644-L695)
+with the migrated Roles, Groups and bindings if the flag is set.
+Reconciliation and clearing the flag commit together. A mismatch rolls back
+both. The checksum and file review also cover YAML-only choices such as
+`ownerRole` and `defaultUserGroups`. Verify policy after a second restart.
+Never infer ownership or restore a removed binding.
 
 Ship [action validation](../../../packages/contracts/src/index.ts#L1525-L1574),
 [API schemas](../../../packages/contracts/src/api/common.ts#L602-L649),
