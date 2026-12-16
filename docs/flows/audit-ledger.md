@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/c91cd05c-c19b-492d-8413-828b3fdd2403"
 ---
 
 # Audit ledger flow
@@ -126,9 +126,21 @@ Earlier Namespace observations keep their original scope.
 
 ### 5. Evidence reads retain exact authorization
 
-`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct
-`read_audit` on the Agent under State/IAM authority. Content also requires
-direct `read_audit_content`. OCC releases locks for Gateway I/O, then reauthorizes.
+`apps/controller/src/console/agents/audit.mts:renderAgentAudit` reads one
+Agent’s 24-hour window across versions. Each cursor extends the loaded
+metadata. `apps/controller/src/console/agents/audit-event.mts:protectedContent`
+requests a captured item or linked message only on **View**. Changing events
+clears the body. A forbidden read clears the evidence before a retry.
+
+`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks
+`read_audit` for metadata and both audit read actions for content. If a grant
+is missing, a signed-in human with `read` on that active Agent can also read
+the evidence. A matching audit Restriction blocks either path.
+`packages/occ/src/state/postgres-state.ts:isHumanAndActiveAgent` checks the
+Principal and Agent in the read transaction. OCC repeats authorization after
+locking the resource. Deleted Agent reads still require direct audit grants.
+
+OCC releases locks for Gateway I/O, then reauthorizes.
 Retention can free IDs. If the selected event or revision changed, OCC withholds
 the message without recording disclosure.
 
@@ -263,6 +275,8 @@ single lookup checks the same Agent grant and retained denies.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 17:55: Trace Console audit reads, Agent reader access and Restrictions. (authoring-run/c91cd05c-c19b-492d-8413-828b3fdd2403 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
 - 2026-12-11 20:59: Move retention to 0144 after the network policy ceiling. (authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2 - da0b16abd34dac85e76c5984358c38190d72bb92)
 

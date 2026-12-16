@@ -1,5 +1,6 @@
 import { openAdvancedSettings, LIVE_BUTTON } from "./console-agents-ui-test-support.ts";
 import "./console-agent-detail-deployment.ts";
+import "./console-agent-audit.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";

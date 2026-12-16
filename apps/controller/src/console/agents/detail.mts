@@ -110,6 +110,7 @@ import { renderChannels } from "../channels.mjs";
 import { carryDocument, sameValue } from "../carry.mjs";
 import { renderWorkspaceFiles } from "./workspace.mjs";
 import { renderAgentLogs } from "./logs.mjs";
+import { renderAgentAudit } from "./audit.mjs";
 import { renderAgentAutomations } from "./automations.mjs";
 import { createNetworkProxyFields } from "./network-proxy.mjs";
 import {
@@ -190,6 +191,7 @@ export type AgentRecheckHandler = (recheck: ForegroundAgentRecheck) => void | Pr
 
 type DetailContext = Omit<ConsolePageContext, "onRechecked"> & {
   onRechecked?(handler: AgentRecheckHandler): void;
+  currentViewSignal(): AbortSignal;
   namespaceId: string;
   agentId: string;
   onProtectedReadDenied(error: unknown, receipt: HTMLElement): void;
@@ -395,6 +397,7 @@ interface MountedTab {
   servingChanged?(): void;
   applyOperate?(allowed: boolean | undefined): void;
   applyLogVisibility?(): void;
+  audit?: ReturnType<typeof renderAgentAudit>;
   nodes?: ChildNode[];
 }
 
@@ -1079,11 +1082,13 @@ export async function renderAgentDetail(
   if (selected !== "draft") {
     tabLabels.push(["logs", "Logs"]);
   }
+  tabLabels.push(["audit", "Audit log"]);
   if (sharingTab) {
     tabLabels.push(["access", "Access"]);
   }
   const tabsForSelection = new Set(tabLabels.map(([id]) => id));
   let selectedTab = tab && tabsForSelection.has(tab) ? tab : "configuration";
+  const agentWideTab = () => ["access", "workspace", "automations", "audit"].includes(selectedTab);
   let selectedSnapshotDenied = false;
   // A link to a tab this version or this reader does not have shows Configuration and says why,
   // naming the tab (finding 2552).
@@ -1122,13 +1127,17 @@ export async function renderAgentDetail(
   let accessChanged = false;
   // Reads that succeeded on this page. A later refusal of one is a revocation (finding 2568).
   const allowedReads = new Set<string>([path]);
+  // Each audit page requires the same Agent grant. A content refusal can also mean
+  // that grant was lost. Remember only the grant, never a cursor, event ID or content ref.
+  const auditPath = `${path}/audit-events`;
+  const grantKey = (readPath: string) => (readPath.startsWith(auditPath) ? auditPath : readPath);
   // Whether refusing this read means the caller's access changed: the same read succeeded on this
   // page, or it needs only Agent read, which the page's own Agent read used. A read whose grant
   // the page never had (a Namespace's Secrets for an Agent reader, say) changes nothing. Runtime
   // status and log reads are left to Logs, which weighs a refusal against the permission answer.
   const readHadGrant = (readPath: string) =>
     !readPath.startsWith(`${path}/deployments/`) &&
-    (allowedReads.has(readPath) ||
+    (allowedReads.has(grantKey(readPath)) ||
       readPath.startsWith(`${path}/workspace/files/`) ||
       readPath === `${path}/driver-configurations`);
   let deployInFlight = false;
@@ -1684,7 +1693,7 @@ export async function renderAgentDetail(
   const versionSummary = element("div", { className: "agent-version-summary" });
   // Agent-wide tabs do not imply a selected version, so hide their version controls.
   function setLayoutShape() {
-    const agentWide = ["workspace", "access", "automations"].includes(selectedTab);
+    const agentWide = agentWideTab();
     const limited = limitedAccess();
     const lacksSnapshot = limited && snapshotUnavailable();
     const hasPicker = selector.querySelector("select") !== null;
@@ -2437,7 +2446,7 @@ export async function renderAgentDetail(
     agentSaveDenied = rereadPermissions(recheck).then((permissions) =>
       agentSaveDenial(permissions, agent),
     );
-    await agentSaveDenied;
+    await Promise.all([agentSaveDenied, mountedTab?.audit?.recheck()]);
   });
   // Shown once by the tab a draft refresh rebuilds after a save (finding 1445).
   let savedNotice = "";
@@ -2571,7 +2580,7 @@ export async function renderAgentDetail(
   function renderDetailHeading() {
     detailHeading.hidden = false;
     // Agent-wide headings introduce their tab; version metadata stays above the tabs.
-    const agentWide = ["access", "workspace", "automations"].includes(selectedTab);
+    const agentWide = agentWideTab();
     if (agentWide && detailHeading.parentElement !== detailPane) {
       detailPane.prepend(detailHeading);
     } else if (!agentWide && detailHeading.parentElement !== versionSummary) {
@@ -2608,7 +2617,7 @@ export async function renderAgentDetail(
       );
       return;
     }
-    if (selectedTab === "automations") {
+    if (selectedTab === "automations" || selectedTab === "audit") {
       detailHeading.replaceChildren();
       detailHeading.hidden = true;
       return;
@@ -6057,6 +6066,7 @@ export async function renderAgentDetail(
       !activated && selectedTab === "workspace" && mountedTab?.id === selectedTab;
     const resumeDrafts = context.suspendDrafts();
     if (mountedTab) {
+      mountedTab.audit?.dispose();
       mountedTab.resumeDrafts = resumeDrafts;
       for (const input of content.querySelectorAll<HTMLInputElement>('input[type="password"]')) {
         if (input.value) {
@@ -6182,7 +6192,7 @@ export async function renderAgentDetail(
           }
           const result = await reply;
           if (read) {
-            allowedReads.add(readPath);
+            allowedReads.add(grantKey(readPath));
           }
           return result;
         } catch (error) {
@@ -6224,6 +6234,15 @@ export async function renderAgentDetail(
         }
       }
       state.reusable = false;
+      state.loading = false;
+      content.style.minHeight = "";
+      return;
+    }
+    if (tab === "audit") {
+      // Each visit checks this Agent's grant. Never park evidence alongside draft editors.
+      state.reusable = false;
+      state.audit = renderAgentAudit(tabContext, path, currentAgent);
+      content.append(state.audit.section);
       state.loading = false;
       content.style.minHeight = "";
       return;
@@ -9001,7 +9020,7 @@ export async function renderAgentDetail(
     return true;
   });
   updateDetailAccess();
-  if (selectedTab === "workspace") {
+  if (selectedTab === "workspace" || selectedTab === "audit") {
     void loadOverview();
   } else {
     details ??= loadDetails();

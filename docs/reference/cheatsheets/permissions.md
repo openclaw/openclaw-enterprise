@@ -20,15 +20,16 @@ override grants, and one action never implies another. See
 | `publish_plugins`    | Preview and publish a plugin release in one Namespace.                                                                                                                                                              |
 | `read_logs`          | Read the exact Agent’s runtime log text without `administer`. Not granted by bootstrap; grant it through a Namespace Role.                                                                                          |
 | `manage_policy`      | Change sandbox policy additions or request live application on the exact Agent. See [policy authority](../sandbox-policies.md#authority-and-admission) for the other required permissions.                          |
-| `read_audit`         | Read selected audit metadata for one Agent. Requires a direct AccessBinding on the Agent and a human session.                                                                                                       |
-| `read_audit_content` | Open linked or captured content. Requires a human session and direct grants for both `read_audit` and `read_audit_content` on the Agent.                                                                            |
+| `read_audit`         | Read Agent audit metadata. A signed-in human can use a direct grant or read access to the active Agent.                                                                                                             |
+| `read_audit_content` | Open linked or captured content. A signed-in human needs both direct audit read grants or read access to the active Agent.                                                                                          |
 | `delete_audit`       | Request deletion of retained evidence for a deleted Agent or check its status. Requires a human session and a direct grant on that Agent.                                                                           |
 
 ## Resources and scopes
 
 This is the set checked by current public operations. Native IAM bootstrap
 grants most of these pairs to the human administrator and the non-Agent bootstrap
-service principal. Grant `read_logs`, `read_audit`, `read_audit_content` and `delete_audit` separately.
+service principal. Bootstrap omits the separate log and audit actions.
+[Agent audit access](../drivers/iam.md#iam) also checks for applicable Restrictions.
 
 | Resource kind                                   | Actions                                                                                                                                                   | Scope checked                                                                                                                                                                                                                                                                                             |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

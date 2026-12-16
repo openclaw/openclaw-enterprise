@@ -1,13 +1,37 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import type { Pool } from "pg";
 import type { ComputeDriver } from "../../packages/contracts/src/index.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
+import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
+export async function createAuditReader({ app, inject }: Fixture) {
+  const credentials = {
+    email: `audit-reader-${randomUUID()}@example.com`,
+    password: `test-password-${randomUUID()}`,
+  };
+  const account = await inject("POST", "/api/auth/accounts", { ...credentials, name: "Analyst" });
+  assert.equal(account.statusCode, 201, account.body);
+  const session = await signInToControllerApp(app, credentials);
+  return {
+    id: account.json().data.principalId as string,
+    credentials,
+    get: (url: string, server = app) =>
+      server.inject({
+        method: "GET",
+        url,
+        headers: authenticatedHeaders(session, { host: "127.0.0.1" }),
+      }),
+  };
+}
+
+export type AuditReader = Awaited<ReturnType<typeof createAuditReader>>;
+
 interface Disclosure {
   namespaceId: string;
   agentId: string;
@@ -22,10 +46,15 @@ interface Disclosure {
 
 export type CheckDisclosure = ReturnType<typeof disclosureChecks>;
 
-export function disclosureChecks(fixture: Fixture, migrationUrl: string, authSecret: string) {
+export function disclosureChecks(
+  fixture: Fixture,
+  migrationUrl: string,
+  authSecret: string,
+  reader: AuditReader,
+) {
   return async (t: TestContext, target: Disclosure) => {
     const { namespaceId, agentId, action, path, gateway } = target;
-    const { pool, principal, state } = fixture;
+    const { pool, state } = fixture;
     assert.ok(databaseUrl);
     // Use the same evidence and signed-in reader on two API instances. Each
     // transport fault drops one real COMMIT reply after the authority check.
@@ -50,7 +79,7 @@ export function disclosureChecks(fixture: Fixture, migrationUrl: string, authSec
       strict.controller.registerDriver(gateway.driver);
       strict.controller.selectDriver("compute", gateway.driver.id);
     }
-    const read = () => fixture.inject("GET", path, undefined, strict.app);
+    const read = () => reader.get(path, strict.app);
     type Response = Awaited<ReturnType<typeof read>>;
     const receipts = async (response: Response) =>
       (
@@ -65,7 +94,7 @@ export function disclosureChecks(fixture: Fixture, migrationUrl: string, authSec
       const rows = await receipts(response);
       assert.equal(rows.length, 1);
       assert.partialDeepStrictEqual(rows[0], {
-        actor_id: principal.id,
+        actor_id: reader.id,
         namespace_id: namespaceId,
         resource_id: agentId,
         action,
@@ -74,7 +103,7 @@ export function disclosureChecks(fixture: Fixture, migrationUrl: string, authSec
           ...target.details,
           __occAuditMetadata: {
             authorization: {
-              principalId: principal.id,
+              principalId: reader.id,
               action: target.permission,
               resource: { kind: "agent", id: agentId, namespaceId },
             },
@@ -118,7 +147,7 @@ export function disclosureChecks(fixture: Fixture, migrationUrl: string, authSec
         unavailable(refused);
         assert.deepEqual(await receipts(refused), []);
         const losses = state.auditDelivery.health().lostEvents;
-        const allowed = await fixture.inject("GET", path);
+        const allowed = await reader.get(path);
         assert.equal(allowed.statusCode, 200);
         assert.partialDeepStrictEqual(allowed.json().data, target.data);
         await waitUntil(

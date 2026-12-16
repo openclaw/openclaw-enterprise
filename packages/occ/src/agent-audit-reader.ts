@@ -24,6 +24,7 @@ import type {
 } from "./controller-authority.ts";
 import {
   AgentAuditRevisionUnavailableError,
+  AuthorizationDeniedError,
   NotImplementedError,
   PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
@@ -454,27 +455,53 @@ export function createAgentAuditReader({
       );
     }
     const target = { kind: "agent", id: agentId, namespaceId } as const;
-    const check = async () => {
+    const check = async (unit: PlatformUnitOfWork) => {
       if (access === "purge_request" || access === "purge_status") {
         return authority.authorize(principalId, "delete_audit", target, driver, authorize);
       }
-      const metadata = await authority.authorize(
-        principalId,
-        "read_audit",
-        target,
-        driver,
-        authorize,
-      );
-      if (access === "message") {
-        return authority.authorize(principalId, "read_audit_content", target, driver, authorize);
+      if (access === "discovery") {
+        return authority.authorize(principalId, "read_audit", target, driver, authorize);
       }
-      return metadata;
+
+      const decide = (action: "read_audit" | "read_audit_content" | "read") =>
+        authority.authorizationDecision(principalId, action, target, driver, authorize);
+      const metadata = await decide("read_audit");
+      const disclosure = access === "message" ? await decide("read_audit_content") : metadata;
+      if (metadata.decision.allowed && disclosure.decision.allowed) {
+        return disclosure;
+      }
+
+      // Ordinary read can supply missing grants, never override a Restriction.
+      // Check both actions even if the first grant is missing.
+      const denied = [metadata, disclosure].filter(({ decision }) => !decision.allowed);
+      const restriction = denied.find(
+        ({ decision: { evidence } }) =>
+          evidence.identityId !== principalId ||
+          evidence.restrictionIds.length > 0 ||
+          evidence.bindingIds.length > 0,
+      );
+      if (!restriction) {
+        const reader = await decide("read");
+        if (
+          reader.decision.allowed &&
+          (await state.isHumanAndActiveAgent(unit, principalId, namespaceId, agentId))
+        ) {
+          return reader;
+        }
+      }
+      const refusal = restriction ?? (metadata.decision.allowed ? disclosure : metadata);
+      throw new AuthorizationDeniedError(
+        refusal.decision.reason,
+        refusal.decision.evidence,
+        refusal.request,
+        principalId,
+      );
     };
     return state.transact(installationId, async (unit) => {
       await holdSession(unit);
       // An unauthorized caller cannot lock Agent or Namespace records. Recheck after
       // taking the locks so no policy change can commit between approval and disclosure.
-      await check();
+      await check(unit);
       if (
         !(await state.holdResource(
           unit,
@@ -503,7 +530,7 @@ export function createAgentAuditReader({
           "Retained evidence is unavailable because its prior audit restrictions are unknown.",
         );
       }
-      const { result, disclosure } = await read(state, unit, await check(), coverage);
+      const { result, disclosure } = await read(state, unit, await check(unit), coverage);
       if (disclosure !== undefined) {
         await state.recordDisclosure(unit, disclosure);
       }

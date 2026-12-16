@@ -114,6 +114,7 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     observabilityDenied?: boolean;
     readOnlyPermissionSummary?: boolean;
     automations?: "empty" | "populated";
+    auditHistory?: "helpdesk" | "empty";
     hideAgentRevisions?: boolean;
     agentCreateRestricted?: boolean;
     emptyNamespaces?: boolean;
@@ -302,7 +303,83 @@ const deploymentRefocusSteps = [
   "Switch to another browser tab and return. Apricot assistant disappears. Press Enter while Reading deployment… has focus. You stay on the list. Wait without scrolling or moving focus.",
 ];
 
+const auditHistory = {
+  group: "Pages/Agent detail",
+  name: "Audit log",
+  path: `${currentVersion}&tab=audit`,
+  deployed: true,
+  candidateDeploymentStatus: "succeeded",
+  agentName: "IT Helpdesk",
+  namespaceName: "Operations",
+  auditHistory: "helpdesk",
+  description: "Follow a simulated policy denial and the corrected action in the same Agent turn.",
+  steps: [
+    "Check Time (UTC), Action, Principal, Agent and Outcome. Search loaded metadata, then clear the search.",
+    "Filter Outcome to Denied and open Policy decision. In Related events, open Turn started and view the request for LT-918. Open the first Tool call requested and view the arguments for 84 Finance laptops.",
+    "Open the related Tool call result observed and view the tool result. The simulated result lists only LT-918.",
+    "Go back, clear filters and load older events. Check the work ID connection, then choose Previous 24 hours to inspect an empty window.",
+  ],
+} satisfies LocalScenario;
+const deniedDecision = {
+  selector: '.audit-table button[aria-label^="Policy decision, Denied"]',
+  click: true,
+} as const;
+
 const authoredScenarios = {
+  agentAudit: auditHistory,
+  agentAuditDecision: {
+    ...auditHistory,
+    name: "Audit policy decision",
+    actions: [deniedDecision],
+    description: "The denied tool call and its correction share a runtime turn.",
+  } satisfies LocalScenario,
+  agentAuditEmpty: {
+    ...auditHistory,
+    name: "Audit log empty",
+    auditHistory: "empty",
+    description:
+      "This window returned no events. An empty response does not establish that nothing happened.",
+    steps: ["Check the recovery advice and change the window."],
+  } satisfies LocalScenario,
+  agentAuditIncomplete: {
+    ...auditHistory,
+    name: "Audit history incomplete",
+    rules: [{ suffix: "/audit-events", status: 404, code: "NOT_FOUND" }],
+    description: "The API withholds evidence when prior access restrictions are unknown.",
+    steps: ["Check that the Console reports unavailable history and shows no events."],
+  } satisfies LocalScenario,
+  agentAuditLoading: {
+    ...auditHistory,
+    name: "Audit log loading",
+    rules: [{ suffix: "/audit-events", hold: true }],
+    description: "The metadata read is in progress.",
+    steps: ["Leave the tab while the request is pending."],
+  } satisfies LocalScenario,
+  agentAuditDenied: {
+    ...auditHistory,
+    name: "Audit access denied",
+    rules: [{ suffix: "/audit-events", status: 403, code: "FORBIDDEN" }],
+    description: "Agent read alone does not confer direct audit access.",
+    steps: ["Check the grant guidance and request details."],
+  } satisfies LocalScenario,
+  agentAuditContentDenied: {
+    ...auditHistory,
+    name: "Protected audit content denied",
+    rules: [{ pathIncludes: "/content/", status: 403, code: "FORBIDDEN" }],
+    actions: [
+      { selector: '.audit-table button[aria-label^="Tool call requested"]', click: true },
+      { selector: ".audit-content button", click: true },
+    ],
+    description: "A refused content read clears the page until metadata access is checked again.",
+    steps: ["Select Reload events. Check that no protected content opens."],
+  } satisfies LocalScenario,
+  agentAuditUnavailable: {
+    ...auditHistory,
+    name: "Audit log unavailable",
+    rules: [{ suffix: "/audit-events", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true }],
+    description: "The first metadata read fails.",
+    steps: ["Retry the read. Confirm that the event table appears."],
+  } satisfies LocalScenario,
   agentAutomations: {
     group: "Pages/Agent detail",
     name: "Automations",

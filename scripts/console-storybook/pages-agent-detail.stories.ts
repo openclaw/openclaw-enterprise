@@ -34,6 +34,19 @@ export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const Automations = story("agentAutomations");
+export const AuditLog = story("agentAudit");
+export const AuditLogPhone = story("agentAudit", {
+  name: "Audit log on phone",
+  frameWidth: "390px",
+  frameHeight: "844px",
+});
+export const AuditDecision = story("agentAuditDecision");
+export const AuditEmpty = story("agentAuditEmpty");
+export const AuditIncomplete = story("agentAuditIncomplete");
+export const AuditLoading = story("agentAuditLoading");
+export const AuditDenied = story("agentAuditDenied");
+export const AuditContentDenied = story("agentAuditContentDenied");
+export const AuditUnavailable = story("agentAuditUnavailable");
 export const AutomationsEmpty = story("agentAutomationsEmpty");
 export const AutomationsLoading = story("agentAutomationsLoading");
 export const AutomationsGatewayUnavailable = story("agentAutomationsUnavailable");

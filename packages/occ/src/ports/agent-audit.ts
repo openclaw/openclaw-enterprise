@@ -159,6 +159,13 @@ export interface AgentAuditState<Unit> {
     actorId: string,
     policy: NamespaceAuditCapturePolicy,
   ): Promise<void>;
+  /** Eligibility for the Agent read alternative only. IAM still checks the exact resource. */
+  isHumanAndActiveAgent(
+    unit: Unit,
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+  ): Promise<boolean>;
   holdResource(
     unit: Unit,
     installationId: string,
