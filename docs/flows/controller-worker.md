@@ -61,12 +61,9 @@ graph TD
 `apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-`startWorker` checks the marker paths before it clears stale files. It rejects
-matching filenames in the same directory, even through a directory symlink.
-Startup writes the liveness marker. Only a healthy queue observation writes
-the readiness marker.
-
-`startWorker` creates `ControllerWorker` with an application-role pool.
+`startWorker` rejects shared health markers before clearing stale files.
+It writes the liveness marker and creates `ControllerWorker` with an
+application-role pool. Readiness requires a healthy queue observation.
 Development without `OCC_CONFIG_PATH` preflights Docker. Production requires
 explicit configuration.
 
