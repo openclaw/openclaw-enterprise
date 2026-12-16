@@ -195,7 +195,7 @@ true
 {{- end -}}
 {{- define "openclaw.auditOtlpDir" -}}/etc/openclaw/audit-otlp{{- end -}}
 
-{{- /* Match the production receiver form in loadAuditOtlpCollector. Never print the supplied URL. */ -}}
+{{- /* Check the production receiver form before Worker startup. Never print the supplied URL. */ -}}
 {{- define "openclaw.validateAuditOtlpExport" -}}
 {{- $export := .Values.controlPlaneAudit.otlpExport -}}
 {{- if not .Values.controlPlaneAudit.enabled -}}{{- fail "controlPlaneAudit.otlpExport.enabled requires controlPlaneAudit.enabled: true" -}}{{- end -}}
@@ -206,6 +206,10 @@ true
 {{- end -}}
 {{- $authority := splitList ":" (trimSuffix "/v1/logs" (trimPrefix "https://" $endpoint)) -}}
 {{- $host := first $authority -}}
+{{- /* Helm cannot validate IDNA. Exclude the reserved prefix at DNS label boundaries only. */ -}}
+{{- if regexMatch "(^|[.])xn--" $host -}}
+{{- fail "controlPlaneAudit.otlpExport.endpoint requires plain ASCII DNS labels without the xn-- prefix" -}}
+{{- end -}}
 {{- /* The worker's URL parser treats a numeric or hexadecimal final label as IPv4 syntax. */ -}}
 {{- if or (gt (len $host) 253) (hasSuffix ".localhost" $host) (regexMatch "[.]([0-9]+|0x[0-9a-f]*)$" $host) -}}
 {{- fail "controlPlaneAudit.otlpExport.endpoint requires a DNS host, not an IP address or localhost" -}}

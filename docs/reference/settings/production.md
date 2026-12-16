@@ -162,8 +162,9 @@ Secret via `controlPlaneAudit.contentEncryptionSecretName`
 omitting it falls back to `OCC_AUTH_SECRET` for demos.
 
 With audit enabled, configure [Agent metadata export](../../guides/topics/audit-export.md)
-under `controlPlaneAudit.otlpExport` (off by default). Only the Worker receives
-the Collector settings. Database approvals remain separate.
+under `controlPlaneAudit.otlpExport` (off by default). The endpoint requires
+plain ASCII DNS labels without the `xn--` prefix. Only the Worker receives the
+Collector settings. Database approvals remain separate.
 
 ### External sign-in and trusted proxies
 

@@ -20,6 +20,11 @@ In the release namespace, store the raw token (without `Bearer `) in a dedicated
 Secret. For a private certificate authority (CA), select a public PEM bundle
 from a separate Secret. Never put token or certificate contents in Helm values.
 
+For `controlPlaneAudit.otlpExport.endpoint`, use a lowercase, multi-label ASCII
+DNS hostname. The chart cannot validate internationalized domain names for
+this option. It rejects any label that starts with `xn--`, including valid
+A-labels such as `xn--bcher-kva`.
+
 Add this block to your [production values](../../../deploy/examples/production/values.yaml).
 Replace the example URL, leaf certificate fingerprint and Secret references:
 

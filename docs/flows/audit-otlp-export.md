@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
 updated: "2026-12-16"
-last_updated_session: "authoring-run/0b10ea49-790f-4212-bc7b-434d42ba0be1"
+last_updated_session: "authoring-run/c8f06c08-556f-4198-838a-d5a08f082e12"
 ---
 
 # Agent audit export flow
@@ -75,7 +75,8 @@ discards any later commit under the old ID when it checks the queue.
 ### 2. The worker rechecks authorization, retention, and evidence
 
 For stock Helm releases, `deploy/helm/openclaw-enterprise/templates/_helpers.tpl:openclaw.validateAuditOtlpExport`
-checks the opt-in settings. With audit and export enabled,
+checks the opt-in settings. It stops the render if any Collector hostname label
+starts with `xn--`. With audit and export enabled,
 `deploy/helm/openclaw-enterprise/templates/deployments.yaml:320` projects only
 the selected Secret keys. The Worker alone mounts the directory and receives
 the endpoint, certificate pin and file paths. The directory mount lets
@@ -165,6 +166,7 @@ have accepted part of the batch before interruption.
 
 ## Changelog
 
+- 2026-12-16 22:46: Document the Helm restriction on Collector hostname labels. (authoring-run/c8f06c08-556f-4198-838a-d5a08f082e12 - f33afb6d0a587c72cc936ffe61310dbf234b303a)
 - 2026-12-16 15:02: Trace the stock Helm configuration and Worker-only Secret projection. (authoring-run/0b10ea49-790f-4212-bc7b-434d42ba0be1 - 296f1f205ee5c80c00051b1b868a912289da9974)
 - 2026-12-11 21:04: Move export to 0145 and account for revoked send intents. (authoring-run/8eb9b52a-083a-4855-8e3e-51fbb017f0a6 - 78883406355e2e091a55b39964c1b7c3d11255d0)
 

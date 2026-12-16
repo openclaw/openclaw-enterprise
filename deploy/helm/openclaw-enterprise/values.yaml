@@ -165,6 +165,7 @@ controlPlaneAudit:
   # keep export off, including on upgrades. See deploy/examples/production/values.yaml.
   # With audit enabled, set enabled: true, endpoint, certSha256, tokenSecretName
   # and tokenSecretKey together. For private trust add caSecretName and caSecretKey.
+  # Use a lowercase ASCII DNS host for endpoint. No label can start with xn--.
   # otlpExport: {enabled: false}
 
 bootstrap:

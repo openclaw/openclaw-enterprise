@@ -501,8 +501,9 @@ test("Helm projects Agent audit export only into the Worker", tooling, async (t)
     assert.equal(disabled.stdout, legacy.stdout);
     assert.doesNotMatch(legacy.stdout, /OCC_AUDIT_OTLP_|audit-otlp/);
 
+    // Hyphens and xn-- inside a label are ordinary ASCII, not an A-label prefix.
     const endpoint = withCa
-      ? "https://otel.svc.cluster.local/v1/logs"
+      ? "https://otel-edge.relayxn--a.svc.cluster.local/v1/logs"
       : auditExportValues["controlPlaneAudit.otlpExport.endpoint"];
     const pin = auditExportValues["controlPlaneAudit.otlpExport.certSha256"];
     const enabled = await renderProductionChart(
@@ -600,6 +601,22 @@ test("Helm rejects inconsistent or unsupported Agent audit export settings", too
       renderProductionChart({ ...auditExportValues, [block + ".endpoint"]: endpoint }),
       ({ stderr }) => stderr.includes("otlpExport.endpoint"),
       endpoint,
+    );
+  }
+  // The Helm option excludes the reserved prefix even for valid A-labels.
+  for (const host of [
+    "xn--a.example.invalid",
+    "audit.xn--a.example.invalid",
+    "xn--bcher-kva.example.invalid",
+    "logs.example.xn--bcher-kva",
+  ]) {
+    await assert.rejects(
+      renderProductionChart({
+        ...auditExportValues,
+        [block + ".endpoint"]: `https://${host}/v1/logs`,
+      }),
+      ({ stderr }) =>
+        stderr.includes("otlpExport.endpoint") && stderr.includes("xn--") && !stderr.includes(host),
     );
   }
   const ca = { [block + ".caSecretName"]: "public-roots", [block + ".caSecretKey"]: "ca.pem" };
