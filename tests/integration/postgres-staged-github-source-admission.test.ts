@@ -2791,12 +2791,19 @@ function openShellGitCase(mode: "configured" | "live") {
           bindings: authority.bindings,
           deadlineWallMs: Date.now() + 600_000,
         };
-        assert.equal(
-          isNativeStagedRepositoryRevision({
-            ...revision,
-            repositoryCredentials: obsoleteAuthority,
-          }),
-          false,
+        await assert.rejects(
+          nativeController.transact((unit) =>
+            unit.revisions.createRevision({
+              ...revision,
+              id: `rev_${randomUUID()}`,
+              revision: revision.revision + 1,
+              repositoryCredentials: obsoleteAuthority,
+            }),
+          ),
+          {
+            name: "ScopeViolationError",
+            message: "The AgentRevision credential delivery is inconsistent.",
+          },
         );
         // A writer cannot grant publication on a Read target by adding the identical
         // request to both policy lists. The immutable revision still enforces its Write grant.
@@ -2825,14 +2832,6 @@ function openShellGitCase(mode: "configured" | "live") {
               ),
             }),
           { code: "23514", constraint: "agent_revisions_credential_deployment" },
-        );
-        // Use the application role's real write path to check the authority/context invariant.
-        await assert.rejects(
-          () => insertAlteredRevision(revision, ["repository_credentials"], obsoleteAuthority),
-          {
-            code: "23514",
-            constraint: "agent_revisions_source_backed_repository_authorization",
-          },
         );
         // A stored revision cannot manufacture write authority from the Agent's saved read
         // request, even when its finite Source can issue write-capable installation tokens.

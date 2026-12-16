@@ -785,20 +785,6 @@ export const agentRevisions = occSchema.table(
         END IS TRUE`,
     ),
     check(
-      "agent_revisions_source_backed_repository_authorization",
-      sql`CASE WHEN ${table.admittedSpec} ? 'credential_deployment' AND ${table.admittedSpec} ? 'repository_credentials'
-          THEN COALESCE(
-            ${table.admittedSpec} #> '{repository_credentials,authorization}' = '"credential_source"'::jsonb
-            AND ${table.admittedSpec} #>> '{harness,id}' IN ('codex', 'openclaw'), false)
-          ELSE NOT COALESCE((${table.admittedSpec}->'repository_credentials') ? 'authorization', false)
-          END`,
-    ),
-    check(
-      "agent_revisions_repository_policy_version",
-      sql`NOT COALESCE((${table.admittedSpec}->'sandbox_policy') ? 'repositoryNetworkPolicy', false)
-          OR ${table.admittedSpec} #> '{sandbox_policy,repositoryNetworkPolicy,version}' IS NOT DISTINCT FROM '1'::jsonb`,
-    ),
-    check(
       "agent_revisions_deployment_network_grants_valid",
       sql`occ.sandbox_deployment_network_grants_are_valid(${table.admittedSpec})`,
     ),

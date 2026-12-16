@@ -264,7 +264,6 @@ test(
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_credential_deployment"],
         ["agent_revisions", "agent_revisions_deployment_network_grants_valid"],
-        ["agent_revisions", "agent_revisions_repository_policy_version"],
         ["credential_sources", "credential_sources_type_and_state_valid"],
         ["credential_sources", "credential_sources_git_cleanup_valid"],
         ["credential_sources", "credential_sources_github_app_scope_valid"],
@@ -1647,6 +1646,8 @@ async function assertSignInResultStorage(app) {
   );
 }
 
+// 0153 is the first schema that rejects execution_admission on new revisions.
+const credentialBindingsPrefix = 151;
 const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 
 // A revision admitted before 0060 carries no execution admission. The upgrade records
@@ -1916,6 +1917,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preRevisionCredentialSnapshots"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -1928,7 +1930,7 @@ test(
         const namespace = `ns_${randomUUID()}`;
         const { agent, revision } = await seedCanonicalAgent(db, namespace, {
           computeAdmission: true,
-          executionAdmission: true,
+          executionAdmission: prefix < credentialBindingsPrefix,
           harnessSettings: true,
         });
         const applicationId = randomUUID();
@@ -3466,6 +3468,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preRevisionCredentialSnapshots"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3810,8 +3813,7 @@ test(
         const namespaceId = await seedCanonicalData(db, {
           preset: prefix >= 25,
           computeAdmission: prefix >= 55,
-          // 0060 requires an execution admission on every revision written after it.
-          executionAdmission: prefix >= 62,
+          executionAdmission: prefix >= 62 && prefix < credentialBindingsPrefix,
           // 0072 requires settings on new rows; earlier prefixes retain their historical shape.
           harnessSettings: prefix >= 72,
         });
@@ -3866,7 +3868,10 @@ test(
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
           await assertUpgradedRevisionReadable(db);
-          assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          assert.deepEqual(
+            await canonicalData(db),
+            prefix < credentialBindingsPrefix ? upgradedCanonicalData(before) : before,
+          );
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
@@ -6291,6 +6296,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preRevisionCredentialSnapshots"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6536,6 +6542,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preRevisionCredentialSnapshots"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7383,6 +7390,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preRevisionCredentialSnapshots"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7425,7 +7433,7 @@ test(
           await seedCanonicalData(db, {
             preset: prefix >= 25,
             computeAdmission: prefix >= 55,
-            executionAdmission: prefix >= 62,
+            executionAdmission: prefix >= 62 && prefix < credentialBindingsPrefix,
             harnessSettings: prefix >= 72,
           });
         }
@@ -7462,6 +7470,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [151, "CREATE FUNCTION"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],
@@ -7617,6 +7626,14 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preRevisionCredentialSnapshots") {
+          // Fail after both function replacements to verify the checks and trigger roll back together.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.credential_deployment_is_valid(jsonb,text)'::regprocedure
+          ) THEN RETURN; END IF;`;
         } else if (history === "preCredentialDeploymentBindings") {
           // Abort after replacing the validator but before installing the new constraint.
           failAt =

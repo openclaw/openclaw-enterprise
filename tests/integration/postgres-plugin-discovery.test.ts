@@ -1657,6 +1657,29 @@ test(
     assert.equal(selectedRevision.plugins?.importedReleases?.[custom.id]?.digest, custom.digest);
     assert.equal(JSON.stringify(selectedRevision).includes("contentBase64"), false);
     assert.equal(JSON.stringify(selectedRevision).includes(importedSecret), false);
+    // A disabled Plugin must not retain the credential binding from its enabled revision.
+    const enabled = selectedRevision.plugins;
+    assert.ok(enabled);
+    await assert.rejects(
+      state.transact(({ revisions }) =>
+        revisions.createRevision({
+          ...selectedRevision,
+          id: `rev_${randomUUID()}`,
+          revision: selectedRevision.revision + 1,
+          plugins: {
+            ...enabled,
+            plugins: {
+              ...enabled.plugins,
+              [custom.id]: { ...enabled.plugins[custom.id], enabled: false },
+            },
+          },
+        }),
+      ),
+      {
+        name: "ScopeViolationError",
+        message: "The AgentRevision credential binding is inconsistent.",
+      },
+    );
     const managedBinding = selectedRevision.credentialDeployment!.bindings.find(
       (binding) => binding.sourceRef.id === importedSourceId,
     );

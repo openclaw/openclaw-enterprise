@@ -353,33 +353,31 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     state.transact((unit) => unit.revisions.createRevision(input));
   await assert.rejects(createRevision(nextRevision), ScopeViolationError);
   assert.equal(await readRevision(nextRevision.id), undefined);
+  // OCC checks the policy identity. Even a canonical policy must still match
+  // the saved grants under lock, including the API limits.
+  const unfiltered = snapshotPolicy(
+    grants.map(({ repository, access }) => ({ repository, access })),
+  );
   await assert.rejects(
     createRevision({
       ...scopedRevision,
       sandboxPolicy: {
         ...baseSnapshot,
-        repositoryNetworkPolicy: { ...admitted, identity: "stale" },
+        repositoryNetworkPolicy: { ...admitted, identity: unfiltered.identity },
       },
     }),
-    ScopeViolationError,
+    {
+      name: "ScopeViolationError",
+      message: "The AgentRevision repository network policy is invalid.",
+    },
   );
-
-  // A revision cannot drop the API limits from its grants or its identity.
-  const unfiltered = snapshotPolicy(
-    grants.map(({ repository, access }) => ({ repository, access })),
+  await assert.rejects(
+    insertStoredRevision(nextRevision, {
+      sandbox_driver_id: baseSnapshot.driverId,
+      sandbox_policy: { ...baseSnapshot, repositoryNetworkPolicy: unfiltered },
+    }),
+    { code: "23514", where: /guard_sandbox_repository_policy_revision/ },
   );
-  for (const repositoryNetworkPolicy of [
-    unfiltered,
-    { ...admitted, identity: unfiltered.identity },
-  ]) {
-    await assert.rejects(
-      insertStoredRevision(nextRevision, {
-        sandbox_driver_id: baseSnapshot.driverId,
-        sandbox_policy: { ...baseSnapshot, repositoryNetworkPolicy },
-      }),
-      { code: "23514" },
-    );
-  }
   const scoped = await createRevision(scopedRevision);
   assert.deepEqual(
     (await readStoredSpec(scoped.id)).sandbox_policy?.repositoryNetworkPolicy,
@@ -387,21 +385,6 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   );
   assert.deepEqual(await readRevision(scoped.id), scoped);
   assert.deepEqual(scoped.sandboxPolicy?.repositoryNetworkPolicy, admitted);
-
-  // PostgreSQL checks the version on the actual policy, not a second marker.
-  const probe = { id: `rev_${randomUUID()}`, revision: scoped.revision + 1 };
-  for (const version of [2, null, "1"]) {
-    await assert.rejects(
-      insertStoredRevision(probe, {
-        sandbox_driver_id: baseSnapshot.driverId,
-        sandbox_policy: {
-          ...baseSnapshot,
-          repositoryNetworkPolicy: { ...admitted, version },
-        },
-      }),
-      { code: "23514" },
-    );
-  }
 
   const denyAll = { ...desired, version: desired.version + 1, repositoryNetworkPolicy: [] };
   // A historical deny-all list also needs a matching revision snapshot.
@@ -446,6 +429,21 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     (await readRevision(denied.id))?.sandboxPolicy?.repositoryNetworkPolicy,
     admittedDenyAll,
   );
+
+  // Bypass the OCC writer to exercise the reader. The saved grants and Sandbox
+  // policy version match, but OCC cannot interpret a different policy format.
+  const probe = { id: `rev_${randomUUID()}`, revision: denied.revision + 1 };
+  await insertStoredRevision(probe, {
+    sandbox_driver_id: baseSnapshot.driverId,
+    sandbox_policy: {
+      ...denied.sandboxPolicy,
+      repositoryNetworkPolicy: { ...admittedDenyAll, version: 2 },
+    },
+  });
+  await assert.rejects(readRevision(probe.id), {
+    field: "configuration",
+    message: "Persisted repository network policy is invalid.",
+  });
 }
 
 async function policyEditor({ deployAgent, inject, state, pool }: PolicyApp) {
