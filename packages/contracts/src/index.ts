@@ -452,6 +452,7 @@ export type {
 } from "./model-providers.ts";
 export {
   inferenceKeyDestination,
+  isModelProviderModelId,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
