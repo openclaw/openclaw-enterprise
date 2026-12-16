@@ -1,17 +1,16 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-11"
-last_updated_session: "authoring-run/ce250a91-4dc6-48ca-831a-12d2d3b237db"
+last_updated_session: "authoring-run/b6a613e4-5b32-4db2-8934-449af0c00357"
 ---
 
 # Audit ledger flow
 
 ## Overview
 
-OCC records control-plane and runtime observations in PostgreSQL. Permission,
-claim, approval, and business-state checks determine whether work may proceed.
-Most audit delivery runs independently and may be delayed or lost. Historical events
-that describe durable admission retain their original meaning.
+OCC records control-plane and runtime events in PostgreSQL. Permissions,
+claims, approvals and business rules govern work. Independent delivery can
+lag or fail. Historical admission records retain their meaning.
 
 ## Entry Points
 
@@ -76,13 +75,19 @@ draining. Queued events can still be lost.
 Rollback discards staged events. Confirmed `COMMIT` releases them to
 `BackgroundAuditDelivery`. Delivery failure leaves the mutation intact.
 
-`PostgresPlatformState.execute` drains operations before commit. PostgreSQL
-can continue after a client `query_timeout`. Before commit, even a client timeout
-caught by the callback or detected during draining blocks further SQL, including
-`COMMIT` and `ROLLBACK`. State discards the connection and preserves callback failures.
-Server cancellation (`57014`) permits reuse after successful rollback.
-Lost `COMMIT` replies or failed post-commit cleanup leave the outcome unknown.
-Never replay unknown outcomes automatically.
+`PostgresPlatformState.execute` drains pending operations before commit.
+PostgreSQL may keep running after a client `query_timeout`. Before commit,
+even a caught timeout or one detected while draining blocks further SQL,
+including `COMMIT` and `ROLLBACK`. State discards the connection and preserves
+callback errors. Server cancellation (`57014`) permits reuse after confirmed rollback.
+
+Unconfirmed rollback discards the connection and preserves the original error.
+A lost `COMMIT` reply or failed post-commit cleanup leaves the outcome unknown.
+
+On definite failure, `packages/occ/src/controller-transactions.ts:createControllerTransactions`
+runs all compensations in reverse, hides callback errors and reports ordinary
+failures as unavailable. Uncertain commits or unreadable callback errors leave
+outcomes unknown and suppress enclosing compensation. Never replay them automatically.
 
 The [installation Job](local-password-authentication.md) commits one required
 `bootstrap` receipt with the grant through `PostgresPlatformState.appendAuditReceipt`.
@@ -91,27 +96,23 @@ leaves the outcome unknown. The Job never queues a duplicate.
 
 ### 3. An independent writer persists available evidence
 
-`packages/audit/src/background-delivery.ts:BackgroundAuditDelivery` bounds
-queued events and bytes, retries only the same event ID, reports failure and
-loss independently, and attempts a gap record after recovery. The API and
-worker compositions use a separate one-connection pool for audit writes.
-`appendAuditRow` checks scope, capacity, and duplicate identity. Those checks
-apply to the writer, never to permission for the originating action. A process
-crash can lose in-memory events; health counts only losses the process observed.
-A gap for exactly one lost or unconfirmed event may name its validated opaque
-audit event ID. Aggregate gaps and arbitrary identifiers never expose that field.
+`packages/audit/src/background-delivery.ts:BackgroundAuditDelivery` bounds queued
+events and bytes. Retries preserve event IDs. It records failures and losses
+separately and attempts gap records after recovery. API and Worker each use
+a dedicated single-connection pool. `appendAuditRow` checks scope, capacity
+and duplicate identity without authorizing the action. Crashes can lose queued
+events. Health counts observed losses only. Only single-event gaps for lost or
+unconfirmed events may include a validated opaque audit event ID.
 
 `packages/occ/src/audit-capture-observer.ts:AuditCaptureObserver` refreshes
-bounded Installation and Namespace snapshots in the background. It separately
-refreshes recently used Namespaces outside the startup prefix, and treats an
-unknown or expired policy as unavailable. The writer rechecks the effective
-policy version; a matching committed descriptor completes an exact replay even
-if the policy changed after the first commit. If a quota rejection committed but
-its acknowledgement was lost, the delivery retry reconciles the unavailable
-descriptor and reports that content loss once. Runtime sidecars carry an opaque
-keyed reference bound to the exact input and ordinal. On a policy-version
-change, the writer checks a committed descriptor before inserting an unavailable
-disposition or recording loss; concurrent retries serialize at that descriptor.
+bounded Installation and Namespace snapshots in the background, separately
+refreshing recently used Namespaces beyond the startup prefix. Unknown or expired
+policies count as unavailable. Runtime sidecars bind an opaque keyed reference
+to input and ordinal. The writer rechecks policy versions. Concurrent retries
+serialize on the descriptor. Even after policy changes, a matching committed
+descriptor completes exact replay without recording new unavailability or loss.
+If quota rejection commits without acknowledgment, retry reconciles the
+unavailable descriptor and reports content loss once.
 
 ### 4. Worker safety depends on work State
 
@@ -268,11 +269,15 @@ single lookup checks the same Agent grant and retained denies.
 
 ## Changelog
 
+- 2026-12-11 22:00: Trace rollback and compensation. (authoring-run/b6a613e4-5b32-4db2-8934-449af0c00357 - 669aa851cc38b29738ed2e9d8d97fe8fa6b42c80)
+
 - 2026-12-11 21:51: Trace client timeouts. (authoring-run/ce250a91-4dc6-48ca-831a-12d2d3b237db - 669aa851cc38b29738ed2e9d8d97fe8fa6b42c80)
 
 - 2026-12-11 20:59: Move retention to 0144 after the network policy ceiling. (authoring-run/ab7d215b-580a-4ad8-8d9f-c68fc94a2ad2 - da0b16abd34dac85e76c5984358c38190d72bb92)
 
 - 2026-12-11 20:59: Trace timeout cleanup. (authoring-run/246a7108-cb21-48ee-b218-fee44cf51927 - ea469514fad1b7ab9f2dea1af5c51c02c3d45fe0)
+
+- 2026-12-11 19:49: Reconcile rollback with background delivery. (authoring-run/59038139-f226-49a7-a9c8-dc448b597777 - ea469514fad1b7ab9f2dea1af5c51c02c3d45fe0)
 
 - 2026-12-11 07:24: Move retention to 0142 after MCP. (authoring-run/af09cb32-f2d4-4e28-ba74-7bdf6423655b - 80d7dd0c3e8c14dd5bf24691177a91cb0fb8e82e)
 
@@ -302,6 +307,8 @@ single lookup checks the same Agent grant and retained denies.
 - 2026-12-07 00:00: Describe the shared capture filter and its limits. (authoring-run/2ca48483-c3b6-4379-8493-d0cb96a1dd10 - 9c43f8868d1d96ba8581ad3651b9747f44cc75e9)
 
 - 2026-12-06 23:52: Trace provisioning scope at the work transition. (authoring-run/b6a74686-be02-492e-8270-a933d36b5a92 - f3e0dc5f6a466d5537930569d6d7acc3bfc9f14e)
+
+- 2026-12-06 09:36: Explain connection reuse after rollback and uncertainty during compensation. (authoring-run/73f464d7-48fb-4ab8-a0aa-a450e50cbebe - c4d0f88ed88932f4c600977b6f7526aba8792fe4)
 
 - 2026-12-06 07:47: Explain when a client query timeout prevents commit and forces connection discard. (authoring-run/ab03c04a-e0d2-4401-a0ee-26eec2b47df9 - 78b25099812fb9e9d5c8823e418f387b41d7a663)
 
