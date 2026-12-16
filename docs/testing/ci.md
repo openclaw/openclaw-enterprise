@@ -93,7 +93,7 @@ workflows have their own triggers.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - End2End runs [one bootstrap](#run-a-bootstrap-check) or [First Agent by API](#run-first-agent-by-api)
-  on an approved manual request.
+  on an approved manual request. Only First Agent by API accepts a reviewed PR label.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
@@ -128,14 +128,32 @@ have empty run tags. The existing quickstart still checks onboarding, Linear and
 
 ### Run First Agent by API
 
-Select `first-agent/api` and `local-k3d` in [End2End](../../.github/workflows/end2end.yml).
-Use protected `main` and [approve your dispatch](ci/configuration.md#environments).
+Choose one way to run [End2End](../../.github/workflows/end2end.yml).
+
+- **Protected main** — Select `first-agent/api` and `local-k3d`. [Approve your dispatch](ci/configuration.md#environments).
+- **Pull request** — A member of `@openclaw/maintainers-oce` can request this
+  one scenario on a ready PR from this repository. [Verify both parents](ci/configuration.md#verify-pr-source-before-labeling).
+  Review the workflow and all code that will run with the test accounts.
+  Apply `e2e-first-agent-api`. Check the head and merge commits in the run summary.
+  The same member must approve `integration-end2end-pr` in **Review deployments**.
+  Reject an unexpected workflow, commit or requester. The merge commit supplies
+  the workflow, setup and test code. GitHub enforces the team review.
+  Keep the label until the run ends, then remove it. For a new commit or retry,
+  repeat the review and apply the label again. A push does not renew approval.
+
 The job shares the Slack Live queue. It uses one fresh k3d installation,
 one Namespace and one dedicated Codex Agent with OpenShell. It has no
 merge or release tag. It does not replace First Agent Smoke or the quickstart.
 
-Prepare these test accounts in `integration-main` before approval.
-Use secrets for tokens and private keys. Use variables for the other settings.
+Prepare the following test accounts in `integration-main` for dispatches.
+For a PR, configure [the separate PR environment](ci/configuration.md#environments).
+Replace each `OCE_` or `OCC_TEST_` prefix with `OCE_PR_` and add `OCE_PR_` to
+the three Slack secrets. For example, use `OCE_PR_QUICKSTART_CODEX_PAT`,
+`OCE_PR_QA_CODEX_MODEL` and `OCE_PR_SLACK_SENDER_TOKEN`. An absent PR
+input fails the run. Keep release credentials out of PRs.
+On `main`, store tokens and keys as secrets and other settings as variables.
+For PRs, store only the model and the two account confirmations as variables.
+Store all other PR inputs as secrets to keep test identities out of job logs.
 
 - **Codex and Linear** — Use `OCE_QUICKSTART_CODEX_PAT` for a test account with
   a connected Linear test team. Set `OCC_TEST_QA_CODEX_MODEL` and
@@ -150,9 +168,15 @@ Use secrets for tokens and private keys. Use variables for the other settings.
   `OCC_TEST_QA_SLACK_CHANNEL_ID`. Both bots must be able to read the thread
   and delete their own test messages. The run posts two real mentions.
   Keep other consumers offline until cleanup finishes.
-- **GitHub** — Use a dedicated App with one installation and read access to
-  contents and metadata only. Select exactly two private test repositories
-  in the same account. Set `OCE_FIRST_AGENT_GITHUB_APP_KEY`,
+- **GitHub** — For `main`, use an App with read access to contents and metadata
+  only. For a PR, use the approved shared test App. Its key permits writes
+  to contents, issues and pull requests, and reads of metadata, checks and
+  statuses. The runner and OCC handle that key. Approve only code trusted
+  with those permissions. The observer requests only metadata and contents
+  reads. The Agent can read the first repository, including the associated
+  API data on a PR. A write grant fails the check.
+  Use one installation with exactly two private test repositories in the
+  same account. Set `OCE_FIRST_AGENT_GITHUB_APP_KEY`,
   `OCE_FIRST_AGENT_GITHUB_APP_ID`, `OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID`,
   `OCE_FIRST_AGENT_GITHUB_REPOSITORY` and `OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY`.
   The first repository needs `oce-api.txt` and `oce-slack.txt` on its default

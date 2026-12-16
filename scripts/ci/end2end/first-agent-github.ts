@@ -30,6 +30,24 @@ import { record } from "../records.ts";
 import type { Agent, Fixture } from "./first-agent-api.ts";
 
 const permissions = { metadata: "read", contents: "read" };
+// The shared PR fixture also serves write tests. The App key stays with the runner
+// and OCC. The observer token and the Agent grant below must remain read-only.
+const sharedInstallation = {
+  metadata: "read",
+  contents: "write",
+  issues: "write",
+  pull_requests: "write",
+  checks: "read",
+  statuses: "read",
+};
+// OpenShell enables the corresponding API reads for a read-only Namespace grant.
+const sharedReadScope = {
+  ...permissions,
+  issues: "read",
+  pull_requests: "read",
+  checks: "read",
+  statuses: "read",
+};
 const workspace = "/sandbox/oce/workspace";
 const clients = "/credential-clients";
 
@@ -90,11 +108,13 @@ export async function preflightGithub() {
   const jwt = issuer.sign(appId, key);
   registerQaSecret(jwt);
   const installation = await issuer.installation(appId, installationId, jwt, signal);
+  const shared = process.env.GITHUB_EVENT_NAME === "pull_request";
+  const installationPermissions = shared ? sharedInstallation : permissions;
   assert.ok(
     installation?.repository_selection === "selected" &&
       installation.suspended_at === null &&
-      isDeepStrictEqual(installation.permissions, permissions),
-    "Use a dedicated read-only GitHub App installation.",
+      isDeepStrictEqual(installation.permissions, installationPermissions),
+    "The GitHub App must match the approved installation and permission set.",
   );
 
   // The runner observes both private fixtures before it grants the Agent one.
@@ -150,6 +170,8 @@ export async function preflightGithub() {
       appId,
       installationId,
       target,
+      installationPermissions,
+      sourcePermissions: shared ? sharedReadScope : permissions,
       repositories: token.repositories,
       api: readChallenge(allowed, denied, "oce-api.txt", api),
       slack: readChallenge(allowed, denied, "oce-slack.txt", slack),
@@ -246,7 +268,7 @@ export async function configureGithub(
     preview.installations.length === 1 &&
       installation?.installationId === github.installationId &&
       !installation.suspended &&
-      isDeepStrictEqual(installation.permissions, permissions),
+      isDeepStrictEqual(installation.permissions, github.installationPermissions),
   );
 
   afterDelete(() => cleanupGithub(f, namespaceId, github));
@@ -369,7 +391,7 @@ export async function verifyGithubGrant(f: Fixture, agent: Agent, github: Github
       isDeepStrictEqual(source.scope, {
         appId: github.appId,
         installationId: github.installationId,
-        permissions,
+        permissions: github.sourcePermissions,
         repositories: [github.target],
       }) &&
       isDeepStrictEqual(revision.repositoryCredentials?.grants, [

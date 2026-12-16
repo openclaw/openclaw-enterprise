@@ -146,10 +146,17 @@ No request means no extra tests. Keep this action disabled during migration.
   - [ ] Run each path on protected `main`. Check API and Console access on k3d,
     tenant permissions and traffic denial on Kubernetes. Verify cleanup on
     success and after partial installation. Confirm the host cluster survives.
-- [ ] **PR 12 — In progress.** [First Agent by API](../../docs/testing/ci.md#run-first-agent-by-api).
+- [ ] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) — In progress.** [First Agent by API](../../docs/testing/ci.md#run-first-agent-by-api).
   - [x] Add an approved manual request for one dedicated Codex Agent on
     k3d with OpenShell. Reuse installation, deployment, Slack and cleanup
     helpers. Keep existing selections and both run tags unchanged.
+  - [x] Allow one exception to the [PR label rule](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
+    The OCE team can request `first-agent/api` on a reviewed PR merge with
+    `e2e-first-agent-api`. Require the same member to approve the separate
+    test environment. Use the existing test App for PRs. Verify the read-only
+    Agent grant and observer token separately from the App's write permissions.
+    Keep release credentials and bootstrap on protected `main`.
+  - [ ] Verify the PR journey and its cleanup in CI. Keep this result separate from release evidence.
   - [ ] On protected `main`, verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
     on the same Agent. Check denial, the combined reply, recall and cleanup
     after success and partial failure.

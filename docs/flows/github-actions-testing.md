@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-15 16:13"
-last_updated_session: "authoring-run/4f9edb6a-5591-41d5-98b7-b335da157637"
+updated: "2026-12-16 11:31"
+last_updated_session: "authoring-run/4509a78e-430c-4594-aa03-afdc41af63ec"
 ---
 
 # GitHub Actions testing flow
@@ -50,9 +50,10 @@ graph TD
   P -->|missing protection| X["Failed check"]
   V -->|missing protection| X
   E --> T["Run, clean up and aggregate"]
-  AA["Manual End2End"] --> AB["Check target, approval and images"]
+  AA["End2End dispatch"] --> AB["Check target, approval and images"]
   AB -->|Bootstrap| AC["Install and check access"]
   AB -->|First Agent API| AE["Reserve Slack and check accounts"]
+  AG["First Agent PR label"] -->|Team approval| AE
   AE --> AF["Deploy one Agent and verify service results"]
   AC --> AD["Verify teardown and evidence"]
   AF --> AD
@@ -60,22 +61,22 @@ graph TD
 
 ## Execution Trace
 
-`.github/workflows/end2end.yml:jobs` checks approval and image attempt.
+`.github/workflows/end2end.yml:jobs` checks image provenance.
 `.github/actions/setup-end2end/action.yml` prepares both jobs.
 [Bootstrap](../testing/ci.md#run-a-bootstrap-check) uses `scripts/ci/end2end/k3d.sh`
 or `k8s.ts:install`. `result.sh` checks cleanup.
 [First Agent](../testing/ci.md#run-first-agent-by-api) shares the Slack queue.
-`scripts/ci/end2end/first-agent-api.ts:journey` checks accounts before installation.
-It redeploys one Agent through Slack, GitHub and Linear. After the combined
-reply and recall, `main` closes the QA scope. `first-agent-result.ts:report`
-requires that run's evidence and cleanup.
+For PRs, `scripts/ci/end2end/pr-request.ts:verifyPrRequest` checks team approval,
+the label and both commits before account setup.
+`first-agent-api.ts:journey` checks accounts, installs and redeploys one Agent.
+`first-agent-result.ts:report` requires matching evidence and cleanup.
 
 <a id="1-select-one-source-revision-and-coverage-group" class="anchor-alias"></a>
 
 ### 1. Select one source commit and coverage group
 
 `scripts/ci/test-suites.ts:loadTestSuites` reads ordered manifests.
-[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require canonical, unfocused runs.
+[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require unfocused runs.
 `parseArgs` rejects unknown flags and repeated `--test-name`.
 `selectLane` checks paths and names. `runFile` anchors and escapes names.
 
@@ -105,7 +106,7 @@ PRs can edit workflows. `affected-packages` reports dependents on verified full 
 `qa-advisory.yml:eligibility` preserves file and label scope. Focused PRs verify SHA
 and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
 before credential setup. `scripts/ci/qa-matrix-jobs.mjs:advisoryJobs` groups jobs by setup and image.
-`selectedAdvisoryJob` checks each Advisory position before setup and at completion.
+`selectedAdvisoryJob` checks positions before and after execution.
 
 `.github/workflows/full-integration-execution.yml:jobs`,
 `scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`
@@ -125,9 +126,8 @@ scheduled admission and verifies a running lane step or completed work in
 cooldown. Job timestamps cannot exceed run completion. Only skipped jobs can reverse them. Partial history never proves
 eligibility.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
-Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
-(dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
-Installation and Skipper Git each permit one per branch.
+Retries require [fresh approval](../testing/ci/configuration.md#environments).
+Slack Live permits one job per repository. Local Kubernetes Installation and Skipper Git each allow one per branch.
 
 Full Integration runs independently. After preflight, installation QA and
 Slack Live can overlap on `main`. With `source_sha`, both queue on Slack Live.
@@ -305,6 +305,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 11:31: Check PR approval. (authoring-run/4509a78e-430c-4594-aa03-afdc41af63ec - 499e50cf21021ad2def437538d4241b7ef80fc9e)
 
 - 2026-12-15 16:13: Trace First Agent by API. (authoring-run/4f9edb6a-5591-41d5-98b7-b335da157637 - cb136a806b07efea0ac5fb5120b84a1497a4863d)
 - 2026-12-15 14:57: Trace manual bootstrap and cleanup. (authoring-run/a1d1f25e-898c-4359-80cc-65d0e0ad02e6 - b87565f55b4e09c120ba773fb20bdb1d96f630d1)

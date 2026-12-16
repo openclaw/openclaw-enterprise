@@ -1,6 +1,8 @@
 name: End2End
 
 on:
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       scenario:
@@ -19,10 +21,19 @@ permissions: {}
 jobs:
   select:
     name: Validate the End2End request
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+       github.event.label.name == 'e2e-first-agent-api' && github.run_attempt == '1' &&
+       github.repository == 'openclaw/openclaw-enterprise' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+       github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require one supported pair on protected main
+        if: github.event_name == 'workflow_dispatch'
         env:
           SCENARIO: ${{ inputs.scenario }}
           TARGET: ${{ inputs.target }}
@@ -39,8 +50,19 @@ jobs:
             bootstrap/k3d:local-k3d|bootstrap/k8s:standalone-k3s|first-agent/api:local-k3d) ;;
             *) echo "::error::Unsupported End2End scenario or target."; exit 1 ;;
           esac
+      - name: Identify the pull request for team review
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          printf 'Review first-agent/api for #%s at head `%s` and merge `%s`.\n' \
+            "$PR_NUMBER" "$HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   approve:
+    if: github.event_name == 'workflow_dispatch'
     name: Approve ${{ inputs.scenario }} on ${{ inputs.target }}
     needs: select
     runs-on: ubuntu-24.04
@@ -74,8 +96,11 @@ jobs:
         run: node scripts/ci/full-integration-preflight.ts
 
   runtime-artifact:
-    needs: approval
-    if: github.run_attempt == '1'
+    needs: [select, approval]
+    if: >-
+      !cancelled() && github.run_attempt == '1' && needs.select.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && needs.approval.result == 'success') ||
+       (github.event_name == 'pull_request' && needs.approval.result == 'skipped'))
     permissions:
       contents: read
     uses: ./.github/workflows/ci-runtime-artifact.yml
@@ -160,13 +185,18 @@ jobs:
   first-agent-api:
     name: End2End (first-agent/api on local-k3d, dedicated Codex, OpenShell)
     needs: runtime-artifact
-    if: inputs.scenario == 'first-agent/api' && inputs.target == 'local-k3d' && github.run_attempt == '1'
-    environment: integration-main
+    if: >-
+      !cancelled() && needs.runtime-artifact.result == 'success' && github.run_attempt == '1' &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'workflow_dispatch' && inputs.scenario == 'first-agent/api' && inputs.target == 'local-k3d'))
+    environment: ${{ github.event_name == 'pull_request' && 'integration-end2end-pr' || 'integration-main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 260
     permissions:
       contents: read
       actions: read
+      deployments: read
+      pull-requests: read
     concurrency:
       group: full-integration-slack-live
       cancel-in-progress: false
@@ -205,35 +235,41 @@ jobs:
         run: node scripts/ci/k3d-quickstart/images.ts
       - name: Build the local installer
         run: go build -trimpath -o bin/occ ./cmd/occ
+      - name: Verify the current PR merge and the labeler's team approval
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/end2end/pr-request.ts
+      # Select the key before lookup. An absent PR secret must never select a main secret.
       - name: Stage the approved test accounts
         id: accounts
         env:
-          CODEX_PAT: ${{ secrets.OCE_QUICKSTART_CODEX_PAT }}
-          SLACK_APP_TOKEN: ${{ secrets.SLACK_APP_TOKEN }}
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_SENDER_TOKEN: ${{ secrets.SLACK_SENDER_TOKEN }}
-          REPOSITORY_APP_KEY: ${{ secrets.OCE_FIRST_AGENT_GITHUB_APP_KEY }}
+          CODEX_PAT: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_QUICKSTART_CODEX_PAT' || 'OCE_QUICKSTART_CODEX_PAT'] }}
+          SLACK_APP_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_APP_TOKEN' || 'SLACK_APP_TOKEN'] }}
+          SLACK_BOT_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_BOT_TOKEN' || 'SLACK_BOT_TOKEN'] }}
+          SLACK_SENDER_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_SENDER_TOKEN' || 'SLACK_SENDER_TOKEN'] }}
+          REPOSITORY_APP_KEY: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_FIRST_AGENT_GITHUB_APP_KEY' || 'OCE_FIRST_AGENT_GITHUB_APP_KEY'] }}
         run: bash scripts/ci/end2end/first-agent.sh stage
       - name: Onboard one Agent and verify Slack, GitHub, Linear and recall
         id: journey
         timeout-minutes: 165
         env:
-          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ vars.OCC_TEST_QA_SLACK_CHANNEL_ID }}
-          OCC_TEST_QA_CODEX_MODEL: ${{ vars.OCC_TEST_QA_CODEX_MODEL }}
-          OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: ${{ vars.OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES }}
-          OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED: ${{ vars.OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED }}
-          OCC_TEST_LINEAR_TEAM_ID: ${{ vars.OCC_TEST_LINEAR_TEAM_ID }}
-          OCE_FIRST_AGENT_GITHUB_APP_ID: ${{ vars.OCE_FIRST_AGENT_GITHUB_APP_ID }}
-          OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID: ${{ vars.OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID }}
-          OCE_FIRST_AGENT_GITHUB_REPOSITORY: ${{ vars.OCE_FIRST_AGENT_GITHUB_REPOSITORY }}
-          OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY: ${{ vars.OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY }}
+          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCC_TEST_QA_SLACK_CHANNEL_ID || github.event_name == 'pull_request' && secrets.OCE_PR_QA_SLACK_CHANNEL_ID || '' }}
+          OCC_TEST_QA_CODEX_MODEL: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_QA_CODEX_MODEL' || 'OCC_TEST_QA_CODEX_MODEL'] }}
+          OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_QA_CUSTOM_PERMISSION_PROFILES' || 'OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES'] }}
+          OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_FIRST_AGENT_LINEAR_CONNECTED' || 'OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED'] }}
+          OCC_TEST_LINEAR_TEAM_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCC_TEST_LINEAR_TEAM_ID || github.event_name == 'pull_request' && secrets.OCE_PR_LINEAR_TEAM_ID || '' }}
+          OCE_FIRST_AGENT_GITHUB_APP_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_APP_ID || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_APP_ID || '' }}
+          OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_INSTALLATION_ID || '' }}
+          OCE_FIRST_AGENT_GITHUB_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_REPOSITORY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_REPOSITORY || '' }}
+          OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_DENIED_REPOSITORY || '' }}
         run: node scripts/ci/end2end/first-agent-api.ts
       - name: Check cluster removal, recover Slack threads and clear private inputs
         id: cleanup
         if: always() && steps.accounts.outcome != 'skipped' && steps.accounts.outcome != ''
         timeout-minutes: 15
         env:
-          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ vars.OCC_TEST_QA_SLACK_CHANNEL_ID }}
+          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCC_TEST_QA_SLACK_CHANNEL_ID || github.event_name == 'pull_request' && secrets.OCE_PR_QA_SLACK_CHANNEL_ID || '' }}
         run: bash scripts/ci/end2end/first-agent.sh teardown
       - name: Remove the run-owned image registry
         id: registry

@@ -7,11 +7,17 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
+import { verifyPrRequest } from "../../scripts/ci/end2end/pr-request.ts";
 import { validateFullIntegrationPreflight } from "../../scripts/ci/full-integration-preflight.ts";
 import { selectQaMatrix } from "../helpers/qa-selection.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
-import { mainRun } from "./full-integration-approval-fixture.ts";
+import {
+  approvalApi,
+  approvalEnvironment,
+  approvalReview,
+  mainRun,
+} from "./full-integration-approval-fixture.ts";
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
 import {
   jobStateProgram,
@@ -585,7 +591,8 @@ test("workflow gates scheduled and approved manual attempts before starting lane
 
 test("End2End accepts only approved bootstrap pairs and requires matching proof and teardown", async (t) => {
   const { on, jobs } = await readWorkflow("end2end");
-  assert.deepEqual(Object.keys(record(on)), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(record(on)).sort(), ["pull_request", "workflow_dispatch"]);
+  assert.deepEqual(record(on).pull_request, { types: ["labeled"] });
   const selection = text(present(present(jobs.select).steps)[0]?.run);
   const steps = present(present(jobs.bootstrap).steps);
   const result = text(steps.at(-1)?.run);
@@ -711,11 +718,15 @@ test("End2End limits the live First Agent journey to its approved target and fre
   assert.equal(run(selection), 0);
   const context = {
     inputs: { scenario: request.SCENARIO, target: request.TARGET },
-    github: { run_attempt: "1" },
+    github: { run_attempt: "1", event_name: "workflow_dispatch" },
+    needs: { "runtime-artifact": { result: "success" } },
   };
   assert.equal(workflowCondition(job.if, context), true);
   assert.equal(workflowCondition(bootstrap.if, context), false);
-  assert.equal(workflowCondition(job.if, { ...context, github: { run_attempt: "2" } }), false);
+  assert.equal(
+    workflowCondition(job.if, { ...context, github: { ...context.github, run_attempt: "2" } }),
+    false,
+  );
   for (const [scenario, target] of [
     ["bootstrap/k3d", "local-k3d"],
     ["bootstrap/k8s", "standalone-k3s"],
@@ -735,7 +746,7 @@ test("End2End limits the live First Agent journey to its approved target and fre
   }
   // A concurrent Socket Mode client could consume a mention for another installation.
   const full = await readWorkflow("full-integration-execution");
-  assert.equal(job.environment, "integration-main");
+  assert.equal(workflowCondition(job.environment, context), "integration-main");
   assert.equal(job.needs, "runtime-artifact");
   assert.deepEqual(job.concurrency, present(full.jobs.slack).concurrency);
   assert.deepEqual(job.concurrency, {
@@ -746,6 +757,139 @@ test("End2End limits the live First Agent journey to its approved target and fre
   const accounts = present(steps.find((step) => step.id === "accounts"));
   const cleanup = present(steps.find((step) => step.id === "cleanup"));
   const journey = present(steps.find((step) => step.id === "journey"));
+  // A label requests only this journey. A push, fork or unrelated label cannot request a build.
+  const repo = { full_name: mainRun.GITHUB_REPOSITORY };
+  const label = { name: "e2e-first-agent-api" };
+  const pr = {
+    number: 42,
+    state: "open",
+    draft: false,
+    user: { type: "User" },
+    head: { repo, sha: "b".repeat(40) },
+    base: { repo, sha: "c".repeat(40) },
+  };
+  const event = { action: "labeled", label, pull_request: pr, sender: approvalReview.user };
+  const github = {
+    event_name: "pull_request",
+    run_attempt: "1",
+    repository: repo.full_name,
+    event,
+  };
+  const labeled = { github, needs: context.needs };
+  const select = present(jobs.select);
+  assert.equal(workflowCondition(select.if, labeled), true);
+  assert.equal(workflowCondition(present(jobs.approve).if, labeled), false);
+  assert.equal(workflowCondition(bootstrap.if, labeled), false);
+  assert.equal(workflowCondition(job.if, labeled), true);
+  assert.equal(workflowCondition(job.environment, labeled), "integration-end2end-pr");
+  for (const change of [
+    { event_name: "push" },
+    { run_attempt: "2" },
+    { event: { ...event, label: { name: "full-qa" } } },
+    { event: { ...event, pull_request: { ...pr, draft: true } } },
+    { event: { ...event, pull_request: { ...pr, head: { repo: { full_name: "fork/oce" } } } } },
+  ]) {
+    assert.equal(workflowCondition(select.if, { github: { ...github, ...change } }), false);
+  }
+  const build = present(jobs["runtime-artifact"]);
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const needs = { select: { result: "success" }, approval: { result } };
+    assert.equal(workflowCondition(build.if, { ...context, needs }), result === "success");
+    assert.equal(workflowCondition(build.if, { ...labeled, needs }), result === "skipped");
+    assert.equal(
+      workflowCondition(job.if, { ...labeled, needs: { "runtime-artifact": { result } } }),
+      result === "success",
+    );
+  }
+  assert.equal(
+    workflowCondition(build.if, {
+      ...labeled,
+      needs: { select: { result: "skipped" }, approval: { result: "skipped" } },
+    }),
+    false,
+  );
+
+  // Never fall back to a repository or main credential when a PR input is missing.
+  for (const step of [accounts, journey, cleanup]) {
+    const scope = step === accounts ? "secrets" : "vars";
+    const main = new Proxy({}, { get: (_, key) => String(key) });
+    for (const expression of Object.values(record(step.env))) {
+      const original = text(workflowCondition(expression, { ...context, [scope]: main }));
+      const key = "OCE_PR_" + original.replace(/^(OCE_|OCC_TEST_)/, "");
+      const prScope = [
+        "OCC_TEST_QA_CODEX_MODEL",
+        "OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES",
+        "OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED",
+      ].includes(original)
+        ? "vars"
+        : "secrets";
+      const missing = { ...labeled, vars: {}, secrets: {}, [scope]: { [original]: "main" } };
+      assert.ok(!workflowCondition(expression, missing));
+      assert.equal(workflowCondition(expression, { ...missing, [prScope]: { [key]: "pr" } }), "pr");
+    }
+  }
+  const runEnv = {
+    ...request,
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_REF: "refs/pull/42/merge",
+  };
+  const identity = { id: 31046782019, name: "integration-end2end-pr" };
+  const envPath = "/environments/" + identity.name;
+  const environment = { ...approvalEnvironment, ...identity };
+  const current = { ...pr, merge_commit_sha: request.GITHUB_SHA, labels: [label] };
+  const review = { ...approvalReview, environments: [identity] };
+  const approvals = "/actions/runs/123/approvals";
+  const policies = envPath + "/deployment-branch-policies";
+  const merge = "/git/commits/" + request.GITHUB_SHA;
+  const verify = (override: Record<string, unknown>) =>
+    verifyPrRequest(
+      runEnv,
+      event,
+      approvalApi({
+        [envPath]: environment,
+        [policies]: {
+          total_count: 1,
+          branch_policies: [{ type: "branch", name: "refs/pull/*/merge" }],
+        },
+        [approvals]: [review],
+        [merge]: { parents: [{ sha: pr.base.sha }, { sha: pr.head.sha }] },
+        "/pulls/42": current,
+        ...override,
+      }),
+    );
+  await verify({});
+  // A different reviewer, policy, label or revision invalidates approval while the job waits.
+  for (const override of [
+    { [merge]: { parents: [{ sha: pr.head.sha }, { sha: pr.base.sha }] } },
+    { [envPath]: { ...environment, can_admins_bypass: true } },
+    {
+      [envPath]: {
+        ...environment,
+        protection_rules: [
+          {
+            ...environment.protection_rules[0],
+            reviewers: [{ type: "Team", reviewer: { id: 1 } }],
+          },
+        ],
+      },
+    },
+    { [policies]: { total_count: 1, branch_policies: [{ type: "branch", name: "*" }] } },
+    { [approvals]: [approvalReview] },
+    { [approvals]: [{ ...review, user: { ...review.user, id: 1 } }] },
+    ...[
+      { state: "closed" },
+      { draft: true },
+      { labels: [] },
+      { merge_commit_sha: pr.head.sha },
+      { head: pr.base },
+      { base: pr.head },
+    ].map((change) => ({ "/pulls/42": { ...current, ...change } })),
+  ]) {
+    await assert.rejects(
+      verify(override),
+      /merge parents|administrator bypass|Manual integration|must allow only|labeled PR changed/,
+    );
+  }
   assert.equal(run(text(accounts.run)), 1, "missing credentials must stop setup");
   for (const outcome of ["success", "failure", "cancelled", "skipped"]) {
     assert.equal(
