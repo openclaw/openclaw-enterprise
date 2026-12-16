@@ -185,7 +185,8 @@ Store all other PR inputs as secrets to keep test identities out of job logs.
   private data in either repository. The observer checks both. The Agent
   receives read access to the first only.
 
-The job saves a preference and checks a reply in Slack. It then verifies
+The job saves a preference and checks a reply in Slack. It disables
+streaming for this Agent so each thread gets one final reply. It then verifies
 a Git read, denial for the second repository and a Linear team lookup.
 A new Slack thread must return a fresh Git digest and a synthetic Linear
 label. Both need matching tool evidence. The original chat must recall
@@ -194,9 +195,10 @@ the preference after redeployment.
 Check the summary for the commit, attempt, cleanup and ID fingerprints.
 If the runner stops the journey, the cleanup step checks for the cluster
 and removes messages that match the recorded sender, bot and test marker.
-On failure, check the last stage and the OCC failure code. If the Codex
-model check fails, look for the error class and the OpenShell decisions
-for account, catalog and inference requests. An allowed request does
+On failure, check the last stage. Use the reported source line or OCC
+failure code if available. If the Codex model check fails, look for the
+error class and the OpenShell decisions for account, catalog and
+inference requests. An allowed request does
 not prove that the model replied. The job omits provider responses and
 unknown values. Confirm the test threads, grants and
 installation are gone before requesting another run. An interrupted

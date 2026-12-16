@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -14,6 +14,7 @@ import {
 import {
   allMessages,
   assertSlackBotAuthor,
+  slackReplyChallenge,
   verifySingleSlackDelivery,
 } from "../../../tests/helpers/slack-delivery.ts";
 import { gatewaySlackEvidence } from "../../../tests/helpers/slack-native-evidence.ts";
@@ -21,7 +22,7 @@ import { slackApi } from "../../../tests/helpers/slack-web-api.ts";
 import { record } from "../records.ts";
 import type { Agent, Fixture } from "./first-agent-api.ts";
 
-const marker = /^OCE_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const marker = /^OCC-SLACK-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type Slack = Awaited<ReturnType<typeof readConnection>>;
 interface Combined {
   readonly nonce: string;
@@ -73,6 +74,8 @@ export async function configureSlack(f: Fixture, agent: Agent, connection: Slack
     agent,
     connection.slack,
     connection.senderIdentity,
+    // These threads require one final reply, including after the two tool calls.
+    { finalReplyOnly: true },
   );
   const saved: Configuration = await f.api(
     "GET",
@@ -87,13 +90,11 @@ export async function configureSlack(f: Fixture, agent: Agent, connection: Slack
 
 function challenge(combined?: Combined) {
   if (!combined) {
-    const nonce = `OCE_${randomUUID()}`;
-    return { nonce, prompt: `Reply only with ${nonce}`, expectedReply: nonce };
+    return slackReplyChallenge();
   }
   const { nonce, prompt, githubValue, linearValue } = combined;
   // Only synthetic challenges can go to the approved channel. The prompt
   // must not supply the two answers the provider observations will verify.
-  assert.match(nonce, marker);
   assert.ok(/^[a-f0-9]{40}$/.test(githubValue));
   assert.ok(/^LINEAR_[a-f0-9]{8}$/.test(linearValue));
   assert.ok(redactQaError(prompt) === prompt && !/[<>]/.test(prompt));
@@ -199,6 +200,7 @@ export async function verifySlack(
   });
 
   const request = challenge(combined);
+  assert.match(request.nonce, marker);
   const oldest = String(Date.now() / 1000 - 60);
   // Record ownership before the only send. The workflow can then recover even
   // when a timeout stops Node before the in-process teardown runs.
@@ -234,7 +236,7 @@ async function recoverThreads() {
   } = process.env;
   assert.ok(root && run && /^\d+$/.test(run) && directory === join(root, "first-agent-api-" + run));
   const pending = (await readdir(join(directory, "private"))).filter((file) =>
-    file.startsWith("OCE_"),
+    file.startsWith("OCC-SLACK-"),
   );
   if (pending.length === 0) {
     return;

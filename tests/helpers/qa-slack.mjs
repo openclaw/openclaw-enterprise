@@ -81,7 +81,13 @@ export async function checkQaSlackAccess(slack) {
   return { gatewayIdentity, senderIdentity };
 }
 
-export async function bindQaSlackChannel(f, agent, slack, senderIdentity) {
+export async function bindQaSlackChannel(
+  f,
+  agent,
+  slack,
+  senderIdentity,
+  { finalReplyOnly = false } = {},
+) {
   const base = `/namespaces/${agent.namespaceId}`;
   const configuration = await f.api("GET", `${base}/configurations/${agent.configurationId}`);
   const bindings = { ...configuration.secretBindings };
@@ -113,6 +119,7 @@ export async function bindQaSlackChannel(f, agent, slack, senderIdentity) {
     slack: {
       enabled: true,
       mode: "socket",
+      ...(finalReplyOnly ? { streaming: { mode: "off" } } : {}),
       appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
       botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
       dmPolicy: "disabled",

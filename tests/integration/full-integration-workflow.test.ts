@@ -941,7 +941,7 @@ test("End2End limits the live First Agent journey to its approved target and fre
   // A pending send after interruption requires recovery. Unverified ownership
   // must fail cleanup without disclosing or retaining the account files.
   assert.equal(run(text(accounts.run), staged), 0);
-  await writeFile(join(root, "private", "OCE_" + randomUUID()), "{}");
+  await writeFile(join(root, "private", "OCC-SLACK-" + randomUUID()), "{}");
   assert.notEqual(run(text(cleanup.run), owned), 0);
   await assert.rejects(stat(root), { code: "ENOENT" });
   // These are inputs for the workflow's result verifier, never live provider proof.

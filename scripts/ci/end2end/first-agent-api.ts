@@ -26,6 +26,7 @@ import {
 import { stopQaAgent } from "../../../tests/helpers/qa-repository.ts";
 import { grantQaSource, protectedText } from "../../../tests/helpers/qa-secrets.ts";
 import { waitFor } from "../../../tests/helpers/qa-wait.ts";
+import { slackReplyChallenge } from "../../../tests/helpers/slack-delivery.ts";
 import { optionalRecord, record } from "../records.ts";
 import {
   configureGithub,
@@ -571,7 +572,7 @@ async function journey(scope: Scope, directory: string) {
   stage("Linear turn", fingerprint(tool.runId));
   stage("verify both results on a new Slack mention");
   await verifyGithubGrant(f, agent, github);
-  const nonce = "OCE_" + randomUUID();
+  const { nonce } = slackReplyChallenge();
   const secondGit = githubChallenge(github, true);
   const secondLinear = linearChallenge(nonce);
   const combined = await verifySlack(f, agent, slack, {
@@ -658,8 +659,20 @@ async function main() {
   );
 }
 
-main().catch(async () => {
+main().catch(async (error: unknown) => {
   process.exitCode = 1;
+  // A failed assertion can contain Slack or provider data. Report only the
+  // local source line, as in the k3d quickstart browser check.
+  if (error instanceof Error) {
+    const frame = error.stack
+      ?.slice(error.toString().length)
+      .match(
+        /^ +at [^\r\n]*\/(first-agent-(?:api|slack|github|linear)|slack-(?:delivery|web-api|native-evidence))\.ts:(\d{1,5}):\d+\)?$/m,
+      );
+    if (frame) {
+      stage(`failed check ${frame[1]}.ts line ${frame[2]}`);
+    }
+  }
   const summary = process.env.GITHUB_STEP_SUMMARY;
   if (summary && progress.length) {
     await appendFile(
