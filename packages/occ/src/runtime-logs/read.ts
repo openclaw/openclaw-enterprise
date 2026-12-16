@@ -26,6 +26,7 @@ import {
 import { boundedRuntimeLogPage } from "./page-budget.ts";
 
 type AgentRuntimeLogSourcePod = AgentRuntimeLogSource["pods"][number];
+type ContainerLogLine = AgentRuntimeLogChunk["lines"][number];
 
 export const RUNTIME_LOG_LIMIT_BYTES = 1024 * 1024;
 export const RUNTIME_LOG_DEFAULT_TAIL_LINES = 200;
@@ -388,6 +389,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   // The byte limit cuts the final line; a partial line may end inside a token.
   const fetchedLines = chunk.truncated ? chunk.lines.slice(0, -1) : chunk.lines;
+  // Masking and withholding depend on the entire complete fetch, even when
+  // the time bound or a page cut excludes a row from delivery.
+  const evidence = runtimeLogEvidence(fetchedLines);
   // Relative seconds can round the next read outward. Canonicalize the observed
   // window before hashing/counting it so earlier rows cannot cause a false reset.
   // The initial floor must also retain every timestamp the backend actually read,
@@ -414,22 +418,40 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     !replacedDuringRead &&
     (drained ||
       (checkpoint.tailLines === query.tailLines && checkpoint.truncated === chunk.truncated));
-  // Rounding sinceSeconds outward can expose historical rows even AFTER a
-  // matching prefix. The original read floor applies throughout the window.
-  const completeLines =
-    originalFloor == null
-      ? fetchedLines
-      : fetchedLines.filter(
-          (line) =>
-            !validRuntimeLogFrontierTime(line.time) ||
-            compareRuntimeLogTime(line.time, originalFloor) >= 0,
-        );
+  // Index progress within the query, but look up evidence by fetched position.
+  const completeLines: ContainerLogLine[] = [];
+  let eligible: { line: ContainerLogLine; index: number; sourceIndex: number }[] = [];
+  for (const [sourceIndex, line] of fetchedLines.entries()) {
+    if (
+      originalFloor != null &&
+      validRuntimeLogFrontierTime(line.time) &&
+      compareRuntimeLogTime(line.time, originalFloor) < 0
+    ) {
+      continue;
+    }
+    eligible.push({ line, index: completeLines.length, sourceIndex });
+    completeLines.push(line);
+  }
+  // A quiet poll cannot disprove a signed prefix. Wait for rows from the
+  // same instance before deciding whether the window has changed.
+  const quietPosition =
+    checkpoint !== undefined &&
+    checkpoint.count > 0 &&
+    !replacedDuringRead &&
+    !chunk.truncated &&
+    completeLines.length === 0
+      ? prior
+      : undefined;
   const checkpointValid =
     canMatch &&
     (checkpoint.seen > 0 || completeLines.length === 0) &&
     checkpoint.seen <= completeLines.length &&
     checkpoint.hash === containerPrefixHash(codec, completeLines, checkpoint.seen);
-  const checkpointLost = checkpoint !== undefined && !replacedDuringRead && !checkpointValid;
+  const checkpointLost =
+    checkpoint !== undefined &&
+    !replacedDuringRead &&
+    !checkpointValid &&
+    quietPosition === undefined;
   // Only an exact suffix at the start of the tail proves overlap. A match
   // occurring later cannot vouch for intervening rows.
   let rolled = 0;
@@ -475,13 +497,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     baseline?.lastTime != null
       ? baseline
       : undefined;
-  let eligible = completeLines.map((line, index) => ({ line, index }));
   const windowHash = containerPrefixHash(codec, completeLines, completeLines.length);
-  const evidence = runtimeLogEvidence(completeLines);
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
   const earliest =
-    (completeLines.length === 0 ? chunk.lines : completeLines).find((line) => line.time !== null)
+    (fetchedLines.length === 0 ? chunk.lines : completeLines).find((line) => line.time !== null)
       ?.time ?? null;
   // A full tail since a quiet view's previous read may have dropped its oldest lines.
   // A byte-cut page counts as full: the Driver cuts after applying the tail.
@@ -614,15 +634,15 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   const skip = checkpointValid ? checkpoint.count : rolled;
   const remaining = skip ? eligible.filter(({ index }) => index >= skip) : eligible;
-  const lines = remaining.map(({ line }) => line);
   const progressResume = checkpointValid || rolled ? resume : dedupResume;
   const progressCount = deliveredCount(progressResume);
-  // Every build sanitizes a prefix of `lines`; each line is classified and redacted once.
+  // Each build sanitizes a prefix of the same remaining rows.
   const memo = createRuntimeLogSanitizeMemo();
-  return boundedRuntimeLogPage(lines.length, (end) => {
+  return boundedRuntimeLogPage(remaining.length, (end) => {
     input.signal.throwIfAborted();
-    const delivered = lines.slice(0, end);
-    const pageCut = end < lines.length;
+    const selected = remaining.slice(0, end);
+    const delivered = selected.map(({ line }) => line);
+    const pageCut = end < remaining.length;
     // A resumed read starts RESUME_OVERLAP_SECONDS (plus up to one second of rounding)
     // before the newest delivered line. When the overlap and the next line do not fit in
     // the byte limit (typically one line longer than 1 MiB), the read delivers nothing
@@ -668,7 +688,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     // hashes. Validate ordering only through the last delivered line: future fetched
     // lines must neither close context nor advance its persistent frontier.
     const prefixEnd = end === 0 ? skip : remaining[end - 1]!.index + 1;
-    const consumed = end === lines.length ? completeLines.length : prefixEnd;
+    const consumed = pageCut ? prefixEnd : completeLines.length;
     const prefix = completeLines.slice(0, prefixEnd);
     const ordered = orderedTimedLines(prefix);
     // After a clock step back, resuming by time alone replays earlier rows
@@ -687,7 +707,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         (checkpoint !== undefined &&
           (!chunk.truncated || untimedPrefix) &&
           (eligible.some(({ line }) => line.time === null) ||
-            (lines.length === 0 && (checkpointValid || completeLines.length === 0)))));
+            (remaining.length === 0 && (checkpointValid || completeLines.length === 0)))));
     // Uncertain chronology also applies when BEGIN is first observed in this page.
     // Without this guard, an older/null-time END could close it before any signed
     // context exists, leaving a false closed state that later polls cannot repair.
@@ -710,8 +730,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       {
         open: pemPrior?.pemOpen,
         canClose,
-        evidence: remaining.slice(0, end).map(({ index }) => evidence.masks.get(index)),
-        withheld: remaining.slice(0, end).map(({ index }) => evidence.withheld.get(index)),
+        evidence: selected.map(({ sourceIndex }) => evidence.masks.get(sourceIndex)),
+        withheld: selected.map(({ sourceIndex }) => evidence.withheld.get(sourceIndex)),
       },
       memo,
     );
@@ -890,7 +910,10 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       records: Object.freeze(records),
       withheld: sanitized.withheld,
       truncated,
-      cursor: codec.encode(binding, position),
+      cursor: codec.encode(
+        binding,
+        quietPosition === undefined ? position : { ...quietPosition, issuedAt: readStartedAt },
+      ),
     });
   });
 }

@@ -330,6 +330,26 @@ test("container clock rollover keeps a confirmed tail through a quiet poll", asy
   assert.deepEqual((await reader.poll(rows.slice(1))).records, []);
 });
 
+test("container log polls keep a reordered prefix across an empty read until replacement", async () => {
+  const reader = pollReader();
+  const start = Date.parse("2026-09-30T12:09:50Z");
+  const rows = [10, 5].map((second, i) => ({
+    time: iso(start + second * 1000),
+    raw: `row=${i}; event`,
+  }));
+  assert.deepEqual(rowIds(await reader.poll(rows)), [0, 1]);
+  const quiet = await reader.poll([]);
+  assert.deepEqual(rowIds(await reader.poll(rows)), []);
+  assert.deepEqual(quiet.records, []);
+  rows.push({ time: iso(start + 6000), raw: "row=2; appended" });
+  assert.deepEqual(rowIds(await reader.poll(rows)), [2]);
+
+  // An empty response that reports a restart must not carry the old position.
+  const replaced = await reader.poll([], { stream: { restartCount: 1 } });
+  assert.equal(gapCount(replaced, "stream_replaced"), 1);
+  assert.deepEqual(rowIds(await reader.poll(rows, { pod: { restartCount: 1 } })), [0, 1, 2]);
+});
+
 test("container clock rollover keeps the quiet overlap on an initially empty relative read", async () => {
   const reader = pollReader();
   await reader.poll([], { query: { sinceSeconds: 1 } });
@@ -1130,6 +1150,48 @@ test("container checkpoint windows remain stable when relative seconds round out
     const stableMinute = await readPage(route, { cursor: followed.data.cursor });
     assert.deepEqual(stableMinute.data.records, []);
   }
+});
+
+test("container time filtering keeps fetched withholding at the original row", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const anchor = { time: iso(now - 200), raw: "row=0; start" };
+  await reader.poll([anchor], { query: { sinceSeconds: 1 } });
+  // The wider Driver overlap includes the array boundaries, not just its contents.
+  const older = iso(now - 1200);
+  const item = { time: iso(now - 500), raw: "  true," };
+  const ready = { time: iso(now - 400), raw: "row=1; ready" };
+  const page = await reader.poll([
+    anchor,
+    { time: older, raw: "[" },
+    item,
+    { time: older, raw: "]" },
+    ready,
+  ]);
+  assert.ok(!messages(page).some((message) => message.trim() === "true,"));
+  assert.equal(page.withheld, 1);
+  assert.deepEqual(rowIds(page), [1]);
+  // Rows outside the query must not become part of the signed prefix.
+  assert.deepEqual((await reader.poll([anchor, item, ready])).records, []);
+});
+
+test("container time filtering keeps fetched masks without advancing their boundary", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const anchor = { time: iso(now - 700), raw: "row=0; start" };
+  await reader.poll([anchor], { query: { sinceSeconds: 1 } });
+  const older = iso(now - 1200);
+  const tail = { time: iso(now - 300), raw: syntheticPemTail };
+  const page = await reader.poll([
+    { time: older, raw: "earlier diagnostic" },
+    anchor,
+    tail,
+    { time: older, raw: pemEnd },
+  ]);
+  assertTailMasked(page);
+  assert.equal(lineRecords(page).length, 1);
+  assert.equal(reader.position.lastTime, tail.time);
+  assert.equal(reader.position.pemOpen, undefined);
 });
 
 test("container wire-prefix builds retain fetched masking evidence without advancing PEM state", async () => {
