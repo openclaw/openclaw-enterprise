@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import type { LookupOptions } from "node:dns";
+import dns from "node:dns/promises";
+import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
 
@@ -9,6 +12,7 @@ import {
   KubernetesObjectApi,
   type V1ConfigMap,
   type V1Deployment,
+  type V1NetworkPolicy,
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
@@ -891,6 +895,173 @@ test(
           /stock Strands Box.*servicePrincipalCredentials.mode to disabled/,
         );
         assert.equal(core.calls.createNamespacedSecret, creates);
+      },
+    );
+
+    await t.test(
+      "stock Box refreshes private HTTPS destinations alongside the public model on port 443",
+      async (subtest) => {
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({ arch: "amd64", managed: true, providerHarness: "pod-spec" }),
+        );
+        const agent = await createDedicatedAgent("Shared HTTPS ports", {
+          configurationId: codexConfiguration.id,
+          sourceId: nativeSource.id,
+        });
+        const path = `${base}/agents/${agent.id}`;
+        const networking = `${path}/sandbox-policy/networking`;
+        const limits = "/installation/sandbox-network-policy-ceiling";
+        const original = await request("GET", limits, undefined, 200, box.app);
+        const grant = (id: string, host: string) => ({
+          id,
+          host,
+          binary: "/**",
+          ports: [{ from: 443, to: 443 }],
+        });
+        const intranet = grant("intranet", "intranet.example.test");
+        const catalog = grant("catalog", "catalog.example.test");
+        const restricted = grant("restricted", "*.public.example.test");
+        const delegated = grant("reports", "reports.public.example.test");
+        const wildcard = grant("wildcard", "*.assets.example.test");
+        const ceiling = await request(
+          "PUT",
+          limits,
+          { expectedVersion: original.version, rules: [intranet, catalog, restricted, wildcard] },
+          200,
+          box.app,
+        );
+        subtest.after(async () => {
+          await request(
+            "PUT",
+            limits,
+            { expectedVersion: ceiling.version, rules: original.rules },
+            200,
+            box.app,
+          );
+        });
+        await request("PATCH", `${networking}/editing`, { enabled: true }, 200, box.app);
+        await request(
+          "PUT",
+          networking,
+          {
+            expectedVersion: 1,
+            additions: [intranet, catalog, delegated, wildcard],
+          },
+          200,
+          box.app,
+        );
+
+        // Supply only DNS answers. The Worker derives the Pod policy from the saved
+        // grants and the model binding. No request goes to any of these addresses.
+        const answers = new Map([
+          ["api.openai.com", "93.184.216.34"],
+          ["github.com", "93.184.216.35"],
+          [intranet.host, "10.57.0.2"],
+          [catalog.host, "93.184.216.36"],
+          [delegated.host, "10.57.0.5"],
+          [wildcard.host, "10.57.0.6"],
+        ]);
+        const lookup = dns.lookup;
+        const resolver = subtest.mock.method(
+          dns,
+          "lookup",
+          async (host: string, options: LookupOptions) => {
+            const address = answers.get(host);
+            return address ? [{ address, family: 4 }] : lookup(host, options);
+          },
+        );
+        subtest.after(() => {
+          resolver.mock.restore();
+          syncBuiltinESMExports();
+        });
+        syncBuiltinESMExports();
+
+        const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, agent.id, deployed.id),
+        );
+        assert.ok(revision);
+        // Sharing the model port must not extend credential delivery to any other host.
+        const requests = revision.credentialDeployment?.bindings.flatMap(
+          ({ injectionPolicy }) => injectionPolicy.allowedRequests,
+        );
+        assert.deepEqual(
+          requests?.map(({ host, ports }) => ({ host, ports })),
+          [{ host: "api.openai.com", ports: [{ from: 443, to: 443 }] }],
+        );
+        assert.deepEqual(revision.sandboxPolicy?.publicOnlyAdditions, [
+          { id: delegated.id, ports: delegated.ports },
+        ]);
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: agent.id,
+          revision,
+          core,
+        });
+        const policy = () =>
+          harness.getObject<V1NetworkPolicy>("NetworkPolicy", harness.harnessName);
+        const pins = () => {
+          const current = policy();
+          assert.ok(current?.spec?.egress);
+          return current.spec.egress.filter((rule) => rule.to?.[0]?.ipBlock?.cidr.endsWith("/32"));
+        };
+        const pin = (address: string) => ({
+          to: [{ ipBlock: { cidr: `${address}/32` } }],
+          ports: [{ protocol: "TCP", port: 443 }],
+        });
+        const queue = new PostgresWorkQueue(pool);
+        const refresh = async () => {
+          // Make the Worker's next maintenance pass due without replacing the revision.
+          const due = await pool.query<{ idempotency_key: string }>(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+            [namespaceId, revision.id, `agent_revision:${revision.id}:maintenance:`],
+          );
+          assert.equal(due.rowCount, 1);
+          await waitFor("Box DNS refresh", async () => {
+            const work = await queue.findWork(due.rows[0]!.idempotency_key);
+            assert.notEqual(work?.state, "failed_permanent", work?.reasonCode);
+            return work?.state === "succeeded" ? work : undefined;
+          });
+        };
+        await withWorker(
+          box.drivers,
+          async () => {
+            await waitForReconcileWork(agent.id, revision.id, "Box with both HTTPS routes");
+            assert.deepEqual(pins(), [pin("10.57.0.2")]);
+
+            // Reusing an allowed address needs no change to the Pod's policy.
+            const version = policy()?.metadata?.resourceVersion;
+            assert.ok(version);
+            answers.set(catalog.host, "10.57.0.2");
+            await refresh();
+            assert.equal(policy()?.metadata?.resourceVersion, version);
+
+            // Both names now require distinct addresses. Neither public-only grant gets a pin.
+            answers.set(intranet.host, "10.57.0.3");
+            await refresh();
+            assert.deepEqual(pins(), [pin("10.57.0.2"), pin("10.57.0.3")]);
+
+            // A protected cluster answer must withdraw the last use of the old pair.
+            answers.set(catalog.host, "10.42.0.8");
+            await refresh();
+            assert.deepEqual(pins(), [pin("10.57.0.3")]);
+            assert.equal(
+              (await request("GET", path, undefined, 200, box.app)).activeRevisionId,
+              revision.id,
+            );
+            await request("POST", `${path}/stop`, undefined, 202, box.app);
+            assert.equal((await waitForStopWork(agent.id)).state, "succeeded");
+          },
+          5,
+        );
       },
     );
 
