@@ -207,6 +207,7 @@ export {
   RecoveryPasswordPolicyError,
   ResourceConflictError,
   ResourceStateConflictError,
+  SandboxHarnessConflictError,
   RetryLaterError,
   RuntimeCredentialsForbiddenByClusterError,
   RuntimeLogsError,

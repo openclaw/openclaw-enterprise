@@ -58,6 +58,7 @@ import {
   RuntimeCredentialsForbiddenByClusterError,
   RuntimeLogsError,
   type RuntimeLogsErrorCode,
+  SandboxHarnessConflictError,
   ScopeViolationError,
   SecretBindingValidationError,
   ServiceAccountBackendBindingError,
@@ -77,6 +78,7 @@ import {
   namespaceListDenied,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
+  SANDBOX_HARNESS_CONFLICT,
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
@@ -242,6 +244,11 @@ const cases = [
       message:
         "A GitHub token issued for this credential source may still be valid, so it cannot be deleted yet. Retry the deletion after 2026-10-23T01:41:00.000Z, when GitHub's maximum token lifetime has passed.",
     },
+  ],
+  [
+    "a Sandbox change to the selected Harness identifies a recoverable conflict",
+    new SandboxHarnessConflictError(),
+    { status: 409, code: "SANDBOX_HARNESS_CONFLICT", message: SANDBOX_HARNESS_CONFLICT },
   ],
   [
     "network policy additions refused at save explain how to clear the rules",

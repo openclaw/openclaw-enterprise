@@ -138,6 +138,7 @@ export const CreateDeploymentSuperseded = {
   ...story("createDeploymentSuperseded"),
   name: "A newer deployment took over",
 };
+export const CreateSandboxConflict = story("createSandboxConflict");
 export const CreateDeploymentFailed = story("createDeploymentFailed");
 export const CreateMalformedProvisioningRevision = story("createMalformedProvisioningRevision");
 export const CreateMalformedProvisioningMessage = story("createMalformedProvisioningMessage");

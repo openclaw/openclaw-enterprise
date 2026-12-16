@@ -162,17 +162,18 @@ Only the account that started provisioning can check or retry the job.
 It still needs the required permissions. If the outcome is uncertain,
 check with the Namespace administrator before resubmitting.
 
-After Agent deletion finishes, retrying the job returns 404. Resubmitting
-the create request in the same Namespace with the same request ID can start
-a new job. The original account gets the old status URL. Another account
-gets a different URL.
+After Agent deletion, retry returns 404. Resubmitting the same request ID in that
+Namespace can start a new job. Only the initiator gets the original status URL.
 
 **Retry provisioning request** targets the accepted job, or resends the same
 request ID and Source references if admission was unconfirmed. An invalid Agent
 or version ID, or a changed or missing known version, leaves **Outcome unknown**
-without a recovery link. If retry is refused during recovery, **Create Agent**
-resends the original request. A refused retry of a confirmed failure names the
-reason when available; **Create Agent** then starts a new request. Saved Credential Sources are reused and are not deleted automatically.
+without a recovery link.
+
+If the Sandbox changed the Harness, ask an Installation administrator to correct
+it. Retrying early keeps the job. For other refusals, **Create Agent** resends
+the request after an unknown outcome or starts a new one after confirmed failure.
+The Console shows available reasons and reuses saved Credential Sources without deleting them.
 If Source creation is uncertain, open **Credentials** and refresh Credential Sources. If absent, ask the owner to inspect custody before retrying.
 The Console clears the entered key and does not repeat the write automatically. If a later
 Agent save fails after Source creation succeeds, retry in the same form to reuse that Source.

@@ -75,6 +75,7 @@ import {
   RESOURCE_CONFLICT,
   POD_QUOTA_FULL,
   PROVISIONING_NOT_COMPLETED,
+  SANDBOX_HARNESS_CONFLICT,
 } from "../helpers/refusal-text.mjs";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -231,6 +232,55 @@ test("Create keeps provisioning reads and retries on the admitted job", async (t
   await alert.filter({ hasText: /This job ended/ }).waitFor();
   assert.equal(pathRequests(requests, "POST", `${url}/retry`).length, 1);
   assert.equal(pathRequests(requests, "POST", `${other}/retry`).length, 0);
+});
+
+test("Create keeps the accepted job through a Sandbox conflict and an early retry", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Sandbox retry", { ready: true });
+  // Use the saved Agent and version as the target of the simulated successful handoff.
+  const agent = await fixture.createAgent(namespace.id, "Sandbox retry", nativeValues("retry"));
+  const revision = await fixture.deployAgent(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  await routeDedicatedProvisioning(page, fixture, namespace);
+  const work = provisioningJob(namespace.id, `work_${randomUUID()}`);
+  const conflict = { code: "SANDBOX_HARNESS_CONFLICT", message: SANDBOX_HARNESS_CONFLICT } as const;
+  const served = await routeProvisioningJob(page, fixture, work, [
+    work.job("failed", { phase: "admitted", error: conflict }),
+    work.job("succeeded", { phase: "handoff", agentId: agent.id, revisionId: revision.id }),
+  ]);
+  let retries = 0;
+  await page.route(`${fixture.origin}${work.url}/retry`, (route) => {
+    assert.equal(route.request().method(), "POST");
+    retries += 1;
+    if (retries === 1) {
+      return route.fulfill(apiErrorResponse(409, conflict.code, conflict.message));
+    }
+    return route.fulfill({
+      status: 202,
+      json: { data: work.job("queued", { phase: "admitted", requestId: served.requestId }) },
+    });
+  });
+  await trackSettledFetches(page);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Agent name").fill(agent.name);
+  await enterSavedManualModel(page, agent);
+  await page.getByLabel("Development mode").check();
+  const create = page.getByRole("button", { name: "Create Agent", exact: true });
+  const retry = page.getByRole("button", { name: "Retry provisioning request" });
+  await runProvisioningPolls(page, () => create.click(), work.url, 1);
+  const warning = page.getByRole("alert").filter({ hasText: conflict.message });
+  await warning.waitFor();
+  await retry.click();
+  await warning
+    .filter({ hasText: "Retry uses the accepted provisioning job. Request ID:" })
+    .waitFor();
+  assert.equal(await create.isDisabled(), true);
+  assert.equal(await page.getByLabel("Agent name").isDisabled(), true);
+  await runProvisioningPolls(page, () => retry.click(), work.url, 1);
+  await page.waitForURL(new RegExp(`/agents/${agent.id}.*revision=${revision.id}`));
+  assert.equal(served.submitted, 1);
+  assert.equal(retries, 2);
 });
 
 for (const malformed of ["revision ID", "error message"] as const) {

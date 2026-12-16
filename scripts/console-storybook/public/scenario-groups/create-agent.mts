@@ -78,6 +78,7 @@ type CreateAgentScenario = {
   presetAuth?: "codex_pat";
   presetVariables?: Readonly<Record<string, PresetVariable>>;
   presetWorkspaceFiles?: Readonly<Record<string, string>>;
+  provisioningFailure?: { code: string; message: string };
   malformedProvisioningReply?: "revision-id" | "error-message";
   provisionedDeploymentStatus?: AgentDeploymentStatusWire["status"];
   provisionedDeploymentAttempt?: Omit<
@@ -1223,7 +1224,36 @@ const gitClientPreview = {
   ],
 } satisfies Partial<CreateAgentScenario>;
 
+const sandboxConflict = {
+  code: "SANDBOX_HARNESS_CONFLICT",
+  message:
+    "The Sandbox changed the selected Harness. Ask an Installation administrator to correct the Sandbox, then retry the same request.",
+};
+
 export const createAgentProvisioningScenarios = {
+  createSandboxConflict: {
+    group: "Pages/Create Agent",
+    name: "Retry after a Sandbox conflict",
+    path: create,
+    actions: provisionableForm,
+    provisioningFailure: sandboxConflict,
+    rules: [
+      {
+        method: "POST",
+        suffix: "/retry",
+        status: 409,
+        once: true,
+        ...sandboxConflict,
+      },
+    ],
+    description:
+      "The Sandbox changes the Harness after admission and before the worker creates an Agent.",
+    steps: [
+      "Select Development mode and Create Agent. Wait for the Sandbox warning.",
+      "Select Retry provisioning request before the administrator fixes the Sandbox. The same job remains available.",
+      "Retry again after the simulated correction. The original job opens the Agent.",
+    ],
+  },
   createProvisioningSources: {
     group: "Pages/Create Agent",
     name: "Provisioning with Slack Source refs",

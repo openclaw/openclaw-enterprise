@@ -6,7 +6,7 @@ import {
   AgentProvisioningStatusResponse,
   InstallationResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { provisioningError } from "./postgres-agent-provisioning-setup.ts";
+import { handedOff, provisioningError } from "./postgres-agent-provisioning-setup.ts";
 
 import {
   CodexPluginDriver,
@@ -365,7 +365,7 @@ export function registerProvisioningDependencyCases({
       const body = provisioningBody(await createModelSource(fixture, namespace.id));
       const path = `/namespaces/${namespace.id}/agents/provision`;
       const refused = await fixture.request("POST", path, { body });
-      assertApiError(refused, 409, "RESOURCE_CONFLICT");
+      assertApiError(refused, 409, "SANDBOX_HARNESS_CONFLICT");
       assert.equal(provisioningError(refused).message, SANDBOX_HARNESS_CONFLICT);
       assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
         jobs: 0,
@@ -382,16 +382,45 @@ export function registerProvisioningDependencyCases({
 
       // A switch after queueing must give the operator the same recovery instructions.
       switchHarness = true;
-      const { url } = accepted.data.provisioning;
+      const { url, workId } = accepted.data.provisioning;
       await fixture.startWorker();
       const failure = await waitFor("the worker to reject the changed Harness", async () => {
         const status = await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url);
         assert.equal(status.status, 200, JSON.stringify(status.body));
-        return status.data.status === "failed" ? status.data.error : undefined;
+        return status.data.status === "failed" ? status.data : undefined;
       });
       await fixture.stopWorker();
-      assert.equal(failure.code, "PROVISIONING_REJECTED");
-      assert.equal(failure.message, SANDBOX_HARNESS_CONFLICT);
+      assert.equal(failure.agentId, undefined);
+      assert.deepEqual(failure.error, {
+        code: "SANDBOX_HARNESS_CONFLICT",
+        message: SANDBOX_HARNESS_CONFLICT,
+      });
+
+      // An early retry must leave the original job available after the Sandbox is corrected.
+      const retry = `${url}/retry`;
+      assertApiError(await fixture.request("POST", retry), 409, "SANDBOX_HARNESS_CONFLICT");
+      switchHarness = false;
+      const resumed = await fixture.requestChecked(AgentProvisioningStatusResponse, "POST", retry);
+      assert.equal(resumed.status, 202);
+      assert.equal(resumed.data.workId, workId);
+      assert.equal(resumed.data.requestId, body.requestId);
+      await fixture.startWorker({ stopAtHandoff: workId });
+      const handoff = await waitFor("original job to hand off its revision", async () => {
+        const status = await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url);
+        return status.data.revisionId ? handedOff(status.data) : undefined;
+      });
+      fixture.cancelProvisioningAtTeardown(namespace.id, handoff.agentId);
+      const revisions = await fixture.state.read((state) =>
+        state.revisions.listRevisions(namespace.id, handoff.agentId),
+      );
+      assert.deepEqual(
+        revisions.map(({ id, harness }) => [id, harness.id]),
+        [[handoff.revisionId, "codex"]],
+      );
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
+        jobs: 1,
+        agents: 1,
+      });
     },
   );
 

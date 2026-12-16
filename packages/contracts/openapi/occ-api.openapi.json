@@ -2138,6 +2138,11 @@
                     "type": "string"
                   },
                   {
+                    "const": "SANDBOX_HARNESS_CONFLICT",
+                    "description": "The Sandbox changed the selected Harness. After correction, retry the accepted provisioning job if one exists.",
+                    "type": "string"
+                  },
+                  {
                     "const": "SANDBOX_POLICY_PROTECTED_EXECUTION",
                     "description": "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
                     "type": "string"

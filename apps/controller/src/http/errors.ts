@@ -48,6 +48,7 @@ import {
   HiddenResourceAuthorizationDeniedError,
   ResourceConflictError,
   ResourceStateConflictError,
+  SandboxHarnessConflictError,
   RetryLaterError,
   ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
@@ -987,6 +988,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof ProtectedExecutionNetworkPolicyError) {
     // Finding 2053: raised only after the caller's policy or deploy grants, with a fixed message.
     return failure(409, "SANDBOX_POLICY_PROTECTED_EXECUTION", error.message);
+  }
+  if (error instanceof SandboxHarnessConflictError) {
+    return failure(409, SandboxHarnessConflictError.code, error.message);
   }
   if (error instanceof ResourceStateConflictError) {
     return failure(409, "RESOURCE_CONFLICT", error.message, error.details);

@@ -136,12 +136,14 @@ class ProvisioningConfigurationSettlingError extends DependencyUnavailableError 
  * status contract caps `error.message` at 256 characters.
  */
 function provisioningFailureMessage(code: string, error: unknown): string {
+  if (code === SandboxHarnessConflictError.code && error instanceof SandboxHarnessConflictError) {
+    return error.message;
+  }
   if (code === "PROVISIONING_REJECTED") {
     if (
       (error instanceof ResourceStateConflictError && error.message === AGENT_NAME_CONFLICT) ||
       error instanceof ComputeGatewaySettingError ||
       error instanceof ComputeProvisioningRefusedError ||
-      error instanceof SandboxHarnessConflictError ||
       // Fixed, id-free texts naming the missing or mismatched ChatGPT Backend.
       error instanceof ServiceAccountDriverNotConfiguredError ||
       error instanceof ServiceAccountBackendBindingError ||
@@ -380,6 +382,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       readProvisioningEffectReceipt(observed) === undefined
     ) {
       code = "PROVISIONING_OUTCOME_UNKNOWN";
+    } else if (error instanceof SandboxHarnessConflictError) {
+      // Stop this attempt, but let the operator retry the same job after Sandbox correction.
+      code = SandboxHarnessConflictError.code;
     } else if (
       !(error instanceof DependencyUnavailableError) &&
       (error instanceof ScopeViolationError ||

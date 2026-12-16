@@ -963,6 +963,8 @@ export class NativeWorkerSupportError extends Error {
 
 /** Safe for both HTTP and stored provisioning failures. Never include Driver output. */
 export class SandboxHarnessConflictError extends ResourceStateConflictError {
+  static readonly code = "SANDBOX_HARNESS_CONFLICT";
+
   constructor() {
     super(
       "The Sandbox changed the selected Harness. Ask an Installation administrator to correct the Sandbox, then retry the same request.",

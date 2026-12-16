@@ -39,7 +39,7 @@ type CreateScenario = {
     "at"
   >;
   provisionedDeploymentError?: AgentDeploymentStatusWire["error"];
-  provisioningStatus?: AgentProvisioningStatusWire["status"];
+  provisioningFailure?: AgentProvisioningStatusWire["error"];
   malformedProvisioningReply?: "revision-id" | "error-message";
   provisioningNamesDeploymentWait?: boolean;
 };
@@ -262,7 +262,7 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
         requestId,
         workId,
         reads: 0,
-        status: scenario.provisioningStatus ?? "queued",
+        status: scenario.provisioningFailure ? "failed" : "queued",
         agentId: saved.id,
         configurationId: savedConfig.id,
         revisionId: revision?.id,
@@ -275,7 +275,7 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
           provisioning: {
             requestId,
             workId,
-            status: scenario.provisioningStatus ?? "queued",
+            status: "queued",
             phase: "admitted",
             attemptCount: 1,
             updatedAt: createdAt,
@@ -311,6 +311,19 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
         );
       }
       if (retrySuffix === undefined && method === "GET") {
+        // The first attempt failed before creating an Agent. Retry resumes the same job.
+        if (current.status === "failed" && scenario.provisioningFailure) {
+          return response({
+            requestId: current.requestId,
+            workId: current.workId,
+            url: current.url,
+            status: "failed",
+            phase: "admitted",
+            attemptCount: 1,
+            updatedAt: createdAt,
+            error: scenario.provisioningFailure,
+          });
+        }
         current.reads += 1;
         if (current.status !== "failed") {
           current.status =
