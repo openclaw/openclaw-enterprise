@@ -6,9 +6,11 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import { TLSSocket } from "node:tls";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { ProtectedChatOutput } from "../../apps/controller/src/http/protected-chat-output.ts";
@@ -18,9 +20,11 @@ import type { AgentRevision, AuditEvent } from "../../packages/contracts/src/ind
 import { AuditCaptureObserver } from "../../packages/occ/src/audit-capture-observer.ts";
 import type { PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { selfSigned } from "../helpers/certificates.ts";
 import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { captureLogs } from "./common-logging-output.ts";
 
@@ -780,10 +784,13 @@ async function createChatRelayFixture(
   return createChatRelayApp(t, "http:", upstreamPort);
 }
 
+type ChatProtocol = "http:" | "https:";
+
 async function createChatRelayApp(
   t: TestContext,
-  protocol: "http:" | "https:",
+  protocol: ChatProtocol,
   upstreamPort: number,
+  ingressTLS?: { key: Buffer; cert: Buffer },
 ) {
   const metrics = createOccMetrics("api");
   const { logger, lines } = captureLogs("occ-api", "info");
@@ -792,6 +799,7 @@ async function createChatRelayApp(
     metrics,
     logger,
     auditSink,
+    ...(ingressTLS === undefined ? {} : { ingressTLS }),
   });
   await f.bootstrap();
   const computeDriver = f.controller.selectedDriver("compute");
@@ -974,18 +982,38 @@ test(
   },
 );
 
-async function connectedChat(t: TestContext, onSseData?: (chunk: Buffer) => void) {
+async function createHttpsChatRelay(
+  t: TestContext,
+  receive: (req: IncomingMessage, res: ServerResponse) => void,
+) {
+  // Share one disposable leaf with the console ingress so its fixture owns both
+  // trust and restoration. A second CA snapshot could outlive the subtest.
+  const { key, cert } = await selfSigned(await temporaryDirectory(t, "agent-chat-https-"), {
+    subjectAltName: "DNS:console.oce.localhost,IP:127.0.0.1",
+  });
+  const tls = { key: Buffer.from(key), cert: Buffer.from(cert) };
+  const port = await listen(t, createHttpsServer(tls, receive));
+  return createChatRelayApp(t, "https:", port, tls);
+}
+
+async function connectedChat(
+  t: TestContext,
+  onSseData?: (chunk: Buffer) => void,
+  protocol: ChatProtocol = "http:",
+) {
   const accepted = Promise.withResolvers<ServerResponse>();
   const closed = Promise.withResolvers<void>();
   let requests = 0;
-  const relay = await createChatRelayFixture(t, {
-    current(req, res) {
-      requests++;
-      req.socket.once("close", () => closed.resolve());
-      req.once("end", () => accepted.resolve(res));
-      req.resume();
-    },
-  });
+  const receive = (req: IncomingMessage, res: ServerResponse) => {
+    requests++;
+    req.socket.once("close", () => closed.resolve());
+    req.once("end", () => accepted.resolve(res));
+    req.resume();
+  };
+  const relay =
+    protocol === "https:"
+      ? await createHttpsChatRelay(t, receive)
+      : await createChatRelayFixture(t, { current: receive });
   const response = startTimedChat(t, relay, onSseData);
   // Receipt of the entire POST distinguishes a silent server from a pending connection.
   const upstream = await accepted.promise;
@@ -996,8 +1024,12 @@ async function connectedChat(t: TestContext, onSseData?: (chunk: Buffer) => void
 test("HTTP chat keeps the 600-second total deadline after connecting", async (t) => {
   const pastConnectMs = 10_001;
   const beforeDeadlineMs = 600_000 - revisionLookupMs - 1;
-  await t.test("JSON still succeeds after the connection budget", deadlineTest, async (t) => {
-    const { relay, response, upstream } = await connectedChat(t);
+  const delayedJson = async (t: TestContext, protocol: ChatProtocol) => {
+    const { relay, response, upstream } = await connectedChat(t, undefined, protocol);
+    // A complete HTTPS POST proves secureConnect already fired. The connection
+    // timer must not cut off a slow Gateway response.
+    assert.equal(upstream.req.method, "POST");
+    assert.equal(upstream.req.socket instanceof TLSSocket, protocol === "https:");
     t.mock.timers.tick(pastConnectMs);
     const json = '{"choices":[{"message":{"role":"assistant","content":"hello"}}]}';
     upstream.writeHead(200, { "content-type": "application/json" });
@@ -1008,7 +1040,13 @@ test("HTTP chat keeps the 600-second total deadline after connecting", async (t)
     assert.equal(reply.reset, false);
     assert.equal(reply.body.toString(), json);
     assert.ok(relay.auditSink.events.some((e) => e.action === "openclaw.agents.chat.completed"));
-  });
+  };
+  await t.test("JSON still succeeds after the connection budget", deadlineTest, (t) =>
+    delayedJson(t, "http:"),
+  );
+  await t.test("HTTPS JSON succeeds more than 10 seconds after secureConnect", deadlineTest, (t) =>
+    delayedJson(t, "https:"),
+  );
 
   await t.test("504 while waiting for headers", deadlineTest, async (t) => {
     const { relay, response, upstreamClosed } = await connectedChat(t);
