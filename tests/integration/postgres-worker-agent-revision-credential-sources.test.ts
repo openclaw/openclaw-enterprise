@@ -1859,18 +1859,22 @@ async function stagedCredentialScenario(
     configureCalls += 1;
     const supplied = input.bindings[0];
     assert.ok(supplied && input.bindings.length === 1);
+    const binding = deploymentContext.revision.credentialDeployment?.bindings.find(
+      ({ bindingRef }) => bindingRef === supplied.bindingRef,
+    );
+    assert.ok(binding);
     deliveries.push({
       namespace: deploymentContext.namespace,
       targetRef: input.targetRef,
       configurationId: input.configurationId,
-      binding: supplied.binding,
+      binding,
       credential: await supplied.resolveCredential(),
     });
     return {
       credentialProjections: [
         {
-          bindingRef: supplied.binding.bindingRef,
-          environment: supplied.binding.projection.environment,
+          bindingRef: supplied.bindingRef,
+          environment: binding.projection.environment,
           placeholder: { kind: "runtime" },
         },
       ],
@@ -2635,8 +2639,9 @@ cases.revisionTest(
     );
     assert.equal(revision.development, false, "the isolated Harness needs no opt-in");
     assert.deepEqual(revision.credentialDeployment?.bindings[0]?.sourceRef, model.ref);
-    assert.deepEqual(revision.harnessAuth, {
-      ...harnessAuth,
+    assert.deepEqual(revision.harnessAuth, harnessAuth);
+    assert.deepEqual(revisionCredentialSourceSnapshot(revision, model.id), {
+      sourceId: model.id,
       sourceType: "static",
       tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
     });
@@ -3412,7 +3417,7 @@ cases.revisionTest(
 );
 
 cases.revisionTest(
-  "standalone activation commits the prepared revision and delivers an active Source PATCH",
+  "staged activation commits the prepared revision and delivers an active Source PATCH",
   async (fixture, context) => {
     let preparations = 0;
     let activations = 0;
@@ -3480,7 +3485,7 @@ cases.revisionTest(
       { namespaceId, agentId: owner.id },
       resolveApprovedHarness,
     );
-    assert.equal(revision.executionAdmission.version, 8);
+    assert.ok(revision.credentialDeployment);
     const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
     await fixture.work(work, "succeeded").catch((error: unknown) => {
       throw configurationError ?? error;
@@ -3488,12 +3493,23 @@ cases.revisionTest(
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.equal(preparations, 1);
     assert.equal(activations, 1);
-    assert.deepEqual(revision.credentialDeployment?.bindings, [
+    assert.deepEqual(revision.credentialDeployment.bindings, [
       {
         bindingRef: "model",
         sourceRef: source.ref,
         consumer: { kind: "model", providerId: "openai" },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: [
+            {
+              binary: "/**",
+              host: "api.openai.com",
+              ports: [{ from: 443, to: 443 }],
+              presentation: { header: "authorization" },
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            },
+          ],
+        },
       },
     ]);
     assert.deepEqual(deliveries, [
@@ -3509,7 +3525,7 @@ cases.revisionTest(
     // resolver instead of depending on a resolver installed by the Worker.
     await fixture.stop();
 
-    // The Worker has committed a real active v8 binding. Control only the Gateway transport:
+    // The Worker has committed a real active staged binding. Control only the Gateway transport:
     // the selected native Proxy must push the committed Source version and acknowledge the
     // attached target's UPDATE receipt before the authenticated Source PATCH succeeds.
     const { gateway, preparedProvider } = await attachActiveSource(
@@ -3603,7 +3619,7 @@ cases.revisionTest(
     assert.deepEqual(successorWork.rows, []);
 
     // A new Agent can save repository restrictions before its first deployment, but
-    // standalone credential admission cannot claim it can enforce those restrictions.
+    // staged credential admission cannot claim it can enforce those restrictions.
     const scopedConfiguration = await controller.createConfiguration(actorId, {
       namespaceId,
       kind: "agent",
@@ -3657,7 +3673,7 @@ cases.revisionTest(
 );
 
 cases.revisionTest(
-  "standalone activation refuses a source grant removed during preparation",
+  "staged activation refuses a source grant removed during preparation",
   async (fixture, context) => {
     let activations = 0;
     const { controller, owner, source, namespaceId, actorId, currentAgent } =
@@ -3897,7 +3913,7 @@ cases.revisionTest(
 );
 
 cases.revisionTest(
-  "standalone predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration",
+  "staged predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration",
   async (fixture, context) => {
     const grant = {
       id: "model-egress",

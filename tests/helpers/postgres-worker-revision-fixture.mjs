@@ -478,7 +478,6 @@ export function createWorkerRevisionFixtures(
         configurationId: owner.configurationId,
         configurationKind: "agent",
         configurationGeneration: 1,
-        executionAdmission: { version: 2, mode: "unprotected" },
         harness: { ...approvedHarness, overrides: {}, configuration: {} },
         compute: { ...admittedCompute },
         ...(sandboxDriverId === undefined ? {} : { sandboxDriverId }),

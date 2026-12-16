@@ -90,21 +90,17 @@ export function narrowOpenShellRepositoryRoutes(
   }
   const binding = bindings[0]!;
   const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
-  const injection = deployment.injectionPolicies.find(
-    ({ bindingRef }) => bindingRef === binding.bindingRef,
-  );
   if (
     bindings.length !== 1 ||
     binding.bindingRef !== "repository" ||
-    !bindingUsesHeader(deployment, binding.bindingRef, "authorization") ||
+    !bindingUsesHeader(binding, "authorization") ||
     binding.projection.environment !== "GITHUB_TOKEN" ||
-    !grants ||
-    !injection
+    !grants
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   // A retained revision renders, reads back and withdraws with its own executables.
-  const admitted = injection.allowedRequests.map(injectionRequestMatch);
+  const admitted = binding.injectionPolicy.allowedRequests.map(injectionRequestMatch);
   const requests = canonicalizeRepositoryRequests(admitted);
   if (!requests) {
     throw new Error("The admitted repository credential policy is unsupported.");

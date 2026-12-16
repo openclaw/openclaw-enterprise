@@ -209,7 +209,6 @@ test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for e
   const driver = new OCCPluginDriver();
   const createdAt = "2026-12-09T00:00:00.000Z";
   const source = {
-    ownerCapability: "token_service",
     type: "oauth2-refresh-token",
     state: "ready",
     id: "cs_" + randomUUID(),
@@ -298,7 +297,6 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   const slackTemplateId = id("ctp");
   const staticTemplateId = id("ctp");
   const oauth = {
-    ownerCapability: "token_service",
     type: "oauth2-refresh-token",
     tokenServiceInstanceId: randomUUID(),
     namespaceId: id("ns"),
@@ -329,7 +327,6 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     consent,
   };
   const staticSlack: CredentialSource = {
-    ownerCapability: "token_service",
     type: "static",
     tokenServiceInstanceId: oauth.tokenServiceInstanceId,
     namespaceId: oauth.namespaceId,

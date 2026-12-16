@@ -19,7 +19,6 @@ function sourceMetadata(
     id: ref.id,
     namespaceId: ref.namespaceId,
     name,
-    ownerCapability: "token_service" as const,
     tokenServiceInstanceId,
   };
 }

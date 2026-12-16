@@ -288,22 +288,6 @@ export class SecretBackendUnavailableError extends DependencyUnavailableError {}
 export class SecretBackendMissingError extends SecretBackendUnavailableError {}
 
 /**
- * A credential source registered through a Credential Gateway Driver the Installation no longer
- * selects. OCC never binds, deploys, updates or deletes a source through a driver that did not
- * register it. Raised only after the caller's grant and the source lookup, so it reveals nothing
- * a 403 or 404 hides; one fixed message names the fix on every path. An Installation with no
- * Credential Gateway, or a selected one that is unusable, is not this error.
- */
-export class CredentialSourceDriverError extends DependencyUnavailableError {
-  constructor() {
-    super(
-      "The selected Credential Gateway Driver did not register this credential source. Bind a replacement registered through the selected driver. To update or delete this source, an Installation administrator must first re-select the driver that registered it.",
-    );
-    this.name = "CredentialSourceDriverError";
-  }
-}
-
-/**
  * The Agent has no active revision: it is stopped or was never deployed (`stopped`), or it is
  * running and its first deployment, or a redeploy after a stop, is still activating. A lifecycle
  * state, not an outage; it stays a DependencyUnavailableError so callers that need a revision
@@ -1473,29 +1457,6 @@ export class CredentialSourceConfigError extends Error {
     this.name = "CredentialSourceConfigError";
     this.field = field;
     this.group = group;
-  }
-}
-
-/**
- * A stored credential source's config breaks a Credential Gateway rule added after it was saved
- * (OpenShell: an IP or numeric host, findings 1293 and 1360). Updating it, or deploying an Agent
- * that binds it, can never succeed, so it is a 409 naming the fix, not a 404 (finding 2536).
- * Raised after the caller's grant on the source and its lookup; the text names only the field.
- */
-export class StoredCredentialSourceConfigError extends ResourceStateConflictError {
-  static message(field: string): string {
-    if (field === "base_url") {
-      return "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.";
-    }
-    return `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
-  }
-
-  readonly field: string;
-
-  constructor(field: string) {
-    super(StoredCredentialSourceConfigError.message(field));
-    this.name = "StoredCredentialSourceConfigError";
-    this.field = field;
   }
 }
 

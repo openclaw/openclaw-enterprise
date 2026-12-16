@@ -318,6 +318,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 149 && completedCount > 149) {
     return "preModelProviderBasePaths";
   }
+  if (count === 150 && completedCount > 150) {
+    return "preCredentialDeploymentBindings";
+  }
   if (count === completedCount) {
     return "completed";
   }

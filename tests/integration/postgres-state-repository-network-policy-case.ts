@@ -111,43 +111,9 @@ async function verifyLiveApplicationSnapshot(
   assert.deepEqual(await readPolicy(), applied);
 }
 
-function protectedSuccessor(
-  revision: Omit<AgentRevision, "executionAdmission">,
-  installationId: string,
-) {
-  const id = `rev_${randomUUID()}`;
-  assert.ok(revision.sandboxDriverId);
-  return {
-    ...revision,
-    id,
-    revision: revision.revision + 1,
-    executionAdmission: { version: 3, mode: "protected" } as const,
-    egressPlan: {
-      id: "repository-policy-protected-plan",
-      generation: 1,
-      execution: {
-        installationId,
-        namespaceId: revision.namespaceId,
-        agentId: revision.agentId,
-        revisionId: id,
-        servicePrincipalId: revision.servicePrincipalId,
-        executionId: randomUUID(),
-      },
-      sandboxDriverId: revision.sandboxDriverId,
-      egressDriverId: "test-egress",
-      driver: {
-        id: "test-egress",
-        implementation: "test",
-        configurationId: "a".repeat(64),
-      },
-      routes: [],
-    },
-  };
-}
-
 export async function verifyMemoryRepositoryPolicyPersistence(): Promise<void> {
   const state = new InMemoryPlatformState();
-  const { installation, namespace, agent, revision } = await seedPlatformState(state);
+  const { namespace, agent, revision } = await seedPlatformState(state);
   await verifyLiveApplicationSnapshot(state, namespace.id, agent.id, revision.id);
 
   const nextRevision = { ...revision, id: `rev_${randomUUID()}`, revision: revision.revision + 1 };
@@ -189,14 +155,6 @@ export async function verifyMemoryRepositoryPolicyPersistence(): Promise<void> {
   const created = await createRevision(scoped);
   assert.deepEqual(await readRevision(scoped.id), created);
   assert.deepEqual(created.sandboxPolicy?.repositoryNetworkPolicy, denyAll);
-
-  const protectedRevision = protectedSuccessor(scoped, installation.id);
-  await assert.rejects(
-    // @ts-expect-error An untyped caller can submit a retired admission.
-    createRevision(protectedRevision),
-    ScopeViolationError,
-  );
-  assert.equal(await readRevision(protectedRevision.id), undefined);
 }
 
 export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<void> {
@@ -206,8 +164,6 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   });
   const live = await deployAgent("Live sandbox policy");
   await verifyLiveApplicationSnapshot(state, live.namespace.id, live.agent.id, live.revision.id);
-  const installation = await state.loadInstallation();
-  assert.ok(installation);
   const livePath = `/namespaces/${live.namespace.id}/agents/${live.agent.id}`;
   // A retired snapshot occupies its original position even though its settings
   // must no longer be served to the Console or used to admit a successor.
@@ -278,27 +234,13 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
       rows: [row],
     } = await pool.query<{
       admitted_spec: {
-        execution_admission: unknown;
-        harness_auth: Record<string, unknown>;
-        egress_plan?: unknown;
+        sandbox_policy?: SandboxPolicySnapshot;
       };
     }>("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [id]);
     assert.ok(row);
     return row.admitted_spec;
   };
-  const stored = await readStoredSpec(revision.id);
-  assert.deepEqual(stored.execution_admission, revision.executionAdmission);
   const insertStoredRevision = storedRevisionWriter(pool, revision.id);
-  const readerVersionConstraint = "agent_revisions_repository_policy_reader_version";
-  await assert.rejects(
-    insertStoredRevision(
-      { id: `rev_${randomUUID()}`, revision: revision.revision + 1 },
-      {
-        execution_admission: { ...revision.executionAdmission, repositoryNetworkPolicyVersion: 1 },
-      },
-    ),
-    { code: "23514", constraint: readerVersionConstraint },
-  );
 
   const grants: readonly RepositoryNetworkGrant[] = [
     {
@@ -402,7 +344,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     revision: revision.revision + 1,
   };
   const admitted = snapshotPolicy(grants);
-  const scopedUnprotectedRevision: AgentRevision = {
+  const scopedRevision: AgentRevision = {
     ...nextRevision,
     sandboxDriverId: baseSnapshot.driverId,
     sandboxPolicy: { ...baseSnapshot, repositoryNetworkPolicy: admitted },
@@ -413,7 +355,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   assert.equal(await readRevision(nextRevision.id), undefined);
   await assert.rejects(
     createRevision({
-      ...scopedUnprotectedRevision,
+      ...scopedRevision,
       sandboxPolicy: {
         ...baseSnapshot,
         repositoryNetworkPolicy: { ...admitted, identity: "stale" },
@@ -422,8 +364,6 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     ScopeViolationError,
   );
 
-  const marker = { repositoryNetworkPolicyVersion: admitted.version };
-  const storedAdmission = { ...scopedUnprotectedRevision.executionAdmission, ...marker };
   // A revision cannot drop the API limits from its grants or its identity.
   const unfiltered = snapshotPolicy(
     grants.map(({ repository, access }) => ({ repository, access })),
@@ -436,109 +376,32 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
       insertStoredRevision(nextRevision, {
         sandbox_driver_id: baseSnapshot.driverId,
         sandbox_policy: { ...baseSnapshot, repositoryNetworkPolicy },
-        execution_admission: storedAdmission,
       }),
       { code: "23514" },
     );
   }
-  // The storage-only marker must never become part of the public execution admission.
-  await assert.rejects(
-    createRevision({ ...scopedUnprotectedRevision, executionAdmission: storedAdmission }),
-    ScopeViolationError,
+  const scoped = await createRevision(scopedRevision);
+  assert.deepEqual(
+    (await readStoredSpec(scoped.id)).sandbox_policy?.repositoryNetworkPolicy,
+    admitted,
   );
-  const scoped = await createRevision(scopedUnprotectedRevision);
-  assert.deepEqual((await readStoredSpec(scoped.id)).execution_admission, storedAdmission);
   assert.deepEqual(await readRevision(scoped.id), scoped);
-  assert.deepEqual(scoped.executionAdmission, revision.executionAdmission);
   assert.deepEqual(scoped.sandboxPolicy?.repositoryNetworkPolicy, admitted);
 
-  const protectedRevision = protectedSuccessor(scopedUnprotectedRevision, installation.id);
-
-  const scope = { sandbox_driver_id: baseSnapshot.driverId, sandbox_policy: scoped.sandboxPolicy };
-  const protectedSpec: Record<string, unknown> = {
-    ...scope,
-    egress_plan: protectedRevision.egressPlan,
-    harness_auth: {
-      ...stored.harness_auth,
-      protectedExecutionVersion: protectedRevision.executionAdmission.version,
-    },
-  };
-  // A scoped policy requires the reader marker even for a direct SQL writer.
-  const ordinarySpec = { ...scope, execution_admission: scoped.executionAdmission };
-  const ordinaryProbe = { id: `rev_${randomUUID()}`, revision: protectedRevision.revision + 1 };
-  await assert.rejects(insertStoredRevision(ordinaryProbe, ordinarySpec), {
-    code: "23514",
-    constraint: readerVersionConstraint,
-  });
-  for (const repositoryNetworkPolicyVersion of [2, null, "1"]) {
+  // PostgreSQL checks the version on the actual policy, not a second marker.
+  const probe = { id: `rev_${randomUUID()}`, revision: scoped.revision + 1 };
+  for (const version of [2, null, "1"]) {
     await assert.rejects(
-      insertStoredRevision(ordinaryProbe, {
-        ...ordinarySpec,
-        execution_admission: { ...storedAdmission, repositoryNetworkPolicyVersion },
+      insertStoredRevision(probe, {
+        sandbox_driver_id: baseSnapshot.driverId,
+        sandbox_policy: {
+          ...baseSnapshot,
+          repositoryNetworkPolicy: { ...admitted, version },
+        },
       }),
-      { code: "23514", constraint: readerVersionConstraint },
+      { code: "23514" },
     );
   }
-  await assert.rejects(
-    insertStoredRevision(ordinaryProbe, {
-      ...ordinarySpec,
-      execution_admission: { ...storedAdmission, unexpected: true },
-    }),
-    { code: "23514", constraint: "agent_revisions_execution_admission" },
-  );
-  // Only an older controller could write these rows. Neither protected format
-  // may enter the current store as an executable revision.
-  await assert.rejects(
-    // @ts-expect-error An untyped caller can submit a retired admission.
-    createRevision(protectedRevision),
-    ScopeViolationError,
-  );
-  await assert.rejects(
-    insertStoredRevision(protectedRevision, {
-      ...protectedSpec,
-      execution_admission: { ...protectedRevision.executionAdmission, ...marker },
-    }),
-    { code: "23514", constraint: "agent_revisions_admitted_snapshot" },
-  );
-
-  const successor = protectedSuccessor(protectedRevision, installation.id);
-  const credentials = {
-    driver: { id: "test-repo", implementation: "test" },
-    deadlineWallMs: Date.now() + 600_000,
-    bindings: [
-      {
-        backendId: "backend",
-        repositoryRef: "project",
-        profile: "github-repository",
-        grant: { providerInstanceId: "provider", repositoryId: "123", grantId: "grant" },
-      },
-    ],
-  };
-  const native = {
-    ...successor,
-    executionAdmission: { version: 9, mode: "protected" } as const,
-    repositoryCredentials: credentials,
-    egressPlan: {
-      ...successor.egressPlan,
-      repositoryGit: credentials,
-      repositoryGitAuthorization: "network-policy" as const,
-    },
-  };
-  await assert.rejects(
-    // @ts-expect-error An older writer can still submit the retired native Git admission.
-    createRevision(native),
-    ScopeViolationError,
-  );
-  await assert.rejects(
-    insertStoredRevision(native, {
-      ...scope,
-      execution_admission: { ...native.executionAdmission, ...marker },
-      harness_auth: { ...stored.harness_auth, protectedExecutionVersion: 9 },
-      egress_plan: native.egressPlan,
-      repository_credentials: credentials,
-    }),
-    { code: "23514", constraint: "agent_revisions_admitted_snapshot" },
-  );
 
   const denyAll = { ...desired, version: desired.version + 1, repositoryNetworkPolicy: [] };
   // A historical deny-all list also needs a matching revision snapshot.
@@ -548,10 +411,6 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
     undefined,
   );
   assert.deepEqual(await readPolicy(), denyAll);
-  assert.deepEqual(
-    (await readRevision(revision.id))?.executionAdmission,
-    revision.executionAdmission,
-  );
   assert.equal(
     (await readRevision(revision.id))?.sandboxPolicy?.repositoryNetworkPolicy,
     undefined,
@@ -564,7 +423,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   const admittedDenyAll = snapshotPolicy([]);
   assert.ok(admittedDenyAll);
   const denyAllRevision: AgentRevision = {
-    ...scopedUnprotectedRevision,
+    ...scopedRevision,
     id: `rev_${randomUUID()}`,
     revision: scoped.revision + 1,
     sandboxPolicy: { ...baseSnapshot, repositoryNetworkPolicy: admittedDenyAll },
@@ -579,7 +438,10 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
       repositoryNetworkPolicy: admittedDenyAll,
     },
   });
-  assert.deepEqual((await readStoredSpec(denied.id)).execution_admission, storedAdmission);
+  assert.deepEqual(
+    (await readStoredSpec(denied.id)).sandbox_policy?.repositoryNetworkPolicy,
+    admittedDenyAll,
+  );
   assert.deepEqual(
     (await readRevision(denied.id))?.sandboxPolicy?.repositoryNetworkPolicy,
     admittedDenyAll,
@@ -681,8 +543,8 @@ export async function verifyStoredRepositoryGrants(
   assert.deepEqual(await stored(), preserved);
   assert.deepEqual(await read(), preserved);
 
-  // Model a compatible controller having admitted a repository policy in unprotected execution.
-  assert.equal(revision.executionAdmission.mode, "unprotected");
+  // A policy-scoped revision must remain editable through the existing policy workflow.
+  assert.equal(revision.credentialDeployment, undefined);
   const id = `rev_${randomUUID()}`;
   const insert = storedRevisionWriter(pool, revision.id);
   assert.ok(revision.sandboxPolicy);
@@ -695,7 +557,6 @@ export async function verifyStoredRepositoryGrants(
         additions: preserved.additions,
         repositoryNetworkPolicy: snapshotPolicy(grants),
       },
-      execution_admission: { ...revision.executionAdmission, repositoryNetworkPolicyVersion: 1 },
     },
   );
   const activated = await pool.query(

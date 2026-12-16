@@ -7,7 +7,6 @@ import type {
   ConnectionEndpoint,
   ConnectionTemplateVersion,
   CredentialSource,
-  StoredCredentialSource,
   DeploymentRequestMatch,
   Namespace,
   OpenClawConfigurationDocument,
@@ -67,7 +66,7 @@ export interface PluginDriver extends Driver {
       slotId: string,
     ): readonly DeploymentRequestMatch[] | undefined;
     choices(
-      sources: readonly StoredCredentialSource[],
+      sources: readonly CredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
       releases?: readonly PluginRelease[],
     ): readonly AgentPluginCredentialSlot[];
@@ -80,13 +79,13 @@ export interface PluginDriver extends Driver {
     mcpToolDiscovery?(
       pluginId: string,
       slotId: string,
-      source: StoredCredentialSource | null,
+      source: CredentialSource | null,
       template?: ConnectionTemplateVersion,
       release?: PluginRelease,
     ): { readonly endpoint: string } | undefined;
     validate(
       selections: PluginDesiredState,
-      sources: readonly StoredCredentialSource[],
+      sources: readonly CredentialSource[],
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
       releases?: PluginReleaseMap,

@@ -14,6 +14,7 @@ import {
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isNativeStagedRepositoryRevision,
   bindingUsesHeader,
+  revisionCredentialSourceSnapshot,
   injectionRequestMatch,
   validateDeploymentPolicy,
   validRequestPath,
@@ -361,11 +362,7 @@ export function supportsStockPolicy(
   );
   const repositories = policy.bindings.filter(({ consumer }) => consumer.kind === "repository");
   const directBindings = policy.bindings.filter(
-    (
-      binding,
-    ): binding is typeof binding & {
-      readonly consumer: { readonly kind: "credential_source"; readonly sourceId: string };
-    } => binding.consumer.kind === "credential_source",
+    ({ consumer }) => consumer.kind === "credential_source",
   );
   const model = models[0];
   if (
@@ -377,7 +374,7 @@ export function supportsStockPolicy(
     !["openai", "codex"].includes(model.consumer.providerId) ||
     repositories.length > 1 ||
     policy.bindings.length !== models.length + repositories.length + directBindings.length ||
-    policy.injectionPolicies.length !== policy.bindings.length ||
+    new Set(policy.bindings.map(({ bindingRef }) => bindingRef)).size !== policy.bindings.length ||
     new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id)).size !== policy.bindings.length
   ) {
     return false;
@@ -413,15 +410,9 @@ export function supportsStockPolicy(
     }
     return false;
   }
-  const injections = new Map(
-    policy.injectionPolicies.map((entry) => [entry.bindingRef, entry.allowedRequests]),
-  );
-  if (injections.size !== policy.bindings.length) {
-    return false;
-  }
-  const modelRequests = injections.get("model");
+  const modelRequests = model.injectionPolicy?.allowedRequests;
   if (
-    !bindingUsesHeader(policy, model.bindingRef, "authorization") ||
+    !bindingUsesHeader(model, "authorization") ||
     !isDeepStrictEqual(modelRequests?.map(injectionRequestMatch), [STOCK_RESPONSES_MATCH])
   ) {
     return false;
@@ -429,11 +420,11 @@ export function supportsStockPolicy(
   const usedEnvironments = new Set<string>([model.projection.environment, GITHUB_GIT_ENV]);
   const repository = repositories[0];
   if (repository) {
-    const repoRequests = injections.get(repository.bindingRef);
+    const repoRequests = repository.injectionPolicy?.allowedRequests;
     if (
       repository.bindingRef !== "repository" ||
       repository.projection.environment !== "GITHUB_TOKEN" ||
-      !bindingUsesHeader(policy, repository.bindingRef, "authorization") ||
+      !bindingUsesHeader(repository, "authorization") ||
       usedEnvironments.has(repository.projection.environment) ||
       !repoRequests?.length ||
       !repoRequests.some((m) => m.host === "github.com") ||
@@ -444,14 +435,13 @@ export function supportsStockPolicy(
     usedEnvironments.add(repository.projection.environment);
   }
   for (const direct of directBindings) {
-    const directRequests = injections.get(direct.bindingRef);
+    const directRequests = direct.injectionPolicy?.allowedRequests;
     if (
       !direct.bindingRef ||
       direct.sourceRef.kind !== "credential_source" ||
       !direct.sourceRef.id ||
       !direct.sourceRef.namespaceId ||
-      direct.consumer.sourceId !== direct.sourceRef.id ||
-      !bindingUsesHeader(policy, direct.bindingRef, "authorization") ||
+      !bindingUsesHeader(direct, "authorization") ||
       // Shape only: admission applied the reserved-name rule, which follows the OpenClaw pin.
       direct.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
       !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(direct.projection.environment) ||
@@ -479,7 +469,7 @@ export function supportsStockPolicy(
     usedEnvironments.add(direct.projection.environment);
   }
   const bindingPrefixes = policy.bindings.map((binding) => {
-    const requests = injections.get(binding.bindingRef) ?? [];
+    const requests = binding.injectionPolicy?.allowedRequests ?? [];
     const prefixes = requests
       .map(destinationPrefixOf)
       .filter((prefix): prefix is DestinationPrefix => prefix !== undefined);
@@ -501,7 +491,9 @@ export function supportsStockPolicy(
       }
     }
   }
-  const allInjected = policy.injectionPolicies.flatMap((entry) => entry.allowedRequests);
+  const allInjected = policy.bindings.flatMap(
+    ({ injectionPolicy }) => injectionPolicy.allowedRequests,
+  );
   // Admission refuses a direct request identical to a public repository request.
   const publicRoutes = policy.networkAccessPolicy.allowed.filter(
     (match) =>
@@ -558,7 +550,7 @@ export function supportsStockPolicy(
         if (!binding) {
           return undefined;
         }
-        const allowedRequests = injections.get(binding.bindingRef);
+        const allowedRequests = binding.injectionPolicy?.allowedRequests;
         if (!allowedRequests?.length) {
           return undefined;
         }
@@ -646,7 +638,6 @@ export function validateStockRevision(
   const hasRepository = revision.repositoryCredentials !== undefined;
   const publicGitReads = hasStrandsBoxPublicGitReads(sandboxPolicy?.defaults);
   if (
-    !isDeepStrictEqual(revision.executionAdmission, { version: 8, mode: "standalone" }) ||
     !revision.configurationId ||
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
@@ -654,10 +645,7 @@ export function validateStockRevision(
     revision.networkProxy !== undefined ||
     Object.keys(revision.plugins?.plugins ?? {}).length !== 0 ||
     auth.method !== "credential_source" ||
-    auth.sourceType !== "static" ||
-    !auth.tokenServiceInstanceId ||
-    auth.credentialGatewayId !== undefined ||
-    auth.loginMode !== undefined ||
+    auth.startup !== undefined ||
     !sandboxDriverId ||
     !sandboxPolicy ||
     !Number.isSafeInteger(sandboxPolicy.version) ||
@@ -699,43 +687,33 @@ export function validateStockRevision(
     refuse();
   }
   const bindingSourceIds = new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id));
-  if (revision.credentialSources?.length) {
-    const snapshotSourceIds = new Set(revision.credentialSources.map(({ sourceId }) => sourceId));
+  const modelSnapshot = revisionCredentialSourceSnapshot(revision, auth.sourceId);
+  if (
+    modelSnapshot?.sourceType !== "static" ||
+    !modelSnapshot.tokenServiceInstanceId ||
+    revision.credentialSources?.length !== bindingSourceIds.size ||
+    new Set(revision.credentialSources.map(({ sourceId }) => sourceId)).size !==
+      bindingSourceIds.size ||
+    revision.credentialSources.some(
+      (snapshot) =>
+        !bindingSourceIds.has(snapshot.sourceId) ||
+        snapshot.tokenServiceInstanceId !== modelSnapshot.tokenServiceInstanceId,
+    )
+  ) {
+    refuse();
+  }
+  for (const direct of policy.bindings) {
+    if (direct.consumer.kind !== "credential_source") {
+      continue;
+    }
+    const snapshot = revisionCredentialSourceSnapshot(revision, direct.sourceRef.id);
     if (
-      revision.credentialSources.length !== bindingSourceIds.size ||
-      snapshotSourceIds.size !== revision.credentialSources.length ||
-      revision.credentialSources.some(
-        (snapshot) =>
-          !bindingSourceIds.has(snapshot.sourceId) ||
-          snapshot.tokenServiceInstanceId !== auth.tokenServiceInstanceId,
-      )
+      !snapshot ||
+      (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
+      snapshot.connectionTemplate === undefined
     ) {
       refuse();
     }
-    const modelSnapshot = revision.credentialSources.find(
-      ({ sourceId }) => sourceId === auth.sourceId,
-    );
-    if (modelSnapshot?.sourceType !== auth.sourceType) {
-      refuse();
-    }
-    for (const direct of policy.bindings) {
-      if (direct.consumer.kind !== "credential_source") {
-        continue;
-      }
-      const snapshot = revision.credentialSources.find(
-        ({ sourceId }) => sourceId === direct.sourceRef.id,
-      );
-      if (
-        !snapshot ||
-        (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
-        snapshot.connectionTemplate === undefined ||
-        snapshot.tokenServiceInstanceId !== auth.tokenServiceInstanceId
-      ) {
-        refuse();
-      }
-    }
-  } else if (policy.bindings.length > 1) {
-    refuse();
   }
   requireResponsesProvider(revision);
   const { descriptors } = compileStockRoutes(policy, revision.credentialSources, publicGitReads);
@@ -756,7 +734,6 @@ export function stockModelDelivery(
   const launcher = options.kubernetes.stockLauncher;
   if (launcher === undefined) {
     if (
-      revision.executionAdmission.mode === "standalone" ||
       revision.credentialDeployment !== undefined ||
       revision.harnessAuth.method !== "credential_source" ||
       revision.harnessAuth.startup?.delivery !== "direct"
@@ -787,10 +764,10 @@ export function stockModelDelivery(
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
     revision.harnessAuth.method !== "credential_source" ||
-    revision.harnessAuth.tokenServiceInstanceId === undefined ||
+    revisionCredentialSourceSnapshot(revision, revision.harnessAuth.sourceId)?.sourceType !==
+      "static" ||
     revision.harnessAuth.startup?.delivery !== "interceptor" ||
-    revision.harnessAuth.startup.loginMode !== "api_key" ||
-    revision.executionAdmission.mode !== "unprotected"
+    revision.harnessAuth.startup.loginMode !== "api_key"
   ) {
     refuse();
   }

@@ -670,10 +670,7 @@ test(
       source: await view.credentialSources.findCredentialSource(namespaceId, sourceId),
     }));
     assert.deepEqual(records.client?.backendRef, { workspaceId, secretId: secret.id });
-    assert.ok(
-      records.source?.ownerCapability === "token_service" &&
-        records.source.type === "github-app-installation",
-    );
+    assert.ok(records.source !== undefined && records.source.type === "github-app-installation");
     assert.equal(records.source.backendRef?.workspace, workspace);
     assert.equal(records.source.backendRef?.workspaceId, workspaceId);
     assert.equal(records.source.backendRef?.providerId, provider.id);
