@@ -1,5 +1,5 @@
 diff --git a/docs/cli/node.md b/docs/cli/node.md
-index 3f7fd7626..f46d4ea37 100644
+index fec0582d9ef1bd65311b57e3f9e48f6d4d5e154c..daa60f2208ae5d09be59ae6d2384b0792553d1d2 100644
 --- a/docs/cli/node.md
 +++ b/docs/cli/node.md
 @@ -136,6 +136,13 @@ openclaw node run --pair "oc-pair://<setup-code>"
@@ -76,10 +76,10 @@ index 3f7fd7626..f46d4ea37 100644
  paired Gateway, without sending the local Gateway's password on restart.
  
 diff --git a/docs/plugins/sdk-runtime/gateway-and-nodes.md b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-index 636a47cb6..9ee993ee3 100644
+index 9adaf16cd38234c54591fcfcff522668067d97ce..20eb3ce0e470a16ceb5f7804a8f91fdbe612f00b 100644
 --- a/docs/plugins/sdk-runtime/gateway-and-nodes.md
 +++ b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-@@ -617,8 +617,14 @@ applicable policy also requires fresh publication admission.
+@@ -646,8 +646,14 @@ applicable policy also requires fresh publication admission.
      Shared preparation callbacks run once per node registry initialization, not
      per invocation or reconnect. Optional providers should retain a known
      unavailable state on expected preparation failure and let `isAvailable`
@@ -97,7 +97,7 @@ index 636a47cb6..9ee993ee3 100644
      Node shutdown awaits that callback and reports cleanup failures.
  
 diff --git a/node-host-launcher.mjs b/node-host-launcher.mjs
-index 127161e77..974133362 100644
+index e827ce64b39e9648499570f9d2702e25d69a80ba..6e272477d0fb248f48d071c04c5cccfdcab29927 100644
 --- a/node-host-launcher.mjs
 +++ b/node-host-launcher.mjs
 @@ -22,12 +22,16 @@ import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
@@ -137,7 +137,7 @@ index 127161e77..974133362 100644
      if (managedStatePath) {
        process[MANAGED_STATE_MARKER] = managedStatePath;
      }
-@@ -512,6 +526,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
+@@ -515,6 +529,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
    let restartArgs = process.argv.slice(2);
    let childExecArgv = process.execArgv;
    let childEnv = process.env;
@@ -145,7 +145,7 @@ index 127161e77..974133362 100644
    let pending;
    let lastAcceptedRestartAt;
    let releaseActivation;
-@@ -572,7 +587,12 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
+@@ -575,7 +590,12 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
          selected.manifest.openclaw?.nodeLauncherTransport === "byte-pipe-v1";
        const childArgument = pipeTransport ? PIPE_CHILD_ARGUMENT : CHILD_ARGUMENT;
        const managedArgument = pipeTransport ? MANAGED_PIPE_CHILD_ARGUMENT : MANAGED_CHILD_ARGUMENT;
@@ -159,7 +159,7 @@ index 127161e77..974133362 100644
        let ready = false;
        let candidateFailed = false;
        let bootstrap;
-@@ -584,8 +604,23 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
+@@ -587,8 +607,23 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
            execArgv: childExecArgv,
            args: [...childArguments, ...restartArgs],
          });
@@ -184,7 +184,7 @@ index 127161e77..974133362 100644
            stdio: ["inherit", "inherit", "inherit", pipeTransport ? "pipe" : "ipc"],
          });
          const messages = pipeTransport ? new LauncherMessageChannel(child.stdio[3]) : child;
-@@ -633,9 +668,30 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
+@@ -636,9 +671,30 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
                message.argv.every((arg) => typeof arg === "string") &&
                message.argv[0] === "node" &&
                message.argv[1] === "run" &&
@@ -217,10 +217,10 @@ index 127161e77..974133362 100644
              return;
            }
 diff --git a/packages/gateway-client/src/client-device-auth.ts b/packages/gateway-client/src/client-device-auth.ts
-index 4333f616f..7155dba21 100644
+index 4accee89fa0651f8aa9a9a742597c1b9e1e46509..249d6673aabc0900bf0f03aa60e1d66c90b7eab9 100644
 --- a/packages/gateway-client/src/client-device-auth.ts
 +++ b/packages/gateway-client/src/client-device-auth.ts
-@@ -66,7 +66,7 @@ export class GatewayClientDeviceAuth {
+@@ -63,7 +63,7 @@ export class GatewayClientDeviceAuth {
  
    store(
      params: Parameters<NonNullable<GatewayClientDeviceAuthStorage["storeDeviceAuthToken"]>>[0],
@@ -229,7 +229,7 @@ index 4333f616f..7155dba21 100644
      onFailed: (error: Error) => boolean,
    ) {
      const failed = (error: unknown): never => {
-@@ -84,8 +84,16 @@ export class GatewayClientDeviceAuth {
+@@ -79,8 +79,16 @@ export class GatewayClientDeviceAuth {
      };
      params.signal?.throwIfAborted();
      params.assertCurrent?.();
@@ -249,7 +249,7 @@ index 4333f616f..7155dba21 100644
  
    clear(
 diff --git a/packages/gateway-client/src/client.device-auth.test.ts b/packages/gateway-client/src/client.device-auth.test.ts
-index a6718c9b2..1f088291a 100644
+index 1363c8836c7f97a19dfde37e6cd0261b3469e472..dc004f669ae9972a3458b43b99e37d3085cf9c4b 100644
 --- a/packages/gateway-client/src/client.device-auth.test.ts
 +++ b/packages/gateway-client/src/client.device-auth.test.ts
 @@ -85,9 +85,9 @@ function connectionAuthority() {
@@ -265,7 +265,7 @@ index a6718c9b2..1f088291a 100644
    assert(socket);
    return socket.open();
  }
-@@ -141,12 +141,22 @@ afterEach(async () => {
+@@ -140,12 +140,22 @@ afterEach(async () => {
    vi.useRealTimers();
  });
  
@@ -289,7 +289,7 @@ index a6718c9b2..1f088291a 100644
      | "token"
      | "password"
      | "assertConnectionCurrent"
-@@ -156,6 +166,7 @@ function connect(
+@@ -155,6 +165,7 @@ function connect(
    reportError?: ((error: Error) => void) | false,
  ) {
    const observers = {
@@ -297,7 +297,7 @@ index a6718c9b2..1f088291a 100644
      onHelloOk: vi.fn(),
      onConnectError: vi.fn<(error: Error) => void>(
        typeof reportError === "function" ? reportError : undefined,
-@@ -166,7 +177,11 @@ function connect(
+@@ -165,7 +176,11 @@ function connect(
    const client = new GatewayClient({
      ...observers,
      ...options,
@@ -310,7 +310,7 @@ index a6718c9b2..1f088291a 100644
      deviceIdentity: {
        deviceId: "synthetic-device",
        privateKeyPem: "synthetic-private-key",
-@@ -182,10 +197,15 @@ function connect(
+@@ -181,10 +196,15 @@ function connect(
    });
    clients.push(client);
    client.start();
@@ -327,7 +327,7 @@ index a6718c9b2..1f088291a 100644
  }
  
  const storedToken = { token: "synthetic-stored-token", scopes: ["operator.read"] };
-@@ -195,6 +215,953 @@ const hello = {
+@@ -194,6 +214,953 @@ const hello = {
    auth: { deviceToken: "synthetic-issued-token", role: "operator", scopes: ["operator.read"] },
  };
  
@@ -1283,7 +1283,7 @@ index a6718c9b2..1f088291a 100644
      ["grant-revoked", false],
 diff --git a/packages/gateway-client/src/client.node-invocation.test.ts b/packages/gateway-client/src/client.node-invocation.test.ts
 new file mode 100644
-index 000000000..53feb1f39
+index 0000000000000000000000000000000000000000..53feb1f394560f4c837f633984c370879661cf53
 --- /dev/null
 +++ b/packages/gateway-client/src/client.node-invocation.test.ts
 @@ -0,0 +1,212 @@
@@ -1500,7 +1500,7 @@ index 000000000..53feb1f39
 +  }
 +});
 diff --git a/packages/gateway-client/src/client.ts b/packages/gateway-client/src/client.ts
-index c567a0f61..358c9def9 100644
+index a1f3372e4199f98062ba6b88d925544faa510d13..6940536f074c2753e723318ea541b18c62f5d21a 100644
 --- a/packages/gateway-client/src/client.ts
 +++ b/packages/gateway-client/src/client.ts
 @@ -12,7 +12,12 @@ import {
@@ -1555,9 +1555,9 @@ index c567a0f61..358c9def9 100644
  export type GatewayClientOptions = GatewayWebSocketTargetOptions &
    NonNullable<ConnectParams["auth"]> & {
      origin?: string;
-@@ -139,6 +154,12 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
+@@ -132,6 +147,12 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
+     tickWatchTimeoutMs?: number;
      requestTimeoutMs?: number;
-     /** Prefer one setup credential for the first successful device-auth exchange. */
      preferBootstrapToken?: boolean;
 +    /** Setup bearers may not be sent after this deadline, even if startup began earlier. */
 +    bootstrapExpiresAtMs?: number;
@@ -1568,7 +1568,7 @@ index c567a0f61..358c9def9 100644
      instanceId?: string;
      clientName?: GatewayClientName;
      clientDisplayName?: string;
-@@ -202,11 +223,17 @@ export class GatewayClient {
+@@ -189,11 +210,17 @@ export class GatewayClient {
    private opts: GatewayClientOptions;
    private deps: Required<GatewayClientHostDeps>;
    private stopped = false;
@@ -1586,7 +1586,7 @@ index c567a0f61..358c9def9 100644
    private approvalRuntimeTokenCompatibilityDisabled = false;
    private approvalRuntimeTokenRetryBudgetUsed = false;
    private approvedGrantRetryPending = false;
-@@ -218,7 +245,11 @@ export class GatewayClient {
+@@ -204,7 +231,11 @@ export class GatewayClient {
    private readonly requestTimeoutMs: number;
    private pendingStop: PendingStop | null = null;
    private readonly deviceAuth: GatewayClientDeviceAuth;
@@ -1599,7 +1599,7 @@ index c567a0f61..358c9def9 100644
    private transportValidated = false;
    private suppressedTransientPreHelloCleanCloses = 0;
  
-@@ -228,6 +259,20 @@ export class GatewayClient {
+@@ -213,6 +244,20 @@ export class GatewayClient {
      this.deviceAuth = new GatewayClientDeviceAuth(this.deps);
      this.opts = {
        ...opts,
@@ -1620,7 +1620,7 @@ index c567a0f61..358c9def9 100644
        deviceIdentity:
          opts.deviceIdentity === null
            ? undefined
-@@ -267,6 +312,31 @@ export class GatewayClient {
+@@ -252,6 +297,33 @@ export class GatewayClient {
          const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
            authority.assertCurrent();
            const signedAtMs = challengeTs ?? Date.now();
@@ -1649,10 +1649,12 @@ index c567a0f61..358c9def9 100644
 +              );
 +            }
 +          }
-           // Auth selection is intentionally centralized: retry decisions depend on
-           // whether a token was explicit, cached, or compatibility-derived.
++          // Auth selection is intentionally centralized: retry decisions depend on
++          // whether a token was explicit, cached, or compatibility-derived.
            const selectedAuth = selectGatewayConnectAuth({
-@@ -295,11 +365,41 @@ export class GatewayClient {
+             token: this.opts.token,
+             bootstrapToken: this.opts.bootstrapToken,
+@@ -278,11 +350,41 @@ export class GatewayClient {
              usingStoredDeviceToken,
            } = selectedAuth;
  
@@ -1695,7 +1697,7 @@ index c567a0f61..358c9def9 100644
            const scopes = resolveGatewayConnectScopes({
              requestedScopes: this.opts.scopes,
              usingStoredDeviceToken,
-@@ -415,7 +515,13 @@ export class GatewayClient {
+@@ -394,7 +496,13 @@ export class GatewayClient {
              usingStoredDeviceToken,
            };
  
@@ -1710,7 +1712,7 @@ index c567a0f61..358c9def9 100644
            return assembled;
          };
          const storedAuth = this.opts.deviceIdentity
-@@ -438,19 +544,76 @@ export class GatewayClient {
+@@ -417,25 +525,114 @@ export class GatewayClient {
          } else {
            this.logError(msg);
          }
@@ -1787,10 +1789,10 @@ index c567a0f61..358c9def9 100644
            }
 -          if (this.opts.preferBootstrapToken) {
 +          if (this.opts.preferBootstrapToken || requiresDeviceTokenReconnect) {
-             // This accepted receipt redeems setup auth even when its transport has retired.
++            // This accepted receipt redeems setup auth even when its transport has retired.
              this.opts.token = undefined;
              this.opts.bootstrapToken = undefined;
-@@ -458,6 +621,37 @@ export class GatewayClient {
+             this.opts.password = undefined;
              this.opts.preferBootstrapToken = false;
            }
          };
@@ -1828,7 +1830,7 @@ index c567a0f61..358c9def9 100644
          let stored: MaybePromise<void> = undefined;
          if (authInfo?.deviceToken && this.opts.deviceIdentity) {
            const tokenRole = authInfo.role ?? role;
-@@ -480,6 +674,13 @@ export class GatewayClient {
+@@ -458,6 +655,13 @@ export class GatewayClient {
              persisted,
              (error) => {
                assembled.persistenceFailed = true;
@@ -1842,7 +1844,7 @@ index c567a0f61..358c9def9 100644
                const reported = this.notifyConnectError(error);
                this.logError(
                  `gateway device token persistence failed: ${formatGatewayClientErrorForLog(error)}`,
-@@ -521,36 +722,98 @@ export class GatewayClient {
+@@ -497,38 +701,100 @@ export class GatewayClient {
              this.protocol.closeSocket(1012, "gateway protocol upgraded");
              return;
            }
@@ -1912,7 +1914,9 @@ index c567a0f61..358c9def9 100644
 +        if (
            this.opts.deviceIdentity &&
            assembled.usingStoredDeviceToken &&
-           detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH
+           (detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH ||
+             detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+             detailCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY)
 -            ? this.clearDeviceToken(this.opts.deviceIdentity.deviceId, {
 -                token: assembled.storedToken,
 -              })
@@ -1949,7 +1953,7 @@ index c567a0f61..358c9def9 100644
          clearInterval(this.tickTimer ?? undefined);
          this.tickTimer = null;
          if (decision.notify) {
-@@ -572,7 +835,40 @@ export class GatewayClient {
+@@ -549,7 +815,40 @@ export class GatewayClient {
          this.notifyReconnectPaused({ code: 1008, reason: error.message, detailCode: null }),
        onParseError: (error) =>
          this.logDebug(`gateway client parse error: ${formatGatewayClientErrorForLog(error)}`),
@@ -1991,7 +1995,7 @@ index c567a0f61..358c9def9 100644
        onGap: (info) => this.opts.onGap?.(info),
        onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
        onActivity: () => {
-@@ -649,7 +945,27 @@ export class GatewayClient {
+@@ -622,7 +921,27 @@ export class GatewayClient {
      handlers: GatewayProtocolSocketHandlers,
      handshakeTimeoutMs: number,
    ): GatewayProtocolSocket {
@@ -2019,7 +2023,7 @@ index c567a0f61..358c9def9 100644
      const configuredEdgeAuthHeaders = this.opts.edgeAuthHeaders;
      const edgeAuthHeaders =
        configuredEdgeAuthHeaders && Object.keys(configuredEdgeAuthHeaders).length > 0
-@@ -808,6 +1124,8 @@ export class GatewayClient {
+@@ -770,6 +1089,8 @@ export class GatewayClient {
    }
  
    private beginStop(): Promise<void> | null {
@@ -2028,7 +2032,7 @@ index c567a0f61..358c9def9 100644
      this.stopped = true;
      this.pendingDeviceTokenRetry = false;
      this.deviceTokenRetryBudgetUsed = false;
-@@ -847,6 +1165,12 @@ export class GatewayClient {
+@@ -808,6 +1129,12 @@ export class GatewayClient {
      return null;
    }
  
@@ -2041,7 +2045,7 @@ index c567a0f61..358c9def9 100644
    private resolvePendingStop(ws: WebSocket): void {
      if (this.pendingStop?.ws !== ws) {
        return;
-@@ -905,6 +1229,10 @@ export class GatewayClient {
+@@ -865,6 +1192,11 @@ export class GatewayClient {
      error: GatewayProtocolRequestError,
      assembled: AssembledConnect,
    ) {
@@ -2049,10 +2053,11 @@ index c567a0f61..358c9def9 100644
 +      this.notifyConnectError(error);
 +      return { closeCode: 1008, closeReason: "connect failed", stop: true };
 +    }
-     // Both v3 and early v4 Gateways validate fields before negotiating the version.
++    // Both v3 and early v4 Gateways validate fields before negotiating the version.
      if (
        assembled.params.computerUse &&
-@@ -930,6 +1258,13 @@ export class GatewayClient {
+       shouldNegotiateLegacyNodeProtocol(this.opts) &&
+@@ -889,6 +1221,13 @@ export class GatewayClient {
        return { closeCode: 1008, closeReason: "connect retry" };
      }
      this.nodeProtocolTransitionPending = false;
@@ -2066,7 +2071,7 @@ index c567a0f61..358c9def9 100644
      const grantScopes = this.resolveApprovedGrantScopes(error);
      if (grantScopes) {
        this.opts = { ...this.opts, scopes: grantScopes };
-@@ -946,9 +1281,18 @@ export class GatewayClient {
+@@ -905,9 +1244,18 @@ export class GatewayClient {
        explicitToken: this.opts.token?.trim() || undefined,
        storedToken: assembled.storedToken,
        trustedEndpoint: this.isTrustedDeviceRetryEndpoint(),
@@ -2085,7 +2090,7 @@ index c567a0f61..358c9def9 100644
        this.pendingDeviceTokenRetry = true;
        this.deviceTokenRetryBudgetUsed = true;
        this.protocol.resetReconnectBackoff(250);
-@@ -1011,6 +1355,36 @@ export class GatewayClient {
+@@ -971,6 +1319,36 @@ export class GatewayClient {
        closeError instanceof GatewayClientRequestError ? closeError.details : undefined;
      const detailCode = readConnectErrorDetailCode(details);
      const info = describeGatewayClientClose(context, this.transportValidated, closeError);
@@ -2122,7 +2127,7 @@ index c567a0f61..358c9def9 100644
      if (this.approvedGrantRetryPending) {
        this.approvedGrantRetryPending = false;
        return { retry: true, notify: false };
-@@ -1046,6 +1420,7 @@ export class GatewayClient {
+@@ -1006,6 +1384,7 @@ export class GatewayClient {
        shouldPauseGatewayReconnect({
          details,
          deviceTokenRetryPending: this.pendingDeviceTokenRetry,
@@ -2130,7 +2135,7 @@ index c567a0f61..358c9def9 100644
          tokenMismatchIsTerminal: true,
          protocolMismatchIsTerminal: !this.nodeProtocolTransitionPending,
          clientVersionMismatchIsTerminal: true,
-@@ -1071,10 +1446,25 @@ export class GatewayClient {
+@@ -1031,10 +1410,25 @@ export class GatewayClient {
      ) {
        return;
      }
@@ -2158,7 +2163,7 @@ index c567a0f61..358c9def9 100644
      void this.clearDeviceToken(
        this.opts.deviceIdentity.deviceId,
        observation,
-@@ -1131,6 +1521,12 @@ export class GatewayClient {
+@@ -1090,6 +1484,12 @@ export class GatewayClient {
    }
  
    private notifyReconnectPaused(info: GatewayReconnectPausedInfo): void {
@@ -2171,7 +2176,7 @@ index c567a0f61..358c9def9 100644
      try {
        this.opts.onReconnectPaused?.(info);
      } catch (err) {
-@@ -1148,6 +1544,40 @@ export class GatewayClient {
+@@ -1107,6 +1507,40 @@ export class GatewayClient {
      return message.includes("invalid connect params") && message.includes(field);
    }
  
@@ -2213,10 +2218,10 @@ index c567a0f61..358c9def9 100644
      const rawUrl = this.opts.url ?? "ws://127.0.0.1:18789";
      try {
 diff --git a/packages/gateway-client/src/connect-auth.ts b/packages/gateway-client/src/connect-auth.ts
-index b6ab7fa74..3417d9aaf 100644
+index a5aab8dc484de5522cd69085ab74c6f6c7256da9..15d9020c63a122138757efda79a40f3902222a75 100644
 --- a/packages/gateway-client/src/connect-auth.ts
 +++ b/packages/gateway-client/src/connect-auth.ts
-@@ -107,16 +107,22 @@ export function shouldRetryGatewayWithDeviceToken(params: {
+@@ -105,16 +105,22 @@ export function shouldRetryGatewayWithDeviceToken(params: {
    explicitToken?: string;
    storedToken?: string;
    trustedEndpoint: boolean;
@@ -2247,25 +2252,25 @@ index b6ab7fa74..3417d9aaf 100644
    }
    const advice = readConnectErrorRecoveryAdvice(params.errorDetails);
 diff --git a/packages/gateway-client/src/protocol-client.ts b/packages/gateway-client/src/protocol-client.ts
-index 69360decd..7887eed7d 100644
+index bd666fd2a1e660421fd552461974356ebe794d64..9cee0e9f2ac27dd13194d8431f0718b2d66d6a05 100644
 --- a/packages/gateway-client/src/protocol-client.ts
 +++ b/packages/gateway-client/src/protocol-client.ts
-@@ -422,8 +422,8 @@ export class GatewayProtocolClient<TPlan> {
-           return;
+@@ -406,8 +406,8 @@ export class GatewayProtocolClient<TPlan> {
          }
-         this.helloReceived = true;
--        this.requests.maxPayloadBytes = hello.policy?.maxPayload;
--        this.requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
-+        this.requests.maxPayloadBytes = hello?.policy?.maxPayload;
-+        this.requests.setSuspensionPhase(hello?.snapshot?.suspension?.phase);
-         this.clearHandshakeTimer();
-         this.connectFailure = undefined;
+         this.#handshake = Handshake.Hello;
+         this.#requests.settleCursor?.();
+-        this.#requests.maxPayloadBytes = hello.policy?.maxPayload;
+-        this.#requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
++        this.#requests.maxPayloadBytes = hello?.policy?.maxPayload;
++        this.#requests.setSuspensionPhase(hello?.snapshot?.suspension?.phase);
+         this.#clearHandshakeTimer();
+         this.#connectFailure = undefined;
          this.reconnectSupervisor.reset();
 diff --git a/packages/gateway-client/src/reconnect-policy.ts b/packages/gateway-client/src/reconnect-policy.ts
-index 02964eadc..205c883b6 100644
+index 4b7fa49dc1d485125037c343bb750b7653be6180..5046fbdaf3aef3c027dddea64aaa25871b11a8dd 100644
 --- a/packages/gateway-client/src/reconnect-policy.ts
 +++ b/packages/gateway-client/src/reconnect-policy.ts
-@@ -28,6 +28,7 @@ const NON_RECOVERABLE_AUTH_ERRORS = new Set<string>([
+@@ -30,6 +30,7 @@ const NON_RECOVERABLE_AUTH_ERRORS = new Set<string>([
  export function shouldPauseGatewayReconnect(params: {
    details?: unknown;
    deviceTokenRetryPending?: boolean;
@@ -2273,7 +2278,7 @@ index 02964eadc..205c883b6 100644
    tokenMismatchIsTerminal?: boolean;
    protocolMismatchIsTerminal?: boolean;
    clientVersionMismatchIsTerminal?: boolean;
-@@ -49,6 +50,9 @@ export function shouldPauseGatewayReconnect(params: {
+@@ -51,6 +52,9 @@ export function shouldPauseGatewayReconnect(params: {
    if (code === ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH) {
      return params.tokenMismatchIsTerminal === true && !params.deviceTokenRetryPending;
    }
@@ -2284,7 +2289,7 @@ index 02964eadc..205c883b6 100644
      return !params.deviceTokenRetryPending;
    }
 diff --git a/packages/gateway-protocol/src/frame-guards.ts b/packages/gateway-protocol/src/frame-guards.ts
-index 815e2ec3f..068217011 100644
+index 3a5bf75524d2a6113f3f1193657e9a79435e770a..2f26a78ee96ee8b19f8681c614c430ea914e0613 100644
 --- a/packages/gateway-protocol/src/frame-guards.ts
 +++ b/packages/gateway-protocol/src/frame-guards.ts
 @@ -1,6 +1,12 @@
@@ -2301,7 +2306,7 @@ index 815e2ec3f..068217011 100644
  export { GATEWAY_SERVER_CAPS } from "./server-capabilities.js";
  export { MAX_PREAUTH_PAYLOAD_BYTES } from "./payload-limits.js";
  export type {
-@@ -50,3 +56,9 @@ export function isGatewayResponseFrame(value: unknown): value is ResponseFrame {
+@@ -48,3 +54,9 @@ export function isGatewayResponseFrame(value: unknown): value is ResponseFrame {
    }
    return value.error === undefined || isGatewayErrorShape(value.error);
  }
@@ -2312,12 +2317,11 @@ index 815e2ec3f..068217011 100644
 +  return Value.Check(HelloOkSchema, value);
 +}
 diff --git a/src/cli/connect-cli.reconnect.test.ts b/src/cli/connect-cli.reconnect.test.ts
-index d49e4b692..d4126145e 100644
+index ed00aabfa0304ff3683df724d974a89415e299c2..d4126145e201862ce0fd5644b19e4b860def11ec 100644
 --- a/src/cli/connect-cli.reconnect.test.ts
 +++ b/src/cli/connect-cli.reconnect.test.ts
-@@ -1,26 +1,47 @@
- // Real CLI, node-host auth, native credential storage, and WebSocket client.
--// Only command capabilities and the remote Gateway protocol peer are fixtures.
+@@ -1,24 +1,47 @@
++// Real CLI, node-host auth, native credential storage, and WebSocket client.
 +// Authentication cases use fixture command capabilities and a remote Gateway protocol peer.
 +// Startup-cleanup cases use the actual runtime and a registered plugin with a closeable resource.
 +// Failure cases inject rejection at the native credential/configuration-store boundaries.
@@ -2366,7 +2370,7 @@ index d49e4b692..d4126145e 100644
    connected: vi.fn(),
    runtime: { error: vi.fn(), exit: vi.fn() },
  }));
-@@ -29,25 +50,45 @@ vi.mock("../runtime.js", async (importOriginal) => ({
+@@ -27,25 +50,45 @@ vi.mock("../runtime.js", async (importOriginal) => ({
    ...(await importOriginal<typeof import("../runtime.js")>()),
    defaultRuntime: fixture.runtime,
  }));
@@ -2426,7 +2430,7 @@ index d49e4b692..d4126145e 100644
  });
  
  async function runConnect(args: string[]) {
-@@ -57,85 +98,1616 @@ async function runConnect(args: string[]) {
+@@ -55,82 +98,1616 @@ async function runConnect(args: string[]) {
    await program.parseAsync(["connect", ...args], { from: "user" });
  }
  
@@ -2711,8 +2715,6 @@ index d49e4b692..d4126145e 100644
 +          await handle?.close();
          }
        });
--      // Ignore earlier import-time listeners: the foreground runner registers its
--      // shutdown handler last, before opening the connection.
 -      const stop = () => on.mock.calls.findLast(([event]) => event === "SIGTERM")?.[1]?.("SIGTERM");
 -      const frames: RequestFrame[] = [];
 +    },
@@ -2808,7 +2810,6 @@ index d49e4b692..d4126145e 100644
 +          token: "synthetic-retained-grant",
            scopes: [],
          });
--        // Ambient auth must not turn an expired ticket into shared-credential enrollment.
 -        process.env.OPENCLAW_GATEWAY_TOKEN = "synthetic-unrelated-gateway-token";
 -        const code = encodePairingSetupCode({
 -          url: `ws://127.0.0.1:${claim.port}`,
@@ -4080,7 +4081,7 @@ index d49e4b692..d4126145e 100644
        } finally {
          stop();
          await running;
-@@ -150,6 +1722,18 @@ describe("connect setup-code replay", () => {
+@@ -145,6 +1722,18 @@ describe("connect setup-code replay", () => {
    it.each([
      { name: "missing node token", token: false, wrongGateway: false, args: ["--ephemeral"] },
      { name: "different saved Gateway", token: true, wrongGateway: true, args: ["--ephemeral"] },
@@ -4100,7 +4101,7 @@ index d49e4b692..d4126145e 100644
      { name: "manual session host", token: true, wrongGateway: false, args: ["--session-host"] },
      { name: "manual service", token: true, wrongGateway: false, args: ["--service"] },
 diff --git a/src/cli/connect-cli.test.ts b/src/cli/connect-cli.test.ts
-index 9e839d27e..1d046d691 100644
+index 9e839d27ea4d6b26a8c1b4604fd1eda36d8c1d74..1d046d691d292fcac3edd73bd7320b5f453097b4 100644
 --- a/src/cli/connect-cli.test.ts
 +++ b/src/cli/connect-cli.test.ts
 @@ -57,6 +57,16 @@ const payload = {
@@ -4346,10 +4347,10 @@ index 9e839d27e..1d046d691 100644
      await runConnect([`http://127.0.0.1/j/${"a".repeat(22)}`]);
  
 diff --git a/src/cli/connect-cli.ts b/src/cli/connect-cli.ts
-index 511f6b4ff..62aa3623f 100644
+index 261dbb8bc796dc58d59e756c1886300b1239e4a7..6d891fbc7e13656f7a676fd2867e0adbfb36bd4c 100644
 --- a/src/cli/connect-cli.ts
 +++ b/src/cli/connect-cli.ts
-@@ -5,6 +5,7 @@ import { readRegularFile } from "@openclaw/fs-safe/advanced";
+@@ -4,6 +4,7 @@ import { readRegularFile } from "@openclaw/fs-safe/advanced";
  import { normalizeMimeType } from "@openclaw/media-core/mime";
  import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
  import type { Command } from "commander";
@@ -4357,7 +4358,7 @@ index 511f6b4ff..62aa3623f 100644
  import {
    buildCloudflareAccessHeaders,
    CF_ACCESS_CLIENT_ID_HEADER,
-@@ -19,13 +20,13 @@ import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-b
+@@ -18,13 +19,13 @@ import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-b
  import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
  import { normalizeHostname } from "../infra/net/hostname.js";
  import { loadNodeHostConfig, type NodeHostGatewayConfig } from "../node-host/config.js";
@@ -4373,7 +4374,7 @@ index 511f6b4ff..62aa3623f 100644
  } from "../node-host/gateway-cloudflare-access.js";
  import { loadResumableNodeHostGateway, runNodeHost } from "../node-host/runner.js";
  import { isDevicePairingJoinCode } from "../pairing/join-code.js";
-@@ -42,6 +43,7 @@ import { quoteCliArg, quotePowerShellArg } from "./quote-cli-arg.js";
+@@ -41,6 +42,7 @@ import { quoteCliArg, quotePowerShellArg } from "./quote-cli-arg.js";
  type ConnectCommandOptions = {
    service?: boolean;
    ephemeral?: boolean;
@@ -4381,7 +4382,7 @@ index 511f6b4ff..62aa3623f 100644
    sessionHost?: boolean;
    targetFile?: string;
    discoveryUrl?: string;
-@@ -242,6 +244,11 @@ export function registerConnectCli(program: Command): void {
+@@ -231,6 +233,11 @@ export function registerConnectCli(program: Command): void {
      .argument("[target]", "openclaw-node URL, oc-pair URL, setup code, or HTTPS Gateway join URL")
      .option("--service", "Install and run the node host as an OS service", false)
      .option("--ephemeral", "Run as an environment-managed disposable session host", false)
@@ -4393,7 +4394,7 @@ index 511f6b4ff..62aa3623f 100644
      .option(
        "--session-host",
        "Host worker sessions (process-scoped unless installed as a service)",
-@@ -267,6 +274,9 @@ export function registerConnectCli(program: Command): void {
+@@ -256,6 +263,9 @@ export function registerConnectCli(program: Command): void {
      )
      .action(async (target: string | undefined, opts: ConnectCommandOptions) => {
        try {
@@ -4403,7 +4404,7 @@ index 511f6b4ff..62aa3623f 100644
          if (opts.ephemeral && opts.sessionHost) {
            throw new Error("--ephemeral cannot be combined with --session-host.");
          }
-@@ -300,15 +310,10 @@ export function registerConnectCli(program: Command): void {
+@@ -288,15 +298,10 @@ export function registerConnectCli(program: Command): void {
          const joinTarget = parseJoinTarget(resolvedTarget);
          const signal = joinTarget ? getAsyncWorkSignal() : undefined;
          const saved = await loadNodeHostConfig();
@@ -4423,7 +4424,7 @@ index 511f6b4ff..62aa3623f 100644
          if (initialCloudflareAccess && joinTarget?.protocol !== "https:") {
            throw new Error("Cloudflare Access credentials require an HTTPS join URL.");
          }
-@@ -326,19 +331,22 @@ export function registerConnectCli(program: Command): void {
+@@ -312,19 +317,22 @@ export function registerConnectCli(program: Command): void {
            return;
          }
          const pair = resolveNodePairGatewayPayload(payload);
@@ -4456,7 +4457,7 @@ index 511f6b4ff..62aa3623f 100644
          });
          const forceWorkerRuns =
            opts.ephemeral === true || (opts.sessionHost === true && !opts.service);
-@@ -352,13 +360,15 @@ export function registerConnectCli(program: Command): void {
+@@ -338,11 +346,15 @@ export function registerConnectCli(program: Command): void {
              ? { gatewayCloudflareAccess: gatewayCandidates[0].cloudflareAccess }
              : {}),
            gatewayCandidates,
@@ -4466,19 +4467,21 @@ index 511f6b4ff..62aa3623f 100644
 +          ...(pair.expiresAtMs !== undefined
              ? { gatewayBootstrapExpiresAtMs: pair.expiresAtMs }
              : {}),
-           // Environment-managed nodes reuse their persisted device token when a provider
-           // replays setup after the one-shot bootstrap credential has been consumed.
 -          preferGatewayBootstrapToken: opts.ephemeral !== true,
++          // Environment-managed nodes reuse their persisted device token when a provider
++          // replays setup after the one-shot bootstrap credential has been consumed.
 +          preferGatewayBootstrapToken: opts.ephemeral !== true || opts.pairOrReconnect === true,
 +          pairOrReconnect: opts.pairOrReconnect,
            ...(forceWorkerRuns ? { forceWorkerRuns: true } : {}),
            ...(opts.ephemeral === true ? { ephemeral: true } : {}),
            displayName: opts.displayName,
-@@ -373,7 +383,12 @@ export function registerConnectCli(program: Command): void {
+@@ -355,7 +367,14 @@ export function registerConnectCli(program: Command): void {
+           return;
+         }
  
-         // The first hello stores durable device auth and the winning endpoint before
-         // installation, so the service never persists the one-shot bootstrap bearer.
 -        await runNodeHost({ ...nodeRunOptions, stopAfterFirstConnect: true });
++        // The first hello stores durable device auth and the winning endpoint before
++        // installation, so the service never persists the one-shot bootstrap bearer.
 +        const connection = await runNodeHost({ ...nodeRunOptions, stopAfterFirstConnect: true });
 +        if (!connection) {
 +          throw new Error(
@@ -4489,7 +4492,7 @@ index 511f6b4ff..62aa3623f 100644
            await mutateConfigFileWithRetry({
              writeOptions: {
 diff --git a/src/cli/node-cli/daemon.test.ts b/src/cli/node-cli/daemon.test.ts
-index 1fae81675..6e5c68c2d 100644
+index 1fae81675aba63d47e313be31323653d6ebaf5b6..6e5c68c2da022b97acd47b1527667093b5aaac62 100644
 --- a/src/cli/node-cli/daemon.test.ts
 +++ b/src/cli/node-cli/daemon.test.ts
 @@ -1,7 +1,7 @@
@@ -4502,7 +4505,7 @@ index 1fae81675..6e5c68c2d 100644
    vi.fn<() => DaemonRuntimePinSnapshot>(() => ({ revision: "empty", stored: false })),
  );
 diff --git a/src/cli/node-cli/daemon.ts b/src/cli/node-cli/daemon.ts
-index bc6e41915..886305e1d 100644
+index 077ca738b9ec1c352196733ded5e153f4ed9bdc6..f5b179dc86d57080a7e2c36ccff5c5727b904453 100644
 --- a/src/cli/node-cli/daemon.ts
 +++ b/src/cli/node-cli/daemon.ts
 @@ -41,6 +41,7 @@ import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-as
@@ -4522,7 +4525,7 @@ index bc6e41915..886305e1d 100644
  type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
    nodeId?: string;
 diff --git a/src/cli/node-cli/gateway-options.test.ts b/src/cli/node-cli/gateway-options.test.ts
-index b78949925..bb73f3483 100644
+index b78949925ce62169eb314e542e20906c219feede..bb73f3483d2a52cb986466101712969deeec4f21 100644
 --- a/src/cli/node-cli/gateway-options.test.ts
 +++ b/src/cli/node-cli/gateway-options.test.ts
 @@ -1,6 +1,7 @@
@@ -4868,7 +4871,7 @@ index b78949925..bb73f3483 100644
 +  },
 +);
 diff --git a/src/cli/node-cli/gateway-options.ts b/src/cli/node-cli/gateway-options.ts
-index ab7265d12..1c0514df1 100644
+index f51c45f2b8e5c1bb123f4b4e890f37889808fced..64a896c8acda9781a7f2e04429ad02beaa5973da 100644
 --- a/src/cli/node-cli/gateway-options.ts
 +++ b/src/cli/node-cli/gateway-options.ts
 @@ -1,20 +1,8 @@
@@ -4893,7 +4896,7 @@ index ab7265d12..1c0514df1 100644
  function gatewayConfigFromUrl(
    url: string,
    tlsFingerprint?: string,
-@@ -54,78 +42,3 @@ export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodeP
+@@ -53,77 +41,3 @@ export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodeP
      candidates,
    };
  }
@@ -4921,7 +4924,6 @@ index ab7265d12..1c0514df1 100644
 -    gatewayHostForComparison(host) !== gatewayHostForComparison(baselineHost) ||
 -    (port !== null && port !== baselinePort);
 -  const baselineTlsFingerprint = pair?.tlsFingerprint ?? savedGateway?.tlsFingerprint;
--  // Empty CLI values must not discard the saved endpoint's certificate pin.
 -  const selectedTlsFingerprint =
 -    options.tls === false
 -      ? undefined
@@ -4973,7 +4975,7 @@ index ab7265d12..1c0514df1 100644
 -  };
 -}
 diff --git a/src/cli/node-cli/register.test.ts b/src/cli/node-cli/register.test.ts
-index 3432524ea..5d7d507c9 100644
+index a4a6647c0e4351f554bba3e8a7339e888dc245f1..28a7e7f2ff3c293176914dc58a560bfa3f8e712e 100644
 --- a/src/cli/node-cli/register.test.ts
 +++ b/src/cli/node-cli/register.test.ts
 @@ -1,5 +1,5 @@
@@ -4983,7 +4985,7 @@ index 3432524ea..5d7d507c9 100644
  import { encodePairingSetupCode } from "../../pairing/setup-code.js";
  import { registerNodeCli } from "./register.js";
  
-@@ -51,6 +51,9 @@ beforeEach(() => {
+@@ -50,6 +50,9 @@ beforeEach(() => {
    vi.clearAllMocks();
    mocks.loadNodeHostConfig.mockResolvedValue(null);
  });
@@ -4993,7 +4995,7 @@ index 3432524ea..5d7d507c9 100644
  
  it.each([
    ["worker --desktop-sharing", mocks.runNodeHostWorker, [{ desktopSharingEnabled: true }]],
-@@ -100,10 +103,56 @@ it("reports enrollment failures through the CLI runtime", async () => {
+@@ -99,10 +102,56 @@ it("reports enrollment failures through the CLI runtime", async () => {
    expect(runtime.exit).toHaveBeenCalledWith(1);
  });
  
@@ -5054,7 +5056,7 @@ index 3432524ea..5d7d507c9 100644
  
  it.each([
    "--commands fixture.read,fixture.list install",
-@@ -156,6 +205,33 @@ it("allows expired fallback pairing without preferring its token", async () => {
+@@ -155,6 +204,33 @@ it("allows expired fallback pairing without preferring its token", async () => {
    });
  });
  
@@ -5088,7 +5090,7 @@ index 3432524ea..5d7d507c9 100644
  it("lets explicit gateway flags override --pair values", async () => {
    const code = encodePairingSetupCode(pairingPayload);
    await run(
-@@ -214,3 +290,46 @@ it.each([
+@@ -213,3 +289,46 @@ it.each([
      ...(!changed ? { gatewayHost: "10.0.0.2", gatewayPort: 19001 } : {}),
    });
  });
@@ -5136,7 +5138,7 @@ index 3432524ea..5d7d507c9 100644
 +  },
 +);
 diff --git a/src/cli/node-cli/register.ts b/src/cli/node-cli/register.ts
-index 81b46dc31..9a1ebf226 100644
+index fe39f80ff31cf14847df0b1521c73c029202e57c..0fe023811a086db3b892f5eb4ea5729a9780943b 100644
 --- a/src/cli/node-cli/register.ts
 +++ b/src/cli/node-cli/register.ts
 @@ -4,13 +4,14 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
@@ -5155,7 +5157,7 @@ index 81b46dc31..9a1ebf226 100644
  
  function addNodeGatewayOptions(command: Command): Command {
    return command
-@@ -86,7 +87,13 @@ export function registerNodeCli(program: Command) {
+@@ -85,7 +86,13 @@ export function registerNodeCli(program: Command) {
          new Option(
            "--pair-if-needed <code-or-url>",
            "Use the saved device token when available; otherwise pair with this setup code",
@@ -5170,7 +5172,7 @@ index 81b46dc31..9a1ebf226 100644
        ),
    )
      .option("--session-host", "Host worker sessions for this foreground process")
-@@ -100,6 +107,12 @@ export function registerNodeCli(program: Command) {
+@@ -99,6 +106,12 @@ export function registerNodeCli(program: Command) {
        "--auth-from-env",
        "Use environment Gateway credentials instead of the paired device token",
      )
@@ -5183,7 +5185,7 @@ index 81b46dc31..9a1ebf226 100644
      .addOption(new Option("--parent-stdin").hideHelp())
      .option("--share-installed-apps", "Share installed macOS applications with the Gateway")
      .option("--no-share-installed-apps", "Disable installed application sharing")
-@@ -107,14 +120,20 @@ export function registerNodeCli(program: Command) {
+@@ -106,14 +119,20 @@ export function registerNodeCli(program: Command) {
        let pair;
        let gatewayOptions;
        try {
@@ -5211,7 +5213,7 @@ index 81b46dc31..9a1ebf226 100644
        } catch (error) {
          defaultRuntime.error(error instanceof Error ? error.message : String(error));
          defaultRuntime.exit(1);
-@@ -127,6 +146,7 @@ export function registerNodeCli(program: Command) {
+@@ -126,6 +145,7 @@ export function registerNodeCli(program: Command) {
          tls,
          tlsFingerprint,
          cloudflareAccess,
@@ -5219,7 +5221,7 @@ index 81b46dc31..9a1ebf226 100644
          gatewayCandidates,
          gatewayTarget,
        } = gatewayOptions;
-@@ -142,17 +162,30 @@ export function registerNodeCli(program: Command) {
+@@ -141,17 +161,30 @@ export function registerNodeCli(program: Command) {
        }
        const { runNodeHost } = await import("../../node-host/runner.js");
        await runNodeHost({
@@ -5251,7 +5253,7 @@ index 81b46dc31..9a1ebf226 100644
          ...(opts.ephemeral === true || opts.sessionHost === true ? { forceWorkerRuns: true } : {}),
          ...(opts.ephemeral === true ? { ephemeral: true } : {}),
          nodeId: opts.nodeId,
-@@ -160,6 +193,7 @@ export function registerNodeCli(program: Command) {
+@@ -159,6 +192,7 @@ export function registerNodeCli(program: Command) {
          installedAppsSharing: opts.shareInstalledApps,
          desktopSharingEnabled: opts.desktopSharing,
          gatewayAuthFromEnv: opts.authFromEnv,
@@ -5260,7 +5262,7 @@ index 81b46dc31..9a1ebf226 100644
          parentStdin: opts.parentStdin,
          commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
 diff --git a/src/daemon/program-args.test.ts b/src/daemon/program-args.test.ts
-index aa230c274..a44357f8d 100644
+index aa230c27405461151db83aab102eb9c680571c1a..a44357f8dc020274a715d6ace8c338cf1a3bb6dd 100644
 --- a/src/daemon/program-args.test.ts
 +++ b/src/daemon/program-args.test.ts
 @@ -338,6 +338,7 @@ describe("resolveNodeProgramArguments", () => {
@@ -5283,10 +5285,10 @@ index aa230c274..a44357f8d 100644
          ]),
        );
 diff --git a/src/daemon/program-args.ts b/src/daemon/program-args.ts
-index 1f98d5156..db29c6326 100644
+index a097e07703ac6ac3f31ef430c509007983dd8742..71786710dd90163efdc24789f68246238e2ed5f2 100644
 --- a/src/daemon/program-args.ts
 +++ b/src/daemon/program-args.ts
-@@ -369,10 +369,10 @@ export async function resolveNodeProgramArguments(params: {
+@@ -342,10 +342,10 @@ export async function resolveNodeProgramArguments(params: {
      }
    }
    if (params.nodeId) {
@@ -5300,7 +5302,7 @@ index 1f98d5156..db29c6326 100644
    if (params.installedAppsSharing !== undefined) {
      args.push(params.installedAppsSharing ? "--share-installed-apps" : "--no-share-installed-apps");
 diff --git a/src/gateway/desktop/computer.worker.ts b/src/gateway/desktop/computer.worker.ts
-index 2982e55b7..d72eb2ac2 100644
+index 1dfd6b9b1d430912aca7f2d054f5bf901c4201b3..1ff61d3542249f3d7da06b1e547afcccd65f7cdd 100644
 --- a/src/gateway/desktop/computer.worker.ts
 +++ b/src/gateway/desktop/computer.worker.ts
 @@ -10,7 +10,7 @@ import {
@@ -5312,7 +5314,7 @@ index 2982e55b7..d72eb2ac2 100644
  } from "../../node-host/plugin-node-host.js";
  import { createDeferredCore } from "../../shared/deferred.js";
  import {
-@@ -29,7 +29,8 @@ async function runComputerHost(): Promise<void> {
+@@ -28,7 +28,8 @@ async function runComputerHost(): Promise<void> {
      process.stdout.write(`${JSON.stringify(message)}\n`);
    const log = (message: string) => process.stderr.write(`${message}\n`);
    let startup: Promise<void> | undefined;
@@ -5322,7 +5324,7 @@ index 2982e55b7..d72eb2ac2 100644
    let stopping: Promise<void> | undefined;
  
    const stop = (execution?: ComputerHostExecutionClose) => {
-@@ -56,9 +57,12 @@ async function runComputerHost(): Promise<void> {
+@@ -55,9 +56,12 @@ async function runComputerHost(): Promise<void> {
              }
              await notifyRegisteredNodeHostCommandDisconnect();
            })(),
@@ -5337,7 +5339,7 @@ index 2982e55b7..d72eb2ac2 100644
        } finally {
          input.close();
          requestExitAfterOneShotOutput();
-@@ -102,7 +106,7 @@ async function runComputerHost(): Promise<void> {
+@@ -101,7 +105,7 @@ async function runComputerHost(): Promise<void> {
          await selectStandaloneProcessDatabaseEngine();
          const config = await captureRuntimeConfigAsyncReader()();
          const context = { config, env: process.env };
@@ -5346,7 +5348,7 @@ index 2982e55b7..d72eb2ac2 100644
            ...context,
            onlyPluginIds: pluginIds,
            commandAllowlist: new Set(["screen.snapshot", "computer.act"]),
-@@ -117,12 +121,13 @@ async function runComputerHost(): Promise<void> {
+@@ -116,12 +120,13 @@ async function runComputerHost(): Promise<void> {
              "COMPUTER_DRIVER_UNAVAILABLE: the Gateway desktop provider is unavailable",
            );
          }
@@ -5362,7 +5364,7 @@ index 2982e55b7..d72eb2ac2 100644
        })();
        void startup.catch(stopAfterError);
 diff --git a/src/gateway/node-registry-pairing.test.ts b/src/gateway/node-registry-pairing.test.ts
-index b982f6ff6..273df9208 100644
+index b982f6ff6d0ddeab91aa077b70a8833d4162b97b..273df9208dd0013112b12f86d572c268c0f771c5 100644
 --- a/src/gateway/node-registry-pairing.test.ts
 +++ b/src/gateway/node-registry-pairing.test.ts
 @@ -31,6 +31,129 @@ afterEach(() => {
@@ -5496,18 +5498,18 @@ index b982f6ff6..273df9208 100644
    "uses the published pairing authority after a delayed read (%s)",
    async (publication) => {
 diff --git a/src/gateway/node-registry.ts b/src/gateway/node-registry.ts
-index 4fece0a1e..6ed686fb9 100644
+index 627af1a0b0a8074962fde2a6bf1fb7455a85328d..05a2de2caa90a46b70fe758f4227a8b79338039e 100644
 --- a/src/gateway/node-registry.ts
 +++ b/src/gateway/node-registry.ts
-@@ -148,6 +148,7 @@ export type NodeRegistryOptions = {
- 
- export class NodeRegistry {
+@@ -152,6 +152,7 @@ export class NodeRegistry {
+   readonly agentFinishedPushVersions = new Map<string, CompletionPushConsent>();
+   readonly hostStatsHistory = new HostStatsHistory();
    private nodesById = new Map<string, PairingBoundNodeSession>();
 +  private readonly deviceTokenAuthenticatedSessions = new WeakMap<NodeSession, NodePairingLease>();
    private nodesByConn = new Map<string, string>();
    private eventTransportsByConn = new Map<string, NodeEventTransport>();
    private pendingInvokes = new Map<string, PendingInvoke>();
-@@ -505,6 +506,13 @@ export class NodeRegistry {
+@@ -493,6 +494,13 @@ export class NodeRegistry {
        skills: [],
        withheldCommands: connect.withheldCommands ?? [],
      });
@@ -5521,7 +5523,7 @@ index 4fece0a1e..6ed686fb9 100644
      this.mcpPolicy.retire(previousSession);
      const replacesPresence = previousSession?.lastActiveAtMs !== undefined;
      forgetNodeRunnerInventory(this, client.connId);
-@@ -688,6 +696,22 @@ export class NodeRegistry {
+@@ -669,6 +677,22 @@ export class NodeRegistry {
      return this.getRegisteredSession(nodeId);
    }
  
@@ -5544,9 +5546,9 @@ index 4fece0a1e..6ed686fb9 100644
    private getRegisteredSession(nodeId: string): PairingBoundNodeSession | undefined {
      const node = this.nodesById.get(nodeId);
      return node?.client.invalidated === true ? undefined : node;
-@@ -1029,6 +1053,20 @@ export class NodeRegistry {
-       // Active-node leases capture the pairing generation, so a promoted live
-       // session must republish its lease even when its presence is unchanged.
+@@ -993,6 +1017,20 @@ export class NodeRegistry {
+         });
+       }
        this.publishActiveNodeContext();
 +
 +      if (
@@ -5566,7 +5568,7 @@ index 4fece0a1e..6ed686fb9 100644
  
      return node;
 diff --git a/src/gateway/server-methods/nodes.pairing.ts b/src/gateway/server-methods/nodes.pairing.ts
-index 9d7671610..c05cf29ff 100644
+index 5107f39910ada3a40cde8aacfdc6d6ccc70664ce..498eb02df9c6adfd4986b783ed69cc9749f21915 100644
 --- a/src/gateway/server-methods/nodes.pairing.ts
 +++ b/src/gateway/server-methods/nodes.pairing.ts
 @@ -26,6 +26,7 @@ import type { NodeSession } from "../node-session.types.js";
@@ -5577,7 +5579,7 @@ index 9d7671610..c05cf29ff 100644
  import {
    deniesCrossDeviceManagement,
    pairedDeviceHasNonOperatorRole,
-@@ -210,7 +211,11 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
+@@ -205,7 +206,11 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
          ts: Date.now(),
        };
        const updatedNode = promotion.node;
@@ -5591,10 +5593,10 @@ index 9d7671610..c05cf29ff 100644
          const notified = await context.nodeRegistry.sendEventForPairingIdentity({
            nodeId: updatedNode.nodeId,
 diff --git a/src/gateway/server-methods/nodes.read.ts b/src/gateway/server-methods/nodes.read.ts
-index 19a529ffe..641fd2925 100644
+index d838ab5ce503af42d0a4335a994e356a8513e85b..9dc9b0ee7a1520c5c9963029846bd79a5ef588aa 100644
 --- a/src/gateway/server-methods/nodes.read.ts
 +++ b/src/gateway/server-methods/nodes.read.ts
-@@ -230,6 +230,9 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
+@@ -226,6 +226,9 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
          {
            ts: Date.now(),
            ...node,
@@ -5605,10 +5607,10 @@ index 19a529ffe..641fd2925 100644
              ? { active: true }
              : {}),
 diff --git a/src/gateway/server.auth.openclaw-id-node-host.test.ts b/src/gateway/server.auth.openclaw-id-node-host.test.ts
-index ddda88593..8edc453b2 100644
+index dba74a0647ca846c449c58dbd34fca2daa993970..ad6d9faa9f99c0e3aad1bff806b953677befece5 100644
 --- a/src/gateway/server.auth.openclaw-id-node-host.test.ts
 +++ b/src/gateway/server.auth.openclaw-id-node-host.test.ts
-@@ -330,7 +330,6 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
+@@ -328,7 +328,6 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
        onConnectError: rejectConnect,
        onReconnectPaused: paused,
        onClose: () => {},
@@ -5617,12 +5619,12 @@ index ddda88593..8edc453b2 100644
      client.start();
      try {
 diff --git a/src/gateway/server.node-bootstrap-reconnect.test.ts b/src/gateway/server.node-bootstrap-reconnect.test.ts
-index ac8e08700..27171ad93 100644
+index 2127fd6bb312981b0a55f74047b765d51fe775ed..27171ad9379350da0785c343c0a6d27c0b8a2713 100644
 --- a/src/gateway/server.node-bootstrap-reconnect.test.ts
 +++ b/src/gateway/server.node-bootstrap-reconnect.test.ts
-@@ -1,70 +1,430 @@
- // Bootstrap retries must reuse unchanged node grants and their pairing generation.
+@@ -1,69 +1,430 @@
 -import { expect, test } from "vitest";
++// Bootstrap retries must reuse unchanged node grants and their pairing generation.
 +import path from "node:path";
 +import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
 +import { expect, test, vi } from "vitest";
@@ -6092,7 +6094,7 @@ index ac8e08700..27171ad93 100644
    });
  });
 diff --git a/src/node-host/codex-node-plugin.integration.test.ts b/src/node-host/codex-node-plugin.integration.test.ts
-index 535dd3201..6b739e372 100644
+index 535dd32012c4e21e1f188ee95ef057c30e142ab9..6b739e3729dfeb944ecb7dda7ca16b470802c355 100644
 --- a/src/node-host/codex-node-plugin.integration.test.ts
 +++ b/src/node-host/codex-node-plugin.integration.test.ts
 @@ -35,14 +35,20 @@ describe("Codex node command availability", () => {
@@ -6121,10 +6123,10 @@ index 535dd3201..6b739e372 100644
      },
    );
 diff --git a/src/node-host/config-shared.ts b/src/node-host/config-shared.ts
-index 25a2a7e3e..258b65c5d 100644
+index ff6b0df6d900077a47dcf2310e42001e8c7894b2..81aed4adefba81393ce17f1f4d68dd11bf327fe8 100644
 --- a/src/node-host/config-shared.ts
 +++ b/src/node-host/config-shared.ts
-@@ -160,3 +160,15 @@ export type PreparedNodeHostConfig = {
+@@ -152,3 +152,15 @@ export type PreparedNodeHostConfig = {
    allCommands?: boolean;
    updatedAtMs: number;
  };
@@ -6141,7 +6143,7 @@ index 25a2a7e3e..258b65c5d 100644
 +  };
 +}
 diff --git a/src/node-host/connection.test.ts b/src/node-host/connection.test.ts
-index 29709944f..709a4d2ad 100644
+index c9e7dcd818f8daaa392a855ee1c074b951175de4..0ae250a468f98a3e320d75d91b853682c784f27b 100644
 --- a/src/node-host/connection.test.ts
 +++ b/src/node-host/connection.test.ts
 @@ -157,6 +157,7 @@ function startConnectionFixture(
@@ -6153,7 +6155,7 @@ index 29709944f..709a4d2ad 100644
    };
    const writeStderrLine = vi.fn();
 diff --git a/src/node-host/gateway-auth.ts b/src/node-host/gateway-auth.ts
-index c3f893f76..7aa6a91e1 100644
+index c3f893f76e332457059727ca1f02a05d449d1992..7aa6a91e1ae0b7efd27ae212bac7206e782a57ea 100644
 --- a/src/node-host/gateway-auth.ts
 +++ b/src/node-host/gateway-auth.ts
 @@ -1,28 +1,45 @@
@@ -6214,7 +6216,7 @@ index c3f893f76..7aa6a91e1 100644
    );
  }
 diff --git a/src/node-host/gateway-candidate-connection.test.ts b/src/node-host/gateway-candidate-connection.test.ts
-index 8a4dc6783..4a28e4ee5 100644
+index 8a4dc67834ec00ce40c22b29dcb7731a0ab8f86f..4a28e4ee5395e6495dac49a5c52de43dfab3990d 100644
 --- a/src/node-host/gateway-candidate-connection.test.ts
 +++ b/src/node-host/gateway-candidate-connection.test.ts
 @@ -1,5 +1,7 @@
@@ -6361,7 +6363,7 @@ index 8a4dc6783..4a28e4ee5 100644
 -  expect(mocks.clients[1]?.stopAndWait).toHaveBeenCalledOnce();
  });
 diff --git a/src/node-host/gateway-candidate-connection.ts b/src/node-host/gateway-candidate-connection.ts
-index 1ca6a6fd7..35653cf2b 100644
+index 022810c81b7ac5bec5b2e8a7703c743ff28ab530..bae8e4367c76d0b355fecc36d1d6b4d7a1bb9da2 100644
 --- a/src/node-host/gateway-candidate-connection.ts
 +++ b/src/node-host/gateway-candidate-connection.ts
 @@ -26,10 +26,16 @@ type CandidateConnectionOptions = Omit<
@@ -6452,7 +6454,7 @@ index 1ca6a6fd7..35653cf2b 100644
        },
        onConnectError: (error) => {
          if (currentCandidateIndex === candidateIndex) {
-@@ -124,13 +149,15 @@ export function createNodeHostGatewayCandidateConnection(params: GatewayCandidat
+@@ -124,11 +149,15 @@ export function createNodeHostGatewayCandidateConnection(params: GatewayCandidat
          if (stopped || currentCandidateIndex !== candidateIndex) {
            return;
          }
@@ -6463,15 +6465,13 @@ index 1ca6a6fd7..35653cf2b 100644
          const nextCandidateIndex = candidateIndex + 1;
          if (
            stopped ||
--          // A successful hello redeems setup credentials and promotes this
--          // endpoint. Its own reconnect path owns durable device auth from here.
 -          winnerSelected ||
 +          // Its own reconnect path owns auth and any durable receipt from here.
 +          candidatePinned ||
            nextCandidateIndex >= params.candidates.length ||
            info?.phase !== "pre-hello" ||
            info.connectRequestSent !== false
-@@ -139,12 +166,31 @@ export function createNodeHostGatewayCandidateConnection(params: GatewayCandidat
+@@ -137,12 +166,31 @@ export function createNodeHostGatewayCandidateConnection(params: GatewayCandidat
          }
          currentCandidateIndex = nextCandidateIndex;
          candidateClient.stop();
@@ -6504,13 +6504,13 @@ index 1ca6a6fd7..35653cf2b 100644
          });
        },
      });
-@@ -163,12 +209,12 @@ export function createNodeHostGatewayCandidateConnection(params: GatewayCandidat
+@@ -161,10 +209,12 @@ export function createNodeHostGatewayCandidateConnection(params: GatewayCandidat
      },
      stop(): Promise<void> {
        stopped = true;
 +      preparationAbort.abort();
-       // Retired candidates can still own accepted storage work. Keep terminal failures
-       // because the client's next drain may have already consumed its first error.
++      // Retired candidates can still own accepted storage work. Keep terminal failures
++      // because the client's next drain may have already consumed its first error.
        stopPromise ??= Promise.resolve().then(async () => {
 -        const results = await Promise.allSettled(
 -          candidateClients.map((client) => client.stopAndWait()),
@@ -6521,7 +6521,7 @@ index 1ca6a6fd7..35653cf2b 100644
        });
        return stopPromise;
 diff --git a/src/node-host/gateway-cloudflare-access.test.ts b/src/node-host/gateway-cloudflare-access.test.ts
-index 876e55d85..aee0e9a86 100644
+index 876e55d850d1be873aeeea31216f9c1107e00188..aee0e9a862452443d07a036a7e45e13a9cc2525a 100644
 --- a/src/node-host/gateway-cloudflare-access.test.ts
 +++ b/src/node-host/gateway-cloudflare-access.test.ts
 @@ -4,6 +4,7 @@ import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction
@@ -6549,7 +6549,7 @@ index 876e55d85..aee0e9a86 100644
      const gateway = { host: "gateway.example", port: 443, tls: true };
      expect(nodeHostGatewayMatchesUrl(gateway, new URL("https://gateway.example/j/code"))).toBe(
 diff --git a/src/node-host/gateway-cloudflare-access.ts b/src/node-host/gateway-cloudflare-access.ts
-index 2c87b3941..1cf044a7f 100644
+index 96f49e71990d50051ca4e16f7a476dc6922a7085..1cf044a7f9aefe8998016ca95950d533ffac22c0 100644
 --- a/src/node-host/gateway-cloudflare-access.ts
 +++ b/src/node-host/gateway-cloudflare-access.ts
 @@ -1,13 +1,18 @@
@@ -6571,7 +6571,7 @@ index 2c87b3941..1cf044a7f 100644
  
  const CF_ACCESS_CLIENT_ID_ENV = "CF_ACCESS_CLIENT_ID";
  const CF_ACCESS_CLIENT_SECRET_ENV = "CF_ACCESS_CLIENT_SECRET";
-@@ -45,9 +50,23 @@ export function normalizeNodeHostCloudflareAccessConfig(
+@@ -45,8 +50,23 @@ export function normalizeNodeHostCloudflareAccessConfig(
    };
  }
  
@@ -6588,14 +6588,14 @@ index 2c87b3941..1cf044a7f 100644
 +  );
 +}
 +
- /** Persist conventional environment fallback as refs, never as copied plaintext. */
++/** Persist conventional environment fallback as refs, never as copied plaintext. */
  export function nodeHostCloudflareAccessConfigFromEnv(
    env: NodeJS.ProcessEnv,
 +  options?: { preservedAccess?: NodeHostCloudflareAccessConfig },
  ): NodeHostCloudflareAccessConfig | undefined {
    const clientId = normalizeSecretInputString(env[CF_ACCESS_CLIENT_ID_ENV]);
    const clientSecret = normalizeSecretInputString(env[CF_ACCESS_CLIENT_SECRET_ENV]);
-@@ -55,6 +74,17 @@ export function nodeHostCloudflareAccessConfigFromEnv(
+@@ -54,6 +74,17 @@ export function nodeHostCloudflareAccessConfigFromEnv(
      return undefined;
    }
    if (!clientId || !clientSecret) {
@@ -6613,7 +6613,7 @@ index 2c87b3941..1cf044a7f 100644
      throw new Error(
        `${CF_ACCESS_CLIENT_ID_ENV} and ${CF_ACCESS_CLIENT_SECRET_ENV} must be configured together`,
      );
-@@ -103,9 +133,12 @@ export function nodeHostGatewayMatchesUrl(
+@@ -102,9 +133,12 @@ export function nodeHostGatewayMatchesUrl(
    return configured.protocol === target.protocol && configured.host === target.host;
  }
  
@@ -6632,7 +6632,7 @@ index 2c87b3941..1cf044a7f 100644
  }
 diff --git a/src/node-host/gateway-options.ts b/src/node-host/gateway-options.ts
 new file mode 100644
-index 000000000..f3ccfbecc
+index 0000000000000000000000000000000000000000..f3ccfbecc848bbd211023750cea01cd7a0475a65
 --- /dev/null
 +++ b/src/node-host/gateway-options.ts
 @@ -0,0 +1,124 @@
@@ -6761,10 +6761,10 @@ index 000000000..f3ccfbecc
 +  };
 +}
 diff --git a/src/node-host/launcher-client.ts b/src/node-host/launcher-client.ts
-index 9abbd2f61..628be45fd 100644
+index b75cc6a622681ddaef37c5eb8121e5464014c8f0..a8c4deace56e5e803747392b0ae49bda6725a691 100644
 --- a/src/node-host/launcher-client.ts
 +++ b/src/node-host/launcher-client.ts
-@@ -4,6 +4,7 @@ import type { EventEmitter } from "node:events";
+@@ -3,6 +3,7 @@ import type { EventEmitter } from "node:events";
  const CHANNEL_MARKER = Symbol.for("openclaw.node-host.launcher-channel");
  const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
  const MANAGED_STATE_MARKER = Symbol.for("openclaw.node-host.managed-state-path");
@@ -6772,7 +6772,7 @@ index 9abbd2f61..628be45fd 100644
  
  type LauncherChannel = EventEmitter & {
    connected: boolean;
-@@ -50,6 +51,10 @@ export function isNodeHostLauncherChild(): boolean {
+@@ -48,6 +49,10 @@ export function isNodeHostLauncherChild(): boolean {
    );
  }
  
@@ -6783,7 +6783,7 @@ index 9abbd2f61..628be45fd 100644
  export function getManagedNodeHostStatePath(): string | undefined {
    if (!isNodeHostLauncherChild()) {
      return undefined;
-@@ -75,9 +80,15 @@ export async function notifyNodeHostLauncherReady(version: string): Promise<void
+@@ -73,9 +78,15 @@ export async function notifyNodeHostLauncherReady(version: string): Promise<void
    }
  }
  
@@ -6802,7 +6802,7 @@ index 9abbd2f61..628be45fd 100644
  }
  
 diff --git a/src/node-host/node-worker-journal.worker.ts b/src/node-host/node-worker-journal.worker.ts
-index 4c9c09e9a..08c2df17d 100644
+index 7ed7eed966803a35e42a1af03ca3d969831b5010..3a042aabde83d343a04b30cc445b0bde3b3d647f 100644
 --- a/src/node-host/node-worker-journal.worker.ts
 +++ b/src/node-host/node-worker-journal.worker.ts
 @@ -12,6 +12,7 @@ import type {
@@ -6813,7 +6813,7 @@ index 4c9c09e9a..08c2df17d 100644
    type NodeHostConfig,
    type NodeHostGatewayConfig,
    type PreparedNodeHostConfig,
-@@ -85,16 +86,13 @@ function configureNodeHostInWorker(
+@@ -84,16 +85,13 @@ function configureNodeHostInWorker(
          (stored) => {
            const existing = stored === undefined ? undefined : normalizeStoredNodeHostConfig(stored);
            clearedCommands = input.allCommands === true && existing?.commands !== undefined;
@@ -6832,7 +6832,7 @@ index 4c9c09e9a..08c2df17d 100644
          },
          input.updatedAtMs,
 diff --git a/src/node-host/plugin-node-host.test.ts b/src/node-host/plugin-node-host.test.ts
-index 7b742951b..f5c9b8b1b 100644
+index 729ee56a8d2086d2b197b1a97ec73719aef10e2b..f233c58c5b0c605e4c501ac2e2928d890ad9eff6 100644
 --- a/src/node-host/plugin-node-host.test.ts
 +++ b/src/node-host/plugin-node-host.test.ts
 @@ -10,7 +10,7 @@ import {
@@ -6844,7 +6844,7 @@ index 7b742951b..f5c9b8b1b 100644
  } from "./plugin-node-host.js";
  
  const availabilityContext = { config: {}, env: {} };
-@@ -119,10 +119,13 @@ it("scopes watcher callbacks, fences late notifications, and retries only failed
+@@ -118,10 +118,13 @@ it("scopes watcher callbacks, fences late notifications, and retries only failed
        },
      },
    );
@@ -6859,7 +6859,7 @@ index 7b742951b..f5c9b8b1b 100644
    notify?.();
    const closing = stop();
    const rejected = expect(closing).rejects.toBe(failure);
-@@ -135,6 +138,7 @@ it("scopes watcher callbacks, fences late notifications, and retries only failed
+@@ -134,6 +137,7 @@ it("scopes watcher callbacks, fences late notifications, and retries only failed
      retiring.reject(failure);
      await rejected;
      await stop();
@@ -6868,10 +6868,10 @@ index 7b742951b..f5c9b8b1b 100644
      expect(cleanup).toHaveBeenCalledTimes(2);
    } finally {
 diff --git a/src/node-host/plugin-node-host.ts b/src/node-host/plugin-node-host.ts
-index a286c97c0..29a300866 100644
+index fea82af90aa62c8b9bec2b26565cff531206055c..92dbab42e1336b354eb0f12387116813900fa768 100644
 --- a/src/node-host/plugin-node-host.ts
 +++ b/src/node-host/plugin-node-host.ts
-@@ -48,7 +48,7 @@ export async function ensureNodeHostPluginRegistry(params: {
+@@ -47,7 +47,7 @@ export async function ensureNodeHostPluginRegistry(params: {
    commandAllowlist?: ReadonlySet<string>;
    onlyPluginIds?: string[];
    logger?: PluginLogger;
@@ -6880,16 +6880,18 @@ index a286c97c0..29a300866 100644
    const registry = (await loadPluginRegistryLoaderModule()).loadPluginRegistryHandle({
      config: params.config,
      activationSourceConfig: params.config,
-@@ -60,7 +60,7 @@ export async function ensureNodeHostPluginRegistry(params: {
+@@ -56,7 +56,9 @@ export async function ensureNodeHostPluginRegistry(params: {
+     logger: params.logger,
+   });
    await prepareActivePluginRegistryShutdown();
-   // Resolve this registry's native readiness before publishing the first manifest.
-   // No process-wide preparation cache: a replacement registry owns fresh resources.
 -  await withPluginRuntimeRegistryScope(registry, async () => {
++  // Resolve this registry's native readiness before publishing the first manifest.
++  // No process-wide preparation cache: a replacement registry owns fresh resources.
 +  const closePreparation = await withPluginRuntimeRegistryScope(registry, async () => {
      const prepare = new Set(
        registry.nodeHostCommands
          .filter(
-@@ -68,13 +68,37 @@ export async function ensureNodeHostPluginRegistry(params: {
+@@ -64,13 +66,37 @@ export async function ensureNodeHostPluginRegistry(params: {
          )
          .map((entry) => entry.command.prepare),
      );
@@ -6927,12 +6929,11 @@ index a286c97c0..29a300866 100644
 +  return closePreparation;
  }
  
- /** List registered node-host capabilities and command ids in deterministic order. */
-@@ -121,32 +145,18 @@ export function listRegisteredNodeHostCapsAndCommands(
+ export function listRegisteredNodeHostCapsAndCommands(
+@@ -114,31 +140,18 @@ export function listRegisteredNodeHostCapsAndCommands(
    });
  }
  
--/** Watch plugin-owned availability inputs that can change during this process. */
 -export function watchRegisteredNodeHostCommandAvailability(
 +/** Own availability watchers before any plugin registration can acquire resources. */
 +export function createNodeHostCommandAvailabilityWatcher(
@@ -6966,7 +6967,7 @@ index a286c97c0..29a300866 100644
      stopped = true;
      return (stopping ??= Promise.resolve()
        .then(async () => {
-@@ -164,6 +174,41 @@ export function watchRegisteredNodeHostCommandAvailability(
+@@ -155,6 +168,41 @@ export function watchRegisteredNodeHostCommandAvailability(
          throw error;
        }));
    };
@@ -7007,10 +7008,10 @@ index a286c97c0..29a300866 100644
 +  };
  }
  
- /** Release plugin command state before a reconnected Gateway can invoke it again. */
+ export async function notifyRegisteredNodeHostCommandDisconnect(): Promise<void> {
 diff --git a/src/node-host/runner-lifecycle-lock.test.ts b/src/node-host/runner-lifecycle-lock.test.ts
 new file mode 100644
-index 000000000..4937d53d4
+index 0000000000000000000000000000000000000000..4937d53d4cd0cb1709f7b51b0b395686d68b26e7
 --- /dev/null
 +++ b/src/node-host/runner-lifecycle-lock.test.ts
 @@ -0,0 +1,247 @@
@@ -7262,7 +7263,7 @@ index 000000000..4937d53d4
 +  getCliProcessTestTimeout(CHILD_TIMEOUT_MS),
 +);
 diff --git a/src/node-host/runner.auto-update.test.ts b/src/node-host/runner.auto-update.test.ts
-index 12b70419e..3037c743e 100644
+index 6760022ed7f21b9cf93a9f444bd0b2ea501da290..decd227558d5a37206be22e6c79431948c9f5bb2 100644
 --- a/src/node-host/runner.auto-update.test.ts
 +++ b/src/node-host/runner.auto-update.test.ts
 @@ -16,8 +16,18 @@ const updateMocks = vi.hoisted(() => ({
@@ -7369,7 +7370,7 @@ index 12b70419e..3037c743e 100644
                ],
              },
 diff --git a/src/node-host/runner.shutdown.test.ts b/src/node-host/runner.shutdown.test.ts
-index 91bf6b7fd..7cc0e1d76 100644
+index 91bf6b7fdf1949450e061f8ae3a8f812eefb1295..7cc0e1d760e7093c33829a7bac90ab451ef8d4e1 100644
 --- a/src/node-host/runner.shutdown.test.ts
 +++ b/src/node-host/runner.shutdown.test.ts
 @@ -26,7 +26,7 @@ describe("node runner shutdown", () => {
@@ -7449,7 +7450,7 @@ index 91bf6b7fd..7cc0e1d76 100644
      const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
      try {
 diff --git a/src/node-host/runner.test-support.ts b/src/node-host/runner.test-support.ts
-index b02bfd547..addeedd9f 100644
+index 2d1d36394c488c15ec2fb4ef17a09c2d3cb59a14..e947faa1bbba44faea2252a56e396f89da5b816d 100644
 --- a/src/node-host/runner.test-support.ts
 +++ b/src/node-host/runner.test-support.ts
 @@ -1,7 +1,10 @@
@@ -7549,7 +7550,7 @@ index b02bfd547..addeedd9f 100644
          start: (params) => {
            mocks.runnerCapacityChanged = params.onRunnerCapacityChanged;
            return mocks.activeRuntime;
-@@ -267,7 +280,16 @@ export function resetRunnerTestState() {
+@@ -266,7 +279,16 @@ export function resetRunnerTestState() {
    mocks.startGatewayClientWhenEventLoopReady.mockReset().mockResolvedValue(mocks.readiness(false));
    mocks.loadNodeHostConfig.mockReset().mockResolvedValue(null);
    mocks.loadDeviceAuthTokenReadOnly.mockReset().mockResolvedValue(null);
@@ -7567,7 +7568,7 @@ index b02bfd547..addeedd9f 100644
  }
  
 diff --git a/src/node-host/runner.test.ts b/src/node-host/runner.test.ts
-index a40302164..d4b903269 100644
+index 18d326be39f7d79e1e0d59abca952dff2db2e2fa..cefc0579666fe4784ad25e3e8de34d88c1ee988d 100644
 --- a/src/node-host/runner.test.ts
 +++ b/src/node-host/runner.test.ts
 @@ -1,3 +1,5 @@
@@ -7878,7 +7879,7 @@ index a40302164..d4b903269 100644
    it("strips remote credentials before resolving local node-host auth", async () => {
      const config = remoteConfig({ token: "remote-token", password: "remote-password" }, "local");
      setConfigResolutionFacts(
-@@ -324,14 +519,163 @@ describe("runNodeHost", () => {
+@@ -323,14 +518,163 @@ describe("runNodeHost", () => {
        expect(mocks.configureNodeHost).not.toHaveBeenCalled();
      });
  
@@ -8044,7 +8045,7 @@ index a40302164..d4b903269 100644
          token: undefined,
          password: undefined,
        });
-@@ -381,34 +725,38 @@ describe("runNodeHost", () => {
+@@ -380,33 +724,38 @@ describe("runNodeHost", () => {
          mocks.loadDeviceIdentityIfPresent.mockResolvedValue(deviceIdentity);
        });
  
@@ -8073,7 +8074,6 @@ index a40302164..d4b903269 100644
 -          deviceToken: "paired-node-token",
 -          bootstrapToken: undefined,
 -        });
--        // GatewayClient rereads native auth when connecting; the token can be gone by then.
 -        const stored = await mocks.loadDeviceAuthTokenReadOnly({
 -          deviceId: "device-test",
 -          role: "node",
@@ -8105,7 +8105,7 @@ index a40302164..d4b903269 100644
          ["missing gateway", () => mocks.loadNodeHostConfig.mockResolvedValue(null), {}],
          [
            "mixed gateway scopes",
-@@ -417,6 +765,7 @@ describe("runNodeHost", () => {
+@@ -415,6 +764,7 @@ describe("runNodeHost", () => {
              gatewayCandidates: [gateway, { ...gateway, contextPath: "/other-node" }],
            },
          ],
@@ -8113,7 +8113,7 @@ index a40302164..d4b903269 100644
          ["forced pairing", () => {}, { preferGatewayBootstrapToken: true }],
        ])(
          "rejects expired pairing with %s before changing state",
-@@ -426,15 +775,58 @@ describe("runNodeHost", () => {
+@@ -424,15 +774,58 @@ describe("runNodeHost", () => {
              "Pairing setup code has expired.",
            );
            expect(mocks.configureNodeHost).not.toHaveBeenCalled();
@@ -8173,7 +8173,7 @@ index a40302164..d4b903269 100644
  
        expect(connectAuth()).toMatchObject({
          deviceToken: "paired-node-token",
-@@ -443,6 +835,7 @@ describe("runNodeHost", () => {
+@@ -441,6 +834,7 @@ describe("runNodeHost", () => {
        });
        expect(mocks.resolveGatewayCredentialsWithSecretInputs).not.toHaveBeenCalled();
        expect(lastCapturedOptions()?.deviceToken).toBeUndefined();
@@ -8181,7 +8181,7 @@ index a40302164..d4b903269 100644
      });
  
      it("uses explicitly requested environment auth instead of the paired token", async () => {
-@@ -471,57 +864,64 @@ describe("runNodeHost", () => {
+@@ -469,57 +863,64 @@ describe("runNodeHost", () => {
      });
    });
  
@@ -8297,7 +8297,7 @@ index a40302164..d4b903269 100644
  
    it("uses the logical tunnel target for OpenClaw ID hello and socket errors", async () => {
      const world = await buildWorld();
-@@ -568,17 +968,27 @@ describe("runNodeHost", () => {
+@@ -566,17 +967,27 @@ describe("runNodeHost", () => {
    it.each([true, false])(
      "reports first-connection success only after hello (hello=%s)",
      async (hello) => {
@@ -8327,7 +8327,7 @@ index a40302164..d4b903269 100644
      },
    );
 diff --git a/src/node-host/runner.ts b/src/node-host/runner.ts
-index 679935786..5c39f02f5 100644
+index 9069f27c2aeac5dda3e84874dfc6d80b114cb7c6..e9bfae71d4b40d337d01ea7776627a5c4ec80097 100644
 --- a/src/node-host/runner.ts
 +++ b/src/node-host/runner.ts
 @@ -1,7 +1,12 @@
@@ -8397,9 +8397,9 @@ index 679935786..5c39f02f5 100644
  import { resolveNodeHostGatewayPlatformIdentity } from "./gateway-platform-identity.js";
  import {
    coerceNodeInvokeCancelPayload,
-@@ -61,16 +80,24 @@ import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
+@@ -60,16 +79,25 @@ import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
+ 
  type NodeHostRunOptions = {
-   /** Enrollment signs this exact prepared surface before asking the owner to approve. */
    preparedRuntime?: Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
 +  /** The caller already holds the runner lock through `withNodeHostRunnerLock`. */
 +  runnerLockHeld?: boolean;
@@ -8419,10 +8419,11 @@ index 679935786..5c39f02f5 100644
 +  pairOrReconnect?: boolean;
 +  /** Reconnect only with this profile's exact saved device binding. */
 +  requireDeviceAuth?: boolean;
-   /** Stop cleanly after the first authenticated hello (used before service install). */
++  /** Stop cleanly after the first authenticated hello (used before service install). */
    stopAfterFirstConnect?: boolean;
-   /** Host worker sessions for this process even when durable node config is disabled. */
-@@ -98,6 +125,7 @@ function writeStderrLine(message: string): void {
+   forceWorkerRuns?: boolean;
+   ephemeral?: boolean;
+@@ -92,6 +120,7 @@ function writeStderrLine(message: string): void {
  const NODE_HOST_EXIT_ON_RECONNECT_PAUSE_CODES: ReadonlySet<string> = new Set([
    ConnectErrorDetailCodes.AUTH_TOKEN_MISSING,
    ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH,
@@ -8430,7 +8431,7 @@ index 679935786..5c39f02f5 100644
    ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID,
    ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING,
    ConnectErrorDetailCodes.AUTH_PASSWORD_MISMATCH,
-@@ -164,6 +192,37 @@ function buildNodeHostLocalAuthConfig(config: OpenClawConfig): OpenClawConfig {
+@@ -155,6 +184,41 @@ function buildNodeHostLocalAuthConfig(config: OpenClawConfig): OpenClawConfig {
    return nextConfig;
  }
  
@@ -8465,10 +8466,14 @@ index 679935786..5c39f02f5 100644
 +  params.signal?.throwIfAborted();
 +}
 +
- /**
-  * The saved Gateway endpoint when a node credential exists to reconnect without a setup code.
-  * Node tokens are not bound to an endpoint, so callers must present the reconnect as conditional.
-@@ -186,9 +245,63 @@ export async function loadResumableNodeHostGateway(): Promise<NodeHostGatewayCon
++/**
++ * The saved Gateway endpoint when a node credential exists to reconnect without a setup code.
++ * Node tokens are not bound to an endpoint, so callers must present the reconnect as conditional.
++ */
+ export async function loadResumableNodeHostGateway(): Promise<NodeHostGatewayConfig | undefined> {
+   const gateway = (await loadNodeHostConfig())?.gateway;
+   if (gateway?.kind === "openclaw-id") {
+@@ -172,9 +236,63 @@ export async function loadResumableNodeHostGateway(): Promise<NodeHostGatewayCon
      : undefined;
  }
  
@@ -8533,7 +8538,7 @@ index 679935786..5c39f02f5 100644
      return;
    }
    const { initializeSqliteRuntimeCapabilities } = await import("../infra/bun-sqlite-library.js");
-@@ -208,7 +321,20 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
+@@ -194,7 +312,20 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
        "node auto-update unavailable: this process bypasses the node launcher. Run openclaw doctor --fix to repair the installed node service, or start openclaw node run through the package CLI.",
      );
    }
@@ -8554,7 +8559,7 @@ index 679935786..5c39f02f5 100644
    const resuming = opts.resumeDeviceId !== undefined;
    const resumeConfig = resuming ? savedConfig : undefined;
    const resumeIdentity = resuming ? await loadDeviceIdentityIfPresentAsync() : undefined;
-@@ -217,8 +343,9 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
+@@ -203,8 +334,9 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
      (!resumeConfig?.gateway ||
        !resumeIdentity ||
        resumeIdentity.deviceId !== opts.resumeDeviceId ||
@@ -8565,7 +8570,7 @@ index 679935786..5c39f02f5 100644
        !(await canReuseNodeHostDeviceToken({
          savedGateway: resumeConfig.gateway,
          gatewayCandidates: [resumeConfig.gateway],
-@@ -227,6 +354,25 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
+@@ -213,6 +345,25 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
    ) {
      throw new Error("Saved node pairing is missing or changed; same-device resume refused");
    }
@@ -8591,7 +8596,7 @@ index 679935786..5c39f02f5 100644
    const plannedGateway: NodeHostGatewayConfig = resumeConfig?.gateway ??
      opts.gatewayTarget ?? {
        host: opts.gatewayHost,
-@@ -238,30 +384,77 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
+@@ -224,30 +375,77 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
      };
    if (
      plannedGateway.kind === "openclaw-id" &&
@@ -8675,7 +8680,7 @@ index 679935786..5c39f02f5 100644
        }))
      ) {
        throw new Error("Pairing setup code has expired.");
-@@ -270,54 +463,70 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
+@@ -255,54 +453,70 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
      gatewayBootstrapToken = undefined;
      reuseDeviceTokenOnly = true;
    }
@@ -8785,7 +8790,7 @@ index 679935786..5c39f02f5 100644
    const preparedRuntime =
      opts.preparedRuntime ??
      (await prepareNodeHostRuntime({
-@@ -327,405 +536,532 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
+@@ -312,396 +526,533 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
        receivesLocalMcpPolicy: true,
        forceWorkerRuns: opts.forceWorkerRuns,
        ephemeral: opts.ephemeral,
@@ -8892,7 +8897,7 @@ index 679935786..5c39f02f5 100644
 -  let consecutivePermanentGatewayRejections = 0;
 -  const autoUpdateAbort = new AbortController();
 -  let autoUpdateStart: Promise<void> | undefined;
--  let autoUpdater: { stop: () => Promise<void> } | undefined;
+-  let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
 -  const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
 -    if (resumeConfig || gateway.kind === "openclaw-id") {
 -      return;
@@ -8972,7 +8977,7 @@ index 679935786..5c39f02f5 100644
 +    let consecutivePermanentGatewayRejections = 0;
 +    const autoUpdateAbort = new AbortController();
 +    let autoUpdateStart: Promise<void> | undefined;
-+    let autoUpdater: { stop: () => Promise<void> } | undefined;
++    let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
 +
 +    const client = createNodeHostGatewayCandidateConnection({
 +      candidates: gatewayCandidates,
@@ -9111,8 +9116,6 @@ index 679935786..5c39f02f5 100644
 -      mode: GATEWAY_CLIENT_MODES.NODE,
 -      role: "node",
 -      scopes: [],
--      // Pair the built-in MCP command family up front. Server inventory is
--      // restart-scoped availability, not a capability upgrade requiring re-pairing.
 -      caps: preparedRuntime.manifest.caps,
 -      commands: preparedRuntime.manifest.commands,
 -      computerUse: preparedRuntime.manifest.computerUse,
@@ -9404,6 +9407,7 @@ index 679935786..5c39f02f5 100644
 +        }
 +      });
 +      await autoUpdateStart;
++      autoUpdater?.wake();
 +    }
 +
 +    let stopping = false;
@@ -9462,8 +9466,6 @@ index 679935786..5c39f02f5 100644
 -        `node host gateway reconnect paused after close (${info.code}): ${reason}${detail}; ${action}`,
 -      );
 -      if (shouldExit) {
--        // Terminal auth/version pauses restart under a supervisor; close MCP
--        // subprocesses first so restart loops cannot orphan server processes.
 -        void finish(1).finally(() => requestExitAfterOneShotOutput(undefined, 1));
 +      stopping = true;
 +      let finalExitCode = exitCode;
@@ -9549,7 +9551,6 @@ index 679935786..5c39f02f5 100644
 +    if (opts.parentStdin && !isNodeHostLauncherChild()) {
 +      stopWatchingParent = watchNodeHostParentStdin(onSigterm);
      }
--    // One-use pairing credentials are replaced by the authenticated device state.
 -    await setNodeHostLauncherRestartArguments(args);
 -    if (autoUpdateAbort.signal.aborted) {
 +    if (workSignal?.aborted) {
@@ -9571,12 +9572,11 @@ index 679935786..5c39f02f5 100644
 -      }
 -    });
 -    await autoUpdateStart;
+-    autoUpdater?.wake();
 -  }
  
 -  let stopping = false;
 -  const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
--  // A pending Promise alone does not keep Node alive. Pairing pauses can close
--  // the last socket, so retain a handle until a signal finishes the foreground host.
 -  const lifetimeInterval = setInterval(() => {}, 1_000_000);
 -  let stopWatchingParent = () => {};
 -  const removeSignalHandlers = () => {
@@ -9590,8 +9590,6 @@ index 679935786..5c39f02f5 100644
 +    const readinessPromise = startGatewayClientWhenEventLoopReady(client);
      try {
 -      autoUpdateAbort.abort();
--      // A failed lazy import was already reported by the hello handler; shutdown
--      // still owns client and runtime cleanup.
 -      await autoUpdateStart?.catch(() => undefined);
 -      await autoUpdater?.stop();
 -      const failures: unknown[] = [];
@@ -9639,7 +9637,6 @@ index 679935786..5c39f02f5 100644
 -  };
 -  const onSigint = AsyncLocalStorage.bind(() => void finish(130));
 -  const onSigterm = AsyncLocalStorage.bind(() => void finish(143));
--  // Startup can outlive CLI cancellation; the outer CLI retains its signal exit code.
 -  const onWorkAbort = AsyncLocalStorage.bind(() => void finish(0));
 -  process.on("SIGINT", onSigint);
 -  process.on("SIGTERM", onSigterm);
@@ -9685,7 +9682,7 @@ index 679935786..5c39f02f5 100644
    }
  }
 diff --git a/src/node-host/runtime.test-support.ts b/src/node-host/runtime.test-support.ts
-index 91f61794f..98db0dabd 100644
+index 494e64a123db97b849e45d4d8c93d3819c44a262..1d1b644855f7bd16df810eca0678efa31c0c94f4 100644
 --- a/src/node-host/runtime.test-support.ts
 +++ b/src/node-host/runtime.test-support.ts
 @@ -59,7 +59,7 @@ vi.mock("./node-worker-workspace.js", () => ({
@@ -9710,7 +9707,7 @@ index 91f61794f..98db0dabd 100644
  
  // mock-isolation: runtime lifecycle tests have no host skills to discover.
 diff --git a/src/node-host/runtime.test.ts b/src/node-host/runtime.test.ts
-index 64f9eda6f..05d297568 100644
+index 0e332afb7f9d7421bc1354768414c5d9150ea739..a4fb7b96a2fb4bf82414558a0c9cd70093e4734b 100644
 --- a/src/node-host/runtime.test.ts
 +++ b/src/node-host/runtime.test.ts
 @@ -28,10 +28,10 @@ it.each([NODE_WORKER_BUNDLE_INSTALL_COMMAND, NODE_WORKER_WORKSPACE_PREPARE_COMMA
@@ -9727,7 +9724,7 @@ index 64f9eda6f..05d297568 100644
      const held = holdInvoke();
      const onManifestChanged = vi.fn();
 diff --git a/src/node-host/runtime.ts b/src/node-host/runtime.ts
-index a30b9acd1..05a0c935a 100644
+index 7bfb22eaa1a4f92669a9c2aeb518263e6e8699ee..6f61da5ee186e9ec9977678e855baf05a44849cc 100644
 --- a/src/node-host/runtime.ts
 +++ b/src/node-host/runtime.ts
 @@ -1,6 +1,6 @@
@@ -9747,7 +9744,7 @@ index a30b9acd1..05a0c935a 100644
  } from "./plugin-node-host.js";
  import {
    requireRequestedCommands,
-@@ -156,634 +156,713 @@ export async function prepareNodeHostRuntime(params?: {
+@@ -150,606 +150,713 @@ export async function prepareNodeHostRuntime(params?: {
    const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
    const env = params?.env ?? process.env;
    const platform = process.platform;
@@ -9769,8 +9766,6 @@ index a30b9acd1..05a0c935a 100644
 -      commandAllowlist ? { commandAllowlist } : {},
 -    );
 -  const pluginNodeHost = resolvePluginNodeHost();
--  // Opt-in and binary resolution are node-local enforcement points. A Gateway
--  // cannot advertise or enable this command on the host's behalf.
 -  const claudePath =
 -    params?.enableAgentRuns === true && config.nodeHost?.agentRuns?.claude?.enabled === true
 -      ? await resolveExecutableTrustPathFromEnv("claude", pathEnv)
@@ -9778,7 +9773,6 @@ index a30b9acd1..05a0c935a 100644
 -  let workerRunsEnabled =
 -    !commandAllowlist &&
 -    (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
--  // Provider transport belongs to this dedicated node, not the Gateway or a paired host.
 -  const dedicatedNodeExecution =
 -    workerRunsEnabled &&
 -    params?.ephemeral === true &&
@@ -9929,7 +9923,6 @@ index a30b9acd1..05a0c935a 100644
 +    };
 +    if (workerRunsEnabled) {
        try {
--        // Container ownership and orphan cleanup must precede positive capacity publication.
 -        await preparedContainerSupervisor.initialize();
 -        preparedContainerInitialized = true;
 +        preparedWorkerWorkspace = new NodeWorkerWorkspaceRuntime(workspaceOptions);
@@ -9958,7 +9951,6 @@ index a30b9acd1..05a0c935a 100644
 -      : undefined;
 -  const skills =
 -    commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
--  // node-pty's platform binary is an optional dependency. Check once, without launching a shell.
 -  const systemRunPty =
 -    platform === "linux" &&
 -    !(typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) &&
@@ -10186,7 +10178,6 @@ index a30b9acd1..05a0c935a 100644
 +            initializationRetry = undefined;
            }
 -          if (error instanceof NodeWorkerContainerContextMismatchError) {
--            // Closing this supervisor cannot retire claims on a different daemon.
 -            workerCleanupIncomplete = true;
 -            workerSupervisor = undefined;
 -            onWorkerHostingDisabled?.(error.message);
@@ -10328,7 +10319,6 @@ index a30b9acd1..05a0c935a 100644
 -        const nextManifest = buildManifest(nextPluginNodeHost);
 -        currentPluginNodeHost = nextPluginNodeHost;
 -        if (!sameNodeHostManifest(currentManifest, nextManifest)) {
--          // Manifest publication reconnects the socket; settle provisioning responses first.
 -          if (provisioningInvokes > 0) {
 -            manifestChangePending = true;
 -            return;
@@ -10345,8 +10335,6 @@ index a30b9acd1..05a0c935a 100644
 -            commandAllowlist,
 -          )
 -        : async () => {};
--      // The watcher cannot replay a socket change between preparation and
--      // registration. Resolve once after attachment to close that race.
 -      if (onManifestChanged) {
 -        refreshAvailability();
 -      }
@@ -10437,8 +10425,6 @@ index a30b9acd1..05a0c935a 100644
 -            );
 -            return;
 -          }
--          // Admission precedes the first await; disconnects and duplicate IDs do
--          // not release update ownership before the original command settles.
 -          const settled = createDeferredCore();
 -          pendingInvokes.add(settled.promise);
 -          const provisioning =
@@ -10447,7 +10433,6 @@ index a30b9acd1..05a0c935a 100644
 -          if (provisioning) {
 -            provisioningInvokes++;
 -          }
--          // A queued launch cannot inherit a later generation's MCP permission.
 -          const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
 -          try {
 -            const generation = connectionGeneration;
@@ -10519,8 +10504,6 @@ index a30b9acd1..05a0c935a 100644
 +            if (closing) {
                return;
              }
--            // Enforce the declaration locally too: a paired Gateway cannot widen
--            // an operator-restricted surface by sending a hidden command directly.
 -            if (commandAllowlist && !currentManifest.commands.includes(frame.command)) {
 +            if (updatePause.isPaused) {
                await createNodeInvokeResponder(client, frame).error(
@@ -10536,8 +10519,6 @@ index a30b9acd1..05a0c935a 100644
 -            const duplexCommand = claudeSkills || isRegisteredNodeHostCommandDuplex(frame.command);
 -            const progressEnabled = duplexCommand || frame.command === NODE_DESKTOP_STREAM_COMMAND;
 -            const controller = new AbortController();
--            // Every command must remain cancellable after dispatch; only duplex
--            // commands own ordered input and its pre-spawn buffer.
 -            const input: NodeInvokeInputTarget | undefined = duplexCommand
 -              ? {
 -                  nextInputSeq: 0,
@@ -10556,8 +10537,6 @@ index a30b9acd1..05a0c935a 100644
 -                }
 -              : undefined;
 -            const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
--            // Redelivered IDs must not orphan the original command's process or
--            // let its cleanup unregister the replacement invocation.
 -            activeInvokes.get(frame.id)?.controller.abort();
 -            activeInvokes.set(frame.id, active);
 -            const progress = progressEnabled
@@ -10850,9 +10829,7 @@ index a30b9acd1..05a0c935a 100644
 -        cancelAll() {
 -          connectionGeneration += 1;
 -          localMcpPolicy?.setAllowed(false);
--          // Retired refreshes may still finish; their cache must never serve the next connection.
 -          skillBins = new SkillBinsCache(client, pathEnv);
--          // Close can reenter from an abort listener and must see this cleanup barrier.
 -          pendingDisconnectCleanups += 1;
 -          const idleCleanup = workerSupervisor?.retireIdle();
 -          const cleanup = settleNodeHostCleanup([
@@ -10862,7 +10839,6 @@ index a30b9acd1..05a0c935a 100644
 -            pendingDisconnectCleanups -= 1;
 -          });
 -          disconnectCleanup = cleanup;
--          // Logging observes the failure; invocation and shutdown retain the rejected result.
 -          void cleanup.then(
 -            () => {
 -              if (disconnectCleanup === cleanup) {
@@ -10893,7 +10869,6 @@ index a30b9acd1..05a0c935a 100644
 -          }
 -          const wasClosing = closing;
 -          closing = true;
--          // Install the shared completion before abort listeners or cleanup can reenter close.
 -          const completion = createDeferredCore();
 -          closePromise = completion.promise;
 -          const closeOwners = async () => {
@@ -10938,7 +10913,6 @@ index a30b9acd1..05a0c935a 100644
 +              active.controller.abort();
              }
 -            if (!wasClosing || disconnectCleanupFailed) {
--              // cancelAll publishes the cleanup barrier joined below.
 -              void this.cancelAll();
 +            activeInvokes.clear();
 +            return cleanup;
@@ -10953,20 +10927,15 @@ index a30b9acd1..05a0c935a 100644
 +              return closePromise;
              }
 -            const watcherClose = stopAvailabilityWatch();
--            // Startup observes this signal before either independent owner is joined.
 -            mcpAbort.abort();
 -            const disconnectClose = disconnectCleanup;
 -            supervisorClose ??= Promise.resolve()
 -              .then(() => workerSupervisor?.close())
 -              .catch((error: unknown) => {
--                // The supervisor retains failed retirement records and an open journal for retry.
 -                supervisorClose = undefined;
 -                throw error;
 -              });
--            // MCP close is terminal: another call after failure can return an empty success.
 -            mcpClose ??= startup.then((resolved) => resolved?.close());
--            // Aborting an invocation does not settle its subprocess, stream or
--            // finally block. Join those tails before registrations can be retired.
 -            await settleNodeHostCleanup([
 -              watcherClose,
 -              disconnectClose,
@@ -11050,7 +11019,7 @@ index a30b9acd1..05a0c935a 100644
 +  }
  }
 diff --git a/src/node-host/runtime.worker-hosting.test.ts b/src/node-host/runtime.worker-hosting.test.ts
-index dafdf571e..aa083cc76 100644
+index bfe4a15b7ede6032d64666054945188dbf0c7d68..b1ba714e0a3b9d24bea56608a999c47783f1c7ed 100644
 --- a/src/node-host/runtime.worker-hosting.test.ts
 +++ b/src/node-host/runtime.worker-hosting.test.ts
 @@ -10,6 +10,7 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -11106,7 +11075,7 @@ index dafdf571e..aa083cc76 100644
    it("captures MCP permission when a launch arrives before queued command dispatch", async () => {
      const capture = createDiagnosticLogRecordCapture();
      setLoggerOverride({
-@@ -358,35 +388,56 @@ describe("node-host worker manifest", () => {
+@@ -357,35 +387,56 @@ describe("node-host worker manifest", () => {
      expect(mocks.closeWorkerSupervisor).toHaveBeenCalledOnce();
    });
  
@@ -11190,7 +11159,7 @@ index dafdf571e..aa083cc76 100644
    it("retries non-container reconciliation after a bounded delay before publishing capacity", async () => {
      vi.useFakeTimers();
 diff --git a/src/node-host/runtime.worker-supervisor.test.ts b/src/node-host/runtime.worker-supervisor.test.ts
-index 651b699a1..fd39a0429 100644
+index a845172ead4924b622d9a511fd3556dc4b4d499a..2da57566e157510dc969677d5b791f94794ff63e 100644
 --- a/src/node-host/runtime.worker-supervisor.test.ts
 +++ b/src/node-host/runtime.worker-supervisor.test.ts
 @@ -33,11 +33,14 @@ vi.mock("./mcp.js", () => ({
@@ -11211,7 +11180,7 @@ index 651b699a1..fd39a0429 100644
    invokeRegisteredNodeHostCommand: vi.fn(async () => null),
  }));
 diff --git a/src/node-host/startup-state-readiness.test.ts b/src/node-host/startup-state-readiness.test.ts
-index 9b4aa8829..a6b968317 100644
+index c0a2efa8cbbe0bdac8c3042bb83a647e98816931..3db5008b24adc060a94a96498b785a778de53a50 100644
 --- a/src/node-host/startup-state-readiness.test.ts
 +++ b/src/node-host/startup-state-readiness.test.ts
 @@ -54,7 +54,12 @@ import { runNodeHostWorker } from "./worker.js";
@@ -11229,7 +11198,7 @@ index 9b4aa8829..a6b968317 100644
  ];
  const run = entrypoints[0]!.run;
 diff --git a/src/node-host/worker-runtime.test.ts b/src/node-host/worker-runtime.test.ts
-index dd2612109..a5741cc7e 100644
+index 9a00d99fc0bb3fa73ca115607f956e276a26a1c8..7aecdc05c8fd92ce232b623b8db6a60e779ec572 100644
 --- a/src/node-host/worker-runtime.test.ts
 +++ b/src/node-host/worker-runtime.test.ts
 @@ -54,12 +54,12 @@ vi.mock("./mcp.js", async (importOriginal) => ({
@@ -11247,7 +11216,7 @@ index dd2612109..a5741cc7e 100644
  }));
  import { runNodeHostWorker } from "./worker.js";
  
-@@ -153,6 +153,7 @@ function startWorkerFixture(
+@@ -152,6 +152,7 @@ function startWorkerFixture(
        workerHostingEnabled,
        workerHostingDisabledReason,
        initialInventory: { skills: [], pluginTools: [] },
@@ -11255,7 +11224,7 @@ index dd2612109..a5741cc7e 100644
        start: fixture.start,
      },
    );
-@@ -310,6 +311,7 @@ it.each([
+@@ -309,6 +310,7 @@ it.each([
          env: {},
          platform: "darwin",
        })),
@@ -11264,10 +11233,10 @@ index dd2612109..a5741cc7e 100644
      }));
      await withWorker(
 diff --git a/src/node-host/worker.ts b/src/node-host/worker.ts
-index cfd8885d9..cb69ad010 100644
+index b8688f8cfda2593bc2bff554b3b5de3bcb042a87..cc3aa64e0a6b6544249b570586924c9e7b4cf997 100644
 --- a/src/node-host/worker.ts
 +++ b/src/node-host/worker.ts
-@@ -34,128 +34,136 @@ export async function runNodeHostWorker(
+@@ -31,124 +31,136 @@ export async function runNodeHostWorker(
      installedAppsSharingEnabled: nodeConfig?.installedAppsSharing === true,
      desktopSharingEnabled: options.desktopSharingEnabled,
    });
@@ -11401,8 +11370,6 @@ index cfd8885d9..cb69ad010 100644
 -      client.setConnection(generation, connected);
 -      runtime.disconnect();
 -      if (message.connection) {
--        // Publication belongs to this connection, even when a supervisor update
--        // originates during cleanup of an invocation from the retired route.
 -        const connectionGeneration = generation;
 -        runtime.connect(message.connection, {
 -          request: <T>(...args: Parameters<NodeHostClient["request"]>) =>
@@ -11510,21 +11477,18 @@ index cfd8885d9..cb69ad010 100644
 -    process.off("SIGINT", onInterrupt);
 -    process.off("SIGTERM", onTerminate);
 -    input.close();
--    // The supervisor keeps its writer until this process exits. Terminal worker
--    // shutdown must retire our read side rather than waiting for the parent EOF.
 -    process.stdin.destroy();
 +    await prepared.dispose();
    }
  }
 diff --git a/src/plugins/types.node-host.ts b/src/plugins/types.node-host.ts
-index 17fb4cebb..39d7be29a 100644
+index 4c291cda230a3a256bf4e96fd946f695685cce95..2e22ca5a6fa4f8729c81326a0e28bb6597959512 100644
 --- a/src/plugins/types.node-host.ts
 +++ b/src/plugins/types.node-host.ts
-@@ -70,8 +70,14 @@ type OpenClawPluginNodeHostCommandBase = {
+@@ -54,7 +54,15 @@ type OpenClawPluginNodeHostCommandBase = {
    command: string;
    cap?: string;
    dangerous?: boolean;
--  /** Settle node-local startup before the initial capability declaration; registration stays synchronous. */
 -  prepare?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => Promise<void> | void;
 +  /**
 +   * Settle native startup before the initial declaration. Return an idempotent
@@ -11534,11 +11498,12 @@ index 17fb4cebb..39d7be29a 100644
 +  prepare?: (
 +    context: OpenClawPluginNodeHostCommandAvailabilityContext,
 +  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
-   /** Return false to omit this command and capability from the node declaration. */
++  /** Return false to omit this command and capability from the node declaration. */
    isAvailable?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => boolean;
-   /** Watch availability; node shutdown awaits the returned cleanup callback. */
+   watchAvailability?: (
+     context: OpenClawPluginNodeHostCommandAvailabilityContext,
 diff --git a/test/node-host-launcher.test.ts b/test/node-host-launcher.test.ts
-index 3f07c893d..d86f3e7f4 100644
+index 925f2d1701f89f6597d7c37cde525fa406116eeb..ecb775e10ce56d886630851f1d6ba1b16abec699 100644
 --- a/test/node-host-launcher.test.ts
 +++ b/test/node-host-launcher.test.ts
 @@ -1,5 +1,5 @@
@@ -11546,9 +11511,9 @@ index 3f07c893d..d86f3e7f4 100644
 -import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 +import { spawn, type ChildProcess } from "node:child_process";
  import { once } from "node:events";
+ import { existsSync } from "node:fs";
  import fs from "node:fs/promises";
- import path from "node:path";
-@@ -13,7 +13,7 @@ import { stageLauncherFixture } from "./helpers/openclaw-launcher-fixture.js";
+@@ -14,7 +14,7 @@ import { stageLauncherFixture } from "./helpers/openclaw-launcher-fixture.js";
  import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
  
  const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -11557,7 +11522,7 @@ index 3f07c893d..d86f3e7f4 100644
  let bootstrapSource: string;
  let launcherClientSource: string;
  
-@@ -83,6 +83,7 @@ async function writePackage(root: string, version: string, body: string, schema
+@@ -93,6 +93,7 @@ async function writePackage(root: string, version: string, body: string, schema
  import fs from 'node:fs';
  import {
    getManagedNodeHostStatePath,
@@ -11565,7 +11530,7 @@ index 3f07c893d..d86f3e7f4 100644
    isNodeHostLauncherChild,
    notifyNodeHostLauncherReady,
    requestNodeHostLauncherBootstrap,
-@@ -93,6 +94,13 @@ const version = ${JSON.stringify(version)};
+@@ -103,6 +104,13 @@ const version = ${JSON.stringify(version)};
  const report = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
  const ready = () => notifyNodeHostLauncherReady(version);
  const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION });
@@ -11579,7 +11544,7 @@ index 3f07c893d..d86f3e7f4 100644
  async function restartAndExit(failureLabel, successCode = 0, failureCode = 2) {
    try {
      await restart();
-@@ -264,6 +272,9 @@ it.each(["commit", "disconnect"])(
+@@ -273,6 +281,9 @@ it.each(["commit", "disconnect"])(
        const [[code]] = await joined;
        expect(code).toBe(handoff === "commit" ? 0 : 1);
        expect(output).toBe(handoff === "commit" ? '{"entered":true}\n' : "");
@@ -11589,7 +11554,7 @@ index 3f07c893d..d86f3e7f4 100644
      } finally {
        if (child.exitCode === null && child.signalCode === null) {
          child.kill("SIGKILL");
-@@ -377,15 +388,18 @@ channel.ref();
+@@ -385,15 +396,18 @@ channel.ref();
    it("runs the stored node service command through a live launcher parent", async () => {
      const f = await fixture(`
  await ready();
@@ -11609,7 +11574,7 @@ index 3f07c893d..d86f3e7f4 100644
        runtime: "node",
        runtimePath: process.execPath,
      });
-@@ -401,24 +415,87 @@ process.exit(0);
+@@ -409,24 +423,87 @@ process.exit(0);
      expect(child).toMatchObject({
        parentPid: service.child.pid,
        launcherChild: true,
@@ -11706,7 +11671,7 @@ index 3f07c893d..d86f3e7f4 100644
  ${requestUpdate}
  `);
        const candidate = await f.release(`
-@@ -426,17 +503,22 @@ if (!process.env.TEST_CANDIDATE_BOOTSTRAPPED) {
+@@ -434,17 +511,22 @@ if (!process.env.TEST_CANDIDATE_BOOTSTRAPPED) {
    await requestNodeHostLauncherBootstrap({ execArgv: [...process.execArgv, '--disable-warning=ExperimentalWarning'], env: {...process.env, TEST_CANDIDATE_BOOTSTRAPPED:'1'} });
    process.exit(0);
  }
@@ -11737,9 +11702,9 @@ index 3f07c893d..d86f3e7f4 100644
 +report({ argv: process.argv.slice(2), first, second: readSelector(), cwd: process.cwd(), state, disconnectedState: getManagedNodeHostStatePath() ?? null, execArgv: process.execArgv });
 +process.exit(0);
  `);
-       // An installed runtime can still use the legacy Node IPC channel.
        const manifestPath = path.join(candidate.packageRoot, "package.json");
-@@ -449,18 +531,174 @@ setTimeout(async () => {
+       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+@@ -456,18 +538,174 @@ setTimeout(async () => {
        const lines = jsonLines(result.stdout);
        expect(lines[0]).toMatchObject({ ok: true });
        expect(lines[1]).toMatchObject({
@@ -11916,7 +11881,7 @@ index 3f07c893d..d86f3e7f4 100644
    it("keeps an authenticated candidate serving when its selector cannot be persisted", async () => {
      const f = await fixture();
      const previous = await f.release(
-@@ -544,7 +782,7 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
+@@ -550,7 +788,7 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
  
    it("keeps the previous managed runtime serving after a failed candidate", async () => {
      const reportRuntime =
@@ -11925,7 +11890,7 @@ index 3f07c893d..d86f3e7f4 100644
      const body = `
  ${reportRuntime}
  ${restartingRuntime("await ready(); await restartAndExit('old-runtime-serving', 3, 0);")}
-@@ -562,6 +800,7 @@ ${restartingRuntime("await ready(); await restartAndExit('old-runtime-serving',
+@@ -568,6 +806,7 @@ ${restartingRuntime("await ready(); await restartAndExit('old-runtime-serving',
          version,
          state: f.state,
          argv: ["node", "run"],
