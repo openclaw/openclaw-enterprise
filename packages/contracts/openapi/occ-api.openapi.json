@@ -13270,7 +13270,7 @@
     },
     "/api/auth/service-keys": {
       "get": {
-        "description": "Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextOffset as offset to continue.",
+        "description": "Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextCursor as cursor with the same ServicePrincipal and Namespace to continue.",
         "operationId": "listServiceKeys",
         "parameters": [
           {
@@ -13303,14 +13303,14 @@
           {
             "examples": {
               "example": {
-                "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "0"
+                "summary": "Illustrative only: copy an actual cursor from the previous response.",
+                "value": "key-docs-automation"
               }
             },
             "in": "query",
-            "name": "offset",
+            "name": "cursor",
             "required": false,
-            "schema": { "pattern": "^[0-9]{1,9}$", "type": "string" }
+            "schema": { "maxLength": 200, "minLength": 1, "type": "string" }
           }
         ],
         "responses": {
@@ -13360,7 +13360,7 @@
                           },
                           "type": "array"
                         },
-                        "nextOffset": { "minimum": 1, "type": "integer" }
+                        "nextCursor": { "maxLength": 200, "minLength": 1, "type": "string" }
                       },
                       "required": ["available", "keys"],
                       "type": "object"

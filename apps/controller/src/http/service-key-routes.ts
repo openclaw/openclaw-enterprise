@@ -113,7 +113,7 @@ interface ServiceKeyTarget {
   readonly namespaceId?: string;
 }
 
-type ServiceKeyQuery = Partial<ServiceKeyTarget> & { readonly offset?: string };
+type ServiceKeyQuery = Partial<ServiceKeyTarget> & { readonly cursor?: string };
 
 async function requireKeyPrincipal(
   selected: IAMDriver,
@@ -258,10 +258,10 @@ export function registerServiceKeyRoutes(routes: FastifyInstance, deps: ServiceK
           );
         };
         if (listing) {
-          const { servicePrincipalId, namespaceId, offset } = request.query as ServiceKeyQuery;
+          const { servicePrincipalId, namespaceId, cursor } = request.query as ServiceKeyQuery;
           const available = typeof selected.coversIdentityAccess === "function";
           if (servicePrincipalId === undefined) {
-            if (namespaceId !== undefined || offset !== undefined) {
+            if (namespaceId !== undefined || cursor !== undefined) {
               throw failure(400, "INVALID_REQUEST", "Supply a ServicePrincipal ID to list keys.");
             }
             return reply.send({ data: { available, keys: [] }, meta: { requestId: request.id } });
@@ -273,7 +273,7 @@ export function registerServiceKeyRoutes(routes: FastifyInstance, deps: ServiceK
           await requireCoverage(principal.id);
           let page;
           try {
-            page = await deps.auth.listServiceKeys(principal, Number(offset ?? 0));
+            page = await deps.auth.listServiceKeys(principal, cursor);
           } catch {
             throw dependencyUnavailable();
           }

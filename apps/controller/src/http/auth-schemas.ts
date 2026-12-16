@@ -149,19 +149,19 @@ export function createAuthRouteSchemas() {
       return {
         ...installationAdminMetadata(
           operation,
-          "Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextOffset as offset to continue.",
+          "Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextCursor as cursor with the same ServicePrincipal and Namespace to continue.",
           "session_or_service_key",
         ),
         querystring: closedObject([], {
           ...target,
-          offset: { type: "string", pattern: "^[0-9]{1,9}$" },
+          cursor: boundedIdentifier(),
         }),
         response: {
           ...responses(
             closedObject(["available", "keys"], {
               available: { type: "boolean" },
               keys: { type: "array", items: key },
-              nextOffset: { type: "integer", minimum: 1 },
+              nextCursor: boundedIdentifier(),
             }),
           ),
           ...resourceErrors(),

@@ -5,14 +5,14 @@ import type { ScimFixtureScenario } from "../scim-fixture.mts";
 
 type SettingsRule = Parameters<typeof createFixtureFetch>[0][number];
 
-type SettingsScenario = ScimFixtureScenario &
+export type SettingsScenario = ScimFixtureScenario &
   CeilingScenario & {
     actions?: StoryAction[];
     group: "Pages/Settings";
     name: string;
     path: "/console/settings";
     description: string;
-    serviceKeys?: "populated" | "empty";
+    serviceKeys?: "populated" | "empty" | "paginated";
     servicePrincipalChoices?: "multiple" | "unavailable";
     debugEnabled?: boolean;
     storageUnavailable?: boolean;
@@ -59,6 +59,14 @@ export const settingsScenarios = {
       "Choose Engineering, search the direct IAM role names, and select the matching ServicePrincipal.",
     actions: [chooseServiceKeyNamespace],
     steps: ["Search for Reporting, select the remaining match, and load its keys."],
+  },
+  serviceKeysPaginated: {
+    ...serviceKeyBase,
+    name: "Load more service API keys",
+    serviceKeys: "paginated",
+    description: "Continue a simulated list of 51 keys for one ServicePrincipal.",
+    actions: keyLookup,
+    steps: ["Select Load more keys. Confirm that Automation key 51 appears below key 50."],
   },
   serviceKeysManual: {
     ...serviceKeyBase,

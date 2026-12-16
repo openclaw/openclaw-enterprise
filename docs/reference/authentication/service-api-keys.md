@@ -37,7 +37,8 @@ when the Console cannot list identities in that Namespace.
 
 Select **Load keys** to see each stored key's name, ID, and expiration. OCC
 checks your Installation `administer` grant and your coverage of the
-ServicePrincipal's grants before returning the list.
+ServicePrincipal's grants before returning the list. Select **Load more keys**
+if more entries are available.
 
 Select **Issue service API key** and enter a name and a lifetime in days.
 Select **Download key file** before closing the confirmation. Point
@@ -245,9 +246,11 @@ restore grants. Editing the source Secret is not rotation. See
 If you retained the key and principal IDs, sign in as a human administrator,
 revoke the old key, then [issue a replacement](#issue-a-service-key). Otherwise,
 load the ServicePrincipal's key list in the Console or through
-`GET /api/auth/service-keys`. The list contains only metadata. If you also lost
-the ServicePrincipal ID, ask an administrator to identify it from IAM bindings
-and issuance audit events.
+`GET /api/auth/service-keys`. The list contains only metadata. If the response
+includes `nextCursor`, pass it as `cursor` with the same `servicePrincipalId`
+and `namespaceId` to get the next page. If you also lost the ServicePrincipal
+ID, ask an administrator to identify it from IAM bindings and issuance audit
+events.
 
 ## Issuance
 

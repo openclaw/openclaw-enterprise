@@ -12,6 +12,9 @@ match and load its keys. In **Enter a ServicePrincipal ID manually**, verify tha
 an unavailable IAM list leaves the manual ID field available. Select
 **Installation** and confirm that the form asks only for the ServicePrincipal ID.
 
+Open **Load more service API keys** and select **Load more keys**. Confirm
+that Automation key 51 appears below key 50.
+
 Open **Service API keys empty**, **Service API keys loading**, **Service API
 keys unavailable**, and **Service API keys permission denied**. Check that
 only a successful key read enables key actions. In the unavailable story,

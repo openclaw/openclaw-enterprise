@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: "2026-12-16"
-last_updated_session: "authoring-run/271a5163-e38a-4113-ab51-d7fc1c75ab54"
+last_updated_session: "authoring-run/9ef8fafc-59b4-4fcb-ba4d-869881be4ba6"
 ---
 
 # Service API Keys Flow
@@ -108,8 +108,11 @@ entry covers Installation principals and unavailable Namespace lists. The
 subsequent key request uses the same scope and coverage checks as issuance.
 [`apps/controller/src/auth/index.ts:listServiceKeys`](../../apps/controller/src/auth/index.ts)
 reads one page through the Better Auth adapter. It selects metadata fields and
-checks each stored Installation and Namespace. The Console offers mutations
-after a successful scoped read. Each write checks permissions again.
+checks each stored Installation and Namespace. When more rows remain, the
+response cursor is the last scanned key ID, even if the row was excluded by
+the scope check. The next request reads IDs after that cursor, so revocation
+of an earlier key does not shift the page. The Console offers mutations after
+a successful scoped read. Each write checks permissions again.
 
 [apps/controller/src/index.ts:requireInstallationAdmin](../../apps/controller/src/index.ts),
 called after `admit` and `resolveIdentity` in `createFastifyApp`.
@@ -275,6 +278,8 @@ These commands describe the proof hooks, not a new runtime execution record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 13:55: Trace key listing with a storage cursor that survives revocation. (authoring-run/9ef8fafc-59b4-4fcb-ba4d-869881be4ba6 - 96b189a2a900077d53631babdac0cbc143b9d452)
 
 - 2026-12-16 13:42: Trace Namespace IAM discovery and manual entry in Console Settings. (authoring-run/271a5163-e38a-4113-ab51-d7fc1c75ab54 - 4ec61c033edc4ed12565b03ee6bbc345464290ec)
 

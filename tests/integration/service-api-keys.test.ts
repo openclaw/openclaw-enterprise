@@ -673,8 +673,7 @@ test("service API keys authenticate scoped automation without replacing sessions
       );
       assert.equal((await request("GET", `${listing}?servicePrincipalId=%00`)).status, 400);
       const ids = new Set<string>();
-      // Cross a page boundary with real issued keys on an isolated principal, and keep the
-      // Namespace principal used by the other cases untouched.
+      // Cross two page boundaries with real issued keys on an isolated principal.
       const pagePrincipal: ServicePrincipal = {
         kind: "service_principal",
         id: `sp_${randomUUID()}`,
@@ -683,7 +682,7 @@ test("service API keys authenticate scoped automation without replacing sessions
       policy.identities.push(pagePrincipal);
       query.set("servicePrincipalId", pagePrincipal.id);
       try {
-        for (let index = 0; index < 51; index++) {
+        for (let index = 0; index < 102; index++) {
           const created = await request("POST", listing, {
             body: { ...body, servicePrincipalId: pagePrincipal.id, name: `page-${index}` },
           });
@@ -695,16 +694,33 @@ test("service API keys authenticate scoped automation without replacing sessions
         const page = record(first.data);
         assert.ok(Array.isArray(page.keys));
         assert.equal(page.keys.length, 50);
-        assert.equal(page.nextOffset, 50);
-        query.set("offset", String(page.nextOffset));
+        // Revoking the last key on page one must not hide the next active key.
+        const revoked = stringField(page.keys.at(-1), "id");
+        assert.equal(page.nextCursor, revoked);
+        query.set("cursor", stringField(page, "nextCursor"));
+        assert.equal(
+          (await request("GET", `${listing}?cursor=${encodeURIComponent(revoked)}`)).status,
+          400,
+        );
+        assert.equal((await request("DELETE", `${listing}/${revoked}`)).status, 200);
+        ids.delete(revoked);
         const second = await request("GET", `${listing}?${query}`);
         assert.equal(second.status, 200);
-        const last = record(second.data);
+        const middle = record(second.data);
+        assert.ok(Array.isArray(middle.keys));
+        assert.equal(middle.keys.length, 50);
+        query.set("cursor", stringField(middle, "nextCursor"));
+        const third = await request("GET", `${listing}?${query}`);
+        assert.equal(third.status, 200);
+        const last = record(third.data);
         assert.ok(Array.isArray(last.keys));
-        assert.equal(last.keys.length, 1);
-        assert.equal(last.nextOffset, undefined);
-        const keys = [...page.keys, ...last.keys];
-        assert.deepEqual(new Set(keys.map((key) => stringField(key, "id"))), ids);
+        assert.equal(last.keys.length, 2);
+        assert.equal(last.nextCursor, undefined);
+        const keys = [...page.keys, ...middle.keys, ...last.keys];
+        assert.deepEqual(
+          new Set(keys.map((key) => stringField(key, "id"))),
+          new Set([...ids, revoked]),
+        );
         for (const key of keys) {
           assert.deepEqual(Object.keys(record(key)).sort(), [
             "expiresAt",

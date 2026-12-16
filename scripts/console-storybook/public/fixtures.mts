@@ -8,6 +8,7 @@ import {
   previewCodexPatSource,
   previewModelSources,
 } from "./scenario-groups/credential-sources.mts";
+import type { SettingsScenario } from "./scenario-groups/settings.mts";
 import type {
   AgentDeviceAuthorizationResponse,
   AgentPluginCredentialSlot,
@@ -55,9 +56,8 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
   Parameters<typeof createPresetFixtures>[0] &
   Parameters<typeof createNetworkPolicyFixture>[0] &
   Omit<Parameters<typeof installationFixture>[0], "pluginCapabilities"> &
+  Pick<SettingsScenario, "serviceKeys" | "servicePrincipalChoices"> &
   Parameters<typeof installationDriverConfigurations>[0] & {
-    serviceKeys?: "populated" | "empty";
-    servicePrincipalChoices?: "multiple" | "unavailable";
     oauthCatalog?: string;
     group?: string;
     initialCredentialSources?: readonly CredentialSourceResponse["data"][];
@@ -530,6 +530,17 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           },
         ]
       : [];
+  if (scenario.serviceKeys === "paginated") {
+    for (let index = 1; index <= 51; index++) {
+      const number = String(index).padStart(2, "0");
+      keyRecords.push({
+        ...keyTarget,
+        id: `storybook-key-${number}`,
+        name: `Automation key ${number}`,
+        expiresAt: "2030-12-15T12:00:00.000Z",
+      });
+    }
+  }
   let deployRevoked = false;
   if (scenario.revokeDeployOnRefresh) {
     window.addEventListener(
@@ -635,7 +646,16 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             "An existing non-Agent ServicePrincipal in the exact scope is required.",
           );
         }
-        return response({ available: true, keys: keyRecords });
+        const cursor = url.searchParams.get("cursor");
+        const remaining = keyRecords
+          .filter((key) => cursor === null || key.id > cursor)
+          .sort((a, b) => a.id.localeCompare(b.id));
+        const keys = remaining.slice(0, 50);
+        return response({
+          available: true,
+          keys,
+          ...(remaining.length > keys.length ? { nextCursor: keys.at(-1)!.id } : {}),
+        });
       }
       if (
         method === "POST" &&

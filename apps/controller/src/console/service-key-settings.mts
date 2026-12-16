@@ -373,7 +373,7 @@ export function renderServiceKeySettings(
     }
   }
 
-  async function loadKeys(target: Target, offset = 0, notice?: string) {
+  async function loadKeys(target: Target, cursor?: string, notice?: string) {
     if (!current() || reading || !target.servicePrincipalId) {
       return;
     }
@@ -381,15 +381,15 @@ export function renderServiceKeySettings(
     updateLookup();
     results.replaceChildren();
     feedback.replaceChildren(statusBlock("info", null, "Loading service API keys…"));
-    if (!offset) {
+    if (cursor === undefined) {
       keys = [];
     }
     const query = new URLSearchParams({ servicePrincipalId: target.servicePrincipalId });
     if (target.namespaceId) {
       query.set("namespaceId", target.namespaceId);
     }
-    if (offset) {
-      query.set("offset", String(offset));
+    if (cursor !== undefined) {
+      query.set("cursor", cursor);
     }
     let invalidField: HTMLInputElement | HTMLSelectElement | undefined;
     try {
@@ -398,14 +398,12 @@ export function renderServiceKeySettings(
       if (!current()) {
         return;
       }
-      const { nextOffset } = data;
+      const { nextCursor } = data;
       if (
         data.available !== true ||
         !Array.isArray(data.keys) ||
-        (nextOffset !== undefined &&
-          (typeof nextOffset !== "number" ||
-            !Number.isSafeInteger(nextOffset) ||
-            nextOffset <= offset))
+        (nextCursor !== undefined &&
+          (typeof nextCursor !== "string" || nextCursor.length === 0 || nextCursor === cursor))
       ) {
         throw new Error("Unexpected service key list");
       }
@@ -416,11 +414,11 @@ export function renderServiceKeySettings(
       }
       keys = [...loaded.values()];
       feedback.replaceChildren(...(notice ? [statusBlock("success", null, notice)] : []));
-      showKeys(target, nextOffset);
+      showKeys(target, nextCursor);
     } catch (error) {
       if (current()) {
         const { status, serverMessage } = requestFailure(error);
-        if (status === 400 && !offset) {
+        if (status === 400 && cursor === undefined) {
           const invalidNamespace =
             !namespaceField.hidden &&
             requestErrorDetails(error).some(({ path }) => path === "/namespaceId");
@@ -467,7 +465,7 @@ export function renderServiceKeySettings(
     }
   }
 
-  function showKeys(target: Target, nextOffset?: number) {
+  function showKeys(target: Target, nextCursor?: string) {
     const issue = button("Issue service API key", () => issueKey(target, issue), {
       tone: "primary",
     });
@@ -501,7 +499,7 @@ export function renderServiceKeySettings(
       element(
         "div",
         { className: "form-actions" },
-        nextOffset ? button("Load more keys", () => void loadKeys(target, nextOffset)) : null,
+        nextCursor ? button("Load more keys", () => void loadKeys(target, nextCursor)) : null,
         issue,
       ),
     );
@@ -694,7 +692,7 @@ export function renderServiceKeySettings(
           throw new Error("Unexpected service key revocation receipt");
         }
         dialog.close();
-        void loadKeys(key, 0, `Revoked ${key.name}.`);
+        void loadKeys(key, undefined, `Revoked ${key.name}.`);
       },
     });
   }
