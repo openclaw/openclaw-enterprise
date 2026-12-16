@@ -20,7 +20,6 @@ import type {
   PluginRelease,
   PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
-import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
 import type { SchemaAuthBoundaryV1 } from "../auth-persistence/schema-auth-boundary-v1.ts";
@@ -87,7 +86,6 @@ import {
   observeAgentDeletionCompletion,
   observeProtectedAudit,
   observeReceiptAuthorization,
-  receiptAuthorizationEvent,
   type AgentDeletionAuditClaim,
   type ReceiptAuditDetails,
   type ReceiptAuditObserver,
@@ -167,7 +165,6 @@ export type {
 };
 
 export interface PostgresPlatformStateOptions {
-  readonly auditReceiptAuthorizations?: boolean;
   /** Installed Token Service binds its custody proof to this exact transaction. */
   readonly preparedTokenProof?:
     ((transaction: PostgresQueryClient) => PreparedTokenCurrentProof) | undefined;
@@ -327,7 +324,6 @@ export class PostgresPlatformState implements PlatformStateStore {
   private readonly auditPool: PostgresPool;
   private readonly auditLifecycle: PostgresAuditLifecycle;
   private readonly runtimeAudit: ReturnType<typeof postgresRuntimeAudit>;
-  private readonly auditReceiptAuthorizations: boolean;
   private readonly queueOptions: PostgresWorkQueueOptions;
   private readonly preparedTokenProof: NonNullable<
     PostgresPlatformStateOptions["preparedTokenProof"]
@@ -342,7 +338,6 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.auditPool = options.auditPool ?? pool;
     this.preparedTokenProof =
       options.preparedTokenProof ?? (() => ({ current: async () => false }));
-    this.auditReceiptAuthorizations = options.auditReceiptAuthorizations === true;
     this.queueOptions = Object.freeze({ ...(options.workQueue ?? {}) });
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     this.auditDelivery = createBackgroundAuditDelivery({
@@ -2197,30 +2192,6 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.observeWorkAudit(observation, context),
       ),
       preparedTokenProof: this.preparedTokenProof(client),
-      egressSendReceipts: postgresEgressSendReceipts(
-        client,
-        this.auditReceiptAuthorizations
-          ? async (input, authorization) => {
-              try {
-                const event = receiptAuthorizationEvent(authorization.association.execution, {
-                  policy: "egress_send",
-                  senderId: input.sender.id,
-                  senderGeneration: input.sender.generation,
-                  instanceId: input.instanceId,
-                  useId: input.useId,
-                  attemptId: input.attemptId,
-                });
-                if (event) {
-                  this.stageAudit(context, event);
-                } else {
-                  this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
-                }
-              } catch {
-                this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
-              }
-            }
-          : undefined,
-      ),
       provisioning: postgresProvisioning(client, {
         queue,
         requireInitialized: () => this.requireInitialized(context),

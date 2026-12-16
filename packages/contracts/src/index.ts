@@ -34,23 +34,16 @@ export {
 } from "./network-destination.ts";
 
 export type {
-  EgressRef,
-  EgressSourceKey,
   ExecutionAdmission,
-  CredentialReadLifetime,
-  EgressExecution,
-  RepositoryGitDeliveryProfile,
-  StaticMaterialEvidence,
-  EgressMaterialEvidence,
-  EgressSelectionEvidence,
-  NoMaterialSelection,
   CredentialUpdateNotification,
   CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
-export type { AcceptedEgressAssociation, AuthorizedSend } from "./credential-proxy-exchange.ts";
 export type {
+  EgressRef,
+  EgressSourceKey,
+  CredentialReadLifetime,
   PreparedTokenGrant,
   PreparedTokenSource,
   PreparedTokenSelection,
@@ -241,6 +234,7 @@ export {
 } from "./logging.ts";
 
 export type {
+  RepositoryGitDeliveryProfile,
   RepositoryExecutionIdentity,
   RepositoryAccess,
   AdmittedRepositoryBinding,
